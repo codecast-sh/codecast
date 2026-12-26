@@ -11,8 +11,24 @@ test("a compiled binary runs itself again through its own path, never `cast` off
   expect(resolveCastInvocation(["bun", "B:/~BUN/root/codecast.exe", "_daemon"], binary)).toEqual({ cmd: binary, prefixArgs: [] });
 });
 
-test("a compiled binary whose file an upgrade removed falls back to `cast` off PATH", () => {
-  expect(resolveCastInvocation(["bun", "/$bunfs/root/codecast", "_daemon"], "/opt/homebrew/Cellar/codecast/0.0.1/bin/cast")).toEqual({ cmd: "cast", prefixArgs: [] });
+/** Runs `fn` with launchd's PATH and an installed cast that only ~/.local/bin holds. */
+function withInstalledCast(fn: (cast: string) => void): void {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cast-installed-"));
+  const saved = { HOME: process.env.HOME, PATH: process.env.PATH };
+  try {
+    const cast = path.join(home, ".local", "bin", "cast");
+    fs.mkdirSync(path.dirname(cast), { recursive: true });
+    fs.writeFileSync(cast, "#!/bin/sh\n", { mode: 0o755 });
+    Object.assign(process.env, { HOME: home, PATH: "/usr/bin:/bin" });
+    fn(cast);
+  } finally {
+    Object.assign(process.env, saved);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("a compiled binary whose file an upgrade removed falls back to the installed cast, by its full path", () => {
+  withInstalledCast((cast) => expect(resolveCastInvocation(["bun", "/$bunfs/root/codecast", "_daemon"], "/opt/homebrew/Cellar/codecast/0.0.1/bin/cast")).toEqual({ cmd: cast, prefixArgs: [] }));
 });
 
 test("from source, bun runs the entry beside this module", () => {
@@ -46,10 +62,25 @@ test("compiled and started with ssh's PATH (/usr/bin:/bin), a self-spawn reaches
   }
 }, 60_000);
 
-test("from the npm dist, node runs the entry with no bun-only flag (node exits 9 on --no-env-file)", () => {
-  const { prefixArgs } = resolveCastInvocation(["/usr/local/bin/node", "/Users/x/.codecast/dist/daemon.js"], "/usr/local/bin/node");
-  expect(prefixArgs).not.toContain("--no-env-file");
-  expect(prefixArgs).toHaveLength(1);
+test("from the npm dist, node runs its own entry, not the installed cast, with no bun-only flag (node exits 9 on --no-env-file)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-node-entry-"));
+  try {
+    const entry = path.join(dir, "main.js");
+    fs.writeFileSync(entry, "");
+    const argv = ["/usr/local/bin/node", path.join(dir, "daemon.js")];
+    withInstalledCast(() => {
+      // A module folder without an entry, and node's missing import.meta.dir.
+      for (const moduleDir of [path.join(dir, "elsewhere"), undefined]) {
+        expect(resolveCastInvocation(argv, argv[0], { moduleDir })).toEqual({ cmd: argv[0]!, prefixArgs: [entry] });
+      }
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("node, with no module folder and no entry beside argv, uses the installed cast", () => {
+  withInstalledCast((cast) => expect(resolveCastInvocation(["/usr/local/bin/node", "/missing/dist/daemon.js"], "/usr/local/bin/node", { moduleDir: undefined })).toEqual({ cmd: cast, prefixArgs: [] }));
 });
 
 test("from source, a self-spawn in a checkout never loads that checkout's .env (dp-5502)", () => {
@@ -66,4 +97,8 @@ test("from source, a self-spawn in a checkout never loads that checkout's .env (
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a process whose source folder was removed uses the installed cast, by its full path", () => {
+  withInstalledCast((cast) => expect(resolveCastInvocation([process.execPath, "/missing/source/main.ts"], process.execPath, { moduleDir: "/missing/source" })).toEqual({ cmd: cast, prefixArgs: [] }));
 });

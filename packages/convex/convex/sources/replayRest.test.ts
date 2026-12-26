@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test";
-import { REST_SETTLED_MS, REST_STALLED_HOLD_MS, SWEEP_ENDED_MS, SWEEP_MAX_AGE_MS, chainLive, markStalled, restSettled, settleWhole, sweepLane, sweepPage, sweepQueue, sweepWants, tallyPage } from "./replayRest";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { getFunctionName } from "convex/server";
+import { internal } from "../_generated/api";
+import { tend } from "./replayBackfill";
+import { REST_SETTLED_MS, REST_STALLED_HOLD_MS, SWEEP_ENDED_MS, SWEEP_MAX_AGE_MS, chainLive, markStalled, queueSweep, restSettled, settleWhole, sweep, sweepLane, sweepOn, sweepPage, sweepQueue, sweepTurn, sweepWants, tallyPage } from "./replayRest";
 import { REPLAY_REST_NO_MORE } from "@codecast/shared/contracts/replay";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
@@ -132,5 +135,85 @@ describe("which recording the sweep reads next", () => {
     const src: any = await d.get("s1");
     expect([src.replay_rest.reading, src.replay_rest.cut]).toEqual([undefined, 0]);
     expect(scheduled.length).toBe(1);
+  });
+});
+
+describe("one sweep per source", () => {
+  type Job = { at: number; name: string; args: any };
+  /** A PostHog that throttles every call, on a clock the test moves: the scheduler runs each job when it is due. */
+  const world = (rows: Record<string, unknown>[]) => {
+    const db = makeFakeDb(
+      {
+        event_sources: [{ _id: "s1", workspace: "team:t", owner_user_id: "u1", short_id: "src-1", provider: "posthog", name: "ph", promote: [], status: "active", created_at: 1, updated_at: 1, replay_tally_at: 9e15, replay_rest: { cut: 1, unknown: 0, at: 9e15 } }],
+        replays: rows,
+      },
+      { indexes: schemaIndexes(schema as any) },
+    );
+    let jobs: Job[] = [];
+    let clock = Date.now();
+    const asked: number[] = [];
+    const scheduler = { runAfter: async (ms: number, ref: any, args: any) => void jobs.push({ at: clock + ms, name: getFunctionName(ref), args }) };
+    const fns: Record<string, any> = { sweep, sweepOn, sweepTurn, sweepPage };
+    const run = (ref: any, args: any) => {
+      const name = getFunctionName(ref);
+      if (name === "sources/posthog:importForSource") {
+        asked.push(clock);
+        throw new Error("Uncaught VendorCallError: PostHog answered 429: Request was throttled. Expected available in 84 seconds.");
+      }
+      return h(fns[name.split(":")[1]])({ db, scheduler }, args);
+    };
+    const action = { runQuery: async (r: any, a: any) => run(r, a), runMutation: async (r: any, a: any) => run(r, a), runAction: async (r: any, a: any) => run(r, a), scheduler };
+    const passTo = async (end: number) => {
+      for (;;) {
+        jobs.sort((a, b) => a.at - b.at);
+        if (!jobs.length || jobs[0].at > end) break;
+        const job = jobs.shift()!;
+        clock = Math.max(clock, job.at);
+        setSystemTime(new Date(clock));
+        if (job.name === "sources/replayRest:sweep") await h(sweep)(action, job.args);
+      }
+      clock = end;
+      setSystemTime(new Date(clock));
+    };
+    return { db, asked, scheduler, passTo, now: () => clock, jobs: () => jobs, tend: () => h(tend)({ db, scheduler }, {}) };
+  };
+  const cutRow = (extra: Record<string, unknown> = {}) => ({
+    _id: "r1", workspace: "team:t", source_id: "s1", short_id: "rp-1", provider: "posthog", external_id: "r1", started_at: Date.now() - 3 * 86_400_000, counts: { clicks: 0, errors: 0, failed_requests: 0 },
+    group_ids: [], chunk_keys: ["k"], created_at: 1, updated_at: 1, imported_at: 1, captured_ms: 600_000, duration_ms: 3_600_000, ...extra,
+  });
+  afterEach(() => void setSystemTime());
+
+  test("two hours of a throttling PostHog leave one sweep asking, no sooner than it was told", async () => {
+    const w = world([cutRow()]);
+    for (let i = 0; i < 8; i++) {
+      await w.tend();
+      await w.passTo(w.now() + 15 * 60_000);
+    }
+    const gaps = w.asked.slice(1).map((t, i) => t - w.asked[i]);
+    expect(w.asked.length).toBeGreaterThan(60);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(84_000);
+    expect(w.jobs().filter((j) => j.name === "sources/replayRest:sweep").length).toBe(1);
+  });
+
+  test("a chain's end replaces the waiting sweep, and one queued before the gen existed does nothing", async () => {
+    const w = world([cutRow()]);
+    await queueSweep(w as any, "s1" as any, 60_000);
+    await queueSweep(w as any, "s1" as any, 20_000, { before: Date.now() });
+    await w.scheduler.runAfter(0, internal.sources.replayRest.sweep, { source_id: "s1" });
+    await w.passTo(w.now() + 61_000);
+    expect(w.asked.length).toBe(1);
+  });
+
+  test("nothing is swept while a chain reads, and a dead chain or sweep is picked up by the cron", async () => {
+    const live = { gen: 1, next_blob: 1, blobs: 4, carry_key: "c", updated_at: Date.now() };
+    const w = world([cutRow(), cutRow({ _id: "r0", short_id: "rp-0", external_id: "r0", started_at: 1, import_rest: live })]);
+    w.db._tables.event_source_stats = [{ _id: "st", source_id: "s1", workspace: "team:t", replay_sweep: { gen: 4, at: 1, chain: "r0" } }];
+    await w.tend();
+    await w.passTo(w.now() + 60_000);
+    expect(w.asked.length).toBe(0);
+    await w.passTo(w.now() + REST_STALL_MS);
+    await w.tend();
+    await w.passTo(w.now() + 1000);
+    expect(w.asked.length).toBe(1);
   });
 });

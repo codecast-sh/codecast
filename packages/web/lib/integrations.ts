@@ -12,50 +12,24 @@
 
 import { isDesktopShell, openExternalUrl } from "./desktop";
 import { describeConnectorError } from "./connectorReturn";
-import { useState, type ComponentType, type CSSProperties } from "react";
+import { useState } from "react";
 import { useAction, useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { Bug, ChartLine, GitPullRequest, Kanban, ListChecks, Mail, MessagesSquare, NotebookText, Plug } from "lucide-react";
 import {
   isAppInstallationApp,
   type AppConnectionScope,
   type AppConnectionStatus,
   type AppDescriptor,
-  type AppId,
 } from "@codecast/shared/contracts";
 import { formatRelative } from "./utils";
-import { useInboxStore, type IssueProvider, type TaskExternal } from "../store/inboxStore";
+import { ISSUE_PROVIDER_NAME } from "./issueProviders";
+import { useInboxStore, type TaskExternal } from "../store/inboxStore";
 import type { GoogleGrant, GoogleReturnPath } from "@codecast/convex/convex/googleOAuth";
 
 const api = _api as any;
 
-/** Icons are drawn in their app's accent, so the type has to allow a style.
- *  Every value here is a lucide icon, which takes both. */
-type AppIcon = ComponentType<{ className?: string; style?: CSSProperties }>;
-
-/** Per-app render identity. Web-only on purpose — the shared descriptor stays
- *  free of render concerns. */
-export const APP_LOOK: Record<AppId, { icon: AppIcon; accent: string }> = {
-  slack: { icon: MessagesSquare, accent: "var(--sol-magenta)" },
-  github: { icon: GitPullRequest, accent: "var(--sol-violet)" },
-  gmail: { icon: Mail, accent: "var(--sol-red)" },
-  linear: { icon: ListChecks, accent: "var(--sol-blue)" },
-  kaneo: { icon: Kanban, accent: "var(--sol-green)" },
-  notion: { icon: NotebookText, accent: "var(--sol-yellow)" },
-  sentry: { icon: Bug, accent: "var(--sol-orange)" },
-  posthog: { icon: ChartLine, accent: "var(--sol-cyan)" },
-  app: { icon: Plug, accent: "var(--sol-green)" },
-};
-
-/** Apps whose sources the issue sync UI hangs off (docs/architecture/issue-sync.md S9). */
-export const ISSUE_SYNC_APPS: readonly AppId[] = ["github", "linear", "kaneo"];
-
-/** How a provider is named in prose. */
-export const ISSUE_PROVIDER_NAME = {
-  linear: "Linear",
-  github: "GitHub",
-  kaneo: "Kaneo",
-} as const satisfies Record<IssueProvider, string>;
+export { APP_LOOK } from "./appLook";
+export { ISSUE_PROVIDER_NAME, ISSUE_SYNC_APPS } from "./issueProviders";
 
 /** The hover title every surface puts on a task's provider identity: which
  *  provider, how fresh, and the sync error when there is one. */

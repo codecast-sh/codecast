@@ -22,6 +22,7 @@ import { dragCarriesPane } from "../lib/stage";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef, useState, useMemo, useReducer, useImperativeHandle, forwardRef, useCallback, memo, useContext, Fragment, Suspense, type ForwardedRef } from "react";
 import { useTranscriptRowHolds } from "../hooks/useTranscriptRowHolds";
+import { useTapMessageActions } from "../hooks/useTapMessageActions";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useEventListener } from "../hooks/useEventListener";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -59,6 +60,8 @@ import { StableContextCards } from "./StableContextCards";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { cssZoomOf } from "../lib/cssZoom";
 import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useRevealAncestryWith } from "../lib/revealHost";
+import { useTranscriptShows } from "../lib/readAloud/useTranscriptShows";
+import { useBandComposer } from "./conversation/useBandComposer";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { stashAfterSend, toggleSessionsLikeFirst } from "../store/undoActions";
 import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
@@ -105,6 +108,7 @@ import { LocalMirrorChip } from "./LocalMirror";
 import { PreviousRoleSeats } from "./conversation/PreviousRoleSeats";
 import { AssignedToYouBanner, useOwnersFromStore, type HandoffInfo } from "./OwnersBadge";
 import { useSyncSessionOwners } from "../hooks/useSyncSessionOwners";
+import { useSyncOpenSessionLiveness } from "../hooks/useSyncOpenSessionLiveness";
 import { OwnersMenuItem, OwnersSheet } from "./OwnersMenu";
 import { ThreadSuggestions } from "./org/SuggestionSet";
 import { TmuxAttachPill } from "./TmuxAttachPill";
@@ -199,10 +203,10 @@ import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedA
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
-import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, WorkflowTaskBlock } from "./conversation/blocks/systemBlocks";
+import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, AutomationBlock } from "./conversation/blocks/systemBlocks";
 import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
-import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, type MainLine } from "../lib/cleanThread";
+import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
@@ -527,6 +531,7 @@ const ConversationViewInner = (
   const newItemIdsRef = useRef<Set<string>>(new Set());
   const mountTimeRef = useRef(Date.now());
   const [shareSelectionMode, setShareSelectionMode] = useState(false);
+  useTapMessageActions(containerRef, !shareSelectionMode);
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
   const [isCreatingShareLink, setIsCreatingShareLink] = useState(false);
   const [shareIncludeConversation, setShareIncludeConversation] = useState(false);
@@ -1269,6 +1274,7 @@ const ConversationViewInner = (
   const ownersApi = useOwnersFromStore(pendingConvId);
   // The owners model's read (session_owners): fed while open.
   useSyncSessionOwners(pendingConvId);
+  useSyncOpenSessionLiveness(pendingConvId);
   // The owners menu as a sheet, from the session menu on a narrow header.
   const [ownersSheetOpen, setOwnersSheetOpen] = useState(false);
   const handoffMeId = ownersApi.currentUser?._id?.toString?.();
@@ -1832,6 +1838,7 @@ const ConversationViewInner = (
         case 'scheduled_task': return 56;
         case 'goal_round': return 44;
         case 'role_brief': return 44;
+        case 'task_wait': return 100;
         case 'workflow_frame': return kind.frame === 'user request' ? 44 : 100;
         case 'teammate_events': return 80;
         case 'task_prompt': return 0;
@@ -3786,15 +3793,9 @@ const ConversationViewInner = (
   // in it checks before showing a conversation (lib/revealHost).
   const revealAncestry = useRevealAncestryWith(conversation?._id ?? "");
   const inRevealBand = useContext(RevealInBandCtx);
-  // Inside a reveal band the transcript is the point: the composer waits
-  // behind a small button until the reader means to write (or a draft exists).
-  const [bandComposerOpen, setBandComposerOpen] = useState(() => !!conversation?.draft_message);
-  const focusBandComposerRef = useRef(false);
-  useLayoutEffect(() => {
-    if (!bandComposerOpen || !focusBandComposerRef.current) return;
-    focusBandComposerRef.current = false;
-    messageInputRef.current?.querySelector("textarea")?.focus();
-  }, [bandComposerOpen]);
+  const [bandComposerOpen, openBandComposer] = useBandComposer(!!conversation?.draft_message, messageInputRef);
+  // Which conversation this transcript draws, for the voice that reads in it (lib/readAloud/transcripts).
+  const transcriptRef = useTranscriptShows(effectiveConversationId);
   // Keyed on the conversation as well as the band: one instance of this view
   // serves every session the inbox selects, and a fold left over from the
   // session that hosted a band used to follow the reader to the next one.
@@ -4160,11 +4161,13 @@ const ConversationViewInner = (
         }
         case 'role_brief':
           return <FoldedPromptBlock key={msg._id} label="Role brief" preview={stripSystemTags(msg.content!).trim().split("\n")[0].replace(/\*\*/g, "")} content={stripSystemTags(msg.content!).trim()} timestamp={msg.timestamp} />;
+        case 'task_wait':
+          return <AutomationBlock key={msg._id} label="Automatic task update" body={kind.body} timestamp={msg.timestamp} />;
         case 'workflow_frame':
           // The launching session's ask is context, folded; the computed task
           // is this agent's brief from the workflow script, not the person's words.
           if (kind.frame === 'user request') return <FoldedPromptBlock key={msg._id} label="Request" preview={kind.body.split("\n")[0]} content={kind.body} timestamp={msg.timestamp} />;
-          return <WorkflowTaskBlock key={msg._id} body={kind.body} timestamp={msg.timestamp} />;
+          return <AutomationBlock label="Workflow task" key={msg._id} body={kind.body} timestamp={msg.timestamp} />;
         case 'session_message':
           // A hosted conversation reads a message sent into it as words in
           // the thread: no sender header, no jump to the sending turn, which
@@ -4313,11 +4316,11 @@ const ConversationViewInner = (
       const onCollapseTurn = foldTurns && turnKey && isTurnFirst ? collapseTurnHandlerFor(msg, turnKey) : undefined;
 
       const relevantToolResults = relevantToolResultsFor(msg);
-
       const assistantBlock = (
         <AssistantBlock
           key={msg._id}
           content={clean ? clean.text : msg.content}
+          storedContent={readAloudSourceOf(msg, clean)}
           timestamp={msg.timestamp}
           thinking={clean ? undefined : msg.thinking}
           showThinking={showThinking}
@@ -4528,7 +4531,7 @@ const ConversationViewInner = (
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
-    <main data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+    <main ref={transcriptRef} data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {isDragging && !isHostedAgentType(conversation?.agent_type) && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">
@@ -5629,10 +5632,7 @@ const ConversationViewInner = (
             <div className="flex justify-end px-4 pb-3 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  focusBandComposerRef.current = true;
-                  setBandComposerOpen(true);
-                }}
+                onClick={openBandComposer}
                 className="flex items-center gap-1.5 rounded-full border border-sol-border bg-sol-bg-alt px-3 py-1 text-xs text-sol-text-muted transition-colors hover:border-sol-blue/50 hover:text-sol-text"
               >
                 <MessageSquare className="h-3.5 w-3.5" />

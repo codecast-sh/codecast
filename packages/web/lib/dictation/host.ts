@@ -4,6 +4,7 @@
 // is the shared controller's (@codecast/shared/contracts/dictation).
 import { dictationLanguages, type DictationHost, type DictationPipe, type DictationPipeEvents } from "@codecast/shared/contracts/dictation";
 import { walkieCallState } from "../calls/walkie";
+import { stopReadAloud } from "../readAloud/player";
 import { claimMicrophoneAcrossWindows, microphoneBusyElsewhere, microphoneBusyHere } from "./crossWindow";
 
 export { DICTATION_CALL_BUSY, DICTATION_RECORDING_BUSY } from "./crossWindow";
@@ -111,6 +112,8 @@ async function openMicrophone(convex: ConvexAction | null, busyYet: () => string
 export function dictationHost(convex: () => ConvexAction | null): DictationHost {
   return {
     open: (events, signal) => {
+      // The microphone is about to open: a reply being read aloud stops, so its voice is never heard as the person's.
+      stopReadAloud();
       // A call (the voice host's, where it holds the microphone) or a room
       // recording in this window refuses at once.
       const here = microphoneBusyHere(walkieCallState());

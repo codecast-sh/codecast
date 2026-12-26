@@ -149,6 +149,23 @@ test("dead readers are replaced on the same version though the asker is dead, an
   expect((await w.get(w.card)).unpassed).toBeUndefined();
 });
 
+test("a reader started again for a form is handed its fields", async () => {
+  const form = { fields: [{ key: "k_scope", label: "Which orders?", type: "select", options: ["All", "Only the first"] }] };
+  const w = await world({ reader: DEAD, card: { kind: "form", options: [], form } });
+  expect(await w.step()).toBe("start");
+  const fresh = await Promise.all((await w.get(w.card)).readers.map((r: any) => w.get(r.conversation_id)));
+  const prompts = (await w.all("pending_messages")).map((m) => String(m.content)).concat(fresh.map((r: any) => String(r.subagent_queued_start?.prompt ?? ""))).filter((s) => s.includes("cast decide read sd-1"));
+  expect(prompts).toHaveLength(2);
+  for (const p of prompts) expect(p).toContain(`1. "Which orders?": a menu of "All", "Only the first"; required, starts empty`);
+});
+
+test("a page added through the CLI's route holds the card, and the reply tells the CLI to start its readers", async () => {
+  const w = await world({ card: { status: "pending", check_version: undefined, readers: undefined, held_delivery: undefined, report_slug: undefined } });
+  const res = await w.t.fetch("/cli/decide", { method: "POST", body: JSON.stringify({ api_token: TOKEN, action: "edit", session_id: "s-ask0", decision_id: "sd-1", report_slug: "Page01", check: true }) });
+  expect(await res.json()).toMatchObject({ status: "checking", reread: true, check_version: 1 });
+  expect(await w.get(w.card)).toMatchObject({ status: "checking", report_slug: "Page01" });
+});
+
 test("a verdict already in is kept when the other reader died", async () => {
   const w = await world({ reader: DEAD, checks: [["cold", "pass"]] });
   expect(await w.step()).toBe("start");

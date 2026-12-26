@@ -46,7 +46,7 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { workspaceKey } from "./lib/accessKeys";
 import { resolveSessionConversation } from "./lib/access";
 import { teamVisibleConvTeam } from "./privacy";
-import { displayName } from "./lib/displayNames";
+import { namerFor } from "./lib/personNaming";
 import { clipText } from "./lib/wellFormed";
 import { McpError, McpToolChanged, callTool } from "./lib/mcpHttpClient";
 import { administers, findServer, keyFor, recount, serverById, type Server } from "./mcpServers";
@@ -500,7 +500,7 @@ export const calls = query({
     const out: McpCallRow[] = [];
     for (const r of rows) {
       const who = String(r.user_id);
-      if (!people.has(who)) people.set(who, displayName(await ctx.db.get(r.user_id)));
+      if (!people.has(who)) people.set(who, await namerFor(ctx, userId).name(await ctx.db.get(r.user_id)));
       if (r.conversation_id && !sessions.has(String(r.conversation_id))) sessions.set(String(r.conversation_id), (await ctx.db.get(r.conversation_id))?.short_id ?? undefined);
       out.push({
         _id: String(r._id),

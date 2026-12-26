@@ -15,7 +15,7 @@ import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { FollowPill } from "../presence/FollowPill";
 import { reviveStampsOf, useInboxStore, useTrackedStore, sessionsWakeSig, pendingSendWakeSig, resolveShowOld, selectSessionRailOpen, placeInboxRows, filterInboxScope, isSub } from "../../store/inboxStore";
 import { agentFleetCounts } from "../../lib/liveness";
-import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "../../hooks/useCoarseNow";
 import { useOpenSession } from "../../hooks/useOpenSession";
 import { lazyNamed } from "../../lib/lazyNamed";
 
@@ -46,7 +46,7 @@ const ActiveAgentsBadge = memo(function ActiveAgentsBadge({ isOnInboxPage }: { i
   // The chokepoint's time-driven flips (trust TTL, revive expiry, the epoch)
   // ride its deadline signature — keep them alive with a coarse clock, exactly
   // like SessionListPanel (see useCoarseNow / store/wakeSig.ts).
-  const coarseNow = useCoarseNow(15_000);
+  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
   // Ambient "active agents" count stays MINE-scoped regardless of inbox scope: a
   // teammate row can linger in the shared cache after a team-board visit, but the
   // dock badge counts YOUR working sessions, not the team's. The placement
@@ -57,14 +57,14 @@ const ActiveAgentsBadge = memo(function ActiveAgentsBadge({ isOnInboxPage }: { i
   // Deps are the wake signatures (memoized by ref — free to re-call here), not
   // the raw s.sessions/s.pendingMessages refs those flip on every heartbeat.
   const working = useMemo(
-    () => placeInboxRows(s, { scope: "mine", now: coarseNow }).working,
+    () => placeInboxRows(s, { scope: "mine", now: Math.max(coarseNow, Date.now()) }).working,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), coarseNow],
   );
   // The hover breakdown: every agent of mine with a process behind it,
   // subagents included, by the same live rule the dots and buckets read.
   const fleet = useMemo(
-    () => agentFleetCounts(Object.values(filterInboxScope(s.sessions, "mine", meId)), isSub, coarseNow),
+    () => agentFleetCounts(Object.values(filterInboxScope(s.sessions, "mine", meId)), isSub, Math.max(coarseNow, Date.now())),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sessionsWakeSig(s.sessions), meId, coarseNow],
   );

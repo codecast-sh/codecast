@@ -1,3 +1,4 @@
+import { beforeOrNamed, namerFor, personNamer, type Namer } from "./lib/personNaming";
 import { query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -11,6 +12,7 @@ import { isOrphanOrSubagent, type WorkState } from "./inboxFilters";
 import { nestParentIdOf } from "./ccAccountsShared";
 import { derivePresenceState } from "./presenceState";
 import { WORKING_SET_RECENCY_MS, addressesAgent, inboxEpoch, extractRepoFromRemoteUrl, parseThreadStateStatus, threadStateHeadline, type ThreadStateStatus } from "@codecast/shared/contracts";
+import { pagePictureUrl, storageUrl } from "./lib/sessionMedia";
 import { accessJudgeFor, canAccessDoc, workspaceKey } from "./lib/access";
 import { userCanAccessRole } from "./lib/orgAccess";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
@@ -361,13 +363,13 @@ async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnc
 // A standing agent's bot account sits on the roster for routing; it is a
 // seat's identity, drawn once under its role or anchor, never a person.
 // `managers` is who each member reports to (orgPeople.managersMap).
-function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, membershipById: Map<string, any>, managers: Map<string, OrgParty[]>) {
+async function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, membershipById: Map<string, any>, managers: Map<string, OrgParty[]>, namer: Namer) {
   if (!user || user.is_bot) return null;
   // Everyone they report to, people and roles alike (org-people.md P2, P3).
   const mine = managers.get(uid.toString()) ?? [];
   return {
     user_id: uid,
-    name: user.name ?? user.email ?? "",
+    name: user.name ?? await beforeOrNamed(namer, user, user.email ?? ""),
     handle: memberHandle(user) ?? undefined,
     image: user.image ?? undefined,
     role: membershipById.get(uid.toString())?.role ?? "member",
@@ -387,12 +389,13 @@ export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"
   const scan = await collectOrgSessions(ctx, userId, teamId, now);
   const team = teamId ? await ctx.db.get(teamId) : null;
   const caller = await ctx.db.get(userId);
+  const namer = personNamer(ctx, userId);
   const membershipById = new Map<string, any>(scan.memberships.map((m: any) => [m.user_id.toString(), m]));
   const managers = managersMap(scan.memberships, new Set<string>(scan.roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), scan.roles);
 
   const people = await Promise.all(scan.memberIds.map(async (uid) => {
     const user = uid.toString() === userId.toString() ? caller : await ctx.db.get(uid);
-    const person = orgPersonRow(user, uid, userId, membershipById, managers);
+    const person = await orgPersonRow(user, uid, userId, membershipById, managers, namer);
     if (!person) return null;
     const mine = scan.byParent.get(`user:${uid.toString()}`) ?? [];
     return {
@@ -486,11 +489,12 @@ export async function computeOrgRoles(ctx: Ctx, userId: Id<"users">, teamId: Id<
   // The members, as identity only: who they are and which is the caller (the
   // role pickers and the chat listeners read that). Presence and the sessions
   // filed under each person are the full tree's.
+  const namer = personNamer(ctx, userId);
   const membershipById = new Map<string, any>(memberships.map((m: any) => [m.user_id.toString(), m]));
   const memberIds: Id<"users">[] = teamId ? memberships.map((m: any) => m.user_id) : [userId];
   const managers = managersMap(memberships, new Set<string>(roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), roles);
   const people = await Promise.all(memberIds.map(async (uid) =>
-    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, membershipById, managers)));
+    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, membershipById, managers, namer)));
   const anchorRows = anchors.map((a: any) => orgAnchorRow(a));
   return {
     workspace: orgWorkspaceOf(userId, teamId, team, caller),
@@ -795,7 +799,8 @@ export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: nu
 }
 
 // Actor lookups cached per query: a feed page names the same few people.
-function actorCache(ctx: Ctx) {
+function actorCache(ctx: Ctx, readerId: Id<"users">) {
+  const namer = namerFor(ctx, readerId); // named to the reader: an address only for a teammate who shows it
   const users = new Map<string, Promise<FeedActor | undefined>>();
   return (userId: any): Promise<FeedActor | undefined> => {
     if (!userId) return Promise.resolve(undefined);
@@ -805,16 +810,13 @@ function actorCache(ctx: Ctx) {
     // A task's assignee may be a role (org-roles-run-work.md R5): named as the
     // role, never read as if its id were a user's.
     const roleId = ctx.db.normalizeId("org_roles", key);
-    const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then((u: any) => !u ? undefined
+    const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then(async (u: any) => !u ? undefined
       : roleId ? { name: u.name ?? "", is_bot: true }
-      : { name: u.name ?? u.email ?? "", image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
+      : { name: u.name ?? (u.hide_email === true ? await namer.name(u) : u.email ?? ""), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
     users.set(key, p);
     return p;
   };
 }
-
-const storageUrl = async (ctx: any, storageId: any): Promise<string | undefined> =>
-  storageId && ctx.storage?.getUrl ? (await ctx.storage.getUrl(storageId)) ?? undefined : undefined;
 
 /** Whose rows the feed windows: every member of the scope's team, or the
  *  caller alone in a personal workspace. One read of the memberships. */
@@ -899,7 +901,7 @@ export async function computeScopeFeed(
   const limit = Math.min(Math.max(1, opts.limit ?? FEED_LIMIT_DEFAULT), FEED_LIMIT_MAX);
   const kinds = new Set<FeedKind>(opts.kinds?.length ? opts.kinds : FEED_KINDS);
   const cursor = decodeFeedCursor(opts.cursor);
-  const actor = actorCache(ctx);
+  const actor = actorCache(ctx, resolved.userId);
   const want = (k: FeedKind) => kinds.has(k);
 
   const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan) : [];
@@ -1266,7 +1268,7 @@ export async function computeScopeFeed(
   for (const row of page) {
     if (row.kind === "artifact") {
       const a = await ctx.db.get(row.id as any);
-      row.image_url = a?.kind === "image" ? await storageUrl(ctx, a.storage_id) : await storageUrl(ctx, a?.thumb_storage_id);
+      row.image_url = await pagePictureUrl(ctx, a as any);
     } else if (row.kind === "session") {
       const img = await ctx.db.query("conversation_images")
         .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", row.id))
@@ -1607,7 +1609,7 @@ export const roleCard = query({
     let reports_to: { kind: "user" | "role"; name: string; short_id?: string; avatar?: string; icon?: any } | null = null;
     if (role.reports_to?.kind === "user") {
       const u: any = await ctx.db.get(role.reports_to.user_id);
-      reports_to = u ? { kind: "user", name: u.name ?? u.email ?? "someone", avatar: u.image ?? u.github_avatar_url ?? undefined } : null;
+      reports_to = u ? { kind: "user", name: u.name ?? await beforeOrNamed(personNamer(ctx, userId), u, u.email ?? "someone"), avatar: u.image ?? u.github_avatar_url ?? undefined } : null;
     } else if (role.reports_to?.kind === "role") {
       const r: any = await ctx.db.get(role.reports_to.role_id);
       reports_to = r ? { kind: "role", name: r.name, short_id: r.short_id, avatar: avatarOf(r), icon: r.icon ?? undefined } : null;

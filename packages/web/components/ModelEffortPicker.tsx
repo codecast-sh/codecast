@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { ChevronRight, Eye, EyeOff, GripVertical, Star } from "lucide-react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -7,11 +8,12 @@ import {
   cloudAgentProviderForLaunch,
   findModelOption,
   dynamicModelOption,
-  launchRailOptions,
-  liveRailOptions,
   type ModelOption,
 } from "@codecast/shared/contracts";
+import { modelRail } from "@codecast/shared/contracts/modelRail";
 import { useDynamicModels } from "../hooks/useDynamicModels";
+import { modelKeepKeys, useDefaultModelPin, useModelPreference } from "../hooks/useModelPreferences";
+import { useT } from "../hooks/useI18n";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,22 +44,14 @@ import { useLaunchAgentProfile } from "../hooks/useLaunchAgentProfile";
 // same rows in the unified session control panel (model, effort, switch,
 // fork, hand off).
 
-/**
- * The user's codecast-wide default model for one agent client, with a
- * local-first setter. The default lives on the user row (users.default_models)
- * and is applied server-side by enqueueStartSession, so every new session
- * launches with an explicit model flag. The store's setDefaultModel action
- * paints currentUser (a localFirst singleton) and dispatches the write; a
- * refusal puts the old pin back and toasts like any dispatch.
- */
-export function useDefaultModelPin(agentType: string | undefined) {
-  const clientId = modelAgentKey(agentType);
-  const defaultKey = useInboxStore(
-    (s) => ((s as any).currentUser?.default_models ?? {})[clientId] as string | undefined,
-  );
-  const setDefault = (key: string | null) => useInboxStore.getState().setDefaultModel(clientId, key);
-  return { defaultKey, setDefault };
-}
+export { useDefaultModelPin } from "../hooks/useModelPreferences";
+
+/** The drag type a model row adds to its drag, so the list accepts a drop only from one of its own rows. */
+const MODEL_DRAG_TYPE = "codecast/model-row";
+// The quiet text of a row stays legible on the row's highlight (4.5:1 in every theme).
+const ON_HIGHLIGHT = "group-data-[highlighted]:text-sol-text-secondary";
+// A row's buttons show on hover, on the highlighted row and on focus. They keep their place in the name's line, so nothing moves.
+const REVEAL = "opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100";
 
 export interface ModelEffortRowsProps {
   agentType: string | undefined;
@@ -102,13 +96,21 @@ export function ModelEffortRows({
   onStepEffort,
   profileScope,
 }: ModelEffortRowsProps) {
-  const { dynamic, featured, all } = useDynamicModels(agentType, ownerDeviceId);
-  const [search, setSearch] = useState("");
+  const t = useT();
   const { defaultKey, setDefault } = useDefaultModelPin(agentType);
+  const prefs = useModelPreference(agentType);
+  // What a hidden preference never takes off the list: the model the session is on and the pinned default.
+  const keep = useMemo(() => modelKeepKeys(prefs.pref, modelKey, defaultKey), [prefs.pref, modelKey, defaultKey]);
+  const { dynamic, all } = useDynamicModels(agentType, ownerDeviceId);
+  const [search, setSearch] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{ key: string; after: boolean } | null>(null);
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
-  // Dynamic clients: Default + the curated featured head; typing searches the
-  // device's full inventory. Everything else: the shared curated rail.
-  const rail = cfg && (midSession ? liveRailOptions(cfg) : launchRailOptions(cfg));
+  // The list, its hidden models and the efforts are decided in modelRail, the
+  // one function the phone's sheets call too. Typing searches the device's
+  // full inventory (a dynamic client) and the hidden models.
+  const rail = modelRail({ agentType, launch: !midSession, inventory: dynamic ? all : undefined, pref: prefs.pref, keep });
   // A client with cloud agent providers (Cursor; Codex: Codex Cloud and the
   // Agents API) lists its local models and each provider's side by side; the
   // composer's "run in the cloud" switch and its choice of provider pick
@@ -152,7 +154,7 @@ export function ModelEffortRows({
       </span>
     </DropdownMenuLabel>
   );
-  const laneModels = (dynamic ? [cfg.models[0], ...featured] : rail.models)
+  const laneModels = rail.models
     .filter((m) => (cloudAgentProviderForLaunch(agentType, m.key)?.id ?? null) === lane);
   // A launch with a pinned default has no separate "Default" row: the pinned
   // model's own row is the default, badged, and reads as current until another
@@ -160,20 +162,48 @@ export function ModelEffortRows({
   const pinListed = !!defaultKey && laneModels.some((m) => m.key === defaultKey);
   const models = !midSession && pinListed ? laneModels.filter((m) => m.key !== "default") : laneModels;
   const q = search.trim().toLowerCase();
-  const matches = dynamic && q
-    ? all.filter((id) => id.toLowerCase().includes(q) && !models.some((m) => m.key === id)).slice(0, 24)
+  const optionFor = (id: string) => cfg.models.find((m) => m.key === id) ?? dynamicModelOption(id);
+  // Hidden models stay reachable: the foot of the list opens them, and search
+  // (a dynamic client, whose inventory is long) covers the whole inventory.
+  const hiddenRows = rail.hidden.filter((m) => (cloudAgentProviderForLaunch(agentType, m.key)?.id ?? null) === lane);
+  // Search answers for every model of the inventory, listed or hidden, each once.
+  const matches = q && dynamic
+    ? (() => {
+        const seen = new Set<string>();
+        const out: ModelOption[] = [];
+        for (const m of [...all.map(optionFor), ...hiddenRows]) {
+          if (seen.has(m.key) || !(m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q))) continue;
+          seen.add(m.key);
+          out.push(m);
+        }
+        return out.slice(0, 24);
+      })()
     : [];
+  // The keys the person can drag, in the order shown.
+  const shownKeys = models.filter((m) => m.key !== "default").map((m) => m.key);
+  const dropOn = (target: string, after: boolean) => {
+    if (dragKey && dragKey !== target) prefs.move(shownKeys, dragKey, after ? shownKeys[shownKeys.indexOf(target) + 1] ?? null : target);
+  };
+  const focusRow = (key: string) => requestAnimationFrame(() => {
+    rowsRef.current?.querySelector<HTMLElement>(`[data-model-key="${CSS.escape(key)}"]`)?.focus();
+  });
   // The transcript rollup stores the bare model id (no provider), so highlight
   // dynamic rows on a path-suffix match too.
   const isCurrent = (key: string) =>
     key === modelKey
     || (!midSession && pinListed && modelKey === "default" && key === defaultKey)
     || (dynamic && modelKey !== "default" && key.endsWith(`/${modelKey}`));
-  const modelRow = (m: ModelOption) => {
+  const modelRow = (m: ModelOption, found = false) => {
     // Only launchable options can be the codecast default (the same bar the
     // server holds).
     const pinnable = m.key !== "default" && !!m.cliAlias;
     const isDefault = m.key === defaultKey;
+    const isStarred = !!prefs.pref?.starred?.includes(m.key);
+    // A hidden model still listed is the one the session is on or the pinned default.
+    const isHidden = !!prefs.pref?.hidden?.includes(m.key);
+    // Reordering is for the listed rows, not for what search or the hidden list found.
+    const movable = pinnable && !found && !isHidden;
+    const hint0 = dropHint?.key === m.key ? dropHint : null;
     // The "default" row: named after the pinned model when there is one, and
     // "No default" when there is none (the agent's own setting decides).
     const isDefaultRow = m.key === "default";
@@ -187,12 +217,63 @@ export function ModelEffortRows({
       <DropdownMenuItem
         key={m.key}
         onSelect={(e) => { if (keepOpen) e.preventDefault(); if (!isCurrent(m.key)) onSelect({ model: m.key }); }}
-        className="group flex items-start gap-2"
+        data-model-key={m.key}
+        draggable={movable}
+        onDragStart={movable ? (e) => { e.dataTransfer.setData(MODEL_DRAG_TYPE, m.key); e.dataTransfer.effectAllowed = "move"; setDragKey(m.key); } : undefined}
+        onDragEnd={movable ? () => { setDragKey(null); setDropHint(null); } : undefined}
+        onDragOver={dragKey && movable ? (e) => {
+          // Starred rows stay above the rest, so a row takes a drop only from its own kind.
+          if (!e.dataTransfer.types.includes(MODEL_DRAG_TYPE) || !!prefs.pref?.starred?.includes(dragKey) !== isStarred) return;
+          e.preventDefault();
+          const box = e.currentTarget.getBoundingClientRect();
+          const after = e.clientY > box.top + box.height / 2;
+          setDropHint((cur) => (cur?.key === m.key && cur.after === after ? cur : { key: m.key, after }));
+        } : undefined}
+        onDrop={dragKey && movable ? (e) => { e.preventDefault(); dropOn(m.key, dropHint?.key === m.key && dropHint.after); setDragKey(null); setDropHint(null); } : undefined}
+        // Alt+↑/↓ moves the row, the keyboard path of the drag.
+        onKeyDown={movable ? (e) => {
+          if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          prefs.step(shownKeys, m.key, e.key === "ArrowUp" ? -1 : 1);
+          focusRow(m.key);
+        } : undefined}
+        // The highlight is the cyan tint in every style (the classic mustard leaves the quiet text
+        // under 4.5:1), and a row that can be dragged shows a grab cursor and a grip.
+        className={`group relative flex items-start gap-2 focus:bg-sol-cyan/10 data-[highlighted]:bg-sol-cyan/10 ${movable ? "cursor-grab active:cursor-grabbing" : ""} ${dragKey === m.key ? "opacity-40" : ""}`}
       >
-        <span className={`mt-0.5 w-3 text-center text-xs ${isCurrent(m.key) ? "text-sol-cyan" : "text-transparent"}`}>●</span>
+        {hint0 && <div aria-hidden className={`pointer-events-none absolute left-1 right-1 h-0.5 rounded bg-sol-cyan ${hint0.after ? "-bottom-px" : "-top-px"}`} />}
+        <span className={`mt-0.5 w-3 shrink-0 text-center text-xs ${isCurrent(m.key) ? "text-sol-cyan" : "text-transparent"}`}>●</span>
         <span className="flex flex-col min-w-0 grow">
-          <span className={`text-xs ${isCurrent(m.key) ? "text-sol-text font-medium" : "text-sol-text-secondary"}`}>{label}</span>
-          {hint && <span className="text-meta text-sol-text-dim truncate">{hint}</span>}
+          {/* The star and the eye sit on the name's line, so the description keeps the row's width. */}
+          <span className="flex items-center gap-1">
+            <span className={`min-w-0 truncate text-xs ${isCurrent(m.key) ? "text-sol-text font-medium" : "text-sol-text-secondary"}`}>{label}</span>
+            {pinnable && (
+              <span className="-my-0.5 flex shrink-0 items-center gap-0.5">
+                {movable && <GripVertical aria-hidden data-model-grip className={`h-3 w-3 text-sol-text-muted transition-opacity ${REVEAL}`} />}
+                <button
+                  type="button"
+                  aria-label={isStarred ? t("Unstar") : t("Star")}
+                  aria-pressed={isStarred}
+                  title={isStarred ? t("Unstar") : t("Star")}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.star(m.key, !isStarred); }}
+                  className={`rounded p-0.5 transition-opacity hover:text-sol-yellow ${isStarred ? "text-sol-yellow" : `text-sol-text-muted ${REVEAL}`}`}
+                >
+                  <Star className="h-3 w-3" fill={isStarred ? "currentColor" : "none"} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={isHidden ? t("Show") : t("Hide")}
+                  title={isHidden ? t("Show") : t("Hide")}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.hide(m.key, !isHidden); }}
+                  className={`rounded p-0.5 text-sol-text-muted transition-opacity hover:text-sol-text ${isHidden ? "order-first" : REVEAL}`}
+                >
+                  {isHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                </button>
+              </span>
+            )}
+          </span>
+          {hint && <span className={`text-meta truncate ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"} ${ON_HIGHLIGHT}`}>{hint}</span>}
         </span>
         {pinnable && (
           <button
@@ -204,7 +285,7 @@ export function ModelEffortRows({
             className={`mt-0.5 shrink-0 rounded border px-1.5 py-0.5 text-meta whitespace-nowrap transition-all ${
               isDefault
                 ? "border-sol-cyan/50 text-sol-cyan"
-                : `border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-border ${defaultKey ? "opacity-0 group-hover:opacity-100" : ""}`
+                : `border-sol-border/40 ${isHidden ? "text-sol-text-muted" : "text-sol-text-dim"} ${ON_HIGHLIGHT} hover:text-sol-text hover:border-sol-border ${defaultKey ? "opacity-0 group-hover:opacity-100" : ""}`
             }`}
             title={isDefault ? "Clear default — new sessions fall back to the agent's own setting" : "Launch every new session with this model"}
           >
@@ -232,32 +313,50 @@ export function ModelEffortRows({
     );
   }
   return (
-    <div ref={rowsRef}>
+    // The list owns its keys while focus is in it (data-owns-keys): the new-session page's own
+    // ⌥↑/⌥↓ chord stands aside, so Alt+↑/↓ here reorders the row under focus.
+    <div ref={rowsRef} data-owns-keys="">
       {profileScope && !profileScope.locked && <ClaudeProfileRows scope={profileScope} keepOpen={keepOpen} />}
       {profileScope?.profile ? <ClaudeProfileModelRows scope={profileScope} keepOpen={keepOpen} /> : (
         <>
           <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Model</DropdownMenuLabel>
-          {models.map(modelRow)}
+          {models.map((m) => modelRow(m))}
+          {hiddenRows.length > 0 && (
+            <>
+              <button
+                type="button"
+                aria-pressed={showHidden}
+                onClick={() => setShowHidden((v) => !v)}
+                className="mx-2 my-0.5 flex items-center gap-1 rounded px-1.5 py-0.5 text-meta text-sol-text-muted hover:text-sol-text"
+              >
+                <ChevronRight aria-hidden className={`h-3 w-3 transition-transform ${showHidden ? "rotate-90" : ""}`} />
+                <EyeOff className="h-3 w-3" />
+                {t("{count} hidden", { count: hiddenRows.length })}
+              </button>
+              {showHidden && hiddenRows.map((m) => modelRow(m, true))}
+            </>
+          )}
         </>
       )}
-      {/* A bare catalog (agy) lists every model above; search only helps a longer inventory. */}
+      {/* A bare catalog (agy) lists every model above, and a static client's few models are all listed or behind the hidden row: search only helps a longer inventory. */}
       {dynamic && all.length > models.filter((m) => m.key !== "default").length && (
-        <>
+        // A rule above the box starts the search: what it lists may repeat a model listed above.
+        <div data-model-search className="mt-1 border-t border-sol-border/60 pt-0.5">
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             // Keep keystrokes out of Radix's menu typeahead / shortcut layer.
             onKeyDown={(e) => e.stopPropagation()}
-            placeholder={`Search ${all.length} models…`}
+            placeholder={t("Search {count} models…", { count: all.length })}
             className="mx-2 my-1 w-[calc(100%-1rem)] rounded border border-sol-border/40 bg-transparent px-2 py-1 text-xs text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-cyan/60"
           />
           <div className="max-h-48 overflow-y-auto">
-            {matches.map((id) => modelRow(dynamicModelOption(id)))}
+            {matches.map((m) => modelRow(m, true))}
             {q && matches.length === 0 && (
-              <div className="px-3 py-1.5 text-meta text-sol-text-dim">No models match "{search}"</div>
+              <div className="px-3 py-1.5 text-meta text-sol-text-dim">{t("No models match \"{search}\"", { search })}</div>
             )}
           </div>
-        </>
+        </div>
       )}
       {part !== "model" && cfg.efforts.length > 0 && !lane && <>
         <DropdownMenuSeparator />

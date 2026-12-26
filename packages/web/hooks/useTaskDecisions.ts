@@ -8,7 +8,7 @@ import { heldDecisionFor, type LineTask } from "../lib/taskLine";
 // answered and dismissed ones folded under a disclosure with their answer.
 // Same store rows the queue renders, same answer action; a card moves from
 // the open list to the fold the moment it is answered.
-export const sig = (d: SessionDecisionItem) => `${d.status}:${d.task_id ?? ""}:${d.station ?? ""}:${d.blocking ? 1 : 0}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}`;
+export const sig = (d: SessionDecisionItem) => `${d.status}:${d.task_id ?? ""}:${d.station ?? ""}:${d.blocking ? 1 : 0}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}:${d.answer_unconfirmed ?? ""}`;
 
 /** Whether any pending decision blocks this task. Wider than useTaskHold,
  *  which matches the station too: the page collapses its description for a

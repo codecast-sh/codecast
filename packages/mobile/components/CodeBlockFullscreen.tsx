@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { StyleSheet, ScrollView, TouchableOpacity, View as RNView, Modal } from 'react-native';
+import { StyleSheet, ScrollView, TouchableOpacity, View as RNView } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
@@ -18,7 +19,7 @@ export function CodeBlockFullscreen({ content, language, visible, onClose }: { c
   if (!visible) return null;
   return (
 <OutsideMessage>
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <CoverModal visible={visible} animationType="slide" onRequestClose={onClose}>
       <RNView style={{ flex: 1, backgroundColor: '#002b36' }}>
         <RNView style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 60, paddingHorizontal: 16, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.1)' }}>
           <RNView style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -47,7 +48,7 @@ export function CodeBlockFullscreen({ content, language, visible, onClose }: { c
           </ScrollView>
         </ScrollView>
       </RNView>
-    </Modal>
+    </CoverModal>
     </OutsideMessage>
   );
 }
