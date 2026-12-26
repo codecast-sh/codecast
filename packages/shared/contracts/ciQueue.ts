@@ -1,8 +1,9 @@
 // Which commits codecast's CI pool queues (ci_leases, ct-103161), whoever notices them: the pool hosts' daemon tick
-// (packages/cli/src/ciPoolHost.ts), which reads main's first-parent history from its mirror, and GitHub's push and
-// pull_request webhooks (convex githubWebhooks.ts), which reach codecast while every pool host is asleep. Both
-// queue through this file, and ciLeases.enqueue is idempotent, so the two paths never double a run. A third,
-// `cast ci request` (ciLeases.request), is a member asking for one commit, a landing candidate's or main's.
+// (packages/cli/src/ciPoolHost.ts), which reads main's first-parent history from its mirror; GitHub's push and
+// pull_request webhooks (convex githubWebhooks.ts), which reach codecast while every pool host is asleep; and for
+// codecast's own pool the controller's look at main every minute (convex ciPool.ts watchMain), for a webhook that was
+// lost. All queue through this file, and queueing a known sha does nothing, so they never double a run. Apart from them,
+// `cast ci request` (ciLeases.request) is a member asking for one commit, a landing candidate's or main's.
 //
 // The rules: a push to the pool's branch queues each first-parent commit it brought, oldest first, each with its
 // first parent as `before` (squash and rebase merges land one commit per push, and pushes seconds apart fall inside

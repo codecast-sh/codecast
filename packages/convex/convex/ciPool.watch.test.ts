@@ -112,22 +112,37 @@ test("a lost push under one that arrived is queued too", async () => {
   expect((await w.leases()).map((l) => [l[0], l[2]])).toEqual([["1", null], ["2", "1"], ["3", "2"]]);
 });
 
-test("a lost push whose tip passed its landing run takes that verdict, and no host wakes for it", async () => {
+/** Main at 1, judged; then `tip` passes a landing run. */
+async function landed(tip: string) {
   const w = await setup([s("1")]);
   await w.tick();
   const run = { repository: CI_POOL_REPOSITORY, sha: s("1"), lane: "linux" as const, host: "h", run_id: "r1" };
   await w.as.mutation(api.ciLeases.claim, run);
   await w.as.mutation(api.ciLeases.finish, { ...run, conclusion: "success" });
-  await w.as.mutation(api.ciLeases.request, { repository: CI_POOL_REPOSITORY, sha: s("2"), landing: "codecast/land-1" });
-  const lk = { repository: CI_POOL_REPOSITORY, sha: s("2"), lane: "linux" as const, event: "pull_request" as const, host: "h", run_id: "r2" };
+  await w.as.mutation(api.ciLeases.request, { repository: CI_POOL_REPOSITORY, sha: tip, landing: "codecast/land-1" });
+  const lk = { repository: CI_POOL_REPOSITORY, sha: tip, lane: "linux" as const, event: "pull_request" as const, host: "h", run_id: "r2" };
   await w.as.mutation(api.ciLeases.claim, lk);
-  await w.as.mutation(api.ciVerdicts.record, { repository: CI_POOL_REPOSITORY, sha: s("2"), name: "codecast-ci", run_kind: "landing", host: "h", run_id: "r2", started_at: Date.now(), status: "completed", conclusion: "success", same_config: true, jobs: [{ name: "verify", conclusion: "success", counts: true, seconds: 1, failing: [] }] });
+  await w.as.mutation(api.ciVerdicts.record, { repository: CI_POOL_REPOSITORY, sha: tip, name: "codecast-ci", run_kind: "landing", host: "h", run_id: "r2", started_at: Date.now(), status: "completed", conclusion: "success", same_config: true, jobs: [{ name: "verify", conclusion: "success", counts: true, seconds: 1, failing: [] }] });
   await w.as.mutation(api.ciLeases.finish, { ...lk, conclusion: "success" });
   w.calls.started = 0;
+  return w;
+}
+
+test("a lost push whose tip passed its landing run takes that verdict, and no host wakes for it", async () => {
+  const w = await landed(s("2"));
   w.main.history = [s("1"), s("2")];
   await w.tick();
   expect((await w.leases()).at(-1)).toEqual(["2", "done", null, "success"]);
   expect(w.calls.started).toBe(0);
+});
+
+test("two lost pushes, the newer with its landing run passed: the older one still gets a run of its own", async () => {
+  const w = await landed(s("3"));
+  w.main.history = [s("1"), s("2"), s("3")];
+  await w.tick();
+  expect((await w.leases()).slice(1)).toEqual([["2", "queued", "1", null], ["3", "done", null, "success"]]);
+  expect(w.calls.started).toBeGreaterThan(0);
+  expect((await w.as.query(api.ciLeases.pending, { repository: CI_POOL_REPOSITORY, lane: "linux" })).leases.map((l: any) => l.sha)).toEqual([s("2")]);
 });
 
 test("a rewritten main queues its tip alone, with no base", async () => {
