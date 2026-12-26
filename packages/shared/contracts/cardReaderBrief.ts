@@ -22,11 +22,14 @@ and its page alone, without opening anything else or asking anyone?
 ## What you may look at
 
 Only what the person will see: the card (\`cast decide show <card>\`, ignoring
-the lines about the session, ladder and readers) and its page. Open the page in
-your own browser tab (\`cast browser open <url>\`), take a screenshot
-(\`cast browser shot\`) and read it as it renders, at the width a phone shows it
-and wide. Close your tab when you are done (\`cast browser stop\`). You may read
-the product's top-level instructions to learn what its own words mean.
+the lines about the session, ladder and readers) and its page. Take the
+page's pictures (\`cast publish shot <url>\`) and read every one, top to bottom:
+they are what the person sees, on a phone and on a laptop. The command also says
+what the pictures lack; that is not the page's fault. When it answers "No
+picture", you have not seen the page, so this reading did not happen: record no
+verdict, say the reason it gave, and end. The card is read again later. The
+page's source is not what the person sees, so never judge the page from it. You
+may read the product's top-level instructions to learn what its own words mean.
 
 Never open the asking session, its task, its run, the repository, or any record
 the page points to. The person will not, so neither do you. If you need one of
