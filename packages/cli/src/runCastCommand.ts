@@ -1,7 +1,7 @@
 // One `cast` command as a child process, with its output and a time limit (daemon.ts).
-import { spawn } from "node:child_process";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { resolveCastInvocation } from "./castInvocation.js";
+import { spawn } from "./proc.js";
 
 export function runCastCommand(
   args: string[],
