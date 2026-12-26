@@ -248,7 +248,8 @@ describe("a review nobody told the session about", () => {
     await wakeShepherd(w.ctx, "pr_2" as any, "review_comment_created", "samvit on a.ts:1");
     await settleWakes(w.ctx, w.scheduled, 6);
     expect(promptOf(w, "task_2")).toContain("rename-the-flag-please");
-    expect(w.pr(1).shepherd_last_wake_reason).toBe("review_submitted");
+    // The review is one of the reasons it was woken for again, beside its failed check that is still red (the headline).
+    expect([...w.pr(1).shepherd_last_wake_reasons].sort()).toEqual(["check_failed", "review_submitted"]);
   });
 
   test("a wake given back carries no stamp of having reached anyone, so the next try judges every review", async () => {

@@ -13,7 +13,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildBatchPrompt, buildWakePrompt, isCurrentWakeReason, isNoiseReason, pickWakeReason } from "./prWakePrompt";
 import { gatherWakeContext } from "./prWakeContext";
 import { liveNoiseStamps, needsWork, planWake, NOISE_PER_HOUR } from "./prWakePlan";
-import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, chainLive, newChainMark, pickupWait, wakeRetryDelay } from "./prWakeRetry";
+import { BATCH_FIRST_WAIT_MS, ELSEWHERE_WAIT_MS, MAX_WAKE_RETRIES, chainLive, newChainMark, pickupWait, wakeRetryDelay } from "./prWakeRetry";
 import { holdsUnread, reasonsAfterTakeBack, takeBackDue, triggerBusy, unheardWake, unreadWake, wakeTaskId } from "./prWakeUnread";
 import { getPullRequest } from "./prParts";
 
@@ -139,6 +139,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   let busy = false;
   // Waiting on a run that is going is not waiting on a machine to pick a message up: the first has a limit, the second does not.
   let running = false;
+  const runs = new Set<string>();
   // When the oldest of those messages was handed over: a chain waiting on a machine looks less often the longer it has waited.
   let unreadSince: number | undefined;
   // The messages nobody picked up, by the trigger that carries them: past the grace they are taken back below.
@@ -149,7 +150,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     for (const id of new Set([p.shepherd_task_id, wakeTaskId(p)])) {
       const task = await triggerOf(id);
       if (triggerBusy(task, now)) busy = true;
-      if (task?.status === "running") running = true;
+      if (task?.status === "running") { running = true; runs.add(String(id)); }
     }
     const carrier = await triggerOf(wakeTaskId(p));
     if (holdsUnread(p, carrier)) untold.add(String(p._id));
@@ -169,18 +170,22 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     }
     // The firing pull request's list is the one this try built; its last wake joins it.
     if (takenBack.has(String(pr._id))) {
-      const last = pr.shepherd_last_wake_reason;
-      reasons.set(String(pr._id), [...(last && isCurrentWakeReason(pr, last) && !pending.includes(last) ? [last] : []), ...pending]);
+      reasons.set(String(pr._id), [...reasonsAfterTakeBack(pr).filter((r) => !pending.includes(r)), ...pending]);
     }
   }
 
   // A pull request whose trigger cannot run (paused by a person, spent) is not told in someone else's message either.
+  const cut = new Map<string, { p: PR; reasons: string[] }>();
   const taskIds = new Map<string, Id<"agent_tasks"> | null>();
   for (const p of prs) {
     if (!reasons.get(String(p._id))?.length) continue;
     const id = await deps.ensureTask(ctx, p);
     taskIds.set(String(p._id), id);
-    if (!id && p._id !== pr._id) reasons.delete(String(p._id));
+    if (!id && p._id !== pr._id) {
+      // It rode on a message that is rebuilt without it: what it was woken for waits for its trigger to run again.
+      if (takenBack.delete(String(p._id))) cut.set(String(p._id), { p, reasons: reasons.get(String(p._id))! });
+      reasons.delete(String(p._id));
+    }
   }
   // What waits that no message says yet: a taken-back pull request with nothing new adds nothing to rebuild.
   const news = new Set(prs.filter((p) => p._id === pr._id || (p.shepherd_pending_reasons ?? []).some((r) => isCurrentWakeReason(p, r))).map((p) => String(p._id)));
@@ -199,12 +204,15 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     // Past the run's own limit it is not coming back: let go of the reasons and the mark, so nothing passes for a chain
     // in flight. The next wake rebuilds from the rows. Only this chain's own retry gets here with its number.
     // A message waiting for a machine to pick it up has no limit: the chain looks again, ever less often (pickupWait), and once the grace is over the message is taken back.
+    // A run of another pull request's trigger is not this one's to outlast: its comment waits for the machine, however long, and goes out when the run ends.
     const pickup = !running;
-    if (!pickup && attempt >= MAX_WAKE_RETRIES) {
+    const elsewhere = running && ![pr.shepherd_task_id, wakeTaskId(pr)].some((id) => id && runs.has(String(id)));
+    if (!pickup && !elsewhere && attempt >= MAX_WAKE_RETRIES) {
       await ctx.db.patch(pr._id, { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
       return { woken: false, reason: "still_running" };
     }
-    await ctx.scheduler?.runAfter(pickup ? pickupWait(unreadSince == null ? 0 : now - unreadSince) : wakeRetryDelay(attempt), internal.prShepherd.wake, { pr_id: pr._id, reason, detail, attempt: pickup ? attempt : attempt + 1, chain });
+    const wait = pickup ? pickupWait(unreadSince == null ? 0 : now - unreadSince) : elsewhere && attempt >= MAX_WAKE_RETRIES ? ELSEWHERE_WAIT_MS : wakeRetryDelay(attempt);
+    await ctx.scheduler?.runAfter(wait, internal.prShepherd.wake, { pr_id: pr._id, reason, detail, attempt: pickup || (elsewhere && attempt >= MAX_WAKE_RETRIES) ? attempt : attempt + 1, chain });
     return { woken: false, reason: "retry_scheduled" };
   }
 
@@ -253,7 +261,11 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     if (id) { lead = x; leadTask = await ctx.db.get(id); break; }
   }
   // Told directly, so no message goes out for it. One that was taken back had listed comments too, and those stay to be listed.
+  const settleCut = async () => {
+    for (const { p, reasons: own } of cut.values()) await ctx.db.patch(p._id, { shepherd_pending_reasons: own, ...unheardWake(p) });
+  };
   const settleHeard = async () => {
+    await settleCut();
     for (const p of heard) {
       await ctx.db.patch(p._id, {
         shepherd_pending_reasons: [],
@@ -298,6 +310,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     await ctx.db.patch(x.pr._id, {
       shepherd_last_wake_at: now,
       shepherd_last_wake_reason: x.headline,
+      shepherd_last_wake_reasons: x.reasons,
       shepherd_wake_count: (x.pr.shepherd_wake_count ?? 0) + (takenBack.has(String(x.pr._id)) ? 0 : 1),
       shepherd_wake_task_id: target._id,
       shepherd_unheard_at: undefined,

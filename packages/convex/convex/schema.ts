@@ -3719,6 +3719,8 @@ export default defineSchema({
     shepherd_state_at: v.optional(v.number()),
     shepherd_last_wake_at: v.optional(v.number()),
     shepherd_last_wake_reason: v.optional(v.string()),
+    // Every reason the last wake was built from. Rows written before it have only the headline above.
+    shepherd_last_wake_reasons: v.optional(v.array(v.string())),
     shepherd_wake_count: v.optional(v.number()),
     // The `approval` status codecast last worked out for the head (changeApprovals.ts): its state and words, the
     // judged diff's key and files, the run behind the pull request, and the first head that run pushed.
