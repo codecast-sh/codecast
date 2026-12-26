@@ -54,7 +54,7 @@ export const ORG_ROW_CAP = 3000;
 const ORG_WINDOW_MS = WORKING_SET_RECENCY_MS;
 const PAGE_DEFAULT = 50;
 
-type Ctx = { db: any };
+type Ctx = { db: any; storage?: any };
 type StateCounts = Record<WorkState, number>;
 type OrgSession = {
   _id: Id<"conversations">;
