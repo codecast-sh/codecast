@@ -116,7 +116,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/role/icon/set /cli/role/limits /cli/role/line /cli/role/line/merge /cli/role/line/set /cli/role/move
 /cli/role/pause /cli/role/provision /cli/role/reports /cli/role/restart /cli/role/resume /cli/role/retire
 /cli/role/self /cli/role/split /cli/role/trust /cli/role/tune /cli/role/unfollow /cli/role/update
-/cli/role/wake /cli/route /cli/screen-recordings/begin /cli/screen-recordings/uploaded /cli/session/ack
+/cli/role/wake /cli/screen-recordings/begin /cli/screen-recordings/uploaded /cli/session/ack
 /cli/session/unread /cli/sessions/command-results /cli/sessions/dim /cli/sessions/dismiss
 /cli/sessions/disown /cli/sessions/hibernate /cli/sessions/kill /cli/sessions/own 
 /cli/sessions/owners/apply /cli/sessions/owners/set /cli/sessions/pass-up

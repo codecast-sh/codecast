@@ -101,6 +101,7 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/priorities/list": { reads: "hides" },
   "/cli/priorities/show": { reads: "hides" },
   "/cli/priorities/history": { reads: "hides" },
+  "/cli/route": { reads: "hides" },
   "/cli/deploys/targets": { reads: "hides" },
   "/cli/vault/events": { reads: "hides" },
   "/cli/sessions/owners": { reads: "hides" },

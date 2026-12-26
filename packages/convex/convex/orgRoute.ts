@@ -22,6 +22,7 @@ import { routeWork, type RouteLanding } from "@codecast/shared/contracts/orgRout
 import { isWholeWorkspaceRole, type OwnedWork } from "@codecast/shared/contracts/orgLead";
 import { parseStandingSection } from "@codecast/shared/contracts/briefStanding";
 import { roleCharterOf } from "./lib/roleCharter";
+import { hiddenSessions, sessionLeftOut, wordOf } from "./lib/searchSelf";
 
 type Boundary = { team_id?: Id<"teams">; scope_user_id?: Id<"users"> };
 
@@ -33,7 +34,7 @@ const TITLE_MAX = 120;
  *  roster goes into a model prompt and back out through `cast route --dry`,
  *  and by_team_id is ROUTING, so a project routed to the team can still be
  *  private to its owner. */
-export async function routerRoster(ctx: { db: any }, viewerId: Id<"users">, boundary: Boundary, roles: any[]): Promise<RouterRoster> {
+export async function routerRoster(ctx: { db: any }, viewerId: Id<"users">, boundary: Boundary, roles: any[], leftOut?: (c: any) => boolean): Promise<RouterRoster> {
   const judge = await accessJudgeFor(ctx, viewerId);
   const team = boundary.team_id ? await ctx.db.get(boundary.team_id) : null;
   const out: RouterRoster = { workspace: team?.name ?? "personal workspace", roles: [], unled: [] };
@@ -68,7 +69,7 @@ export async function routerRoster(ctx: { db: any }, viewerId: Id<"users">, boun
       if (await judge("tasks", t)) openTasks.push(t);
     }
     const holding = [
-      ...held.filter((c) => !c.standing_role_id && c.status !== "done" && !c.inbox_killed_at).slice(0, HOLDING_MAX).map((c) => `session: ${(c.title ?? "").trim() || c.short_id}`),
+      ...held.filter((c) => !c.standing_role_id && c.status !== "done" && !c.inbox_killed_at).slice(0, HOLDING_MAX).map((c) => `session: ${(wordOf(c, "title", leftOut) ?? "").trim() || c.short_id}`),
       ...openTasks.filter((t) => t.status !== "done" && t.status !== "dropped").slice(0, HOLDING_MAX).map((t) => `task: ${t.title}`),
     ];
     out.roles.push({
@@ -112,6 +113,7 @@ export const prepare = internalQuery({
     task: v.optional(v.string()),
     plan: v.optional(v.string()),
     project: v.optional(v.string()),
+    ...hiddenSessions,
   },
   handler: async (ctx, args): Promise<Prepared> => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
@@ -150,7 +152,7 @@ export const prepare = internalQuery({
     // A request has a sender but no starter: a session stays with whoever
     // started it (line 3), a request with nothing to go on is read (line 4).
     const landing = routeWork({ to, anchor }, roles);
-    const roster = landing.owner ? undefined : await routerRoster(ctx, userId, boundary, roles);
+    const roster = landing.owner ? undefined : await routerRoster(ctx, userId, boundary, roles, sessionLeftOut(args));
     return { user_id: userId, boundary, landing, roster, anchor, roles };
   },
 });
@@ -185,11 +187,12 @@ export const route = action({
     project: v.optional(v.string()),
     dry: v.optional(v.boolean()),
     from_session: v.optional(v.string()),
+    ...hiddenSessions,
   },
   handler: async (ctx, args): Promise<RouteResult> => {
     const request = args.request.trim();
     if (!request) throw new Error("A request to route: cast route \"<the request>\"");
-    const p: Prepared = await ctx.runQuery(internal.orgRoute.prepare, { api_token: args.api_token, team_id: args.team_id, to: args.to, task: args.task, plan: args.plan, project: args.project });
+    const p: Prepared = await ctx.runQuery(internal.orgRoute.prepare, { api_token: args.api_token, team_id: args.team_id, to: args.to, task: args.task, plan: args.plan, project: args.project, agent_read: args.agent_read, no_memory: args.no_memory });
     const dry = args.dry === true;
     let owner = p.landing.owner;
     let why = p.landing.why;

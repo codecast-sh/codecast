@@ -156,6 +156,10 @@ const ROUTE_BODIES: Record<string, (t: Target, world: SweepWorld) => Record<stri
   "/cli/priorities/check": (t, w) => ({ short_id: w.ids[`priority_${t.key}`], at: Date.now() + 60_000 }),
   "/cli/priorities/correct": (t, w) => ({ short_id: w.ids[`priority_${t.key}`], text: "words" }),
   "/cli/vault/events": (t, w) => ({ ref: w.ids[`secret_${t.key}`] }),
+  "/cli/org/propose": (t, w) => ({ team_id: w.ids.teams, title: "Another", summary_md: "Move things.", mode: "review", changes: [{ change: { kind: "create_project", title: "More" }, rationale: "because" }], from_session: t.session }),
+  "/cli/org/proposal/decide": (t, w) => ({ change_id: `${w.ids[`proposal_${t.key}`]}#1`, verdict: "skip", from_session: t.session }),
+  "/cli/org/proposal/revise": (t, w) => ({ proposal: w.ids[`proposal_${t.key}`], ops: [{ op: "remove", seq: 1 }], from_session: t.session }),
+  "/cli/route": (_t, w) => ({ request: "plan the next release", dry: true, team_id: w.ids.teams }),
   "/cli/goals/control": (t) => ({ session: t.session, op: "pause" }),
   "/cli/projects/outputs": (_t, w) => ({ id: w.ids.projects }),
 };
@@ -239,6 +243,7 @@ export const TITLE_ROWS: Record<string, string> = {
   "/cli/org/proposal": "Proposal",
   "/cli/brief/get": "Role",
   "/cli/artifacts/state": "k-",
+  "/cli/route": "Role",
   "/cli/vault/events": "read",
   "/cli/projects/outputs": "Atlas",
 };

@@ -124,6 +124,7 @@ describe("the rule for staying out of memory has a list of users", () => {
     "pageState.ts": "a page's watch session and the writer of a row",
     "deployTargets.ts": "the targets of a team name the session behind a commit only where an agent may be told of it",
     "deployTargetsState.ts": "the queue reader treats a session an agent is not told of as one it may not open",
+    "orgRoute.ts": "the roster the router reads holds a role's sessions by title only where an agent may be told of them",
     "priorities.ts": "the priority list, show, history and every write that answers with the priority hand the rule to the reader",
     "projectOutputs.ts": "a project's outputs leave out the sessions, and the docs they wrote",
     "secrets.ts": "the trail of a secret names a session by its title only where an agent may be told of it",
