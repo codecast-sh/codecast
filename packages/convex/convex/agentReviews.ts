@@ -18,6 +18,7 @@
 //    subscription, charged no budget) and, for a live judge, filed as
 //    signals into its project, where grouping places them (findingGroups.ts).
 
+import { accountOfRunFor } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -483,14 +484,15 @@ export const statusForCli = query({
         }
       }
     }
+    const accountOf = await accountOfRunFor(ctx, userId);
     const recent = finished.sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0)).slice(0, 200);
     const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
     const hour = Date.now() - 60 * 60_000;
     return {
       counts,
       ...(args.batch || args.source ? { moments } : {}),
-      running: running.map((r) => ({ review: r.short_id, moment: r.moment_short_id, subject: r.subject, device: r.claim_device, account: r.account, started_at: r.started_at, attempts: r.attempts })),
-      recent: recent.slice(0, 20).map((r) => ({ review: r.short_id, moment: r.moment_short_id, subject: r.subject, findings: r.findings ?? 0, filed: r.filed ?? 0, took_ms: r.took_ms, turns: r.turns, notional_usd: r.notional_usd, account: r.account, finished_at: r.finished_at })),
+      running: running.map((r) => ({ review: r.short_id, moment: r.moment_short_id, subject: r.subject, device: r.claim_device, account: accountOf(r), started_at: r.started_at, attempts: r.attempts })),
+      recent: recent.slice(0, 20).map((r) => ({ review: r.short_id, moment: r.moment_short_id, subject: r.subject, findings: r.findings ?? 0, filed: r.filed ?? 0, took_ms: r.took_ms, turns: r.turns, notional_usd: r.notional_usd, account: accountOf(r), finished_at: r.finished_at })),
       failed: failed.sort((a, b) => b.updated_at - a.updated_at).slice(0, 20).map((r) => ({ review: r.short_id, moment: r.moment_short_id, subject: r.subject, error: r.error, attempts: r.attempts })),
       averages: {
         of: recent.length,

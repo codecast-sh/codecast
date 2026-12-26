@@ -129,6 +129,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -4398,7 +4399,7 @@ accountsCmd
       const profiles = listProfiles();
       if (options.json) {
         const launch = launchProfileName();
-        console.log(JSON.stringify(profiles.map((p) => ({ ...p, active: launch ? p.name === launch : p.active })), null, 2));
+        console.log(JSON.stringify(profiles.map((p) => ({ ...p, ...poolShown(p), ...(p.pool_share_id && { pool_contributor: undefined }), active: launch ? p.name === launch : p.active })), null, 2));
         return;
       }
       if (profiles.length === 0) {
@@ -4437,12 +4438,12 @@ accountsCmd
               ? ` ${c.yellow}· token expired — mint again from Settings${c.reset}`
               : ` ${c.dim}· token, ${Math.ceil((setup.expires_at - Date.now()) / 86400000)}d left${c.reset}`)
           : p.login_expired_at
-            ? ` ${c.yellow}· login expired — cast accounts signin ${p.name}${c.reset}`
+            ? ` ${c.yellow}· login expired — cast accounts signin ${poolShown(p).name}${c.reset}`
             : launch
-              ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${p.name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
+              ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${poolShown(p).name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
               : "";
         const reserved = p.reserved_for ? ` ${c.dim}· reserved for ${p.reserved_for}, never an auto-switch target${c.reset}` : "";
-        console.log(`${mark} ${c.cyan}${p.name}${c.reset} ${p.email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
+        console.log(`${mark} ${c.cyan}${poolShown(p).name}${c.reset} ${poolShown(p).email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
       }
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
@@ -4535,13 +4536,14 @@ accountsCmd
   .command("rm <name>")
   .alias("remove")
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
-  .action(async (name: string) => {
+  .action(async (typed: string) => {
     try {
-      const meta = await deleteProfile(name);
-      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
+      const pick = poolPick(listProfiles(), typed);
+      const meta = await deleteProfile(pick.name);
+      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${pick.shown}${c.reset}${poolShown({ ...meta, name: pick.name }).email ? ` (${poolShown({ ...meta, name: pick.name }).email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -4555,23 +4557,24 @@ accountsCmd
     "OAuth page for that account; the credential lands in the profile's own store, so the\n" +
     "machine's current login is untouched. Sessions pinned to the profile work again after."
   )
-  .action(async (name: string) => {
+  .action(async (typed: string) => {
     try {
+      const name = poolPick(listProfiles(), typed).name;
       const profile = listProfiles().find((p) => p.name === name);
-      if (!profile) throw new CcAccountError(`No saved profile "${name}" on this machine`);
+      if (!profile) throw new CcAccountError(`No saved profile "${typed}" on this machine`);
       const dir = profileStoreDir(name);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      console.log(`${c.dim}Signing into ${profile.email ?? name} in the browser…${c.reset}`);
-      const run = spawnSync("claude", ["auth", "login", "--claudeai", ...(profile.email ? ["--email", profile.email] : [])], {
+      console.log(`${c.dim}Signing into ${poolShown(profile).email ?? poolShown(profile).name} in the browser…${c.reset}`);
+      const run = spawnSync("claude", ["auth", "login", "--claudeai", ...(profile.email && !poolPick([profile], name).hidden ? ["--email", profile.email] : [])], {
         stdio: "inherit",
         env: { ...process.env, CLAUDE_SECURESTORAGE_CONFIG_DIR: dir },
       });
       if (run.status !== 0) throw new CcAccountError("the sign-in did not complete");
       const identity = await adoptProfileStoreCredential(name);
-      console.log(`${c.green}✓${c.reset} ${c.cyan}${name}${c.reset} signed in again${identity.email ? ` (${identity.email})` : ""}`);
+      console.log(`${c.green}✓${c.reset} ${c.cyan}${poolShown(profile).name}${c.reset} signed in again${identity.email && !poolPick([profile], name).hidden ? ` (${identity.email})` : ""}`);
       ensureProfileStore(name);
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -4623,13 +4626,15 @@ accountsCmd
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
-  .action(async (name: string, options: any) => {
+  .action(async (typed: string, options: any) => {
+    const pick = poolPick(listProfiles(), typed);
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
-      const probe = await cliPost("/cli/accounts/switch", { ...reviveArgs, dry_run: true });
+      const reviveArgs = { profile: pick.name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
+      const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
+      const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
@@ -4639,27 +4644,27 @@ accountsCmd
         console.log(`${c.dim}  re-run with --yes to revive all of them, or switch without --continue and nudge sessions individually${c.reset}`);
         process.exit(1);
       }
-      const result = await cliPost("/cli/accounts/switch", reviveArgs);
+      const result = await post(reviveArgs);
       const n = result.conversations ?? 0;
       console.log(
-        `${c.green}✓${c.reset} switch to ${c.cyan}${name}${c.reset} requested on ${result.devices ?? 0} device(s)` +
+        `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
         subNote
       );
       return;
     }
     try {
-      const result = await switchFleetTo(name);
-      console.log(`${c.green}✓${c.reset} switched to ${c.cyan}${name}${c.reset}${result.toEmail ? ` (${result.toEmail})` : ""}${result.mode === "token" ? " on its setup-token" : ""}`);
+      const result = await switchFleetTo(pick.name);
+      console.log(`${c.green}✓${c.reset} switched to ${c.cyan}${pick.shown}${c.reset}${result.toEmail && !pick.hidden ? ` (${result.toEmail})` : ""}${result.mode === "token" ? " on its setup-token" : ""}`);
       if (result.mode === "fleet") {
         console.log(`${c.dim}  running sessions codecast launched follow within about 30s; the keychain login stays${c.reset}`);
       } else {
         if (result.from) console.log(`${c.dim}  outgoing account re-saved as "${result.from}"${c.reset}`);
         if (result.mode === "token") console.log(`${c.dim}  the saved login is dead, so the keychain login stays; sessions codecast starts or resumes run on the token${c.reset}`);
-        console.log(`${c.dim}  running sessions keep the old account until restarted — new/resumed ones use ${name}${c.reset}`);
+        console.log(`${c.dim}  running sessions keep the old account until restarted — new/resumed ones use ${pick.shown}${c.reset}`);
       }
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -6983,7 +6988,8 @@ program
 
     if (options.follow) {
       console.log(`Following ${logFile} (Ctrl+C to stop)\n`);
-      const tail = spawn("tail", ["-f", "-n", options.lines === undefined ? "50" : lines === Infinity ? "+1" : String(lines), logFile], {
+      // -F, not -f: a Linux daemon rotates its log by rename (logRotation.ts).
+      const tail = spawn("tail", ["-F", "-n", options.lines === undefined ? "50" : lines === Infinity ? "+1" : String(lines), logFile], {
         stdio: "inherit",
       });
 
@@ -15970,7 +15976,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--mode <mode>", "Agent mode: apply (default, can act) or propose (read-only). Prefer --safe.")
   .option("--project <ref>", "A codecast project this trigger feeds (short id, id or title substring): each run is a turn in the project's main session, found at the firing, and pausing the project pauses it. With --spawn, runs start fresh sessions instead. A path here is read as --project-path")
   .option("--project-path <path>", "Project path for agent cwd")
-  .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline")
+  .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline, and happen in that machine's copy of this folder unless --project-path names one")
   .option("--agent <type>", "Agent type: claude (default) or codex", "claude")
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
@@ -16071,16 +16077,20 @@ Examples:
     // --device names one of yours; else a spawning trigger goes to your saved
     // default device when it is online and holds the folder; else this machine.
     let runDeviceId = deviceId();
+    let projectPath: string = options.projectPath || getRealCwd();
+    let otherDevice: any;
     if (options.device || options.spawn) {
       const { convexClient } = await import("./remote/cli.js");
       const { pickOwnDevice } = await import("./migrate/pickDevice.js");
       const { client, token, api } = await convexClient();
       if (options.device) {
         const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
-        runDeviceId = (await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }))).device_id;
+        const device = await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }));
+        runDeviceId = device.device_id;
+        if (runDeviceId !== deviceId() && !options.projectPath) otherDevice = device;
       } else {
         // A backend without the query answers an error: keep this machine.
-        const saved = await client.query(api.newSessionDefaults.defaultDevice, { api_token: token, project_path: options.projectPath || getRealCwd() }).catch(() => null);
+        const saved = await client.query(api.newSessionDefaults.defaultDevice, { api_token: token, project_path: projectPath }).catch(() => null);
         if (saved) runDeviceId = saved;
       }
     }
@@ -16163,6 +16173,10 @@ Examples:
       console.error("Could not resolve current conversation for --thread");
       process.exit(1);
     }
+    if (otherDevice) {
+      const { runsInFolder, triggerFolderFor } = await import("./triggerFolder.js");
+      projectPath = triggerFolderFor(projectPath, otherDevice, runsInFolder({ ...options, session: originating_conversation_id || options.for, project: projectId }));
+    }
     // A trigger without an originating conversation is a SPAWN trigger: each
     // run launches a fresh headless agent instead of injecting into a live
     // session. Requested via --spawn that's the point — confirm it. Otherwise
@@ -16176,7 +16190,7 @@ Examples:
     } else if (options.spawn) {
       console.error(
         "runs will spawn fresh sessions (no history) in " +
-          (options.projectPath || getRealCwd()) +
+          projectPath +
           ", each linked back to this trigger and to " +
           (options.parent ? options.parent : "this session") +
           " as its parent"
@@ -16184,7 +16198,7 @@ Examples:
     } else if (!originating_conversation_id && !options.for) {
       console.error(
         "note: could not link this trigger to a session, so runs will spawn fresh agents in " +
-          (options.projectPath || getRealCwd()) +
+          projectPath +
           " (use --for <session> to bind one, or pass --spawn to make this explicit)"
       );
     }
@@ -16202,7 +16216,7 @@ Examples:
           originating_session_ref: options.for,
           created_by_session_ref: parentRef,
           target_conversation_id,
-          project_path: options.projectPath || getRealCwd(),
+          project_path: projectPath,
           agent_type: options.agent,
           model: options.model,
           agent_definition: options.as || undefined,
@@ -16524,7 +16538,7 @@ withMessageEventOptions(trigger.command("update"))
   .option("--mode <mode>", "Agent mode: apply (can act) or propose (read-only). Prefer --safe.")
   .option("--project-path <path>", "Project path for agent cwd")
   .addOption(new Option("--project <path>").hideHelp())
-  .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, with the same id and history")
+  .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, in that machine's copy of the folder, with the same id and history")
   .option("--agent <type>", "Agent type: claude or codex")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
@@ -16630,7 +16644,15 @@ withMessageEventOptions(trigger.command("update"))
       const { pickOwnDevice } = await import("./migrate/pickDevice.js");
       const { client, token, api } = await convexClient();
       const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
-      body.created_device_id = (await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }))).device_id;
+      const device = await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }));
+      body.created_device_id = device.device_id;
+      if (body.project_path === undefined) {
+        const row = await fetchTrigger(config, siteUrl, id);
+        const { runsInFolder, triggerFolderFor } = await import("./triggerFolder.js");
+        const reads = runsInFolder({ precheck: options.precheck ?? row.precheck, spawn: options.spawn || row.project_spawn, session: row.originating_conversation_id || options.for, project: row.project_id });
+        const there = row.project_path && row.created_device_id !== device.device_id && triggerFolderFor(row.project_path, device, reads);
+        if (there && there !== row.project_path) body.project_path = there;
+      }
     }
 
     if (Object.keys(body).length === 1) {
@@ -16672,7 +16694,8 @@ trigger
   .command("history")
   .description("Show a trigger's edit history: every version, who changed what, from where")
   .argument("<id>", TRIGGER_ID_ARG)
-  .action(async (id) => {
+  .option("-a, --all", "Every edit, where a long history otherwise shows its newest ones")
+  .action(async (id, options: { all?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast auth");
@@ -16683,67 +16706,26 @@ trigger
     if (!taskId) return;
 
     try {
-      const response = await cliFetchRead(`${siteUrl}/cli/tasks/history`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_token: config.auth_token, task_id: taskId }),
-      });
-      const history = await response.json();
-      if (history?.error) {
-        console.error(`Error: ${cliErrorMessage(history.error)}`);
-        process.exit(1);
-      }
-      if (!history) {
-        console.error("Trigger not found");
-        process.exit(1);
-      }
-
-      const shortId = history.short_id || taskId.slice(-8);
-      const revisions: any[] = history.revisions ?? [];
-      console.log(`${c.cyan}${shortId}${c.reset} ${c.bold}${history.title}${c.reset} ${fmt.muted(`v${revisions.length + 1}, ${revisions.length} edit(s)`)}`);
-      if (revisions.length === 0) {
-        console.log(fmt.muted("Never edited: still the version it was created with."));
-        return;
-      }
-
-      // One editable field, rendered for reading: durations as "4h", run_at
-      // as a date, the prompt as its first line.
-      const convShortIds: Record<string, string> = history.conversation_short_ids ?? {};
-      const showField = (field: string, snap: any): string => {
-        const val = snap?.[field];
-        // A cleared binding is not "nothing": it is what makes runs spawn
-        // fresh, so the line has to say that rather than read as a blank.
-        if (field === "originating_conversation_id" && (val === undefined || val === null)) {
-          return fmt.muted("(spawn: fresh session per run)");
+      const page = async (before?: number) => {
+        const response = await cliFetchRead(`${siteUrl}/cli/tasks/history`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ api_token: config.auth_token, task_id: taskId, before }),
+        });
+        const history = await response.json();
+        if (history?.error) {
+          console.error(`Error: ${cliErrorMessage(history.error)}`);
+          process.exit(1);
         }
-        if (val === undefined || val === null) return fmt.muted("(none)");
-        if (field === "originating_conversation_id" || field === "target_conversation_id") {
-          return convShortIds[String(val)] ?? String(val).slice(0, 7);
+        if (!history) {
+          console.error("Trigger not found");
+          process.exit(1);
         }
-        if (field === "wake_creator") return val ? "on" : "off";
-        if (field === "created_device_id") return String(val).slice(0, 8);
-        if (field === "interval_ms" || field === "max_runtime_ms") return formatMs(val);
-        if (field === "run_at") return new Date(val).toLocaleString();
-        if (field === "event_filter") return val.event_type + (val.action ? `/${val.action}` : "");
-        if (field === "prompt") {
-          const firstLine = (String(val).split("\n").find((l: string) => l.trim()) ?? "").trim();
-          const truncated = firstLine.length > 60 || String(val).trim() !== firstLine;
-          return `"${firstLine.slice(0, 60)}${truncated ? "..." : ""}"`;
-        }
-        return String(val);
+        return history;
       };
-
-      // Each revision stores the BEFORE snapshot; its "after" is the next
-      // revision's before, or the trigger's current fields for the newest.
-      for (let i = revisions.length - 1; i >= 0; i--) {
-        const r = revisions[i];
-        const after = i + 1 < revisions.length ? revisions[i + 1].before : history.current;
-        const when = new Date(r.created_at).toLocaleString();
-        console.log(`\n${c.yellow}v${r.revision} -> v${r.revision + 1}${c.reset}  ${fmt.muted(when)}  ${r.actor_name} ${fmt.muted(`via ${r.source}`)}`);
-        for (const field of r.changed_fields) {
-          console.log(`  ${field}: ${showField(field, r.before)} ${fmt.muted("->")} ${showField(field, after)}`);
-        }
-      }
+      const newest = await page();
+      const { printTriggerHistory } = await import("./triggerHistory.js");
+      await printTriggerHistory(newest, { id: newest.short_id || taskId.slice(-8), all: options.all, older: page, formatMs });
     } catch (error) {
       console.error(`Failed: ${error instanceof Error ? error.message : error}`);
       process.exit(1);
@@ -22654,7 +22636,7 @@ workflow
     }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     // A step today's flow no longer has is never taken up on the older graph the run holds: runWorkflow settles it (goneStation.ts).
-    const rewritten = resume ? (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
+    const rewritten = resume ? await (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
     const { graph, file: graphFile } = rewritten ? { graph: rewritten, file: null } : daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
       await publishDaemonGraph(graphFile, wf, deviceId(), (route, body) => cliPost(route, body, { throwOnError: true }))

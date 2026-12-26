@@ -178,6 +178,8 @@ describe("artifact edge cache", () => {
     "/abcdefghijkl?e=tok",
     "/abcdefghijkl?m=tok",
     "/abcdefghijkl/img/logo.png?k=tok",
+    "/abcdefghijkl/_k/k=tok~e=tok/css/site.css",
+    "/abcdefghijkl/_k/m=user.tok/_v/2/img/logo.png",
   ]) {
     test(`${path} is never stored here, and kept only by its own browser`, async () => {
       const calls = stubOrigin();
@@ -203,6 +205,7 @@ describe("artifact edge cache", () => {
     "/abcdefghijkl?meta=1&k=tok",
     "/abcdefghijkl/_data",
     "/abcdefghijkl/_data/spend?k=tok",
+    "/abcdefghijkl/_k/k=tok/_data/spend",
     "/abcdefghijkl?edit=1",
     "/abcdefghijkl/film.mp4?download=film.mp4",
   ]) {

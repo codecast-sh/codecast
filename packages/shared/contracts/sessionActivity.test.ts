@@ -364,3 +364,31 @@ describe("shipStageOfCommand", () => {
     expect(shipStageOfCommand({ description: "Watch CI", command: "bun test" })).toBeNull();
   });
 });
+
+describe("asking: a prompt is open and an agent answers it", () => {
+  const OWNED = { owners_model: true, org_role_id: "role_1", role: { handle: "release" }, message_count: 9 };
+
+  test("a plan, permission or question reads as a wait on that agent, never as nothing scheduled", () => {
+    for (const prompt of [{ agent_status: "permission_blocked" }, { awaiting_input: true }]) {
+      expect(act({ row: { ...OWNED, ...prompt } })).toEqual({ state: "sleeping", flavor: "asking", by: "@release", wake: null, hibernated: false });
+    }
+  });
+
+  test("it outranks a pinned wait and an armed trigger: neither can answer the prompt", () => {
+    const row = { ...OWNED, agent_status: "permission_blocked", waiting_on: { kind: "pr" as const, ref: "acme/app#42", at: NOW } };
+    expect(act({ row, triggers: [timed("t", NOW + HOUR)] })).toMatchObject({ flavor: "asking" });
+  });
+
+  test("a session owns the row: its lead, unnamed", () => {
+    expect(act({ row: { owners_model: true, owner_session_id: "jx7lead", agent_status: "permission_blocked", message_count: 9 } })).toMatchObject({ flavor: "asking", by: null });
+  });
+
+  test("no agent answers it, or the wait reached a person: the old words stand", () => {
+    expect(act({ row: { agent_status: "permission_blocked" } })).toMatchObject({ flavor: "stalled" });
+    expect(act({ row: { ...OWNED, agent_status: "permission_blocked", wait_up_at: NOW, wait_up_count: 9 } })).toMatchObject({ flavor: "stalled" });
+  });
+
+  test("an answered prompt leaves the row to its other waits", () => {
+    expect(act({ row: { ...OWNED, agent_status: "dormant" }, triggers: [timed("t", NOW + HOUR)] })).toMatchObject({ flavor: "scheduled" });
+  });
+});

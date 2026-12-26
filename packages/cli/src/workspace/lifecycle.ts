@@ -19,7 +19,7 @@
  *  12. Return Workspace
  */
 
-import { execFileAsync, execSync } from "../proc.js";
+import { execFileAsync } from "../proc.js";
 import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
 import { materializing } from "./materializeSlot.js";
 import { DiskFullError, worktreeDiskRefusal } from "../diskFull.js";
@@ -48,6 +48,7 @@ import { judgeStaleReservations, noteReclaimed, partitionReservations, readReser
 import { portExhaustion, withoutPorts } from "./portRelease.js";
 import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
+import { ROOT_WORKSPACE_NAME, currentBranchOf, isRootState, refreshRootBranch } from "./rootRecord.js";
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR, type TrashHooks } from "./trash.js";
 import { refuseHeld } from "./treePolicy.js";
@@ -61,17 +62,10 @@ import type {
   WorkspaceManifest,
 } from "./types.js";
 
+export { ROOT_WORKSPACE_NAME };
+
 /** Default branch prefix for codecast-created branches. */
 const BRANCH_PREFIX = "codecast/";
-
-/**
- * The reserved workspace name of the MAIN checkout itself: the record
- * `cast ws root` writes so a cloud session in shared mode gets ports that no
- * isolated `cast ws acquire` on the host reuses (ports are reserved from
- * listStates, so only a state file can hold them) and a `bun install` in the
- * root. Its state.path is the repo root, never a worktree.
- */
-export const ROOT_WORKSPACE_NAME = "shared-checkout";
 
 export interface AcquireResult {
   workspace: Workspace;
@@ -287,8 +281,8 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       // Copy gitignored files from main worktree.
       copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
 
-      // Borrow the shared dependency directories before setup runs, so an
-      // install in the worktree finds them already there (ct-49541).
+      // Borrow the shared dependency directories (ct-49541): the ones the
+      // project asks for, and detected ones its setup leaves alone.
       linkSharedDirectories(inputRoot ?? repoRoot, made.path, manifest.setup.share);
 
       // Run setup commands.
@@ -339,11 +333,6 @@ export interface RootCheckoutOptions {
   /** A workspace input snapshot (`stageCloudInputs`): the manifest and the secret files to copy INTO the root, overwriting its gitignored copies. */
   inputRoot?: string;
   skipSetup?: boolean;
-}
-
-/** `git rev-parse --abbrev-ref HEAD` in a checkout ("HEAD" when detached). */
-function currentBranchOf(repoRoot: string): string {
-  return execSync("git rev-parse --abbrev-ref HEAD", { cwd: repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 }
 
 /**
@@ -426,41 +415,13 @@ async function acquireRootCheckoutUnlocked(repoRoot: string, opts: RootCheckoutO
   }
 }
 
-/** Is this state's path the repository root itself (the shared-checkout record)? */
-function isRootState(repoRoot: string, state: PersistedWorkspaceState): boolean {
-  try {
-    return fs.realpathSync(state.path) === fs.realpathSync(repoRoot);
-  } catch {
-    return state.name === ROOT_WORKSPACE_NAME;
-  }
-}
-
-/**
- * The root record follows the live HEAD: refresh `state.branch` before any
- * validation, so a checkout that moved between placements is not reported
- * broken. Returns the (possibly rewritten) state.
- */
-function refreshRootBranch(repoRoot: string, state: PersistedWorkspaceState, opts: { persist?: boolean } = {}): PersistedWorkspaceState {
-  if (state.name !== ROOT_WORKSPACE_NAME) return state;
-  let branch: string;
-  try {
-    branch = currentBranchOf(state.path);
-  } catch {
-    return state;
-  }
-  if (branch === state.branch) return state;
-  // Persisting is for callers holding the workspace lock (heal); a bare
-  // read (status, ls, validate) must not race a `cast ws root` in progress
-  // with a stale copy, and reports the file's own timestamp.
-  if (!opts.persist) return { ...state, branch };
-  const next = { ...state, branch, updatedAt: new Date().toISOString() };
-  writeState(repoRoot, next);
-  return next;
-}
-
-/** Release (tear down) a workspace: stop its Chrome if one runs, run teardown, remove worktree, drop state. */
+/** Release (tear down) a workspace: stop its Chrome if one runs, run teardown, remove worktree, drop state. Refused while a worktree inside it holds something. */
 export async function releaseWorkspace(repoRoot: string, name: string, hooks?: TrashHooks): Promise<void> {
-  return withWorkspaceOperation(repoRoot, name, () => releaseWorkspaceUnlocked(repoRoot, name, hooks));
+  return withWorkspaceOperation(repoRoot, name, async () => {
+    const state = readState(repoRoot, name);
+    if (state && !isRootState(repoRoot, state)) await (await import("./nestedTrees.js")).refuseNested(state.path, repoRoot);
+    await releaseWorkspaceUnlocked(repoRoot, name, hooks);
+  });
 }
 
 /**

@@ -1,8 +1,8 @@
 // Huddles control plane. Convex owns everything except media: rooms (leased
 // call_members rows), ringing (call_invites), authorization (callRooms.ts) and
-// LiveKit access-token minting. Media itself flows browser ↔ LiveKit; if the
-// LIVEKIT_* env vars are absent every query here still answers and the UI
+// LiveKit access-token minting. Media itself flows browser ↔ LiveKit; if the LIVEKIT_* env vars are absent every query here still answers and the UI
 // simply hides call affordances (getCallConfig.enabled === false).
+import { namerFor, personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
@@ -38,7 +38,7 @@ import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
 import { signLivekitJwt } from "./lib/livekitJwt";
 import { livekitConfigFromEnv, removeParticipant } from "./lib/livekitServer";
-import { publicPersonLabel, teammateLabel } from "./lib/personLabel";
+import { publicPersonLabel } from "./lib/personLabel";
 import {
   CALL_PUSH_CATEGORY,
   CALL_PUSH_SOUND,
@@ -138,6 +138,7 @@ export const getMyCalls = query({
         q.eq("to_user", userId).eq("status", "ringing"),
       )
       .collect();
+    const namer = personNamer(ctx, userId);
     const incoming = await Promise.all(
       ringingAtMe.filter((i) => inviteAlive(i, now)).map(async (i) => {
         const from = await ctx.db.get(i.from_user);
@@ -145,7 +146,7 @@ export const getMyCalls = query({
           _id: i._id,
           room_key: i.room_key,
           from_user: i.from_user,
-          from_name: teammateLabel(from),
+          from_name: await namer.name(from),
           from_image: from?.image ?? from?.github_avatar_url,
           anchor_title: i.anchor_title,
           created_at: bucketTs(i.created_at),
@@ -186,7 +187,7 @@ export const getMyCalls = query({
           _id: i._id,
           room_key: i.room_key,
           to_user: i.to_user,
-          to_name: teammateLabel(to),
+          to_name: await namer.name(to),
           to_image: to?.image ?? to?.github_avatar_url,
           status: i.status,
           created_at: bucketTs(i.created_at),
@@ -684,7 +685,6 @@ export const invite = mutation({
 
     const now = Date.now();
     const from = await ctx.db.get(userId);
-    const fromName = from?.name || from?.email || "A teammate";
     // Whoever already holds a seat needs no ring — a toast for the room you
     // are sitting in is noise (the picker excludes them client-side; the
     // server rule is what makes every entry point behave).
@@ -709,21 +709,20 @@ export const invite = mutation({
     // a hostile length cannot sink the APNs payload.
     const cap = (t: string | undefined) => t && t.slice(0, 140);
     const parsed = parseRoomKey(args.room_key);
-    const roomNames = new Map<string, string>();
-    if (parsed?.kind === "dm") {
-      for (const id of parsed.users) {
-        const u = await ctx.db.get(id as Id<"users">);
-        // Split only real names — "a teammate".split would read as "a".
-        roomNames.set(id, u?.name?.trim().split(/\s+/)[0] || u?.email || "a teammate");
-      }
-    }
-    const lineFor = (toUser: Id<"users">): string | undefined => {
+    const roomPeople = new Map<string, any>();
+    if (parsed?.kind === "dm") for (const id of parsed.users) roomPeople.set(id, await ctx.db.get(id as Id<"users">));
+    // Split only real names — "a teammate".split would read as "a". Each recipient reads the others as they may.
+    const roomName = async (id: string, toUser: Id<"users">) => {
+      const u = roomPeople.get(id);
+      return u?.name?.trim().split(/\s+/)[0] || (u ? await namerFor(ctx, toUser).name(u) : "a teammate");
+    };
+    const lineFor = async (toUser: Id<"users">): Promise<string | undefined> => {
       if (parsed?.kind !== "dm") return cap(channelTitle ?? args.anchor_title);
       const others = parsed.users.filter(
         (id) => id !== String(toUser) && id !== String(userId),
       );
       if (others.length === 0) return undefined;
-      return cap(`with ${others.map((id) => roomNames.get(id)).join(", ")}`);
+      return cap(`with ${(await Promise.all(others.map((id) => roomName(id, toUser)))).join(", ")}`);
     };
 
     // Every ring the caller has out or recently settled, read once for the
@@ -787,8 +786,8 @@ export const invite = mutation({
         toUser,
         roomKey: args.room_key,
         teamId: callerAuth.teamId,
-        anchorTitle: lineFor(toUser),
-        fromName,
+        anchorTitle: await lineFor(toUser),
+        fromName: await namerFor(ctx, toUser).name(from), // the one who reads the ring is the recipient
         fromImage: from?.image ?? from?.github_avatar_url ?? undefined,
         priorFromMe: priorFromMe.filter((inv) => String(inv.to_user) === String(toUser)),
         now,
@@ -921,7 +920,7 @@ export const sweepMissedInvite = internalMutation({
     if (target?.push_token && target.notifications_enabled) {
       await ctx.scheduler.runAfter(0, internal.notifications.sendPushNotification, {
         push_token: target.push_token,
-        title: `Missed huddle from ${from?.name || from?.email || "a teammate"}`,
+        title: `Missed huddle from ${await namerFor(ctx, inv.to_user).name(from)}`,
         body: inv.anchor_title || "They rang while you were away",
         data: { type: CALL_PUSH_TYPE_MISSED, room_key: inv.room_key },
         user_id: inv.to_user,
@@ -1138,6 +1137,7 @@ export const getRoomKnocks = query({
       .query("call_knocks")
       .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
       .collect();
+    const namer = personNamer(ctx, userId);
     const waiting = await Promise.all(
       rows
         .filter((k) => now - k.created_at < CALL_KNOCK_TTL_MS)
@@ -1145,7 +1145,7 @@ export const getRoomKnocks = query({
           const u = await ctx.db.get(k.from_user);
           return {
             from_user: k.from_user,
-            from_name: teammateLabel(u),
+            from_name: await namer.name(u),
             from_image: u?.image ?? u?.github_avatar_url ?? undefined,
             // NOT bucketed, unlike every other timestamp on a room
             // subscription. Bucketing exists to keep a result byte-identical

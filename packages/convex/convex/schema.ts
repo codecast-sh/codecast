@@ -5473,6 +5473,9 @@ export default defineSchema({
     answer_text: v.optional(v.string()),
     // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.
     answer_json: v.optional(v.any()),
+    // Keys of a form's fields its answer may hold untouched: an older app filled them in and the person never said so
+    // (lib/decisionVerdict).
+    answer_unconfirmed: v.optional(v.array(v.string())),
     // The task this decision blocks or informs, and the station (task status
     // category or team status id) the task is held at.
     task_id: v.optional(v.id("tasks")),
@@ -5928,6 +5931,8 @@ export default defineSchema({
     ci_redrain_at: v.optional(v.number()),
   })
     .index("by_delivery_id", ["delivery_id"])
+    // Nothing reads by_processed. Convex refuses to drop an index this large unless the deploy is run with
+    // --allow-deleting-large-indexes, which Land does not pass, so it goes in a deploy of its own.
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
 
