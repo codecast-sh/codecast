@@ -1230,7 +1230,7 @@ export const serve = httpAction(async (ctx, request) => {
 
   // --- Gates (order: expiry → team → password → email wall) ---
   if (artifact.expires_at && Date.now() > artifact.expires_at) {
-    return htmlResponse(expiredPage({ title: artifact.title }), 410, CACHE_PROTECTED);
+    return htmlResponse(expiredPage({ title: isMemberGated(artifact) ? null : artifact.title }), 410, CACHE_PROTECTED);
   }
   // A member gate (a regulated team's page, a decision card's page) is access
   // control, not a shared secret: whoever it admits opens the

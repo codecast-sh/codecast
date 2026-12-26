@@ -30,15 +30,16 @@ ${PAGE_GATE_SIGNAL}
   return pageShell(o.card ? "Part of a decision" : "Members only", body);
 }
 
-export function expiredPage(o: { title: string }): string {
+/** An expired page is shut to everyone, so nobody has shown they may read it: a closed page (`title` null) goes unnamed. */
+export function expiredPage(o: { title: string | null }): string {
   const body = `
 ${PAGE_GATE_SIGNAL}
 <div class="top"><a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a></div>
 <div class="card" style="max-width:420px;margin:16vh auto 0;text-align:center">
   <div class="glyph" style="margin:0 auto 14px">${CLOCK_SVG}</div>
   <h1 style="font-size:16px;color:var(--ink);margin:0 0 6px">This link has expired</h1>
-  <p style="margin:0;opacity:.7">The author set an expiry on <b>${escHtml(o.title)}</b> and it has passed.</p>
+  <p style="margin:0;opacity:.7">The author set an expiry on ${o.title === null ? "this page" : `<b>${escHtml(o.title)}</b>`} and it has passed.</p>
   <p style="margin:14px 0 0;opacity:.55">If you need access, ask the author to republish or extend the expiry.</p>
 </div>`;
-  return pageShell(o.title, body);
+  return pageShell(o.title ?? "Protected page", body);
 }
