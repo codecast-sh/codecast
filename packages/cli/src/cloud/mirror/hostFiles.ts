@@ -77,6 +77,19 @@ function lostTo(kind: MirrorKind, current: Buffer, next: Buffer, ours?: string):
   return kind === "claude-mcp" ? Buffer.from(JSON.stringify(before, null, 2) + "\n") : current;
 }
 
+/** A key on this host that the push leaves alone: null when there is none, and whether its checkout has it committed as it is. */
+export async function keyHere(home: string, rel: string, checkouts: CheckoutTracking): Promise<{ committed: boolean } | null> {
+  const abs = path.join(home, rel);
+  try {
+    if (!fs.lstatSync(abs, { throwIfNoEntry: false })) return null;
+    const git = await checkouts.of(rel);
+    return { committed: git.state === "tracked" && matchesGitBlob(fs.readFileSync(abs), fs.statSync(abs).mode, git.committed) };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return null;
+    return { committed: false };
+  }
+}
+
 /** Where copies go: out of every checkout and agent folder, so git never lists one and no agent loads one. */
 const KEPT_ROOT = ".codecast/mirror-kept";
 

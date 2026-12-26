@@ -703,7 +703,7 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
     bytes = hooks.bytes;
     result.warnings.push(...hooks.warnings);
     const credential = !isActiveConfig(kind) && credentialContentReason(bytes);
-    if (credential) { credentialPaths.add(logical).add(located); result.skipped.push({ path: logical, reason: credential }); return; }
+    if (credential) { credentialPaths.add(logical).add(located); result.skipped.push({ path: located, reason: credential }); return; }
     if (emit) {
       files.set(`${scope}:${rel}`, { sourcePath: located, realPath: real, relativePath: rel, scope, kind, mode: actual.mode & 0o100 ? "0700" : "0600", bytes, ...(throughLink ? { throughLink } : {}) });
       result.totalBytes += bytes.length;

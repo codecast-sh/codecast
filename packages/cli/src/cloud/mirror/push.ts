@@ -217,7 +217,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
   const namedBy: Record<string, string[]> = {};
   for (const project of present) {
     const discovered = discoveries.get(project.sourceRoot)!;
-    skipped.push(...keys.skippedBut(discovered.skipped, project));
+    skipped.push(...keys.skippedBut(discovered.skipped, project, byPath));
     warnings.push(...discovered.warnings);
     const context = { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) };
     const strandedLinks = new Set<string>();
@@ -243,7 +243,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       const scoped = file.scope === "project" || dest !== path.relative(home, file.sourcePath);
       if (!scoped && dest === ".gitconfig") continue;
       const source = path.relative(home, file.sourcePath);
-      if (keys.stays(source, file.realPath)) { keys.left.set(dest, source); continue; }
+      if (keys.stays(source, file.realPath)) { if (!byPath.has(dest)) keys.left.set(dest, source); continue; }
       if (keys.isListed(source, file.realPath)) continue; // the home walk sent it
       add({ path: dest, kind: file.kind, mode: file.mode, bytes: file.bytes }, scoped ? context : ctx);
       if (!dest.startsWith(`${targetRel(project)}/`)) (namedBy[dest] ??= []).push(targetRel(project));

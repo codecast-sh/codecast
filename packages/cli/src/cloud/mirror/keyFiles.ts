@@ -2,6 +2,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { execFileSync } from "../../proc.js";
 import { isKeyPath } from "../../secretPatterns.js";
 import { configPatterns } from "./discovery.js";
 import { projectDestination, type ProjectRegistration } from "./projectRefresh.js";
@@ -19,6 +20,18 @@ export function isListedKey(source: string, real: string, listed: readonly strin
   return isKeyAt(source, real) && listed.includes(source);
 }
 
+/** A project's file without the links git tracks on the way to it: the host's checkout has those, and the receiver never writes through one. */
+function behindTrackedLinks(root: string, file: string): string {
+  let at = root;
+  for (const part of path.relative(root, file).split(path.sep)) {
+    at = path.join(at, part);
+    if (!fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+    try { execFileSync("git", ["-C", root, "ls-files", "--error-unmatch", "--", at], { stdio: "pipe" }); } catch { continue; }
+    at = fs.realpathSync(at);
+  }
+  return at;
+}
+
 /**
  * Where a key the home walk sends goes on a host: every checkout there of the project it lies in, since one folder here is
  * registered once for each of its cloud worktrees. Empty for any other file, which goes to its own path under the host's home.
@@ -28,7 +41,9 @@ export function keyCheckouts(entry: { path: string; real?: string }, projects: r
   if (!isKeyAt(entry.path, entry.real ?? entry.path)) return [];
   const file = path.join(home, entry.path);
   const root = projects.map((p) => p.sourceRoot).filter((r) => file.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
-  return projects.filter((p) => p.sourceRoot === root).map((project) => ({ project, dest: projectDestination(file, project, home, hostHome) }));
+  if (!root) return [];
+  const located = behindTrackedLinks(root, file);
+  return projects.filter((p) => p.sourceRoot === root).map((project) => ({ project, dest: projectDestination(located, project, home, hostHome) }));
 }
 
 /** Paths are home-relative. `include` is cloud_mirror_include: only a key file's exact path there sends it, never a glob or its folder. */
@@ -51,14 +66,15 @@ export class KeyFiles {
   private fromHome(real: string): string {
     return path.isAbsolute(real) ? path.relative(this.realHome, real) : real;
   }
-  /** A project walk's skipped files without the keys it refused for their text, which are left like the others. */
-  skippedBut(skipped: ReadonlyArray<{ path: string; reason: string }>, project: ProjectRegistration): Array<{ path: string; reason: string }> {
+  /** A project walk's skipped files without the keys it refused for their text, which are left like the others unless `sent` has them, listed by a link to them. */
+  skippedBut(skipped: ReadonlyArray<{ path: string; reason: string }>, project: ProjectRegistration, sent: ReadonlyMap<string, unknown>): Array<{ path: string; reason: string }> {
     return skipped.filter((s) => {
       if (!/^(?:credential|private key)/.test(s.reason)) return true;
       const source = path.relative(this.home, s.path);
       const real = fs.realpathSync(s.path);
       if (!this.stays(source, real)) return !this.isListed(source, real);
-      this.left.set(projectDestination(s.path, project, this.home, this.hostHome), source);
+      const dest = projectDestination(s.path, project, this.home, this.hostHome);
+      if (!sent.has(dest)) this.left.set(dest, source);
       return false;
     });
   }

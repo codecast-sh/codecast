@@ -206,6 +206,66 @@ test("a key file an earlier push brought is never deleted, and the push says so"
   expect((await send([file(SKILL, "s\n")])).kept).toBeUndefined();
 });
 
+test("a key left out for a while and then listed gets the laptop's new version, and never over the host's edit", async () => {
+  const [TOKEN, LINK] = ["src/app/conf/token", "src/app/.claude/skills/l/ref.txt"]; // the link's own name is no key: the push names it
+  const keys = [KEY, TOKEN, LINK];
+  const extra = { project_roots: ["src/app"], managed_roots: [".claude", ".config", "src/app"] };
+  fs.mkdirSync(path.join(home, "src/app"), { recursive: true });
+  const all = (text: string) => [file(SKILL, "s\n"), ...keys.map((k) => file(k, text))];
+  const without = () => send([file(SKILL, "s\n")], { ...extra, unmanaged_roots: keys });
+  await send(all("v1\n"), extra);
+  expect((await without()).kept?.map((k) => k.path).sort()).toEqual([...keys].sort());
+  const quiet = await without();
+  expect([quiet.kept, quiet.host_edited, quiet.errors]).toEqual([undefined, [], []]);
+  const back = await send(all("v2\n"), extra);
+  expect([back.host_edited, back.errors, back.copied, keys.map(read)]).toEqual([[], [], undefined, keys.map(() => "v2\n")]);
+
+  await without();
+  for (const k of keys) write(k, "host's\n");
+  await without();
+  const conflict = await send(all("v3\n"), extra);
+  expect([[...conflict.host_edited].sort(), keys.map(read)]).toEqual([[...keys].sort(), keys.map(() => "host's\n")]);
+});
+
+test("a key left out that the host's checkout has committed meanwhile is git's, and a listed version replaces it", async () => {
+  const TOKEN = "src/app/conf/token";
+  const extra = { project_roots: ["src/app"], managed_roots: [".claude", "src/app"] };
+  fs.mkdirSync(path.join(home, "src/app"), { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", ["-C", path.join(home, "src/app"), "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { stdio: "pipe" });
+  git("init", "-q");
+  await send([file(TOKEN, "v1\n")], extra);
+  write(TOKEN, "committed\n"); git("add", "."); git("commit", "-qm", "token");
+  await send([file(SKILL, "s\n")], { ...extra, unmanaged_roots: [TOKEN] });
+  const r = await send([file(TOKEN, "v2\n")], extra);
+  expect([r.host_edited, r.errors, read(TOKEN)]).toEqual([[], [], "v2\n"]);
+});
+
+test("a key behind a link git tracks is named by a path that sends it, and arrives where the host's own link leads", async () => {
+  const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { stdio: "pipe" });
+  const LINKS = { file: ".claude/skills/l/ref.txt", folder: ".claude/skills/l/keys/token" };
+  const checkout = (root: string, folder: boolean) => {
+    fs.mkdirSync(path.join(root, ".claude/skills/l"), { recursive: true }); fs.mkdirSync(path.join(root, "conf"));
+    fs.writeFileSync(path.join(root, ".claude/skills/l/SKILL.md"), "l\n"); fs.writeFileSync(path.join(root, ".gitignore"), "conf\n");
+    if (folder) fs.symlinkSync("../../../conf", path.join(root, ".claude/skills/l/keys")); else fs.symlinkSync("../../../conf/token", path.join(root, LINKS.file));
+    git(root, "init", "-q"); git(root, "add", "."); git(root, "commit", "-qm", "app");
+  };
+  for (const [i, [text, kind]] of (["plain\n", 'export API_KEY="8f14e45fceea167a5a36dedd4bea2543"\n'].flatMap((t) => (["file", "folder"] as const).map((k) => [t, k] as const))).entries()) {
+    const at = `work/app${i}`;
+    const setup = (config: object) => { const l = laptopHome(at, config); checkout(path.join(l.laptop, "src/app"), kind === "folder"); l.put("src/app/conf/token", text); return l; };
+    checkout(path.join(home, at), kind === "folder");
+    const { summary } = await setup({}).build();
+    expect([i, summary.keysLeft]).toEqual([i, ["src/app/conf/token"]]);
+    // The link's own path works as well: a person may know the key by that name.
+    for (const listed of ["src/app/conf/token", `src/app/${LINKS[kind]}`]) {
+      const { build } = setup({ cloud_mirror_include: listed });
+      const built = await build();
+      fs.rmSync(path.join(home, at, "conf/token"), { force: true });
+      const r = await apply(await parseMirrorBundle(built.bytes));
+      expect([i, listed, r.errors, r.host_edited, built.summary.keysLeft, read(`${at}/conf/token`)]).toEqual([i, listed, [], [], [], text]);
+    }
+  }
+});
+
 test("the host's own files in a registered project are copied too, except a version its git has", async () => {
   fs.mkdirSync(path.join(home, "src/app"), { recursive: true });
   const git = (...args: string[]) => execFileSync("git", ["-C", path.join(home, "src/app"), "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { stdio: "pipe" });

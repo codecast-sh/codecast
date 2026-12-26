@@ -11,7 +11,7 @@ import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOver
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, keptWorkSettled, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, wroteTo, type Restore } from "./checkoutFiles.js";
 import { isKeyPath } from "../../secretPatterns.js";
-import { keepCopy, writeMirroredFile } from "./hostFiles.js";
+import { keepCopy, keyHere, writeMirroredFile } from "./hostFiles.js";
 import { heldProjects, liftHolds } from "./heldProjects.js";
 import { adoptFeatureSwitches } from "./features.js";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
@@ -45,7 +45,7 @@ export interface StampFile {
   left?: { work: string; offered: string };
   source?: string;
   removed?: true;
-  /** Its project's folder is gone from the laptop: carried forward as it was, neither checked nor pruned (heldProjects.ts). */
+  /** Its project's folder is gone from the laptop (heldProjects.ts), or it is a key that stays there: carried forward as it was, neither checked nor pruned. */
   held?: true;
   alias?: string;
   satisfied_alias?: { project: string; target: string };
@@ -1009,11 +1009,12 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       if (isDefaultExcluded(rel)) continue;
       const carried = held.carry(rel, info);
       if (carried) { stampFiles[rel] = carried; continue; }
-      // A push never deletes a key, by its path: what is here may be in use.
-      if (isKeyPath(rel) && !info.removed) {
-        let here = true;
-        try { here = !!fs.lstatSync(path.join(home, rel), { throwIfNoEntry: false }); } catch { here = false; }
-        if (here) (result.kept ??= []).push({ path: rel, error: "its path says it is a key, and a push never deletes those" });
+      // A push never deletes a key, by its path or, for a link to one, as the bundle names it: what is here may be in use. The entry
+      // is held, so a version listed later replaces the mirror's own and not the host's edit; with git's version here, git decides.
+      if ((isKeyPath(rel) || bundle.header.unmanaged_roots?.includes(rel)) && !info.removed) {
+        const here = await keyHere(home, rel, tracking);
+        if (here && !opts.previousStamp?.files[rel]?.held) (result.kept ??= []).push({ path: rel, error: "it is a key, by its path or by the file it links to, and a push never deletes those" });
+        if (here && !here.committed) stampFiles[rel] = { ...info, held: true };
         continue;
       }
       if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
