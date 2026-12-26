@@ -81,6 +81,39 @@ test("a first merge that changes or drops a setting of the host's keeps the old 
   expect((await send(laptop)).copied).toBeUndefined();
 });
 
+test("settings the mirror has written before are copied when a push replaces a value the host set since, and not for the laptop's own update", async () => {
+  const PROJECT = "src/app/.claude/settings.local.json";
+  const extra = { project_roots: ["src/app"] };
+  fs.mkdirSync(path.join(home, "src/app"), { recursive: true });
+  const json = (value: object) => JSON.stringify(value);
+  const push = (x: number, added: object, toml: string, servers: object) => send([
+    ...[".claude/settings.json", PROJECT].map((p) => file(p, json({ x, permissions: { allow: ["A"] }, ...added }), { kind: "claude-settings" })),
+    file(".codex/config.toml", `x = ${x}\n${toml}`, { kind: "codex-toml" }), file(".claude.json", json({ mcpServers: { own: { command: "c", args: [`${x}`] }, ...servers }, projects: {} }), { kind: "claude-mcp" }),
+  ], extra);
+  const PATHS = [".claude/settings.json", PROJECT, ".codex/config.toml", ".claude.json"];
+  await push(1, {}, "", {});
+  // The laptop's own update, a value dropped or added among the host's own, copies nothing.
+  const edit = (p: string, change: (v: any) => void) => { const v = JSON.parse(read(p)); change(v); write(p, json(v)); };
+  for (const p of PATHS.slice(0, 2)) edit(p, (v) => { v.theme = "host"; });
+  expect((await push(2, { language: "en" }, 'model_verbosity = "low"\n', { more: { command: "m" } })).copied).toBeUndefined();
+  const plain = await push(3, {}, "", {});
+  expect([plain.copied, plain.host_edited, JSON.parse(read(PROJECT)).theme]).toEqual([undefined, [], "host"]);
+
+  for (const p of PATHS.slice(0, 2)) edit(p, (v) => { v.outputStyle = "host"; v.permissions.deny = ["HOST"]; });
+  write(".codex/config.toml", `approval_policy = "never"\n${read(".codex/config.toml")}`);
+  edit(".claude.json", (v) => { v.oauthAccount = { id: "PRIVATE" }; v.mcpServers.late = { command: "host" }; });
+  const before = Object.fromEntries(PATHS.map((p) => [p, read(p)]));
+  const laptop = () => push(3, { outputStyle: "laptop", permissions: { allow: ["A"], deny: ["LAP"] } }, 'approval_policy = "on-request"\n', { late: { command: "laptop" } });
+  const r = await laptop();
+  expect(r.copied?.map((c) => c.path).sort()).toEqual([...PATHS].sort());
+  for (const { path: p, copy } of r.copied!) {
+    if (p === ".claude.json") expect([JSON.parse(read(copy)).mcpServers.late, /PRIVATE/.test(read(copy))]).toEqual([{ command: "host" }, false]);
+    else expect(read(copy)).toBe(before[p]!);
+  }
+  expect(JSON.parse(read(".claude/settings.json")).outputStyle).toBe("laptop");
+  expect((await laptop()).copied).toBeUndefined();
+});
+
 test("of ~/.claude.json only the MCP servers are kept, never the sign-in beside them", async () => {
   const host = { oauthAccount: { id: "PRIVATE" }, mcpServers: { a: { command: "host" } } };
   write(".claude.json", JSON.stringify(host));

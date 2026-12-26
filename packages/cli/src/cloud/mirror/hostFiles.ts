@@ -36,12 +36,16 @@ export function writeMirroredFile(root: string, rel: string, bytes: Buffer, mode
   }
 }
 
-/** Whether every value of `before` is still in `after`: keys by name, list items in any order. */
-function holds(after: unknown, before: unknown): boolean {
-  if (Array.isArray(before)) return Array.isArray(after) && before.every((item) => after.some((other) => isDeepStrictEqual(other, item)));
-  if (before === null || typeof before !== "object") return after === before;
-  return !!after && typeof after === "object" && !Array.isArray(after)
-    && Object.entries(before).every(([key, value]) => Object.hasOwn(after, key) && holds((after as Record<string, unknown>)[key], value));
+/** Whether every value of `before` is still in `after`, or is one of `ours`, which the mirror wrote: keys by name, list items in any order. */
+function holds(after: unknown, before: unknown, ours?: unknown): boolean {
+  if (isDeepStrictEqual(before, after) || ours !== undefined && isDeepStrictEqual(before, ours)) return true;
+  if (Array.isArray(before)) {
+    const lists = [after, ours].filter(Array.isArray);
+    return lists.length > 0 && before.every((item) => lists.some((list) => list.some((other) => isDeepStrictEqual(other, item))));
+  }
+  if (before === null || typeof before !== "object") return false;
+  const at = (value: unknown, key: string) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+  return Object.entries(before).every(([key, value]) => holds(at(after, key), value, at(ours, key)));
 }
 
 /** Whether every line of `before` is still somewhere in `after`. */
@@ -54,10 +58,11 @@ function holdsLines(after: Buffer, before: Buffer): boolean {
 /**
  * The part of a host's file that writing `next` over it, or deleting it, would
  * lose: all of it for a file written whole, the file as it was for settings
- * whose merge changes or drops a value, only the MCP servers for
- * ~/.claude.json, which also holds the sign-in. Null when nothing is lost.
+ * whose merge changes or drops a value the mirror did not write, only the MCP
+ * servers for ~/.claude.json, which also holds the sign-in. Null when nothing
+ * is lost. `ours` is the laptop's file as the mirror last merged it here.
  */
-function lostTo(kind: MirrorKind, current: Buffer, next: Buffer): Buffer | null {
+function lostTo(kind: MirrorKind, current: Buffer, next: Buffer, ours?: string): Buffer | null {
   if (kind === "gitconfig") return holdsLines(next, current) ? null : current;
   if (kind !== "claude-settings" && kind !== "codex-hooks" && kind !== "codex-toml" && kind !== "claude-mcp") return stripOwnedSections(current.toString("utf8")).trim() ? current : null;
   const read = (bytes: Buffer): unknown => {
@@ -68,7 +73,7 @@ function lostTo(kind: MirrorKind, current: Buffer, next: Buffer): Buffer | null 
   };
   let before: unknown;
   try { before = read(current); } catch { return kind === "claude-mcp" ? null : current; }
-  if (holds(read(next), before)) return null;
+  if (holds(read(next), before, ours === undefined ? undefined : read(Buffer.from(ours)))) return null;
   return kind === "claude-mcp" ? Buffer.from(JSON.stringify(before, null, 2) + "\n") : current;
 }
 
@@ -79,11 +84,11 @@ const KEPT_ROOT = ".codecast/mirror-kept";
  * Before a push overwrites or deletes a file here: copy what would be lost and
  * return the copy's path. Null when nothing is, or when the file's checkout has
  * this version committed. `takenIn` is a memory the laptop has read back, which
- * loses nothing when all its lines are in `next`. Throws when the copy cannot
+ * loses nothing when all its lines are in `next`. `ours` is in lostTo. Throws when the copy cannot
  * be written, and then the file must stay as it is.
  */
-export async function keepCopy(home: string, rel: string, kind: MirrorKind, current: Buffer, next: Buffer, checkouts: CheckoutTracking, takenIn = false): Promise<string | null> {
-  const lost = lostTo(kind, current, next);
+export async function keepCopy(home: string, rel: string, kind: MirrorKind, current: Buffer, next: Buffer, checkouts: CheckoutTracking, takenIn = false, ours?: string): Promise<string | null> {
+  const lost = lostTo(kind, current, next, ours);
   if (!lost || takenIn && holdsLines(next, current)) return null;
   const mode = fs.statSync(path.join(home, rel)).mode;
   const git = await checkouts.of(rel);

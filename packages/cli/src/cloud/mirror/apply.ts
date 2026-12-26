@@ -870,8 +870,8 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   const files = [...bundle.files];
   const deferred = new Set<string>();
   const checkouts = new CheckoutTracking(home);
-  const keep = async (rel: string, dest: string, kind: MirrorKind, current: Buffer, next: Buffer = Buffer.alloc(0), takenIn = false) => {
-    const copy = await keepCopy(home, dest, kind, current, next, checkouts, takenIn);
+  const keep = async (rel: string, dest: string, kind: MirrorKind, current: Buffer, next: Buffer = Buffer.alloc(0), takenIn = false, written?: string) => {
+    const copy = await keepCopy(home, dest, kind, current, next, checkouts, takenIn, written);
     if (copy) (result.copied ??= []).push({ path: rel, copy });
   };
 
@@ -966,8 +966,9 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       }
       if (sameBytes && sameMode) result.unchanged++;
       else {
-        // Only the mirror's own earlier version goes without a copy. Settings it has written before are merged, and the host's own values stay in them.
-        if (current && !sameBytes && !ours && (!before || takenIn && sha256(current) !== before.written)) await keep(file.path, dest, file.kind, current, bytes, takenIn);
+        // Only the mirror's own earlier version goes without a copy. A merge replaces a value the host set itself when the laptop adds the same field later.
+        const mayLose = !before || mergesFields(file.kind) && file.kind !== "gitconfig" || takenIn && sha256(current!) !== before.written;
+        if (current && !sameBytes && !ours && mayLose) await keep(file.path, dest, file.kind, current, bytes, takenIn, before?.source);
         writeMirroredFile(home, dest, bytes, file.mode);
         result.applied.push(file.path);
       }
