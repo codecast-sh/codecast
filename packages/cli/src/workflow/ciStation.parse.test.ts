@@ -117,7 +117,12 @@ ${STEP_END()}`;
         const others = ["    time shared 0 tests/unit/a.test.ts", "    time shared 0 tests/unit/b.test.ts"];
         const own = ["error: gone", `    at /work/app/${SPILL}:12:3`];
         expect(named(...own, ...others)[0]!.failure.excerpt).toBe([`FAIL ${SPILL}`, ...own].join("\n"));
-        expect(mainHas(["error: gone", ...others], ["error: gone", ...others.toReversed()])).toBe(true);
+        expect(mainHas(["error: gone", ...others], ["error: gone", ...[...others].reverse()])).toBe(true);
+      });
+
+      test("is the same failure whether another file or the runner's summary follows it", () => {
+        const summary = ["", "─".repeat(60), " 179 pass  0 skip  0 fail", " Ran 25 test files", "", " Failed files:", `   ${SPILL}`];
+        expect(mainHas(["error: gone", "", "FAIL tests/unit/a.test.ts", "error: a"], ["error: gone", ...summary])).toBe(true);
       });
     });
   });

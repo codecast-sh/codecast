@@ -133,8 +133,9 @@ function scanStep(job: string, step: Step): NamedFailure[] {
     // A file's output opens with its `##[group]<file>:` (or a `FAIL <file>` line) and ends at `##[endgroup]`.
     const g = /^(?:##\[group\]|FAIL )(\S+\.(?:test|spec)\.[cm]?[jt]sx?):?\s*$/.exec(text);
     if (g || text.startsWith("##[")) { group = g ? g[1]! : text.startsWith("##[endgroup]") ? null : group; block = []; summary = false; failTail = null; if (g && text.startsWith("FAIL ")) failFiles.set(g[1]!, (failTail = [text])); continue; }
-    // A line naming another test file (the runner's list of the rest) ends what was printed for this one.
-    if (failTail && !(/\S+\.(?:test|spec)\.[cm]?[jt]sx?/.exec(text)?.[0] ?? group!).endsWith(group!)) failTail = null;
+    // A line naming another test file (the runner's list of the rest) or the rule above the runner's summary ends what
+    // was printed for this one.
+    if (failTail && (/^─{10,}$/.test(text) || !(/\S+\.(?:test|spec)\.[cm]?[jt]sx?/.exec(text)?.[0] ?? group!).endsWith(group!))) failTail = null;
     if (failTail && failTail.length < EXCERPT_LINES / 2) failTail.push(text);
     const fail = /^\(fail\) (.+?)(?: \[[\d.]+m?s\])?\s*$/.exec(text);
     if (fail && summary) continue;
