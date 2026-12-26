@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { withPrParts } from "./lib/prParts";
 import { getFunctionName } from "convex/server";
 import { hashToken } from "./apiTokens";
-import { cancelTask, cancelTasksBoundToConversation, completeTaskRun, matchTaskTriggers, reactivateTasksCanceledOnKill, renewLease } from "./agentTasks";
+import { cancelTask, cancelTasksBoundToConversation, claimTask, completeTaskRun, failTaskRun, matchTaskTriggers, reactivateTasksCanceledOnKill, reclaimStaleTasks, renewLease } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
 import { matchPRToConversation, processCheckRunEvent, processPRClosedEvent, processReviewEvent, processReviewCommentEvent } from "./githubWebhooks";
 import { shepherd, watchPRs } from "./prCli";
@@ -339,6 +339,65 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     });
     expect(f.db._tables.review_comments).toHaveLength(1);
     expect(f.pr().shepherd_wake_count).toBe(0);
+  });
+});
+
+describe("a comment stays listed until the message that holds it was sent", () => {
+  // Comment C wakes the session. Then its message is claimed or not, sent or not, the author answers, and D wakes it again.
+  const DAEMON = "daemon_1";
+  const started = async () => {
+    const f = await fixture();
+    await f.toggle("on");
+    let n = 0;
+    const say = (login: string, body: string) => f.db.insert("review_comments", {
+      pull_request_id: f.pr()._id, github_comment_id: ++n, content: body, created_at: Date.now() + n, resolved: false,
+      codecast_origin: false, author_association: "MEMBER", author_github_username: login,
+    });
+    const wakeWith = async (body: string) => {
+      await new Promise((done) => setTimeout(done, 3));
+      await say("samvit", body);
+      await wakeShepherd(f.ctx, f.pr()._id, "issue_comment_created");
+      return (await f.db.get(f.pr().shepherd_task_id)).prompt as string;
+    };
+    const run = { api_token: TOKEN, daemon_id: DAEMON };
+    const claim = async () => expect(await call(claimTask, f.ctx, { ...run, task_id: f.pr().shepherd_task_id })).toMatchObject({ status: "running" });
+    expect(await wakeWith("ask C")).toContain("ask C");
+    const next = async () => { await say("ashot", "thanks, will look"); return wakeWith("ask D"); };
+    return { ...f, run, claim, next };
+  };
+
+  test("claimed, and the send failed", async () => {
+    const f = await started();
+    await f.claim();
+    expect(await call(failTaskRun, f.ctx, { ...f.run, task_id: f.pr().shepherd_task_id, error: "no such pane" })).toBe(true);
+    const prompt = await f.next();
+    expect(prompt).toContain("ask C");
+    expect(prompt).toContain("ask D");
+  });
+
+  test("claimed by a machine that went offline before it sent", async () => {
+    const f = await started();
+    await f.claim();
+    await f.db.patch(f.pr().shepherd_task_id, { lease_expires_at: 1 });
+    await call(reclaimStaleTasks, f.ctx, {});
+    expect((await f.db.get(f.pr().shepherd_task_id)).status).toBe("scheduled");
+    expect(await f.next()).toContain("ask C");
+  });
+
+  test("never claimed, and the shepherd turned off and on", async () => {
+    const f = await started();
+    await f.toggle("off");
+    await f.toggle("on");
+    expect(await f.next()).toContain("ask C");
+  });
+
+  test("sent: the author's answer takes it off the list", async () => {
+    const f = await started();
+    await f.claim();
+    await call(completeTaskRun, f.ctx, { ...f.run, task_id: f.pr().shepherd_task_id, summary: "sent" });
+    const prompt = await f.next();
+    expect(prompt).not.toContain("ask C");
+    expect(prompt).toContain("ask D");
   });
 });
 

@@ -269,10 +269,12 @@ describe("pull_request_review_comment", () => {
     const wakes = (ctx: any) => ctx.db._tables.agent_tasks[0].prompt !== "old" || ctx._scheduled.some((x: any) => x.args?.reason);
     const samvit = { _id: "user_2", name: "Sam", github_username: "samvit" };
     const member = [{ _id: "m1", user_id: "user_2", team_id: TEAM }];
+    const authAccounts = [{ _id: "auth_1", userId: "user_2", provider: "github", providerAccountId: "22" }];
     for (const handle of Object.values(handlers)) {
       expect(wakes(await handle({ users: [{ _id: "user_1" }] }))).toBe(false);
       expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit] }))).toBe(false);
-      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit], team_memberships: member }))).toBe(true);
+      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit], team_memberships: member }))).toBe(false);
+      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit], team_memberships: member, authAccounts }))).toBe(true);
       expect(wakes(await handle({ users: [{ _id: "user_1", github_username: "owner-login" }] }))).toBe(true);
     }
   });

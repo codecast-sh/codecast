@@ -23,6 +23,19 @@ describe("the comments a wake reads", () => {
     expect(more).toBe(true);
   });
 
+  test("one comment on a pull request with thousands reads no more than the limit and one row", async () => {
+    const { db } = world(ROWS_READ * 3);
+    const read: Record<string, number> = {};
+    // Every query of the build, with the rows each one hands back counted.
+    const counted = (table: string, query: any): any => new Proxy(query, { get: (q, key) => typeof q[key] !== "function" ? q[key] : (...args: any[]) => {
+      const out = q[key](...args);
+      if (!(out instanceof Promise)) return counted(table, out);
+      return out.then((rows: any) => { read[table] = (read[table] ?? 0) + (Array.isArray(rows) ? rows.length : rows ? 1 : 0); return rows; });
+    } });
+    await gatherWakeContext({ db: { get: db.get.bind(db), query: (table: string) => counted(table, db.query(table)) } }, PR);
+    expect(read.review_comments).toBe(ROWS_READ + 1);
+  });
+
   test("exactly the limit leaves nothing unread", async () => {
     expect((await newestRows(world(ROWS_READ), "review_comments", "pr_1" as any)).more).toBe(false);
   });

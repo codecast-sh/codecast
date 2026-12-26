@@ -5,6 +5,7 @@ import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { processCommentWebhooks } from "./githubWebhooks";
 import { wake, wakeShepherd } from "./prShepherd";
 import { recordMirror } from "./codeComments";
+import { createUserFromGithub } from "./teams";
 
 const CONV = "conv_1" as any;
 const PR = "pr_1" as any;
@@ -268,13 +269,14 @@ describe("what the prompt holds once the comment has woken the session", () => {
     expect(prompt(ctx)).not.toContain("unrelated note");
 
     // The next wake still lists it: nobody spoke after the wake that first did.
-    ctx.db._tables.agent_tasks[0].run_at = undefined; // the run finished
+    const finishRun = () => Object.assign(ctx.db._tables.agent_tasks[0], { run_at: undefined, last_run_at: Date.now() });
+    finishRun();
     await wakeShepherd(ctx, PR, "issue_comment_created");
     expect(prompt(ctx)).toContain("ask C");
 
     // The session answers after that wake: now it is read.
     ctx.db._tables.review_comments.push(rc({ _id: "answer", github_comment_id: 3, content: "done with C", created_at: FAR, author_github_username: "ashot", author_association: "OWNER" }));
-    ctx.db._tables.agent_tasks[0].run_at = undefined;
+    finishRun();
     await wakeShepherd(ctx, PR, "issue_comment_created");
     expect(prompt(ctx)).not.toContain("ask C");
   });
@@ -346,15 +348,21 @@ describe("a comment that arrives during a long run", () => {
 });
 
 describe("an owner with no linked GitHub account", () => {
-  const unlinked = { users: [{ _id: "user_1" }, { _id: "user_2", github_username: "teammate", github_id: "22" }], team_memberships: [{ _id: "m1", user_id: "user_2", team_id: "team_1" }] };
+  const unlinked = { users: [{ _id: "user_1" }, { _id: "user_2", github_username: "teammate", github_id: "22" }], team_memberships: [{ _id: "m1", user_id: "user_2", team_id: "team_1" }],
+    authAccounts: [{ _id: "auth_2", userId: "user_2", provider: "github", providerAccountId: "22" }], teams: [{ _id: "team_1", name: "Acme" }] };
   const comment = (n: number, login: string, id: number) => ({
     _id: `e${n}`, delivery_id: `e${n}`, event_type: "issue_comment", action: "created", processed: false, created_at: n,
     payload: JSON.stringify({ action: "created", repository: { full_name: "codecast-sh/codecast" }, issue: { number: 12, pull_request: {} },
       comment: { id: 5000 + n, body: `words ${n}`, html_url: `https://github.com/c/${n}`, created_at: new Date(Date.now() + n * 300_000).toISOString(), updated_at: new Date(Date.now() + n * 300_000).toISOString(), user: { login, id }, author_association: "COLLABORATOR" } }),
   });
 
-  test("the session's own replies never wake it again: one wake in ten rounds, each reply minutes after its run ended", async () => {
+  test.each(["without", "after"])("the session's own replies never wake it again, %s a GitHub org import: one wake in ten rounds, each reply minutes after its run ended", async (when) => {
     const ctx = context({}, { ...unlinked, github_webhook_events: [comment(0, "teammate", 22)] }, { author_github_username: "someone-else" });
+    // The import finds nobody with the owner's GitHub account, since they never linked it, and makes a second member for it.
+    if (when === "after") {
+      const made = await (createUserFromGithub as any)._handler(ctx, { github_id: "7", github_username: "owner-on-github", github_avatar_url: "https://github.com/7.png", team_id: "team_1", role: "member" });
+      expect(ctx.db._tables.team_memberships.some((m: any) => m.user_id === made.user_id)).toBe(true);
+    }
     await run(ctx);
     expect(ctx.db._tables.pull_requests[0].shepherd_wake_count).toBe(1);
     for (let round = 1; round <= 10; round++) {
@@ -398,15 +406,6 @@ describe("a wake nobody has picked up yet", () => {
     }
     // A machine takes the run and finishes it; the author answers after that.
     Object.assign(ctx.db._tables.agent_tasks[0], { run_at: undefined, last_run_at: Date.now() });
-    rows(ctx).push(own("answer"));
-    await wakeShepherd(ctx, PR, "issue_comment_created");
-    expect(prompt(ctx)).not.toContain("ask C");
-  });
-
-  test("a claimed run that is scheduled again has been read: its comments are listed", async () => {
-    const ctx = context({}, { review_comments: [rc("C", "ask C", 100)] });
-    await wakeShepherd(ctx, PR, "issue_comment_created");
-    ctx.db._tables.agent_tasks[0].firing_claimed_at = Date.now() + 1;
     rows(ctx).push(own("answer"));
     await wakeShepherd(ctx, PR, "issue_comment_created");
     expect(prompt(ctx)).not.toContain("ask C");

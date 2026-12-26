@@ -53,8 +53,10 @@ Two rules keep the inbound side honest:
   author is the GitHub account of the person who owns the shepherd conversation
   (`users.github_username` without case, then `users.github_id`). An owner with
   neither linked cannot be told apart that way, however long after a run the
-  words arrive, so there only a teammate with a linked GitHub account wakes it,
-  for comments, line comments and reviews alike. Everyone else's words are
+  words arrive, so there only a teammate with a linked GitHub account who has
+  signed in to codecast wakes it, for comments, line comments and reviews alike.
+  A member that a GitHub org import made has not signed in, and may be the
+  owner's own GitHub account. Everyone else's words are
   stored and listed at the next wake. `prShepherd.wakeLimits` and
   `cast pr show` say so, and the pull request page offers the owner the link to
   Settings > Accounts. A limit that stays: when the account the owner linked is
@@ -93,10 +95,12 @@ Two rules keep the inbound side honest:
   (`shepherd_listed_at`); it leaves the list when the author or owner speaks
   after that stamp, and a GitHub edit clears the stamp. The page has no threads,
   so one answer clears every comment listed in the same wake. A wake that
-  replaces one no machine has taken yet (`run_at` is still set and nothing
-  claimed the run, `lib/prWakeUnread.ts`) counts the comments that one stamped
-  as not yet listed, and stamps them again, so they stay across any number of
-  unread wakes. A wake reads the newest 1000 comments and reviews
+  replaces one no run has finished with (`last_run_at` is older than that wake,
+  `lib/prWakeUnread.ts`) counts the comments that one stamped as not yet listed,
+  and stamps them again, so they stay across any number of unread wakes. A
+  claimed run is no proof: the machine claims first and sends after. A comment
+  already answered may be listed once more after the shepherd is turned off and
+  on. A wake reads the newest 1000 comments and reviews
   (`lib/prWakeContext.ts`), and says "at least" when there are more. The newest 25 show,
   in time order, with a line counting the older ones (which are not stamped). A
   page comment keeps 2000 characters, a line comment 400, and a cut says so and
