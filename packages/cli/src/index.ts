@@ -12671,7 +12671,7 @@ program
       }
     }
 
-    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number }[] = [];
+    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number; machine?: { name: string; device_id: string; preparing?: true } }[] = [];
     // A worker counts against this session's subagents.per_session and the
     // per_machine of the machine it runs on (that machine's own); past either it waits.
     const fleetCaps = normalizeSubagentCaps(config.subagents);
@@ -12831,6 +12831,7 @@ program
           cc_account: options.account,
           isolated: ((options.isolated || options.worktree) && !cloud) || undefined,
           device: startDevice,
+          device_default: startDevice && !options.device ? true : undefined,
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
@@ -12846,7 +12847,7 @@ program
         process.exit(1);
       }
       const result = await resp.json() as any;
-      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}), ...(result.start_queue_place ? { start_queue_place: result.start_queue_place as number } : {}) });
+      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}), ...(result.start_queue_place ? { start_queue_place: result.start_queue_place as number } : {}), ...(result.machine ? { machine: result.machine } : {}) });
     }
 
     let labelResult: { createdLabel: boolean; failures: number } | null = null;
@@ -12882,7 +12883,13 @@ program
         ? `  ${c.yellow}shared checkout ${s.branch}${c.reset}${portsNote}`
         : s.worktree ? `  ${c.yellow}${s.worktree}${c.reset}${portsNote}` : "";
       const queued = s.queued ? `  ${c.yellow}queued${c.reset}` : s.start_queue_place ? `  ${c.yellow}queued ${ordinal(s.start_queue_place)}: starts when a machine has room${c.reset}` : "";
-      console.log(`  ${c.cyan}${s.short_id}${c.reset}${wt}${queued}  ${promptGist(s.prompt)}`);
+      const on = s.machine && !cloud ? `  ${c.dim}on${c.reset} ${s.machine.name}` : "";
+      console.log(`  ${c.cyan}${s.short_id}${c.reset}${on}${wt}${queued}  ${promptGist(s.prompt)}`);
+    }
+    const preparing = roster.filter((s) => s.machine?.preparing);
+    if (preparing.length) {
+      const where = [...new Set(preparing.map((s) => s.machine!.name))].join(", ");
+      console.log(`  ${c.dim}${where} is being prepared${options.device ? " and no other machine takes its place" : ""}: the start can still fail there, for one when it has no room${spawnerSession ? ", and this session gets a message if it does" : ""}${c.reset}`);
     }
     const waiting = roster.filter((s) => s.queued).length;
     if (waiting) {

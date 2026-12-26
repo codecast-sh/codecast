@@ -1070,6 +1070,8 @@ export const resumeSession = mutation({
     conversation_id: v.id("conversations"),
     /** A failed cloud park over the context cap: the files to leave out on the retry. */
     leave_out: v.optional(v.array(v.string())),
+    /** A failed cloud park whose host was full: the cloud host picked instead. */
+    device_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthUserId(ctx);
@@ -1079,7 +1081,7 @@ export const resumeSession = mutation({
     // Runner or second-party owner, runner-addressed command — the same core
     // as the dispatch resume handler, so an owned (Mr-Bot-run) session resumes
     // from the owner's inbox exactly like their own.
-    return await resumeConversationSession(ctx, authUserId, args.conversation_id, { leaveOut: args.leave_out });
+    return await resumeConversationSession(ctx, authUserId, args.conversation_id, { leaveOut: args.leave_out, deviceId: args.device_id });
   },
 });
 

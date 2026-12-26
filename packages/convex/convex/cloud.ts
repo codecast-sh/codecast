@@ -26,10 +26,10 @@ import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
 import { requireClaudeProfileOn } from "./sessionLaunch";
-import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
-import { resolveConversationRefRanked } from "./conversationSessionLookup";
+import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, noRoomText, parseOwnerRepo, isClosedSession, formatScheduledTask, type CloudHostAction, type CloudNoRoom, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
+import { distinctShortRef, resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
-import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
+import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, machineNamer } from "./cloudPlacement";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { handleCancelPeerBrowserExec, handleRequestPeerBrowserExec, handleRequestPeerBrowserLink } from "./lib/peerBrowser";
 
@@ -136,7 +136,12 @@ export const placeConversation = mutation({
       cloud_placement_token: undefined,
       cloud_placement_failed_at: undefined,
       cloud_context_too_large: undefined,
-      cloud_placement_progress: undefined,
+      cloud_machine_default: undefined,
+      // A session that went to another host than the one asked for keeps
+      // saying so; any other placement leaves nothing behind.
+      cloud_placement_progress: conv.cloud_placement_progress?.moved_from
+        ? { ...conv.cloud_placement_progress, host_device_id: args.device_id, lines: [], placed_at: Date.now() }
+        : undefined,
       session_error: undefined,
       updated_at: Date.now(),
     });
@@ -247,6 +252,10 @@ export function placementFence(
  * The stamp is what stops the retry loop: a failed park is not re-issued by
  * the heartbeat when a laptop comes online (reissueStrandedCloudSpawns), so a
  * host that cannot be prepared is woken once, not once per laptop wake.
+ *
+ * A full host is told in names, with the machines that have room, and the
+ * session that spawned this one hears every failure as a message: it is
+ * waiting on work that will not start by itself.
  */
 export const reportPlacementFailure = mutation({
   args: {
@@ -269,17 +278,42 @@ export const reportPlacementFailure = mutation({
     if (!conv || conv.user_id.toString() !== userId.toString()) return { recorded: false as const, reason: "not_yours" };
     const fence = placementFence(conv, args.placement_token);
     if (fence) return { recorded: false as const, reason: fence };
-    const progress = (conv as any).cloud_placement_progress;
+    const progress = conv.cloud_placement_progress?.token === args.placement_token ? conv.cloud_placement_progress : undefined;
+    const error = progress?.no_room ? await noRoomError(ctx, userId, progress as CloudPlacementProgress & { no_room: CloudNoRoom }) : args.error;
+    await tellSpawnerNotStarted(ctx, conv, error, args.placement_token);
     await ctx.db.patch(args.conversation_id, {
-      session_error: args.error,
+      session_error: error,
       cloud_placement_failed_at: Date.now(),
-      ...(progress && progress.token === args.placement_token ? { cloud_placement_progress: { ...progress, failed_at: Date.now() } } : {}),
+      ...(progress ? { cloud_placement_progress: { ...progress, failed_at: Date.now() } } : {}),
       cloud_context_too_large: args.context_too_large?.files.length ? { ...args.context_too_large, files: args.context_too_large.files.slice(0, CLOUD_LEAVE_OUT_MAX) } : undefined,
       updated_at: Date.now(),
     });
     return { recorded: true as const };
   },
 });
+
+/** A full host's refusal with the machines' own names instead of their registry ids. */
+async function noRoomError(ctx: { db: any }, userId: Id<"users">, p: CloudPlacementProgress & { no_room: CloudNoRoom }): Promise<string> {
+  const named = await machineNamer(ctx, userId);
+  const nameOf = (h: { host_id: string; host_device_id?: string }) => named(h.host_device_id) ?? h.host_id;
+  return noRoomText(nameOf(p), p.no_room, nameOf);
+}
+
+/** The session that spawned this one, told that it did not start and how to go on. */
+async function tellSpawnerNotStarted(ctx: any, conv: any, error: string, token: string | undefined): Promise<void> {
+  const spawnerId = conv.parent_conversation_id ?? conv.spawned_by_conversation_id;
+  const spawner = spawnerId ? await ctx.db.get(spawnerId) : null;
+  if (!spawner || String(spawner.user_id) !== String(conv.user_id) || spawner.inbox_killed_at || isClosedSession(spawner) || conv.inbox_killed_at) return;
+  const ref = await distinctShortRef(ctx, conv);
+  await enqueuePendingMessage(ctx, spawner, conv.user_id, {
+    content: formatScheduledTask({
+      title: `${ref} did not start`,
+      body: `${ref}${conv.title ? ` "${conv.title}"` : ""} did not start: ${error}\n\nIts brief waits on it. Spawn it again with --device naming another machine and end this one with \`cast kill ${ref}\`, or have a person pick a machine on its page.`,
+    }),
+    origin: "scheduler",
+    client_id: `start-failed:${conv._id}:${token ?? ""}`,
+  });
+}
 
 /**
  * The laptop's `cast cloud start` child reports where the placement stands:
@@ -333,6 +367,7 @@ export const placementTarget = query({
       cloud_workspace: (conv as any).cloud_workspace ?? null,
       cloud_checkout_path: (conv as any).cloud_checkout_path ?? null,
       cloud_start_from: (conv as any).cloud_start_from ?? null,
+      machine_default: conv.cloud_machine_default === true,
       git_remote_url: normalizeRemoteAddress(conv.git_remote_url ?? null),
       worktree_name: conv.worktree_name ?? null,
       model: conv.model ?? null,
