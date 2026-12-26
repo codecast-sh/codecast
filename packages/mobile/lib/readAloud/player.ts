@@ -101,7 +101,7 @@ function startClip(bytes: ArrayBuffer): ReadAloudPlayback {
 }
 
 /** A holder, not module state the shared guards track: one app, one player. */
-const slot: { player: ReadAloud | null; convex: ConvexAction | null; conversationId: string | null; binds: number; played: boolean; watching: boolean } = { player: null, convex: null, conversationId: null, binds: 0, played: false, watching: false };
+const slot: { player: ReadAloud | null; convex: ConvexAction | null; conversationId: string | null; binds: number; played: boolean; watching: boolean; auto: boolean } = { player: null, convex: null, conversationId: null, binds: 0, played: false, watching: false, auto: false };
 
 /**
  * A clip, once the app is in front: no clip ever starts while it is not, because nothing in front could stop it. In the
@@ -228,8 +228,28 @@ export function startReadAloud(req: ReadAloudRequest & { conversationId: string 
   if (!readAloudAvailable()) return READ_ALOUD_NEEDS_UPDATE;
   slot.conversationId = req.conversationId;
   slot.played = false;
+  slot.auto = false;
   player().start({ ...req, scope: req.conversationId });
   return null;
+}
+
+/**
+ * A new reply, read by itself. Never cuts a read that plays, never starts with
+ * the app out of front (nothing could stop it), never under a call or a
+ * recording. False when it did not start; nothing is shown either way.
+ */
+export function startAutoReadAloud(req: ReadAloudRequest & { conversationId: string }): boolean {
+  if (readAloudBusy() || !readAloudAvailable() || AppState.currentState !== 'active') return false;
+  if (!player().startAuto({ ...req, scope: req.conversationId })) return false;
+  slot.conversationId = req.conversationId;
+  slot.played = false;
+  slot.auto = true;
+  return true;
+}
+
+/** Whether the read now playing is a new reply read by itself (turning that off ends it). */
+export function readAloudIsAuto(): boolean {
+  return slot.auto && readAloudState().phase !== 'idle';
 }
 
 export function stopReadAloud(): void {
@@ -255,5 +275,6 @@ export function _resetReadAloudForTests(): void {
   slot.binds = 0;
   slot.conversationId = null;
   slot.played = false;
+  slot.auto = false;
   _resetReadAloudModulesForTests();
 }

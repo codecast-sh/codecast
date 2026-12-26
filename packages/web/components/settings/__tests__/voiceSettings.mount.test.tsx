@@ -188,3 +188,41 @@ test("Read aloud is a switch: off until the person turns it on, one write each w
     await m.done();
   }
 });
+
+test("Read new replies sits under Read aloud, only while that is on, and is off until the person turns it on", async () => {
+  const m = await mount(false, 0);
+  try {
+    const { useInboxStore } = await import("../../../store/inboxStore");
+    const writes: Array<[string, boolean]> = [];
+    const set = (patch: object) => useInboxStore.setState({ currentUser: { ...useInboxStore.getState().currentUser, ...patch } } as any);
+    useInboxStore.setState({
+      setReadAloud: (on: boolean) => (writes.push(["aloud", on]), set({ read_aloud: on ? "on" : undefined, ...(on ? {} : { read_aloud_replies: undefined }) }), Promise.resolve()),
+      setReadAloudReplies: (on: boolean) => (writes.push(["replies", on]), set({ read_aloud_replies: on ? "on" : undefined }), Promise.resolve()),
+    } as any);
+    const replies = () => m.q('button[aria-label="Read new replies"]');
+    const labels = () => [...m.w.document.querySelectorAll('button[role="switch"]')].map((b: any) => b.getAttribute("aria-label"));
+    assert.equal(replies(), null, "hidden while Read aloud is off: it rests on it");
+    await m.press(m.q('button[aria-label="Read aloud"]')!);
+    assert.ok(replies(), "shown once Read aloud is on");
+    assert.deepEqual(labels().slice(0, 4), ["Dictation", "Read aloud", "Read new replies", "Recognize my voice in recordings"]);
+    assert.equal(replies()!.getAttribute("aria-checked"), "false", "off until the person turns it on");
+    await m.press(replies()!);
+    assert.equal(replies()!.getAttribute("aria-checked"), "true");
+    await m.press(replies()!);
+    assert.equal(replies()!.getAttribute("aria-checked"), "false");
+    await m.press(replies()!);
+    // Read aloud off takes it away and turns it off.
+    await m.press(m.q('button[aria-label="Read aloud"]')!);
+    assert.equal(replies(), null);
+    assert.deepEqual(writes, [["aloud", true], ["replies", true], ["replies", false], ["replies", true], ["aloud", false]]);
+    assert.equal((useInboxStore.getState().currentUser as any).read_aloud_replies, undefined);
+  } finally {
+    await m.done();
+  }
+});
+
+test("Read new replies has Chinese words", async () => {
+  const zh = (await import("../../../../shared/i18n/catalogs/zh-CN/settings")).settingsZhCN;
+  assert.ok(zh["Read new replies"]);
+  assert.ok(zh["Reads a finished reply in the open conversation."]);
+});

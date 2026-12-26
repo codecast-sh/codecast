@@ -7,7 +7,8 @@
 //
 // Read aloud lives here too: the same vendor path in the other direction. Its
 // switch is `users.read_aloud` ("on": the action on a reply), off until the
-// person turns it on. The audio is made from a STORED message the caller may
+// person turns it on, and `users.read_aloud_replies` ("on": a finished reply is
+// also read as it arrives, only while read_aloud is on). The audio is made from a STORED message the caller may
 // read, never from text a client sends, and is returned, not kept.
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -105,12 +106,22 @@ export const mintDictationToken = action({
   },
 });
 
-/** Settings › Voice: Read aloud (the action on a reply). Off clears the field. */
+/** Settings › Voice: Read aloud (the action on a reply). Off clears the field, and Read new replies with it. */
 export const setReadAloud = mutation({
   args: { enabled: v.boolean() },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
-    await ctx.db.patch(userId, { read_aloud: args.enabled ? "on" : undefined });
+    await ctx.db.patch(userId, args.enabled ? { read_aloud: "on" } : { read_aloud: undefined, read_aloud_replies: undefined });
+  },
+});
+
+/** Settings › Voice: Read new replies. It rests on Read aloud, so it can only be turned on while that is on. */
+export const setReadAloudReplies = mutation({
+  args: { enabled: v.boolean() },
+  handler: async (ctx, args) => {
+    const userId = await requireUser(ctx);
+    if (args.enabled && !(await ctx.db.get(userId))?.read_aloud) throw new Error("Turn on Read aloud first");
+    await ctx.db.patch(userId, { read_aloud_replies: args.enabled ? "on" : undefined });
   },
 });
 

@@ -48,6 +48,7 @@ const listeners = new Set<() => void>();
 const setStore = (next: any) => { storeState = { ...storeState, ...next }; listeners.forEach((l) => l()); };
 const writes: boolean[] = [];
 const readWrites: boolean[] = [];
+const replyWrites: boolean[] = [];
 let failWith: Error | null = null;
 mock.module('@codecast/web/store/inboxStore', () => {
   const useInboxStore = (selector: (s: any) => unknown) =>
@@ -57,6 +58,11 @@ mock.module('@codecast/web/store/inboxStore', () => {
       readWrites.push(v);
       if (failWith) throw failWith;
       setStore({ currentUser: { ...storeState.currentUser, read_aloud: v ? 'on' : undefined } });
+    },
+    setReadAloudReplies: async (v: boolean) => {
+      replyWrites.push(v);
+      if (failWith) throw failWith;
+      setStore({ currentUser: { ...storeState.currentUser, read_aloud_replies: v ? 'on' : undefined } });
     },
     setDictationEnabled: async (v: boolean) => {
       writes.push(v);
@@ -78,6 +84,7 @@ beforeAll(async () => {
 beforeEach(() => {
   writes.length = 0;
   readWrites.length = 0;
+  replyWrites.length = 0;
   notices.length = 0;
   failWith = null;
   canPlay = true;
@@ -156,6 +163,38 @@ test('a save the server refuses for good says so', async () => {
   failWith = new Refused('Uncaught Error: no');
   await TestRenderer.act(async () => { toggle().props.onValueChange(true); });
   expect(notices).toEqual(["Couldn't save. Try again"]);
+});
+
+test('Read new replies sits under Read aloud, only while that is on, and is off until the person turns it on', async () => {
+  const m = await mount();
+  const toggle = (label: string) => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === label)[0];
+  expect(toggle('Read new replies')).toBeUndefined();
+  await TestRenderer.act(async () => { toggle('Read aloud')!.props.onValueChange(true); });
+  const replies = toggle('Read new replies')!;
+  // Beside Read aloud, in the same group, after it.
+  expect(replies.parent).toBe(toggle('Read aloud')!.parent);
+  expect(replies.parent!.props.children.flat().filter(Boolean).map((c: any) => c.props.label)).toEqual(['Read aloud', 'Read new replies']);
+  expect(replies.props.value).toBe(false);
+  await TestRenderer.act(async () => { toggle('Read new replies')!.props.onValueChange(true); });
+  expect([replyWrites, toggle('Read new replies')!.props.value]).toEqual([[true], true]);
+  await TestRenderer.act(async () => { toggle('Read new replies')!.props.onValueChange(false); });
+  expect([replyWrites, toggle('Read new replies')!.props.value]).toEqual([[true, false], false]);
+});
+
+test('Read new replies is not on by Read aloud alone, and a refused save says so once', async () => {
+  const m = await mount();
+  const toggle = (label: string) => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === label)[0];
+  await TestRenderer.act(async () => setStore({ currentUser: { _id: 'u1', dictation_enabled: true, read_aloud: 'on' } }));
+  expect(toggle('Read new replies')!.props.value).toBe(false);
+  failWith = new Refused('no');
+  await TestRenderer.act(async () => { toggle('Read new replies')!.props.onValueChange(true); });
+  expect(notices).toEqual(["Couldn't save. Try again"]);
+});
+
+test('Read new replies is not shown while Read aloud is off, even if an old value is left behind', async () => {
+  const m = await mount();
+  await TestRenderer.act(async () => setStore({ currentUser: { _id: 'u1', dictation_enabled: true, read_aloud_replies: 'on' } }));
+  expect(m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read new replies')).toHaveLength(0);
 });
 
 test('a refusal the app already showed is not said a second time', async () => {
