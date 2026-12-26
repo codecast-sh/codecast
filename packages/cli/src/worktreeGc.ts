@@ -392,7 +392,8 @@ export async function releaseTree(repoRoot: string, worktreePath: string, hooks?
     await ws.releaseWorkspace(wt.repoRoot, wt.name, hooks);
     return;
   }
-  deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"]), hooks), repoRoot);
+  const { pruneWorktrees } = await import("./workspace/acquireLeftovers.js");
+  deleteInBackground(await trashWhile(worktreePath, () => pruneWorktrees(repoRoot, 30_000), hooks), repoRoot);
 }
 
 /** The reason a worktree is locked with ("" when it gives none), or null when it is not locked. */
