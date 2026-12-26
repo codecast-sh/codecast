@@ -22,6 +22,7 @@ import { tailwindInWorker } from "./plugins/tailwindWorker";
 import { stallWatchdogPlugin } from "./plugins/stallWatchdog";
 import { convexPreconnectPlugin } from "./plugins/convexPreconnect";
 import { mcpProxyPlugin } from "./plugins/mcpProxy";
+import { fixtureModePlugin } from "./plugins/fixtureMode";
 import { frameCheckResponse } from "./server/frameCheck";
 import { uiFontPreloadPlugin } from "./plugins/uiFontPreload";
 import { precacheScope } from "./plugins/precacheScope";
@@ -132,6 +133,8 @@ export default defineConfig(({ mode, command }) => ({
     castPlayerScriptPlugin(),
     // POST /__cast/dev-session: a signed-out dev origin's session for the local `cast` user.
     devSignInPlugin(),
+    // Fixture mode (cast dev --fixture) stops here if it could reach a real backend or account.
+    fixtureModePlugin(),
     // Inlines the browser → desktop hand-off gate into <head> so a page bound
     // for the desktop app never boots, and re-injects the boot chunk's
     // modulepreload hints on a normal load.

@@ -233,6 +233,8 @@ Install [Codecast for Chrome](https://chromewebstore.google.com/detail/codecast/
 
 A dev server signs itself in. Every `cast dev` port is a fresh origin with nothing in its localStorage, so a dev build that boots signed out first POSTs to `/__cast/dev-session` on its own server (`packages/web/plugins/devSignIn.ts`, serve only, never in a production build). That mints a session for the user this machine's `cast` is signed in as, through the same `run.sh verification:mintSession`, from this checkout or the main checkout behind a worktree. The app installs it before it boots (`lib/devSignIn.ts`). Only a same-origin page on this machine gets an answer. A machine without the admin key, or a dev server pointed at another deployment, stays signed out and logs why in the console. Sign-in pages (`/login`, `/signup`, …) never sign themselves in, so the signed-out flows stay testable. The root is the marketing page either way, so open `/inbox`.
 
+To look at a screen without anyone's account, run `cast dev --fixture`. It serves the web app over an invented workspace (`packages/web/lib/acmeWorld`), with no backend and no sign-in address, and refuses to start when it could reach a real backend or finds a signed-in `cast` (`packages/web/plugins/fixtureMode.ts`).
+
 The surface list lives in `@codecast/shared/contracts/appSurfaces.ts`. A test in `routes.manifest.test.ts` fails when a param-free signed-in route is missing from it, or when it names a route the router no longer serves.
 
 ### Convex test scripts

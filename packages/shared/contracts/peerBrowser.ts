@@ -192,7 +192,7 @@ function validateVerbTokens(
   for (const arg of rest) {
     const { name } = parseFlagToken(arg);
     if (FORBIDDEN_IO_FLAGS.has(name)) {
-      return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline or use --on host` };
+      return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline` };
     }
   }
 
@@ -210,7 +210,7 @@ function validateVerbTokens(
     const arg = rest[i]!;
     if (arg === "-") {
       if (spec.rejectDashStdin) {
-        return { ok: false, reason: `'${verb} -' reads stdin and cannot run over peer relay; pass arguments inline or use --on host` };
+        return { ok: false, reason: `'${verb} -' reads stdin and cannot run over peer relay; pass arguments inline` };
       }
       positionals.push(arg);
       continue;
@@ -229,7 +229,7 @@ function validateVerbTokens(
       }
       const { name, hasInlineValue } = parseFlagToken(arg);
       if (FORBIDDEN_IO_FLAGS.has(name)) {
-        return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline or use --on host` };
+        return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline` };
       }
       if (bools.has(name)) {
         if (hasInlineValue) return { ok: false, reason: `boolean flag '${name}' takes no value` };
@@ -283,7 +283,7 @@ function validateVerbTokens(
     for (const rawStep of positionals) {
       if (!rawStep.trim()) return { ok: false, reason: "empty step in 'do'" };
       if (rawStep.trim() === "-") {
-        return { ok: false, reason: "'do -' reads stdin and cannot run over peer relay; pass steps as arguments or use --on host" };
+        return { ok: false, reason: "'do -' reads stdin and cannot run over peer relay; pass steps as arguments" };
       }
       // Split with the EXACT same `tokenize` that `runFlow` (`cliEngine.ts`) uses
       // so quotes and apostrophes are parsed identically on both sides.

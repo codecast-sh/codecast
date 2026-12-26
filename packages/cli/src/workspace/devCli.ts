@@ -11,12 +11,35 @@ import { fmt, icons } from "../colors.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { exitForApproval, isNeedsApproval } from "../secrets/approval.js";
 import { loadProjectEnv, type VaultMap } from "../secrets/projectMap.js";
+import { detectFixtureService, FIXTURE_SCRIPT } from "./detect.js";
 import { resolveManifest } from "./resolver.js";
 import {
   checkoutRoot, devServices, ensureService, readRecord, serviceStatus, stopService,
   type DevService, type DevStatus, type StartOptions,
 } from "./dev.js";
 import { countOption } from "../argChecks.js";
+
+const FIXTURE_NAME = "web-fixture";
+/** Clear of the ports projects give their own dev servers. */
+const FIXTURE_PORTS = { base: 3600, range: 200 };
+
+/**
+ * What `cast dev --fixture` starts: the project's `dev:fixture` script and
+ * nothing else. It gets no [vault] env, since a copy that needs no account
+ * needs no secret either, and it throws where the project has no such script:
+ * starting the ordinary dev server in its place would hand an agent that asked
+ * for invented data a page signed in as the person.
+ */
+export function fixtureStart(checkout: string, names: string[]): { service: DevService; manifest: ReturnType<typeof resolveManifest> } {
+  if (names.length) throw new Error(`--fixture starts one server of its own and takes no service name (got ${names.join(", ")})`);
+  const spec = detectFixtureService(checkout);
+  if (!spec) throw new Error(`this project has no test copy: its web app's package.json has no "${FIXTURE_SCRIPT}" script. Nothing was started`);
+  const manifest = resolveManifest(checkout);
+  return {
+    service: { name: FIXTURE_NAME, spec, portName: "fixture" },
+    manifest: { ...manifest, vault: undefined, ports: { ...manifest.ports, fixture: FIXTURE_PORTS } },
+  };
+}
 
 function loadServices(names: string[]): { checkout: string; manifest: ReturnType<typeof resolveManifest>; services: DevService[] } {
   const checkout = checkoutRoot();
@@ -65,6 +88,18 @@ export function vaultEnv(deps: PublishDeps, map: VaultMap | undefined, say: (lin
   return () => (loading ??= load());
 }
 
+/** The services, with the test copy among them once `cast dev --fixture` started it here. */
+function loadStarted(names: string[]): ReturnType<typeof loadServices> {
+  const checkout = checkoutRoot();
+  const fixture = readRecord(checkout, FIXTURE_NAME) && detectFixtureService(checkout);
+  if (!fixture) return loadServices(names);
+  const service: DevService = { name: FIXTURE_NAME, spec: fixture, portName: "fixture" };
+  const rest = names.filter((n) => n !== FIXTURE_NAME);
+  if (names.length && !rest.length) return { checkout, manifest: resolveManifest(checkout), services: [service] };
+  const loaded = loadServices(rest);
+  return { ...loaded, services: names.length && rest.length === names.length ? loaded.services : [...loaded.services, service] };
+}
+
 function printStatus(s: DevStatus): void {
   const name = s.name.padEnd(8);
   switch (s.state) {
@@ -89,11 +124,30 @@ function printStatus(s: DevStatus): void {
   }
 }
 
+function loadFixture(names: string[]): ReturnType<typeof loadServices> {
+  const checkout = checkoutRoot();
+  try {
+    const { service, manifest } = fixtureStart(checkout, names);
+    return { checkout, manifest, services: [service] };
+  } catch (err) {
+    console.error(`${fmt.error(icons.cross)} ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}
+
+/** A server cast did not start on the test copy's port may be a signed-in one, so it never passes for the test copy. */
+export function ownFixtureOnly(s: DevStatus): DevStatus {
+  return s.state === "external"
+    ? { name: s.name, state: "failed", reason: `port ${s.port} (PORT_FIXTURE) already answers, and cast dev --fixture did not start it` }
+    : s;
+}
+
 export function registerDevCommand(program: Command, deps: PublishDeps): void {
   const dev = program
     .command("dev")
     .argument("[service...]", "Services to start (default: all)")
     .description(commandGroup("dev").description)
+    .option("--fixture", "Start a test copy of the web app over invented data: no account, no backend")
     .option("--timeout <sec>", "Seconds to wait for each server to answer")
     .option("--json", "Output JSON")
     .addHelpText("after", `
@@ -101,34 +155,38 @@ Services come from .codecast/workspace.toml ([services.<name>]), or are detected
 
   cast dev                   start (or reuse) every service and print each URL
   cast dev web               only the service named web
+  cast dev --fixture         a test copy of the web app over invented data, with no
+                             account and no backend (the web app's ${FIXTURE_SCRIPT} script)
   cast dev status            what runs here, starting nothing
   cast dev logs web -n 200   the last 200 lines of web's output (-f to follow)
   cast dev stop web
 
 The daemon stops a server whose checkout is gone, whose runner crashed, or that
 had no client (an open tab counts) for 2 hours awake; cast dev starts it again.`)
-    .action(async (names: string[], o: { timeout?: string; json?: boolean }) => {
+    .action(async (names: string[], o: { fixture?: boolean; timeout?: string; json?: boolean }) => {
       const timeoutSec = o.timeout === undefined ? undefined : Number(o.timeout);
       if (timeoutSec !== undefined && !(timeoutSec > 0)) {
         console.error(`${fmt.error(icons.cross)} --timeout takes seconds, like --timeout 120, not '${o.timeout}'`);
         process.exit(1);
       }
-      const { checkout, manifest, services } = loadServices(names);
+      const { checkout, manifest, services } = o.fixture ? loadFixture(names) : loadServices(names);
       const secretEnv = vaultEnv(deps, manifest.vault, (line) => console.error(fmt.warning(`  ${line}`)));
       const results: DevStatus[] = [];
       for (const svc of services) {
-        const status = await ensureService(svc, {
+        const found = await ensureService(svc, {
           checkout, manifest, secretEnv,
           timeoutSec,
           onWait: o.json ? undefined : (s, sec) => console.log(fmt.muted(`  ${s.name}: waiting for it to answer (${sec}s)`)),
           onNote: o.json ? undefined : (line) => console.log(fmt.muted(`  ${line}`)),
         });
+        const status = o.fixture ? ownFixtureOnly(found) : found;
         results.push(status);
         if (!o.json) printStatus(status);
       }
       if (o.json) console.log(JSON.stringify(results, null, 2));
       else if (results.some((r) => r.state === "started" || r.state === "running")) {
-        console.log(fmt.muted(`  open it with cast browser open <url> (signed out? cast browser sync <url>); show your human with cast preview <url>`));
+        const signedOut = o.fixture ? "" : " (signed out? cast browser sync <url>)";
+        console.log(fmt.muted(`  open it with cast browser open <url>${signedOut}; show your human with cast preview <url>`));
       }
       if (results.some((r) => r.state === "failed")) process.exit(1);
     });
@@ -138,7 +196,7 @@ had no client (an open tab counts) for 2 hours awake; cast dev starts it again.`
     .description("Show which dev servers run in this checkout, without starting any")
     .option("--json", "Output JSON")
     .action(async (names: string[], o: { json?: boolean }) => {
-      const { checkout, manifest, services } = loadServices(names);
+      const { checkout, manifest, services } = loadStarted(names);
       const results = await Promise.all(services.map((s) => serviceStatus(s, checkout, manifest)));
       if (o.json) console.log(JSON.stringify(results, null, 2));
       else results.forEach(printStatus);
@@ -148,7 +206,7 @@ had no client (an open tab counts) for 2 hours awake; cast dev starts it again.`
     .argument("[service...]")
     .description("Stop dev servers cast dev started in this checkout")
     .action(async (names: string[]) => {
-      const { checkout, services } = loadServices(names);
+      const { checkout, services } = loadStarted(names);
       for (const svc of services) {
         const stopped = await stopService(svc, checkout);
         console.log(stopped ? `${fmt.success(icons.check)} ${svc.name} stopped` : fmt.muted(`- ${svc.name} was not running`));
@@ -170,7 +228,7 @@ had no client (an open tab counts) for 2 hours awake; cast dev starts it again.`
     .option("-n, --lines <n>", "Lines from the end", countOption, 80)
     .option("-f, --follow", "Keep printing as it writes")
     .action((name: string | undefined, o: { lines: number; follow?: boolean }) => {
-      const { checkout, services } = loadServices(name ? [name] : []);
+      const { checkout, services } = loadStarted(name ? [name] : []);
       if (services.length > 1) {
         console.error(`${fmt.error(icons.cross)} name the service whose output to print: ${services.map((s) => s.name).join(", ")}`);
         console.error(fmt.muted(`  cast dev logs ${services[0].name}`));

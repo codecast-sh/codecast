@@ -22,6 +22,9 @@ import { DEFAULT_BROWSER } from "./manifest.js";
 import { SHARE_CANDIDATES, resolveSharedDirectories } from "./share.js";
 import type { ServiceSpec, WorkspaceManifest } from "./types.js";
 
+/** The package.json script that serves the web app over invented data, with no account. */
+export const FIXTURE_SCRIPT = "dev:fixture";
+
 export type JsPackageManager = "bun" | "pnpm" | "yarn" | "npm";
 
 /**
@@ -233,19 +236,26 @@ function detectWebApp(repoRoot: string): string | null {
 }
 
 /**
- * The web app's dev server as a service `cast dev` can start: its package's
- * `dev` script, given the workspace's web port. Every framework detectWebApp
- * knows accepts `--port`, and each package manager below forwards trailing
- * arguments to the script (npm needs the `--`).
+ * The web app's dev server as a service `cast dev` can start: one of its
+ * package's scripts, given the port in PORT_<portName>. Every framework
+ * detectWebApp knows accepts `--port`, and each package manager below forwards
+ * trailing arguments to the script (npm needs the `--`).
  */
-function detectDevService(repoRoot: string, appDir: string, pm: JsPackageManager): ServiceSpec | null {
+function detectDevService(repoRoot: string, appDir: string, pm: JsPackageManager, script = "dev", portName = "web"): ServiceSpec | null {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, appDir, "package.json"), "utf-8")) as { scripts?: Record<string, string> };
-    if (!pkg.scripts?.["dev"]) return null;
+    if (!pkg.scripts?.[script]) return null;
   } catch {
     return null;
   }
-  const run = pm === "npm" ? "npm run dev --" : pm === "yarn" ? "yarn dev" : `${pm} run dev`;
+  const run = pm === "npm" ? `npm run ${script} --` : pm === "yarn" ? `yarn ${script}` : `${pm} run ${script}`;
   const cd = appDir ? `cd ${appDir} && ` : "";
-  return { mode: "isolated", start: `${cd}${run} --port "$PORT_WEB"`, port: "web" };
+  return { mode: "isolated", start: `${cd}${run} --port "$PORT_${portName.toUpperCase()}"`, port: portName };
+}
+
+/** The web app package's own test copy over invented data: its `dev:fixture` script, which `cast dev --fixture` runs. Null when it has none. */
+export function detectFixtureService(repoRoot: string): ServiceSpec | null {
+  const js = detectJsPackageManager(repoRoot);
+  const webApp = js ? detectWebApp(repoRoot) : null;
+  return js && webApp !== null ? detectDevService(repoRoot, webApp, js.name, FIXTURE_SCRIPT, "fixture") : null;
 }

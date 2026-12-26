@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:fixture": "bun scripts/fixture-server.ts",
     "build": "NODE_OPTIONS=--max-old-space-size=8192 node scripts/build.mjs",
     "start": "bun run server/index.ts",
     "preview": "vite preview",

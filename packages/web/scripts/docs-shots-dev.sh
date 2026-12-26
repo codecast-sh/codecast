@@ -2,6 +2,7 @@
 # The docs shots dev server (lib/docsShots): the real web app over the Acme
 # fixture world, no server, no account. Its own port, so its own origin,
 # storage and outbox, apart from any dev server signed in to a real account.
+# The same server as `cast dev --fixture` (scripts/fixture-server.ts).
 # Idempotent: reuses a running server. Runs detached in tmux (docs-shots-web);
 # its output is in /tmp/docs-shots-web.log.
 #
@@ -22,7 +23,7 @@ up() { curl -sf -o /dev/null "http://localhost:$PORT/" ; }
 if ! up; then
   tmux kill-session -t "$SESSION" 2>/dev/null || true
   tmux new-session -d -s "$SESSION" -c "$WEB" \
-    "VITE_DOCS_SHOTS=1 exec bunx vite --port $PORT --strictPort --host 127.0.0.1 >$LOG 2>&1"
+    "exec bun scripts/fixture-server.ts --port $PORT >$LOG 2>&1"
   for _ in $(seq 1 180); do up && break; sleep 1; done
   up || { echo "docs shots server did not answer on :$PORT; see $LOG" >&2; tail -20 "$LOG" >&2; exit 1; }
 fi
