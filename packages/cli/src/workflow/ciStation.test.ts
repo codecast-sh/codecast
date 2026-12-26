@@ -108,6 +108,13 @@ describe("cast flow ci: green is GitHub's", () => {
       expect((await station(fakeGh({ polls: [{ rollup: [guard] }], workflows: {}, repoFiles: ciToml }))).result).toMatchObject({ green: false, timed_out: true, not_started: ["codecast/app-ci-landing"] });
       expect((await station(fakeGh({ polls: [{ rollup: [status("codecast/app-ci-landing", "ERROR")] }], workflows: {}, repoFiles: ciToml }))).result).toMatchObject({ green: false, timed_out: false });
     });
+    test("a ci.toml key this CLI does not know hides nothing, and a file that does not parse is waited on, never green", async () => {
+      const at = (toml: string) => station(fakeGh({ polls: [{ rollup: [guard] }], workflows: {}, repoFiles: { ".codecast/ci.toml": toml } }));
+      expect((await at('new_key = 1\nname = "app-ci"\n')).result).toMatchObject({ green: false, timed_out: true, not_started: ["codecast/app-ci-landing"] });
+      const broken = await at('name = "app-ci');
+      expect(broken.result).toMatchObject({ green: false, timed_out: true });
+      expect(broken.summary).toContain(".codecast/ci.toml does not parse");
+    });
     test("while GitHub still runs ci.yml its run decides without the pool's status", async () => {
       expect((await station(fakeGh({ polls: [{ rollup: [check("test", "SUCCESS", 1)] }], repoFiles: ciToml }))).result.green).toBe(true);
     });
@@ -193,7 +200,7 @@ describe("cast flow ci: green is GitHub's", () => {
     const gh = fakeGh({ polls: [], fail: (a) => (a.startsWith("pr view") ? { code: 1, out: "HTTP 401: Bad credentials" } : null) });
     const { result, summary } = await station(gh, { deadlineMs: 5 * 60_000 });
     expect(result).toEqual(verdict({ head_sha: null, timed_out: true, failing: [expect.objectContaining({ job: "ci-station", excerpt: "Could not read the pull request's CI before the deadline: gh pr view failed: HTTP 401: Bad credentials" })] }));
-    expect(summary).toBe("CI timed out on #7 after 5m: gh kept failing (gh pr view failed: HTTP 401: Bad credentials)");
+    expect(summary).toBe("CI timed out on #7 after 5m: it could not be read (gh pr view failed: HTTP 401: Bad credentials)");
   });
 
   test("an unreadable workflow list or file list is never read as nothing more to come", async () => {

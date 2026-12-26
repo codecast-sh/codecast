@@ -9,7 +9,7 @@
 // exits 0 with one line saying why: an approved task whose merge is left to
 // a person is not a failed run.
 
-import { requiredLanding } from "./workflow/poolCi.js";
+import { poolCiOn, poolStandsIn } from "./workflow/poolCi.js";
 import { GIT_PUSH } from "./gitPush.js";
 import { spawnSync } from "./proc.js";
 import { withIndexLockRecoverySync } from "./gitIndexLock.js";
@@ -62,17 +62,16 @@ export function checksGreen(rollup: unknown): { green: boolean; detail: string }
 }
 
 /** Why a pull request's green rollup is not enough yet: the repository's own CI pool runs its CI in GitHub's place and
- *  has not reported on it, so nothing that ran its tests is among those checks. Null when nothing is missing. */
+ *  has not reported on it, so nothing that ran its tests is among those checks. Null when nothing is missing; a ci.toml that
+ *  cannot be read is a reason too. */
 function poolSilent(exec: Exec, cwd: string, into: string, rollup: unknown): string | null {
-  const toml = exec("git", ["show", `origin/${into}:.codecast/ci.toml`], cwd);
-  if (toml.status !== 0) return null;
-  const landing = requiredLanding(toml.stdout, () => {
-    const r = exec("gh", ["api", "--paginate", "repos/{owner}/{repo}/actions/workflows", "--jq", '.workflows[] | select(.state == "active") | .path'], cwd);
-    return r.status === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : null;
-  });
-  const context = typeof landing === "string" ? landing : landing?.unread;
-  if (!context || (rollup as any[]).some((c) => (c?.context ?? c?.name) === context)) return null;
-  return typeof landing === "string" ? `${context} has not reported` : `${context} has not reported, and GitHub did not say whether it runs CI itself`;
+  const pool = poolCiOn(exec, cwd, into);
+  if (!pool) return null;
+  if ("unread" in pool) return pool.unread;
+  if ((rollup as any[]).some((c) => (c?.context ?? c?.name) === pool.landing)) return null;
+  const standsIn = poolStandsIn(exec, cwd, pool);
+  if (!standsIn) return null;
+  return `${pool.landing} has not reported${standsIn === true ? "" : `, and ${standsIn.unread}`}`;
 }
 
 /** Merge `branch` into `into`. With a pull request, `mergePullRequest` after

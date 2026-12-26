@@ -16,7 +16,7 @@
 // its verdict decides, read from the commit status codecast's App posts; GitHub's
 // runs decide only while the pool has said nothing.
 import { defaultExec, type Exec } from "../lineMerge.js";
-import { poolCiOf } from "./poolCi.js";
+import { poolCiOn, poolStandsIn } from "./poolCi.js";
 import { stationCli, type StationCli } from "./stationReexec.js";
 
 type Run = { databaseId: number; workflowName?: string; headSha: string; status: string; conclusion: string | null; event?: string };
@@ -87,22 +87,24 @@ const POOL_DEPTH = 20;
 
 /**
  * Main's CI as the repository's pool has it, or null when it names no pool, or the pool has said nothing on the newest
- * commits. The newest commit with a verdict judges main. One the pool ran no job on, or gave up on (its run superseded),
+ * commits while GitHub runs the workflow too. What could not be read is a reason to wait: with GitHub's workflow off, its
+ * last runs are old, and one of them would pass for main's verdict. The newest commit with a verdict judges main. One the pool ran no job on, or gave up on (its run superseded),
  * is passed over like a commit CI never runs on; one it has said nothing on yet is waited for.
  */
-function poolMainCi(exec: Exec, cwd: string, base: string, head: string, now: number): MainCi | null {
-  const toml = exec("git", ["show", `origin/${base}:.codecast/ci.toml`], cwd);
-  const pool = toml.status === 0 ? poolCiOf(toml.stdout) : null;
+function poolMainCi(exec: Exec, cwd: string, base: string, head: string, now: number): MainCi | { reason: string } | null {
+  const pool = poolCiOn(exec, cwd, base);
   if (!pool) return null;
+  if ("unread" in pool) return { reason: pool.unread };
   // The pool's verdict counts only as codecast's App posted it: anyone who can push can post a status.
   const jq = `[.[] | select(.context == ${JSON.stringify(pool.main)} and .creator.login == "codecast-sh[bot]")][0] // empty | {state, description}`;
   let unsaid: string | null = null;
   const under = commitsUnder(exec, cwd, base, head).slice(0, POOL_DEPTH);
   for (const [i, sha] of under.entries()) {
     const r = exec("gh", ["api", `repos/{owner}/{repo}/commits/${sha}/statuses?per_page=100`, "--jq", jq], cwd);
-    if (r.status !== 0) return null;
+    const unread = { reason: `gh could not read ${pool.main} on ${short(sha)}` };
+    if (r.status !== 0) return unread;
     let status: { state: string; description?: string } | null = null;
-    try { status = r.stdout.trim() ? JSON.parse(r.stdout) : null; } catch { return null; }
+    try { status = r.stdout.trim() ? JSON.parse(r.stdout) : null; } catch { return unread; }
     if (!status) { if (!unsaid && !noCiComing(exec, cwd, sha, now)) unsaid = sha; continue; }
     if (status.state === "error" || status.description?.startsWith("not triggered")) continue;
     // A newer commit still to be judged: main is not known green or red until it is.
@@ -111,7 +113,9 @@ function poolMainCi(exec: Exec, cwd: string, base: string, head: string, now: nu
     const failed = state === "red" ? [{ databaseId: 0, workflowName: status.description || `${pool.name} failed`, headSha: sha, status: "completed", conclusion: "failure" }] : [];
     return { head, judged: sha, skipped: i, state, runs: 1, failed };
   }
-  return null;
+  const standsIn = poolStandsIn(exec, cwd, pool);
+  if (!standsIn) return null;
+  return { reason: standsIn === true ? `${pool.main} has not reported on main's newest commits` : standsIn.unread };
 }
 
 /** The default branch's head and its CI: green, red (with the failed runs), or still going, on the commit it judged. */

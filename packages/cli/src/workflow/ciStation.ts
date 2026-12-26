@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "../proc.js";
 import { LINE_PROFILE_REL_PATH, parseLineProfileText } from "../lineProfile.js";
 import { jobFailures, type CiFailure, type NamedFailure } from "@codecast/shared/contracts/ciFailures";
-import { requiredLanding } from "./poolCi.js";
+import { poolCiOf } from "./poolCi.js";
 import { stationCli, type StationCli } from "./stationReexec.js";
 
 export type Gh = (args: string[]) => { code: number; out: string };
@@ -304,7 +304,7 @@ class Station {
         if (this.now() >= deadline) {
           result.timed_out = true;
           result.failing.push(stationFailure(`Could not read the pull request's CI before the deadline: ${read}`));
-          return `CI timed out on #${o.pr} after ${minutes(o.deadlineMs)}: gh kept failing (${read.split("\n")[0]})`;
+          return `CI timed out on #${o.pr} after ${minutes(o.deadlineMs)}: it could not be read (${read.split("\n")[0]})`;
         }
         const line = `Cannot read CI for #${o.pr} (${read.split("\n")[0]}); trying again, ${clock()}`;
         if (line !== said) this.progress((said = line));
@@ -462,7 +462,9 @@ class Station {
     const active = list.out.split("\n").map((l) => l.trim()).filter(Boolean);
     const toml = this.gh(["api", `repos/${this.repo}/contents/.codecast/ci.toml?ref=${pr.baseRefOid}`, "--jq", ".content"]);
     if (toml.code !== 0 && !/\b404\b|Not Found/i.test(toml.out)) return `gh api .codecast/ci.toml failed: ${toml.out.trim().split("\n").slice(-3).join(" | ")}`;
-    if (toml.code === 0) out.pool = requiredLanding(Buffer.from(toml.out.replace(/\s/g, ""), "base64").toString("utf-8"), () => active) as string | null;
+    const pool = toml.code === 0 ? poolCiOf(Buffer.from(toml.out.replace(/\s/g, ""), "base64").toString("utf-8")) : null;
+    if (pool && "unread" in pool) return pool.unread;
+    if (pool && !active.includes(pool.workflow)) out.pool = pool.landing;
     for (const file of active) {
       const r = this.gh(["api", `repos/${this.repo}/contents/${file}?ref=${pr.headRefOid}`, "--jq", ".content"]);
       const wf = r.code === 0 ? parseWorkflow(Buffer.from(r.out.replace(/\s/g, ""), "base64").toString("utf-8"), file) : null;
