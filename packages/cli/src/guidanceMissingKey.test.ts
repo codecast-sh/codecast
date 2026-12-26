@@ -51,8 +51,31 @@ function machine(config: Record<string, unknown>, claudeMd = "") {
   };
 }
 
+/** Reads one section's state on the machine: its copies and text in CLAUDE.md, and its key. */
+function stateOf(m: ReturnType<typeof machine>) {
+  const text = m.claudeMd();
+  const config = m.config();
+  return (s: (typeof SECTIONS)[number]) => {
+    const blocks = findOwnedSections(text, s.spec).map((b) => stripSnippetStamp(text.slice(b.start, b.end)).trim());
+    const found = blocks.length !== 1 ? `${blocks.length} copies` : blocks[0] === s.body ? "today's text" : "old text";
+    return `${s.slug}: ${found}, ${s.key} ${config[s.key]}`;
+  };
+}
+
 describe("a codecast section whose key is missing from config.json", () => {
-  test("a refresh brings it to today's text and restores the key, and touches nothing else", async () => {
+  test("a refresh brings every section in the catalog to today's text and restores its key", async () => {
+    const m = machine({}, SECTIONS.map(old).join("\n\n") + "\n");
+    expect(SECTIONS.map(stateOf(m))).toEqual(SECTIONS.map((s) => `${s.slug}: old text, ${s.key} undefined`));
+
+    await m.cast(["snippets-refresh"]);
+    expect(SECTIONS.map(stateOf(m))).toEqual(SECTIONS.map((s) => `${s.slug}: today's text, ${s.key} true`));
+
+    const after = m.claudeMd();
+    await m.cast(["snippets-refresh"]);
+    expect(m.claudeMd()).toBe(after);
+  }, 120_000);
+
+  test("a refresh leaves alone an explicit off, a section not on disk and the person's own text", async () => {
     const off = section("decide"); // turned off by the person: key is false
     const absent = section("sim"); // not on disk, no key
     const theirs = section("browser"); // the person's own section under our heading
@@ -70,12 +93,7 @@ describe("a codecast section whose key is missing from config.json", () => {
     expect(await m.cast(["snippets-refresh"])).toContain("snippets refreshed");
 
     const after = m.claudeMd();
-    const config = m.config();
-    const state = (s: (typeof SECTIONS)[number]) => {
-      const blocks = findOwnedSections(after, s.spec).map((b) => stripSnippetStamp(after.slice(b.start, b.end)).trim());
-      const text = blocks.length !== 1 ? `${blocks.length} copies` : blocks[0] === s.body ? "today's text" : "old text";
-      return `${s.slug}: ${text}, ${s.key} ${config[s.key]}`;
-    };
+    const state = stateOf(m);
     expect(frozen.map(state)).toEqual(frozen.map((s) => `${s.slug}: today's text, ${s.key} true`));
     expect([off, absent, theirs].map(state)).toEqual([
       `decide: old text, ${off.key} false`,
