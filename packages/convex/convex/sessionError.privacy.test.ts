@@ -7,7 +7,7 @@
 // With made-up people: Mia hides her address and her session is on her saved account `mia.cole`; Tess is a teammate,
 // Ada a co-owner of the session, Noor hides nothing.
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -28,6 +28,12 @@ import { CodexProfilePaneError, CodexProfileUnavailableError } from "../../cli/s
 import { profileServerMessage } from "../../cli/src/codexProfileServers";
 import { OpencodeProfileUnavailableError } from "../../cli/src/opencodeProfileLaunch";
 import { missingFolderError, noLocalCheckoutError } from "../../cli/src/resumePlacement";
+import { isolateCodecastDir } from "../../cli/src/test-helpers/codecastDir";
+
+// The CLI texts list the accounts saved on the machine that runs the test, so the whole file reads an empty folder.
+// Here and not in a hook: some of the texts are built while the file loads.
+const state = isolateCodecastDir();
+afterAll(() => state.restore());
 
 const NAME = "mia.cole";
 const OTHER = "mia.sideclient";
