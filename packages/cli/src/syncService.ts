@@ -358,6 +358,15 @@ function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): O
   return rest;
 }
 
+/** The arguments in which a call carries plain text for people: an error, a command's output, a run's summary. */
+const TEXT_ARGS = ["error", "message", "notice", "output", "reason", "summary", "title"];
+
+/** `args` with every plain text field through redactSecrets; the rest, and `args` itself, stay as they are. */
+export function withCleanText(args: Record<string, unknown>): Record<string, unknown> {
+  const text = TEXT_ARGS.filter((k) => typeof args[k] === "string").map((k) => [k, redactSecrets(args[k] as string)]);
+  return text.length ? { ...args, ...Object.fromEntries(text) } : args;
+}
+
 /** What a card may keep as rules. A rule with a secret in it is never kept: its patterns go out redacted, opaque and
  *  with nothing for "always", and Claude's suggestions stay off the card. */
 export function keepableTerms(rule: PermissionRuleRequest | undefined, suggestions: unknown[] | undefined): { rule?: PermissionRuleRequest; suggestions?: unknown[] } {
@@ -462,10 +471,11 @@ export class SyncService {
   // wait exceeds ADD_MESSAGES_BATCH_TIMEOUT_MS, so callers time out while
   // their abandoned entries still run, retries re-enqueue duplicates, and
   // sync clogs against a perfectly healthy backend.
+  // Its plain text fields are cleaned here (withCleanText), so no caller has to.
   // `backoff: false` keeps a caller's refusal out of the shared backoff, so a
   // write nothing waits on (a live reply) can never pause message sync.
   private mutate(name: string, args: Record<string, unknown>, { backoff = true } = {}): Promise<any> {
-    return this.client.mutation(name as any, args, { skipQueue: true }).catch((err: unknown) => {
+    return this.client.mutation(name as any, withCleanText(args), { skipQueue: true }).catch((err: unknown) => {
       if (backoff && isWriteBudgetRefusal(err)) this.writeBudget.refused();
       throw err;
     });
