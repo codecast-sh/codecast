@@ -10,6 +10,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActivityIndicator, View as RNView, TouchableOpacity, Image } from 'react-native';
+import { router } from 'expo-router';
 import { Text as RNText } from '@/components/Themed';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import Feather from '@expo/vector-icons/Feather';
@@ -18,7 +19,7 @@ import { Theme } from '@/constants/Theme';
 import { openLink } from '@/lib/links';
 import { serverImageSource } from '@/lib/serverSources';
 import { ImageViewer } from '@/components/chat/ImageViewer';
-import { OPEN_IN_BROWSER_ACTION, cardActions, failureText, tapRoute, type CardState } from '@/lib/fileViewer';
+import { OPEN_IN_BROWSER_ACTION, cardActions, failureText, runTapRoute, tapRoute, type CardState } from '@/lib/fileViewer';
 import { fileViewerAvailable, sharedFileViewer } from '@/lib/fileViewerConfig';
 import { isAppLockOn } from '@/lib/biometricSetting';
 
@@ -76,22 +77,19 @@ function FileCard({ file }: { file: SentFileData }) {
     if (!url) return;
     const sent = { name: file.name, mediaType: file.media_type, size: file.size, url };
     const route = tapRoute(sent, state, fileViewerAvailable());
-    if (route === 'gallery') {
-      setGalleryUsed(true);
-      setPictureUrl(url);
-      return;
-    }
-    if (route === 'browser') {
-      openLink(url);
-      return;
-    }
-    // The lock setting is read inside the press, after the mark, not kept in a hook: this card would draw again on every auth change.
-    void sharedFileViewer().press(
-      key,
-      sent,
-      (next) => { if (mounted.current) setState(next); },
-      { timestamp, readLock: isAppLockOn, stillWanted: () => mounted.current },
-    );
+    runTapRoute(route, url, {
+      gallery: (picture) => { setGalleryUsed(true); setPictureUrl(picture); },
+      browser: openLink,
+      // The server wants a certificate the browser cannot present: the screen where one is set.
+      servers: () => router.push('/servers' as never),
+      // The lock setting is read inside the press, after the mark, not kept in a hook: this card would draw again on every auth change.
+      viewer: () => void sharedFileViewer().press(
+        key,
+        sent,
+        (next) => { if (mounted.current) setState(next); },
+        { timestamp, readLock: isAppLockOn, stillWanted: () => mounted.current },
+      ),
+    });
   };
 
   const detail = undelivered
