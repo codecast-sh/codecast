@@ -19,9 +19,13 @@ import { useImageGallery } from "../ImageGallery";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { CodeBlock } from "../CodeBlock";
 import { useRecordConversationDownload } from "../../lib/accessLogOpen";
+import { isDeckPreviewable } from "../deckPreview/kind";
+import { LazyDeckPreview } from "../deckPreview/LazyDeckPreview";
+import { isDocPreviewable } from "../docPreview/kind";
+import { LazyDocPreview } from "../docPreview/LazyDocPreview";
 import { isSheetPreviewable } from "../sheetPreview/kind";
 import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
-import { SaveFileButton } from "../sheetPreview/SaveFileButton";
+import { SaveFileButton } from "../filePreview/SaveFileButton";
 
 export type { SentFileData };
 
@@ -103,7 +107,11 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
   const size = file.size ? formatFileSize(file.size) : "";
   // A workbook or delimited file reads as a grid, built on this device by a chunk that loads on open.
   const asSheet = isSheetPreviewable(file.name, file.media_type, file.size);
-  const previewable = (isPreviewableKind(kind) || asSheet) && !!url;
+  // A Word document reads as a page, built on this device the same way.
+  const asDoc = isDocPreviewable(file.name, file.media_type);
+  // A PowerPoint presentation reads as slides, the same way.
+  const asDeck = isDeckPreviewable(file.name, file.media_type);
+  const previewable = (isPreviewableKind(kind) || asSheet || asDoc || asDeck) && !!url;
   const isMarkdown = file.media_type === "text/markdown";
 
   const meta = [label, size].filter(Boolean).join(" · ");
@@ -169,6 +177,20 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
         <div className="border-t border-sol-border bg-sol-bg-alt">
           <Suspense fallback={null}>
             <LazySheetPreview url={url} name={file.name} size={file.size} height={448} />
+          </Suspense>
+        </div>
+      )}
+      {open && url && asDoc && (
+        <div className="border-t border-sol-border bg-sol-bg-alt">
+          <Suspense fallback={null}>
+            <LazyDocPreview url={url} name={file.name} size={file.size} height={448} />
+          </Suspense>
+        </div>
+      )}
+      {open && url && asDeck && (
+        <div className="border-t border-sol-border bg-sol-bg-alt">
+          <Suspense fallback={null}>
+            <LazyDeckPreview url={url} name={file.name} size={file.size} height={448} />
           </Suspense>
         </div>
       )}

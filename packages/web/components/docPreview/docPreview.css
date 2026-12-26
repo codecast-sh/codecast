@@ -1,0 +1,62 @@
+/* The read-only document preview: a page of the app's own typography, in the app's colors. */
+.doc-preview { --dp-line: color-mix(in srgb, var(--sol-border) 45%, transparent); --dp-head: color-mix(in srgb, var(--sol-bg-alt) 70%, var(--sol-bg)); color: var(--sol-text); font-size: 14px; line-height: 1.65; }
+.doc-preview-scroll { overflow: auto; background: var(--sol-bg); overscroll-behavior: contain; outline: none; }
+.doc-preview-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--sol-blue); }
+/* A comfortable measure: about 72 characters, centered, with room at the sides on a narrow card. */
+.doc-preview-page { box-sizing: border-box; max-width: 46rem; margin: 0 auto; padding: 20px clamp(14px, 4vw, 32px) 28px; overflow-wrap: anywhere; }
+.dp-p, .dp-h { white-space: pre-wrap; tab-size: 4; }
+.dp-p { margin: 0 0 0.75em; }
+.dp-h { margin: 1.3em 0 0.5em; line-height: 1.3; font-weight: 600; color: var(--sol-text); }
+.dp-h:first-child { margin-top: 0; }
+h1.dp-h { font-size: 1.7em; }
+h2.dp-h { font-size: 1.4em; }
+h3.dp-h { font-size: 1.2em; }
+h4.dp-h, h5.dp-h, h6.dp-h { font-size: 1em; }
+h5.dp-h, h6.dp-h { color: var(--sol-text-muted); }
+.dp-b { font-weight: 700; }
+.dp-i { font-style: italic; }
+.dp-u { text-decoration: underline; }
+.dp-s { text-decoration: line-through; }
+.dp-u.dp-s { text-decoration: underline line-through; }
+.doc-preview a { color: var(--sol-link); text-decoration: underline; text-underline-offset: 2px; }
+.doc-preview-page sup, .doc-preview-page sub { line-height: 0; }
+.dp-fn { font-size: 0.75em; vertical-align: super; line-height: 0; font-weight: 600; padding: 0 1px; }
+.dp-fn a, .dp-marker a { color: var(--sol-link); text-decoration: none; }
+.dp-fn a:hover, .dp-marker a:hover { text-decoration: underline; }
+.dp-notes li:target, .dp-notes li:focus { outline: none; }
+.dp-list { margin: 0 0 0.75em; padding: 0; list-style: none; }
+.dp-list .dp-list { margin: 0.2em 0 0; }
+.dp-item { display: flex; gap: 0.55em; align-items: baseline; margin: 0.2em 0; }
+.dp-marker { flex: none; min-width: 1.5em; text-align: end; color: var(--sol-text-muted); font-variant-numeric: tabular-nums; white-space: pre; }
+.dp-item-body { min-width: 0; flex: 1; }
+.dp-item-body > .dp-p { margin: 0; }
+.dp-list .dp-list { padding-inline-start: 0.6em; }
+/* A table scrolls sideways inside its own frame and never widens the page. */
+.dp-table { max-width: 100%; overflow-x: auto; margin: 0 0 1em; border: 1px solid var(--dp-line); border-radius: 6px; outline: none; }
+.dp-table:focus-visible { box-shadow: 0 0 0 1px var(--sol-blue); }
+.dp-table table { border-collapse: collapse; min-width: 100%; font-size: 0.93em; line-height: 1.5; }
+.dp-table th, .dp-table td { padding: 6px 10px; vertical-align: top; text-align: start; border: 1px solid var(--dp-line); min-width: 4.5em; }
+/* A table too long for automatic columns has equal ones in the width of its frame. A minimum width that makes it scroll sideways (min-width, a width in em, widths on the columns) took 3 times as long to draw as this. */
+.dp-table table.dp-fixed { table-layout: fixed; width: 100%; }
+.dp-table table.dp-fixed th, .dp-table table.dp-fixed td { min-width: 0; overflow-wrap: anywhere; }
+.dp-table th { background: var(--dp-head); font-weight: 600; }
+.dp-table td > :last-child, .dp-table th > :last-child { margin-bottom: 0; }
+.dp-table tr:first-child > * { border-top: 0; }
+.dp-table tr > :first-child { border-inline-start: 0; }
+.dp-table tr > :last-child { border-inline-end: 0; }
+.dp-table tr:last-child > * { border-bottom: 0; }
+.dp-img { display: inline-block; max-width: 100%; height: auto; vertical-align: middle; border-radius: 3px; }
+.dp-ph { display: inline-block; padding: 0 6px; margin: 1px 2px; border: 1px dashed var(--dp-line); border-radius: 4px; font-size: 0.85em; color: var(--sol-text-dim); white-space: normal; }
+div.dp-ph { display: block; margin: 0 0 0.75em; padding: 6px 10px; }
+.dp-pb { border: 0; border-top: 1px dashed var(--dp-line); margin: 1.4em 0; }
+.dp-box { margin: 0 0 1em; padding: 10px 14px; border: 1px solid var(--dp-line); border-radius: 6px; background: var(--dp-head); }
+.dp-box > :last-child { margin-bottom: 0; }
+.dp-notes { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid var(--dp-line); font-size: 0.88em; color: var(--sol-text-secondary); }
+.dp-notes ol { margin: 0; padding: 0; list-style: none; }
+.dp-notes li { display: flex; gap: 0.55em; margin: 0.4em 0; }
+.dp-notes .dp-p { margin: 0 0 0.3em; }
+@media (max-width: 480px) {
+  .doc-preview { font-size: 14px; }
+  h1.dp-h { font-size: 1.5em; }
+  h2.dp-h { font-size: 1.28em; }
+}

@@ -1,0 +1,468 @@
+// The shape tree of a slide, layout or master: text boxes and placeholders, pictures, groups (flattened into
+// the slide's coordinates), connectors, tables and the things that become a placeholder mark (a chart, a
+// diagram, a video). A shape is pushed only once it is whole, so a read that runs out of budget keeps every
+// shape it finished. A placeholder takes its position, box and text style from its layout and master. In a
+// layout or master a placeholder is never drawn (its prompt text, "Click to edit", is not the deck's): it only
+// teaches the slides that use it.
+import { PREVIEW_MAX_ALT } from "../filePreview/limits";
+import type { Rel } from "../filePreview/parts";
+import { unescapeUpTo } from "../filePreview/unescape";
+import { eachChild, intAttr, Walk } from "../filePreview/walk";
+import type { Scanner } from "../filePreview/xml";
+import { readColor, rgbOf, type ColorSpec, type Palette, type Rgb } from "./color";
+import { isFillName, mergeLine, readFill, readLine, resolveFill, resolveLine, type SFill, type SLine } from "./fill";
+import { geomOf, place, readPrst, readXfrm, type Geom, type Tf } from "./geometry";
+import type { ImageUses } from "./imageUses";
+import { DECK_MAX_GROUP_DEPTH, DECK_MAX_SHAPE_UNITS } from "./limits";
+import type { Box, Fill, Placeholder, Shape, TextBody } from "./model";
+import { findIn, findInMaster, record, typeOf, type PhInfo, type PhMap, type PhRef } from "./placeholders";
+import type { Spend } from "./spend";
+import { readTable } from "./table";
+import { readBodyPr, readText, type BodyProps, type TextEnv } from "./text";
+import { newStyle, readListStyle, type Style } from "./textStyle";
+import type { Theme } from "./theme";
+import { Units } from "./weight";
+
+/** A background made again for another palette: a slide that overrides the color map shows the background it inherits through its own. */
+export type Again = (pal: Palette) => Fill | undefined;
+
+/** What reading one part (a slide, a layout, a master) needs to know. */
+export type ReadEnv = {
+  spend: Spend;
+  theme: Theme;
+  pal: Palette;
+  rels: Map<string, Rel>;
+  dir: string;
+  uses: ImageUses;
+  /** The presentation's default text style, and the master's styles for titles, bodies and everything else. */
+  defStyle: Style;
+  masterStyles: { title: Style; body: Style; other: Style };
+  /** A slide: the layout's and the master's placeholders. A layout or master: where its own are kept. */
+  layout?: PhMap;
+  master?: PhMap;
+  collect?: PhMap;
+  /** A layout or master: the text of all its shapes shares this cap. A slide's shapes each have a cap of their own. */
+  units?: Units;
+  /** The title of the slide. */
+  title: { plain: string };
+};
+
+/** The children of a shape tree. */
+const TREE = new Set(["p:sp", "p:cxnSp", "p:pic", "p:graphicFrame", "p:grpSp", "mc:AlternateContent", "p:contentPart"]);
+const cannotDraw = (requires: string | undefined) => requires !== undefined && requires.split(" ").some((r) => r === "am3d" || r === "a14");
+const alt = (sc: Scanner) => unescapeUpTo(sc.attr("descr") ?? "", PREVIEW_MAX_ALT);
+
+export type Nv = { ph?: PhRef; alt: string; hidden: boolean; txBox: boolean; media?: "video" | "audio" };
+
+/** Reads the non-visual properties of a shape: its description, the placeholder it is, whether it is hidden. */
+export function readNv(sc: Scanner): Nv {
+  const nv: Nv = { alt: "", hidden: false, txBox: false };
+  const into = (name: string): void | typeof Walk.Done => {
+    if (name === "p:cNvPr") {
+      nv.alt = alt(sc);
+      nv.hidden = sc.attr("hidden") === "1" || sc.attr("hidden") === "true";
+    } else if (name === "p:cNvSpPr") nv.txBox = sc.attr("txBox") === "1" || sc.attr("txBox") === "true";
+    else if (name === "p:nvPr") {
+      eachChild(sc, (n) => {
+        if (n === "p:ph") {
+          const idx = intAttr(sc.attr("idx"), 0, 100_000);
+          nv.ph = { type: typeOf(sc.attr("type")), ...(idx !== undefined ? { idx } : {}) };
+        } else if (n === "a:videoFile" || n === "p14:media") nv.media = "video";
+        else if (n === "a:audioFile") nv.media = "audio";
+      });
+      return Walk.Done;
+    }
+  };
+  eachChild(sc, into);
+  return nv;
+}
+
+/** What a shape's style (`p:style`) names: a number into the theme's fill and outline lists, with the color those styles use. */
+type StyleRef = { fill?: { idx: number; c?: ColorSpec }; ln?: { idx: number; c?: ColorSpec }; font?: ColorSpec };
+
+function readStyleRef(sc: Scanner): StyleRef {
+  const out: StyleRef = {};
+  eachChild(sc, (name) => {
+    if (name !== "a:fillRef" && name !== "a:lnRef" && name !== "a:fontRef") return;
+    const idx = intAttr(sc.attr("idx"), 0, 2000, 0)!;
+    let c: ColorSpec | undefined;
+    eachChild(sc, () => {
+      c = readColor(sc) ?? c;
+      return Walk.Done;
+    });
+    if (name === "a:fillRef") out.fill = { idx, c };
+    else if (name === "a:lnRef") out.ln = { idx, c };
+    else out.font = c;
+    return Walk.Done;
+  });
+  return out;
+}
+
+export class ShapeReader {
+  constructor(private readonly env: ReadEnv) {}
+
+  private get spend() {
+    return this.env.spend;
+  }
+
+  /** Reads the children of the element the scanner has just opened (a `p:spTree`, a group, an alternate branch) into `out`. */
+  readTree(sc: Scanner, out: Shape[], tfs: Tf[]): void {
+    eachChild(sc, (name) => {
+      if (!TREE.has(name)) return;
+      this.readOne(sc, name, out, tfs);
+      return Walk.Done;
+    });
+  }
+
+  private push(out: Shape[], shape: Shape | undefined, tfs: Tf[]): void {
+    if (!shape) return;
+    if (tfs.length) {
+      const placed = placeBox(shape, tfs);
+      for (const k of ["x", "y", "w", "h", "rot", "fh", "fv"] as const) {
+        if (placed[k] === undefined) delete (shape as Record<string, unknown>)[k];
+        else (shape as Record<string, unknown>)[k] = placed[k];
+      }
+    }
+    out.push(shape);
+  }
+
+  /** Of an `mc:AlternateContent` exactly one branch is read: the first `mc:Choice` that asks for nothing the reader cannot draw, else the `mc:Fallback`. */
+  private alternate(sc: Scanner, out: Shape[], tfs: Tf[]): void {
+    if (!this.spend.enter()) return;
+    let chosen = false;
+    eachChild(sc, (name) => {
+      if (chosen) return;
+      if (!(name === "mc:Choice" ? !cannotDraw(sc.attr("Requires")) : name === "mc:Fallback")) return;
+      chosen = true;
+      this.readTree(sc, out, tfs);
+      return Walk.Done;
+    });
+    this.spend.leave();
+  }
+
+  private group(sc: Scanner, out: Shape[], tfs: Tf[]): void {
+    if (tfs.length >= DECK_MAX_GROUP_DEPTH || !this.spend.enter()) {
+      sc.skip();
+      return;
+    }
+    let tf: Tf | undefined;
+    let hidden = false;
+    eachChild(sc, (name) => {
+      if (name === "p:nvGrpSpPr") {
+        hidden = readNv(sc).hidden;
+        return Walk.Done;
+      }
+      if (name === "p:grpSpPr") {
+        eachChild(sc, (n) => {
+          if (n !== "a:xfrm") return;
+          const x = readXfrm(sc);
+          if (x) tf = { box: x.box, ch: x.ch ?? { x: x.box.x, y: x.box.y, w: x.box.w, h: x.box.h } };
+          return Walk.Done;
+        });
+        return Walk.Done;
+      }
+      // A group that is hidden is not drawn, and nothing in it is.
+      if (!TREE.has(name) || hidden) return;
+      // The transform of the group is known by the time its children come: `p:grpSpPr` precedes them.
+      this.readOne(sc, name, out, tf ? [...tfs, tf] : tfs);
+      return Walk.Done;
+    });
+    this.spend.leave();
+  }
+
+  /** One child of a tree: the element the scanner has just opened. */
+  private readOne(sc: Scanner, name: string, out: Shape[], tfs: Tf[]): void {
+    switch (name) {
+      case "p:sp":
+      case "p:cxnSp":
+        this.spend.shape();
+        return this.push(out, this.sp(sc, name === "p:cxnSp"), tfs);
+      case "p:pic":
+        this.spend.shape();
+        return this.push(out, this.pic(sc), tfs);
+      case "p:graphicFrame":
+        this.spend.shape();
+        return this.push(out, this.frame(sc), tfs);
+      case "p:grpSp":
+        this.spend.shape();
+        return this.group(sc, out, tfs);
+      case "mc:AlternateContent":
+        return this.alternate(sc, out, tfs);
+      default:
+        this.spend.shape();
+        sc.skip();
+    }
+  }
+
+  // ── A shape with text, a connector ────────────────────────────────────────
+
+  private sp(sc: Scanner, connector: boolean): Shape | undefined {
+    const { env } = this;
+    const { pal, theme, spend } = env;
+    let nv: Nv = { alt: "", hidden: false, txBox: false };
+    let xfrm: Box | undefined;
+    let geom: Geom | undefined;
+    let fill: SFill | null | undefined;
+    let ln: SLine | undefined;
+    let style: StyleRef = {};
+    let info: { layout?: PhInfo; master?: PhInfo } = {};
+    let text: TextBody | undefined;
+    let ownBody: BodyProps = {};
+    let ownLst: Style = newStyle();
+    let isTitle = false;
+
+    eachChild(sc, (name) => {
+      if (name === "p:nvSpPr" || name === "p:nvCxnSpPr") {
+        nv = readNv(sc);
+        if (nv.ph && !env.collect) info = { layout: findIn(env.layout, nv.ph), master: findInMaster(env.master, nv.ph) };
+        return Walk.Done;
+      }
+      if (name === "p:spPr") {
+        const pr = readSpPr(sc);
+        xfrm = pr.box;
+        geom = pr.geom;
+        fill = pr.fill;
+        ln = pr.ln;
+        return Walk.Done;
+      }
+      if (name === "p:style") {
+        style = readStyleRef(sc);
+        return Walk.Done;
+      }
+      if (name === "p:txBody") {
+        if (env.collect && nv.ph) {
+          // A layout's or master's placeholder gives its slides a box and a list style, never its prompt.
+          eachChild(sc, (n) => {
+            if (n === "a:bodyPr") readBodyPr(sc, ownBody);
+            else if (n === "a:lstStyle") readListStyle(sc, ownLst);
+            else return;
+            return Walk.Done;
+          });
+          return Walk.Done;
+        }
+        // The color the shape's style gives its text comes right after the presentation's default, and everything stronger comes after it.
+        const chain: Style[] = [env.defStyle];
+        if (style.font) chain.push(Array.from({ length: 9 }, () => ({ c: style.font })));
+        let body: BodyProps = {};
+        if (nv.ph) {
+          const kind = nv.ph.type === "title" || nv.ph.type === "ctrTitle" ? "title" : nv.ph.type === "dt" || nv.ph.type === "ftr" || nv.ph.type === "sldNum" ? "other" : "body";
+          chain.push(env.masterStyles[kind]);
+          for (const i of [info.master, info.layout]) {
+            if (!i) continue;
+            chain.push(i.lst);
+            body = { ...body, ...i.body, ins: mergeIns(body.ins, i.body.ins) };
+          }
+          isTitle = nv.ph.type === "title" || nv.ph.type === "ctrTitle";
+        }
+        const tenv: TextEnv = { spend, pal, theme, rels: env.rels, chain, body, layer: !!env.collect, units: env.units ?? new Units(DECK_MAX_SHAPE_UNITS) };
+        const title = { plain: "" };
+        text = readText(sc, tenv, isTitle, title);
+        if (isTitle && title.plain && !env.title.plain) env.title.plain = title.plain.trim();
+        return Walk.Done;
+      }
+    });
+
+    if (nv.ph && env.collect) {
+      record(env.collect, nv.ph, { box: xfrm, body: ownBody, lst: ownLst, fill, ln });
+      return undefined;
+    }
+    if (nv.hidden) return undefined;
+    const box = xfrm ?? info.layout?.box ?? info.master?.box;
+    if (!box) return undefined;
+    const g = geom ?? geomOf(connector ? "line" : undefined, undefined);
+    // What the shape does not say itself comes from its layout, its master, then its style.
+    let sfill: SFill | null | undefined = fill;
+    if (sfill === undefined) sfill = info.layout?.fill !== undefined ? info.layout.fill : info.master?.fill;
+    let sln: SLine | undefined = mergeLine(mergeLine(info.master?.ln, info.layout?.ln), ln);
+    const phOf = (c: ColorSpec | undefined): Rgb | undefined => (c ? rgbOf(c, pal)?.rgb : undefined);
+    let fillPh: Rgb | undefined;
+    let linePh: Rgb | undefined;
+    if (sfill === undefined && style.fill && style.fill.idx > 0) {
+      sfill = (style.fill.idx >= 1001 ? theme.bgFills[style.fill.idx - 1001] : theme.fills[style.fill.idx - 1]) ?? undefined;
+      fillPh = phOf(style.fill.c);
+    }
+    if (style.ln && style.ln.idx > 0) {
+      sln = mergeLine(theme.lines[style.ln.idx - 1], sln);
+      linePh = phOf(style.ln.c);
+    }
+    const resolved: Fill | undefined = g.geom === "line" ? undefined : this.fill(sfill, fillPh);
+    const line = resolveLine(sln, pal, linePh);
+    if (!resolved && !line && !text) return undefined;
+    const shape: Shape = { k: "sp", ...box, geom: g.geom };
+    if (g.radius !== undefined) shape.radius = g.radius;
+    if (resolved) shape.fill = resolved;
+    if (line) shape.ln = line;
+    if (text) shape.text = text;
+    return shape;
+  }
+
+  /** A fill as the page draws it, with a picture fill registered with the uses of that picture. */
+  private fill(f: SFill | null | undefined, ph: Rgb | undefined): Fill | undefined {
+    const { env } = this;
+    return resolveFill(f, env.pal, ph, (rid) => {
+      const found = env.uses.find(env.spend, env.rels, env.dir, rid);
+      if (!found.part) return undefined;
+      const fill = { k: "pic" as const, at: -1 };
+      env.uses.add(found.part, {
+        at: (i) => void (fill.at = i),
+        unshown: () => void Object.assign(fill, { k: "solid", c: "rgba(0,0,0,0)" }, { at: undefined }),
+      });
+      return fill;
+    });
+  }
+
+  /** The fill of a slide's, layout's or master's background (`p:bg`): a fill of its own, or a style by number. */
+  background(sc: Scanner): { fill?: Fill; again?: Again } {
+    const { env } = this;
+    let result: Fill | undefined;
+    let again: Again | undefined;
+    eachChild(sc, (name) => {
+      if (name === "p:bgPr") {
+        eachChild(sc, (n) => {
+          if (!isFillName(n)) return;
+          const f = readFill(sc);
+          result = this.fill(f, undefined);
+          if (f && f.k !== "pic") again = (pal) => resolveFill(f, pal, undefined, () => undefined);
+          return Walk.Done;
+        });
+        return Walk.Done;
+      }
+      if (name === "p:bgRef") {
+        const idx = intAttr(sc.attr("idx"), 0, 2000, 0)!;
+        let c: ColorSpec | undefined;
+        eachChild(sc, () => {
+          c = readColor(sc) ?? c;
+          return Walk.Done;
+        });
+        const style = idx >= 1001 ? env.theme.bgFills[idx - 1001] : idx > 0 ? env.theme.fills[idx - 1] : undefined;
+        result = this.fill(style, c ? rgbOf(c, env.pal)?.rgb : undefined);
+        if (style && style.k !== "pic") again = (pal) => resolveFill(style, pal, c ? rgbOf(c, pal)?.rgb : undefined, () => undefined);
+        return Walk.Done;
+      }
+    });
+    return { fill: result, again };
+  }
+
+  // ── Pictures ──────────────────────────────────────────────────────────────
+
+  private pic(sc: Scanner): Shape | undefined {
+    const { env } = this;
+    let nv: Nv = { alt: "", hidden: false, txBox: false };
+    let xfrm: Box | undefined;
+    let rid: string | undefined;
+    let crop: [number, number, number, number] | undefined;
+    let geom: Geom | undefined;
+    let ln: SLine | undefined;
+    let info: PhInfo | undefined;
+    eachChild(sc, (name) => {
+      if (name === "p:nvPicPr") {
+        nv = readNv(sc);
+        if (nv.ph && !env.collect) info = findIn(env.layout, nv.ph) ?? findInMaster(env.master, nv.ph);
+        return Walk.Done;
+      }
+      if (name === "p:blipFill") {
+        eachChild(sc, (n) => {
+          if (n === "a:blip") rid = sc.attr("r:embed") ?? sc.attr("r:link");
+          else if (n === "a:srcRect") {
+            const side = (a: string) => (intAttr(sc.attr(a), -100_000, 95_000, 0)! / 100_000);
+            const c: [number, number, number, number] = [side("l"), side("t"), side("r"), side("b")];
+            if (c.some((v) => v) && c[0] + c[2] < 0.98 && c[1] + c[3] < 0.98) crop = c;
+          }
+        });
+        return Walk.Done;
+      }
+      if (name === "p:spPr") {
+        const pr = readSpPr(sc);
+        xfrm = pr.box;
+        geom = pr.geom;
+        ln = pr.ln;
+        return Walk.Done;
+      }
+    });
+    if (env.collect || nv.hidden) return undefined;
+    const box = xfrm ?? info?.box;
+    if (!box) return undefined;
+    if (nv.media) return { k: "ph", ...box, what: nv.media, alt: nv.alt || undefined };
+    const found = env.uses.find(env.spend, env.rels, env.dir, rid);
+    if (found.linked) return { k: "ph", ...box, what: "linked", alt: nv.alt || undefined };
+    if (!found.part) return { k: "ph", ...box, what: "image", alt: nv.alt || undefined };
+    const shape: Shape = { k: "pic", ...box, at: -1, alt: nv.alt };
+    if (crop) shape.crop = crop;
+    if (geom && (geom.geom === "ellipse" || geom.geom === "round")) shape.geom = geom.geom;
+    const line = resolveLine(ln, env.pal, undefined);
+    if (line) shape.ln = line;
+    env.uses.add(found.part, {
+      at: (i) => void (shape.at = i),
+      unshown: (what) => {
+        const keep = { x: shape.x, y: shape.y, w: shape.w, h: shape.h, rot: shape.rot, fh: shape.fh, fv: shape.fv };
+        for (const key of Object.keys(shape)) delete (shape as Record<string, unknown>)[key];
+        Object.assign(shape, { k: "ph", what, ...(nv.alt ? { alt: nv.alt } : {}) }, ...Object.entries(keep).filter(([, v]) => v !== undefined).map(([k, v]) => ({ [k]: v })));
+      },
+    });
+    return shape;
+  }
+
+  // ── Tables and the frames that hold what the page cannot draw ─────────────
+
+  private frame(sc: Scanner): Shape | undefined {
+    const { env } = this;
+    let nv: Nv = { alt: "", hidden: false, txBox: false };
+    let xfrm: Box | undefined;
+    let result: Shape | undefined;
+    let kind: Placeholder = "object";
+    let isTable = false;
+    eachChild(sc, (name) => {
+      if (name === "p:nvGraphicFramePr") {
+        nv = readNv(sc);
+        return Walk.Done;
+      }
+      if (name === "p:xfrm") {
+        xfrm = readXfrm(sc)?.box;
+        return Walk.Done;
+      }
+      if (name === "a:graphic") return Walk.Into;
+      if (name === "a:graphicData") {
+        const uri = sc.attr("uri") ?? "";
+        if (/\/table$/.test(uri)) {
+          isTable = true;
+          eachChild(sc, (n) => {
+            if (n !== "a:tbl" || !xfrm || nv.hidden) return;
+            const tenv: Omit<TextEnv, "units"> = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect };
+            result = readTable(sc, tenv, xfrm);
+            return Walk.Done;
+          });
+          return Walk.Done;
+        }
+        kind = /chart/.test(uri) ? "chart" : /diagram/.test(uri) ? "diagram" : "object";
+        return; // skipped whole: an embedded object is a mark, not something read
+      }
+    });
+    if (env.collect || nv.hidden || !xfrm) return undefined;
+    // A table with no rows is not an embedded object: it is nothing to draw.
+    return result ?? (isTable ? undefined : { k: "ph", ...xfrm, what: kind, alt: nv.alt || undefined });
+  }
+}
+
+/** What a shape's `p:spPr` says: where it is, which preset it is, how it is filled and outlined. */
+function readSpPr(sc: Scanner): { box?: Box; geom?: Geom; fill?: SFill | null; ln?: SLine } {
+  const out: { box?: Box; geom?: Geom; fill?: SFill | null; ln?: SLine } = {};
+  eachChild(sc, (n) => {
+    if (n === "a:xfrm") out.box = readXfrm(sc)?.box;
+    else if (n === "a:prstGeom") out.geom = readPrst(sc);
+    else if (n === "a:custGeom") {
+      out.geom = { geom: "rect" };
+      return;
+    } else if (isFillName(n)) {
+      const f = readFill(sc);
+      if (f !== undefined) out.fill = f;
+    } else if (n === "a:ln") out.ln = readLine(sc);
+    else return;
+    return Walk.Done;
+  });
+  return out;
+}
+
+const mergeIns = (a: Array<number | undefined> | undefined, b: Array<number | undefined> | undefined) => [0, 1, 2, 3].map((i) => b?.[i] ?? a?.[i]);
+
+/** A shape's box placed through its groups. */
+const placeBox = (shape: Shape, tfs: Tf[]): Box => place({ x: shape.x, y: shape.y, w: shape.w, h: shape.h, rot: shape.rot, fh: shape.fh, fv: shape.fv }, tfs);
