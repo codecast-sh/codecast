@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, AppState, Easing, PanResponder, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, Easing, Keyboard, PanResponder, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { Text as RNText } from '@/components/Themed';
 import { Spacing, TAB_BAR_HEIGHT, themedStyles, useTheme } from '@/constants/Theme';
-import { bindUndoBarOpen, dismissUndoBar, leaveUndoBar, setAppActive, UNDO_BAR_EXIT_MS, undoBarLift, useUndoBar, type UndoBarItem } from '@/lib/undoBar';
+import { bindUndoBarOpen, dismissUndoBar, leaveUndoBar, FAILURE_FONT_CAP, setAppActive, UNDO_BAR_EXIT_MS, undoBarFloor, useUndoBar, type UndoBarItem } from '@/lib/undoBar';
 
 /** Mounted once at the root: the bar for whatever lib/undoBar is showing. */
 export function UndoBarHost() {
@@ -20,6 +20,15 @@ export function UndoBarHost() {
     bindUndoBarOpen((id, messageId) => router.push(`/session/${id}${messageId ? `?message=${messageId}` : ''}`));
     return () => bindUndoBarOpen(null);
   }, []);
+  // The keyboard over a field on a screen with no docked stack would hide the bar.
+  const [keyboardTop, setKeyboardTop] = useState<number | null>(() => (Keyboard.isVisible() ? Keyboard.metrics()?.screenY ?? null : null));
+  useEffect(() => {
+    const subs = [
+      Keyboard.addListener('keyboardDidShow', (e) => setKeyboardTop(e.endCoordinates.screenY)),
+      Keyboard.addListener('keyboardDidHide', () => setKeyboardTop(null)),
+    ];
+    return () => { for (const sub of subs) sub.remove(); };
+  }, []);
   // The bar's own frame, measured in the window: its bottom is where `bottom`
   // counts from, which on Android edge-to-edge sits above the window's own
   // bottom by the navigation bar.
@@ -28,17 +37,19 @@ export function UndoBarHost() {
   const measure = () => hostRef.current?.measureInWindow((_x, y, _w, h) => { if (h > 0) setHostBottom(y + h); });
   return (
     <RNView ref={hostRef} onLayout={measure} style={StyleSheet.absoluteFill} pointerEvents="box-none" collapsable={false}>
-      {item ? <UndoBar key={item.key} item={item} hostBottom={hostBottom} /> : null}
+      {item ? <UndoBar key={item.key} item={item} hostBottom={hostBottom} keyboardTop={keyboardTop} /> : null}
     </RNView>
   );
 }
 
-function UndoBar({ item, hostBottom }: { item: UndoBarItem; hostBottom: number | null }) {
+function UndoBar({ item, hostBottom, keyboardTop }: { item: UndoBarItem; hostBottom: number | null; keyboardTop: number | null }) {
   const Theme = useTheme();
   // Above a conversation's composer and its owner lines, so Undo never covers
   // the control it takes back.
   const dockTop = useUndoBar((s) => s.dockTop);
-  const lift = dockTop != null && hostBottom != null ? undoBarLift(hostBottom, dockTop) : 0;
+  const bottom = undoBarFloor(hostBottom, dockTop, keyboardTop, TAB_BAR_HEIGHT) + Spacing.sm;
+  // Only a sentence is capped: it must end inside the bar at the largest text size.
+  const grow = item.lines ? FAILURE_FONT_CAP : undefined;
   const enter = useRef(new Animated.Value(0)).current;
   const drag = useRef(new Animated.Value(0)).current;
   const left = useRef(new Animated.Value(1)).current;
@@ -47,7 +58,7 @@ function UndoBar({ item, hostBottom }: { item: UndoBarItem; hostBottom: number |
     // An earlier gesture's card can show as a bar of its own (lib/undoBar offerCard).
     if (item.ask) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     else Haptics.impactAsync(item.tone === 'kill' ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    AccessibilityInfo.announceForAccessibility(item.ask ? `${item.title}. ${item.ask}` : item.title);
+    AccessibilityInfo.announceForAccessibility(item.ask ? `${item.title}. ${item.ask}` : item.lines && item.note ? `${item.title}. ${item.note}` : item.title);
     Animated.timing(enter, { toValue: 1, duration: 180, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one bar per key
   }, []);
@@ -101,13 +112,13 @@ function UndoBar({ item, hostBottom }: { item: UndoBarItem; hostBottom: number |
   return (
     <Animated.View
       {...pan.panHandlers}
-      style={[styles.bar, lift > 0 && { bottom: lift + Spacing.sm }, { opacity: enter, transform: [{ translateY }] }]}
+      style={[styles.bar, { bottom }, { opacity: enter, transform: [{ translateY }] }]}
       accessibilityLiveRegion="polite"
     >
       <RNView style={styles.words}>
-        <RNText style={styles.title} numberOfLines={item.lines ?? 1}>{item.title}</RNText>
+        <RNText style={styles.title} numberOfLines={item.lines ?? 1} maxFontSizeMultiplier={grow}>{item.title}</RNText>
         {item.ask ? <RNText style={styles.ask} numberOfLines={2}>{item.ask}</RNText> : null}
-        {item.note ? <RNText style={styles.note} numberOfLines={1}>{item.note}</RNText> : null}
+        {item.note ? <RNText style={styles.note} numberOfLines={1} maxFontSizeMultiplier={grow}>{item.note}</RNText> : null}
       </RNView>
       {item.onUndo ? (
         <TouchableOpacity onPress={undo} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} activeOpacity={0.6} accessibilityRole="button" style={styles.button}>
@@ -135,7 +146,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     position: 'absolute',
     left: Spacing.md,
     right: Spacing.md,
-    bottom: TAB_BAR_HEIGHT + Spacing.sm,
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
