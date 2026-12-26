@@ -19905,6 +19905,8 @@ export async function injectThroughPane(t: PaneTransport, content: string, keyst
         log(`Injected poll free-text answer (write-in row) via ${t.name}`);
         return;
       }
+      // Typed as text, "10" is a "1" and a "0" (planMenu.ts refuses it in tmux).
+      if (pollMenuSteps(poll).some((step) => /^\d{2,}$/.test(step.key))) throw new (await import("./lateAnswer.js")).LateAnswerError("above-nine", poll);
     }
     if (declineText !== null) {
       await t.sendKey("Escape");

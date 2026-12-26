@@ -50,19 +50,21 @@ describe("Antigravity's question menu", () => {
   });
 
   test("in a terminal outside tmux the card's words go into the field too, for Antigravity only", async () => {
-    const drive = async (agent: "antigravity" | "claude") => {
+    const drive = async (agent: "antigravity" | "claude", answer: object = { text: "teal", display: "teal" }, menu = MENU) => {
       const seen: string[] = [];
-      let screen = MENU;
+      let screen = menu;
       const pane = {
         name: "test", readScreen: async () => screen, sendKeystrokes: async () => {},
         sendText: async (text: string) => seen.push(text),
         sendKey: async (key: string) => { seen.push(key); if (key === "4") screen = FIELD.replace("  teal", ""); },
       };
-      await injectThroughPane(pane, JSON.stringify({ __cc_poll: true, text: "teal", display: "teal" }), false, agent);
+      await injectThroughPane(pane, JSON.stringify({ __cc_poll: true, ...answer }), false, agent).catch((e) => seen.push(e.reason));
       return seen;
     };
     expect(await drive("antigravity")).toEqual(["4", "teal", "Enter"]);
     expect(await drive("claude")).toEqual(["Escape", "teal", "Enter"]);
+    const ten = MENU.replace("  4. Write-in...", [..."456789"].map((n) => `  ${n}. Color ${n}`).concat("  10. Juliet", "  11. Write-in...").join("\n"));
+    expect(await drive("antigravity", { keys: ["2", "10", "Right", "Enter"], display: "Green, Juliet", multi: true }, ten)).toEqual(["above-nine"]);
   });
 
   test("Enter is never pressed when a row above 9 cannot be highlighted", async () => {
@@ -200,6 +202,7 @@ describe.skipIf(!hasBinary("tmux") || !hasBinary("python3"))("a person's reply t
     expect(await answer("tenth-label", "juliet", { options })).toBe("Juliet");
     expect(await answer("tenth-number", "10", { options })).toBe("Juliet");
     expect(await answer("tenth-click", JSON.stringify({ __cc_poll: true, keys: ["10"], display: "Juliet" }), { options })).toBe("Juliet");
+    expect(await answer("tenth-only-pick", JSON.stringify({ __cc_poll: true, keys: ["10", "Right", "Enter"], display: "Juliet", multi: true }), { options })).toBe("Juliet");
     expect(await answer("ninth", "india", { options })).toBe("India");
   }, 90_000);
 
