@@ -2,7 +2,7 @@
 // form holds that a result may not carry (a ticked box, a chosen entry). Read apart from the body so that neither imports the other.
 import { safeLink } from "../filePreview/safeLink";
 import { unescapeUpTo } from "../filePreview/unescape";
-import type { Ctx } from "./context";
+import type { Ctx, Field } from "./context";
 import { DOC_PREVIEW_MAX_ALT, DOC_PREVIEW_MAX_FIELD_DEPTH, DOC_PREVIEW_MAX_FORM_ENTRIES, DOC_PREVIEW_MAX_HREF, DOC_PREVIEW_MAX_INSTR } from "./limits";
 import { eachChild, intAttr, isOn, Walk } from "./props";
 import { symbolText } from "./symbols";
