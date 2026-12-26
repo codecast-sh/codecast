@@ -237,7 +237,7 @@ Ask flags: --task ct-N (default: the bound task) --station s --stack ds-N --cate
   --kind single|multi|rank|form --doc file.md|- --spec spec.json --option-body n=file.md
   --option-page n=file.html|slug|url   a page per option (a file publishes like --report); spec: "page" per option
   --public         open the card's pages to anyone with the link; without it a new page opens only for
-                   its owner and the signed-in members of the card's team
+                   its owner, the card's team and anyone it asks, signed in
 
 Examples:
   cast decide "Which schema wins?" -o "Frontmatter wins" -o "Path wins" --context -  <<'EOF'

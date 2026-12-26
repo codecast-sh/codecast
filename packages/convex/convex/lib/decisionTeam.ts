@@ -26,7 +26,7 @@ export async function decisionTeamFor(ctx: Ctx, row: Pick<Doc<"session_decisions
 }
 
 /**
- * The team whose members may open the pages published with this decision (lib/cardPages), or null for its owner alone.
+ * The team whose members may open the pages published with this decision (lib/cardPages), or null for no team: then its readers alone.
  *
  * The one read of a routing team that grants something, by the founder's rule for these pages (sd-7973): closed to the
  * public, open to the whole team, with no narrower circle inside it by default, a private session's decision included.

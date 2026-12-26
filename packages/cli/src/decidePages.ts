@@ -91,7 +91,7 @@ export function pageAccessLine(published: Array<{ url?: string; card_only?: bool
   const files = published.filter((p) => p.card_only !== undefined);
   const kept = files.filter((p) => !p.card_only);
   const lines: string[] = [];
-  if (files.length && !kept.length) lines.push("  Page opens for: you and this card's team, signed in (a personal card: you alone). For anyone else: --public.");
+  if (files.length && !kept.length) lines.push("  Page opens for: you, this card's team (a personal card has none) and anyone it asks, signed in. For anyone else: --public.");
   else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
   else if (files.length) lines.push(`  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's team can open, save it under a new file name and attach that.`);
   if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's team can open, attach the file itself, not a link, under a file name never published before.`);

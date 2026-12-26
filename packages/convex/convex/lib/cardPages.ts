@@ -1,11 +1,12 @@
 // The pages a decision card publishes, and who may open one.
 //
 // A page `cast decide` publishes with a card is closed from its first moment
-// (artifacts.card_gate, set on create). It opens for its owner, the card's
-// owner and every signed-in member of the card's team (decisionPageTeam), who
-// may be more people than may read the card. The team is asked of the card on
-// every use: moving its session to another team moves the page with it, and
-// nothing about the audience is copied here. It is the team gate's door with
+// (artifacts.card_gate, set on create). It opens for its owner, for every
+// signed-in member of the card's team (decisionPageTeam), who may be more people
+// than may read the card, and for whoever may read the card (userMayRead), so
+// nobody is asked a question whose page they can't open. Both are asked of the
+// card on every use: moving its session to another team moves the page with it,
+// and nothing about the audience is copied here. It is the team gate's door with
 // another reason to be shut: the same member token (lib/artifactGates
 // mTokenFor), the same check when it is presented.
 //
@@ -30,7 +31,7 @@ const pageBySlug = (ctx: Ctx, slug: string): Promise<Artifact | null> =>
   ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
 
 /** Whether `userId` may open a member gated page today: its owner, else a current member of a regulated page's team
- *  (nobody else, whatever card it hangs on), else the owner or a team member of a card the page was filed on. */
+ *  (nobody else, whatever card it hangs on), else a team member or a reader of a card the page was filed on. */
 export async function memberGateAdmits(ctx: { db: QueryCtx["db"] }, artifact: Artifact, userId: Id<"users">): Promise<boolean> {
   if (!isMemberGated(artifact)) return false;
   if (userId === artifact.user_id) return true;
@@ -38,9 +39,9 @@ export async function memberGateAdmits(ctx: { db: QueryCtx["db"] }, artifact: Ar
   for (const id of artifact.card_gate ?? []) {
     const card = await ctx.db.get(id);
     if (!card) continue;
-    if (card.user_id === userId) return true;
     const team = await decisionPageTeam(ctx, card);
     if (team && (await isTeamMember(ctx, userId, team))) return true;
+    if (await userMayRead(ctx, userId, card)) return true;
   }
   return false;
 }
@@ -73,7 +74,7 @@ export async function memberKeysFor(ctx: { db: QueryCtx["db"] }, artifact: Artif
 export const opensWith = (artifact: Artifact, keys: GateKeys): boolean =>
   (!artifact.password_hash || !!keys.k) && (!artifact.email_gate || !artifact.owner_key || !!keys.e);
 
-/** After a card is asked or edited: its closed pages open for its team, the ones it may open (cardFilesPage), since
+/** After a card is asked or edited: its closed pages open for its team and readers, the ones it may open (cardFilesPage), since
  *  a card can name any slug. An open page is left open. Returns the slugs of its pages that anyone with the link can
  *  open, for `cast decide` to say so. */
 export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): Promise<string[]> {

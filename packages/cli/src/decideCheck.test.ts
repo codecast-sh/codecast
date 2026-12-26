@@ -35,7 +35,7 @@ describe("each reader's brief", () => {
 
   test("the command says who a page just published opens for", () => {
     const url = "https://codecast.sh/a/abc123";
-    expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you and this card's team");
+    expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you, this card's team");
     expect(pageAccessLine([{ url, card_only: false }], true)).toContain("anyone with the link (--public)");
     expect(pageAccessLine([{ url, card_only: false }], false)).toContain("keeps the access it had");
     // A page attached by its link was not published here: nothing to say.

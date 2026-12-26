@@ -1,5 +1,5 @@
 // A page published with a decision card opens for its owner and for every
-// signed-in member of the card's team, and for nobody else (lib/cardPages). Runs the routes `cast
+// signed-in member of the card's team and whoever may read the card, and for nobody else (lib/cardPages). Runs the routes `cast
 // decide`, `cast publish` and a browser use, under convex-test.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -188,7 +188,47 @@ describe("a page published with a card", () => {
     expect((await w.as(w.mate).mutation(api.artifacts.mintCommentIdentity, { slug })).token).toBeTruthy();
   });
 
-  test("a card whose team is missing or in doubt: its owner, nobody else", async () => {
+  test("someone asked from outside the card's team opens it, on the phone's path too; a stranger does not", async () => {
+    const w = await world();
+    const { slug, id } = await w.card("private");
+    const stranger = (await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Sten", email: "sten@example.test" }))) as User;
+    await refused(w, slug, w.outsider);
+    await w.t.run((ctx: any) => ctx.db.patch(id, { asked_user_ids: [w.outsider] }));
+    expect(await w.opens(w.outsider, slug)).toBe(true);
+    for (const ref of [{ slug, decision: id }, { slug }]) {
+      const [info] = (await w.as(w.outsider).query(api.artifacts.embedInfo, { pages: [ref] })) as any[];
+      expect(info).toMatchObject({ gated: true, title: TITLE });
+      expect(info.locked).toBeUndefined();
+    }
+    for (const user of [stranger, null]) await refused(w, slug, user);
+    // Asked no more: the key they were handed is shut.
+    const m = (await w.as(w.outsider).query(api.artifacts.ownerUnlock, { slug }))!.m;
+    await w.t.run((ctx: any) => ctx.db.patch(id, { asked_user_ids: [w.owner] }));
+    expect((await w.serve(slug, `?m=${m}`)).status).toBe(403);
+    await refused(w, slug, w.outsider);
+  });
+
+  test("a former member who can't read the card does not; one who is still asked does", async () => {
+    const w = await world();
+    const { slug, id } = await w.card("team");
+    const m = (await w.as(w.mate).query(api.artifacts.ownerUnlock, { slug }))!.m;
+    await w.t.run(async (ctx: any) => ctx.db.delete((await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", w.mate).eq("team_id", w.team)).first())._id));
+    await refused(w, slug, w.mate);
+    expect((await w.serve(slug, `?m=${m}`)).status).toBe(403);
+    await w.t.run((ctx: any) => ctx.db.patch(id, { asked_user_ids: [w.mate] }));
+    expect(await w.opens(w.mate, slug)).toBe(true);
+  });
+
+  test("a regulated page on a card opens for its own team alone, whoever is asked", async () => {
+    const w = await world();
+    const { slug, id } = await w.card("team");
+    const row = await w.page(slug);
+    await w.t.run(async (ctx: any) => { await ctx.db.patch(row._id, { team_gate: w.team }); await ctx.db.patch(id, { asked_user_ids: [w.outsider] }); });
+    await refused(w, slug, w.outsider);
+    expect(await w.opens(w.mate, slug)).toBe(true);
+  });
+
+  test("a private session's card whose team is missing or in doubt: its owner, nobody else", async () => {
     const doubts: Array<[string, (w: World, card: { id: Id<"session_decisions">; conv: Id<"conversations"> }, ctx: any) => Promise<unknown>]> = [
       ["no team on the card", (w, c, ctx) => ctx.db.patch(c.id, { team_id: undefined })],
       ["another team on the card than its session is in", (w, c, ctx) => ctx.db.patch(c.id, { team_id: w.other })],
@@ -200,7 +240,7 @@ describe("a page published with a card", () => {
     ];
     for (const [doubt, make] of doubts) {
       const w = await world();
-      const { slug, id, conv } = await w.card("team");
+      const { slug, id, conv } = await w.card("private");
       const m = (await w.as(w.mate).query(api.artifacts.ownerUnlock, { slug }))!.m;
       expect(await w.opens(w.mate, slug)).toBe(true);
       await w.t.run((ctx: any) => make(w, { id, conv }, ctx));
