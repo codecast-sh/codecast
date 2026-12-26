@@ -236,8 +236,8 @@ const markerFor = (name?: string) => {
 };
 
 type Entry = { value: string; marker: string; name?: string };
-/** `size` counts distinct values; `minLength` is the shortest text form any of them takes. */
-export type KnownValueMatcher = { size: number; minLength: number; buckets: Map<number, Entry[]> };
+/** `size` counts distinct values; `minLength` is the shortest text form any of them takes; `forms` holds each Vault value's text forms, for the next build. */
+export type KnownValueMatcher = { size: number; minLength: number; buckets: Map<number, Entry[]>; forms: Map<string, string[]> };
 
 /** A value as text can carry it: as written, then escaped once and twice for a JSON string; a Vault value encoded too (encodedForms). */
 function textForms(value: string, vault?: boolean): string[] {
@@ -273,7 +273,8 @@ function encodedForms(value: string): string[] {
 const prefixKey = (s: string, i: number) =>
   (Math.imul(Math.imul(Math.imul(s.charCodeAt(i), 31) + s.charCodeAt(i + 1), 31) + s.charCodeAt(i + 2), 31) + s.charCodeAt(i + 3)) & 0x3fffffff;
 
-export function buildMatcher(values: KnownValue[]): KnownValueMatcher {
+/** `previous`: the matcher this one replaces. A Vault value it already held keeps its encoded forms, so one new secret among 70,000 values encodes only its own. */
+export function buildMatcher(values: KnownValue[], previous?: KnownValueMatcher | null): KnownValueMatcher {
   const byValue = new Map<string, string | undefined>();
   const fromVault = new Set<string>();
   for (const { value, name, vault } of values) {
@@ -283,21 +284,31 @@ export function buildMatcher(values: KnownValue[]): KnownValueMatcher {
     if (!byValue.has(value) || (byValue.get(value) === undefined && name)) byValue.set(value, name);
   }
   const markers = ["[redacted:known]", ...new Set([...byValue.values()].map(markerFor))].join("\n");
-  for (const value of byValue.keys()) if (markers.includes(value)) byValue.delete(value);
+  // Searching the markers for every form costs forms times names, seconds for a
+  // large Vault, so only a form whose first four units occur there is searched.
+  const inMarkers = new Set<number>();
+  for (let i = 0; i + 4 <= markers.length; i++) inMarkers.add(prefixKey(markers, i));
+  const isInMarkers = (form: string) => inMarkers.has(prefixKey(form, 0)) && markers.includes(form);
+  for (const value of byValue.keys()) if (isInMarkers(value)) byValue.delete(value);
   const buckets = new Map<number, Entry[]>();
+  const forms = new Map<string, string[]>();
   let minLength = Infinity;
   for (const [value, name] of byValue) {
-    for (const form of textForms(value, fromVault.has(value))) {
-      if (form !== value && markers.includes(form)) continue;
+    const vault = fromVault.has(value);
+    const valueForms = (vault && previous?.forms.get(value)) || textForms(value, vault);
+    if (vault) forms.set(value, valueForms);
+    const marker = markerFor(name);
+    for (const form of valueForms) {
+      if (form !== value && isInMarkers(form)) continue;
       const key = prefixKey(form, 0);
       const list = buckets.get(key) ?? [];
-      list.push({ value: form, marker: markerFor(name), name });
+      list.push({ value: form, marker, name });
       buckets.set(key, list);
       minLength = Math.min(minLength, form.length);
     }
   }
-  for (const list of buckets.values()) list.sort((a, b) => b.value.length - a.value.length);
-  return { size: byValue.size, minLength, buckets };
+  for (const list of buckets.values()) if (list.length > 1) list.sort((a, b) => b.value.length - a.value.length);
+  return { size: byValue.size, minLength, buckets, forms };
 }
 
 /** Each match in `text`, left to right, longest first and never overlapping. */
@@ -564,7 +575,7 @@ export class KnownValueStore {
         this.watchFiles();
         return this.built.matcher;
       }
-      matcher = buildMatcher(values);
+      matcher = buildMatcher(values, this.built?.matcher);
       this.built = { values, matcher };
       this.buildFailed = false;
     } catch (e) {
