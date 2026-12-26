@@ -55,7 +55,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     console.error(`${fmt.error("✗")} ${(err as Error).message}`);
     process.exit(2);
   }
-  const { CheckFailure, hasRealErrors, summarize, unjudgedOf } = await import("./checkOutcome.js");
+  const { CheckFailure, hasRealErrors, missingBase, summarize, unjudgedOf } = await import("./checkOutcome.js");
   const { printHint } = await import("./infraExit.js");
   const results: Array<import("./check.js").CheckResult | { project: string; error: string; kind: string }> = [];
   const outcomes: import("./checkOutcome.js").ProjectOutcome[] = [];
@@ -131,7 +131,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       // A watcher's first pass (whoever started it) was built from the tree as it is, so errors
       // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
       const phantomCount = started || o.fresh || r.firstPass ? 0 : r.phantom;
-      outcomes.push({ project, errors: r.errors, phantom: phantomCount, globalTsc: r.globalTsc });
+      outcomes.push({ project, errors: r.errors, phantom: phantomCount, globalTsc: r.globalTsc, noBase: missingBase(r.diagnostics, target.tsconfig) });
       if (r.errors === 0) queueMark.pass(project);
       // Type errors are the verdict: the rest of the ask is no longer a check that only waits.
       if (hasRealErrors(outcomes.at(-1)!)) queueMark.work();

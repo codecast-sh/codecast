@@ -1,7 +1,9 @@
-import type { Id } from "./_generated/dataModel";
-import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
-import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import type { Doc, Id } from "./_generated/dataModel";
+import { cleanFrameLabel, decisionAnswerLabel, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
+import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import { unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
 import type { AccessLevel } from "./privacy";
+import { NEUTRAL_TEAMMATE, personNamer, publicPersonName, type Namer } from "./lib/personNaming";
 
 /**
  * A direct send may carry a joint turn ("send together"): the sender's words
@@ -9,13 +11,31 @@ import type { AccessLevel } from "./privacy";
  * The wrapper is the attribution, so it goes out as written only when every
  * part someone else is named on matches that person's draft in the shared
  * composer right now; otherwise the whole body is the sender's, wrapped in
- * their name like any direct send.
+ * their name like any direct send. Returns the body to send (the sender's own
+ * parts signed with the name the server calls them), or null when it is not one.
  */
-export async function jointTurnVouched(ctx: { db: any }, conversationId: Id<"conversations">, senderName: string | undefined, body: string): Promise<boolean> {
+export async function jointTurnBody(ctx: { db: any }, conversationId: Id<"conversations">, sender: Named, body: string): Promise<string | null> {
   const parts = parseJointMessage(body);
-  if (!parts) return false;
+  if (!parts) return null;
   const fresh = await freshComposerDrafts(ctx, conversationId);
-  return parts.every((part) => partVouched(fresh, senderName, part));
+  const own = ownSignatures(sender);
+  if (!parts.every((part) => partVouched(fresh, own, part))) return null;
+  return resignedBody(parts, body, own, publicPersonName(sender) ?? NEUTRAL_TEAMMATE);
+}
+
+/** What a composer signs a person's own part with. A tab that is already open signs a person with no name by the part
+ *  before the @ of their address, so that word is accepted for matching and never written down. */
+function ownSignatures(user: Named): Set<string> {
+  const out = new Set<string>();
+  if (!user) return out;
+  for (const s of [publicPersonName(user), user.name?.trim(), user.github_username, user.email?.split("@")[0]]) if (s) out.add(s);
+  return out;
+}
+
+/** The parts with the sender's own signed by `label`; the body untouched when nothing differs. */
+function resignedBody(parts: Array<{ from: string; body: string }>, body: string, own: Set<string>, label: string): string {
+  if (!parts.some((p) => own.has(p.from) && p.from !== label)) return body;
+  return formatJointMessage(parts.map((p) => (own.has(p.from) ? { ...p, from: label } : p)));
 }
 
 async function freshComposerDrafts(ctx: { db: any }, conversationId: Id<"conversations">): Promise<any[]> {
@@ -31,11 +51,22 @@ async function freshComposerDrafts(ctx: { db: any }, conversationId: Id<"convers
 // guest's presence row reads as their public label (docSync.listPresence), so
 // that label (public_name) vouches as well as the name stored on the row; the
 // draft text must match either way.
-const partVouched = (fresh: any[], senderName: string | undefined, part: { from: string; body: string }): boolean =>
-  part.from === senderName
+const partVouched = (fresh: any[], own: Set<string>, part: { from: string; body: string }): boolean =>
+  own.has(part.from)
     || fresh.some((p: any) => (p.user_name === part.from || p.public_name === part.from) && (p.draft_text ?? "").trim() === part.body);
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
+
+/** An app's send of a decision's answer (formatDecisionAnswer) with the note under it; any other message as it came.
+ *  Here, on the shared rules alone, because every entry that shows a message loads this file (entryClosure.test.ts). */
+async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
+  const said = parseDecisionAnswer(content);
+  const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
+  const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
+  if (!row || String(row.conversation_id) !== String(conversationId) || said!.answer !== decisionAnswerLabel(row, row)?.trim()) return content;
+  const note = unconfirmedNote(row);
+  return note ? `${content}\n\n${note}` : content;
+}
 
 /**
  * What a person's composer send may carry into the session's queue. The
@@ -44,19 +75,23 @@ const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-mess
  * would read to the agent as another sender. A <user-message> part stays only
  * when it is a joint turn or a taken suggestion the server can vouch for (it
  * names the sender, or matches that person's live draft in this composer, as
- * jointTurnVouched rules); every other frame tag is neutralized, which reads
- * the same in the transcript.
+ * jointTurnBody rules); every other frame tag is neutralized, which reads
+ * the same in the transcript. An app sends a decision's answer here too, and a
+ * form answer it could not vouch for first gains the fields to confirm.
  */
 export async function composerSendContent(ctx: { db: any }, conversationId: Id<"conversations">, senderUserId: Id<"users">, content: string): Promise<string> {
+  content = await withUnconfirmedNote(ctx, conversationId, content);
   if (neutralizeFrameTags(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
-  const senderName = sender?.name || sender?.github_username || sender?.email?.split("@")[0] || undefined;
+  const own = ownSignatures(sender);
+  const label = sender ? publicPersonName(sender) ?? NEUTRAL_TEAMMATE : undefined;
   const fresh = await freshComposerDrafts(ctx, conversationId);
   let out = "";
   let at = 0;
   for (const m of content.matchAll(USER_PART_RE)) {
     const part = { from: restoreFrameTags(m[1].trim()), body: restoreFrameTags(m[2].trim()) };
-    out += neutralizeFrameTags(content.slice(at, m.index)) + (partVouched(fresh, senderName, part) ? formatUserMessage(part.from, part.body) : neutralizeFrameTags(m[0]));
+    const from = label && own.has(part.from) ? label : part.from;
+    out += neutralizeFrameTags(content.slice(at, m.index)) + (partVouched(fresh, own, part) ? formatUserMessage(from, part.body) : neutralizeFrameTags(m[0]));
     at = m.index! + m[0].length;
   }
   return out + neutralizeFrameTags(content.slice(at));
@@ -64,13 +99,7 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
 
 type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
 
-/** A person as somebody outside the team sees them, or null when they have
- *  shown no name: a name they chose, then their GitHub username. Never any
- *  part of the address. Same rule as personLabel.publicPersonLabel
- *  (publicViews.noEmail.test.ts keeps the two equal). */
-export function publicPersonName(user: Named): string | null {
-  return user?.name?.trim() || user?.github_username || null;
-}
+export { publicPersonName };
 
 // A name written down as free text (a log entry's author, a transcript wrapper's
 // sender) was the writer's team name at the time, which falls back to the full
@@ -95,10 +124,15 @@ export function publicPersonLabel(user: Named): string {
   return publicPersonName(user) ?? NEUTRAL_PERSON;
 }
 
-/** A person's name as a reader of this access level sees it. */
-export function personNameForAccess(user: Named, access: AccessLevel | undefined): string {
-  if (access === "owner" || access === "team") return user?.name || user?.email?.split("@")[0] || "Unknown";
-  return publicPersonLabel(user);
+/** A person's name as a reader of this access level sees it. Owner and team access are on the
+ *  conversation, not on the person: the namer proves whether this reader shares a team with them. */
+export async function personNameForAccess(user: Named, access: AccessLevel | undefined, namer: Namer): Promise<string> {
+  if (access !== "owner" && access !== "team") return publicPersonLabel(user);
+  const shown = user?.name?.trim() || user?.github_username;
+  if (shown) return shown;
+  // As before for a teammate with no name: the part before the @ of an address this reader may read, else the neutral word.
+  const address = await namer.address(user);
+  return address ? address.split("@")[0] : namer.name(user);
 }
 
 // Who sent each message waiting in a session's queue, named for the reader's
@@ -108,16 +142,15 @@ export async function pendingAuthors(
   ctx: { db: { get: (id: Id<"users">) => Promise<any> } },
   rows: Array<{ from_user_id: Id<"users"> }>,
   level: AccessLevel | undefined,
+  viewerId?: unknown,
 ): Promise<Map<string, { name: string; image?: string }>> {
   const authors = new Map<string, { name: string; image?: string }>();
+  const namer = personNamer(ctx, viewerId);
   for (const m of rows) {
     const key = m.from_user_id.toString();
     if (authors.has(key)) continue;
     const u = await ctx.db.get(m.from_user_id);
-    // The team keeps the queue's own wording: GitHub username before the address, "Someone" last.
-    const name = level === "owner" || level === "team"
-      ? u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone"
-      : publicPersonLabel(u);
+    const name = await personNameForAccess(u, level, namer);
     authors.set(key, { name, image: u?.image || u?.github_avatar_url || undefined });
   }
   return authors;

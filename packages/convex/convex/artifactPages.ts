@@ -853,9 +853,9 @@ ${PAGE_VIEWS_CSS}
   // EVERY navigation must carry the gate tokens (m/k/e), live and view forward,
   // or a reload on a gated page lands back on the password wall. This helper
   // (and the a.back rewrite in pageShell) is the single place that encodes
-  // WHERE tokens live: the query string. If gated bundle assets ever move
-  // tokens into the path (e.g. /_k/<tok>/ under a base href), both must
-  // change in the same commit or in-page nav strands unlocked viewers.
+  // WHERE a page's tokens live: the query string. A folder page's own files
+  // carry them in the path (lib/pageKeyPath); the page itself never does, so
+  // these links need only the query.
   var keepHash=navHash();
   var keepGates=function(q){if(gateK)q.set("k",gateK);if(gateE)q.set("e",gateE);if(gateM)q.set("m",gateM);if(CC.live)q.set("live","1");};// the tokens read at load: a page that rewrote its query string still links past the gate
   var withQ=function(extra){var q=new URLSearchParams(location.search);var out=new URLSearchParams();

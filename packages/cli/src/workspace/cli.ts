@@ -24,7 +24,7 @@ import {
   type AcquireResult,
 } from "./lifecycle.js";
 import { detectProject } from "./detect.js";
-import { MANIFEST_REL_PATH } from "./resolver.js";
+import { MANIFEST_REL_PATH, mergeManifests } from "./resolver.js";
 import { readVerifyCommand, runVerifyCommand } from "./verify.js";
 import { locateWorkspace, readState, recordWorkspaceSession } from "./contract.js";
 import { DISK_FULL_EXIT, DiskFullError } from "../diskFull.js";
@@ -106,7 +106,7 @@ export function registerWorkspaceCommand(program: Command): void {
         console.error(`Manifest already exists at ${manifestPath}. Use --force to overwrite.`);
         process.exit(1);
       }
-      const m = detectProject(repoRoot);
+      const m = mergeManifests(detectProject(repoRoot), null);
       fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
       fs.writeFileSync(manifestPath, renderManifestToml(m));
       console.log(`Wrote ${manifestPath} (detected: ${m.detected ?? "none"})`);

@@ -281,8 +281,8 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       // Copy gitignored files from main worktree.
       copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
 
-      // Borrow the shared dependency directories before setup runs, so an
-      // install in the worktree finds them already there (ct-49541).
+      // Borrow the shared dependency directories (ct-49541): the ones the
+      // project asks for, and detected ones its setup leaves alone.
       linkSharedDirectories(inputRoot ?? repoRoot, made.path, manifest.setup.share);
 
       // Run setup commands.

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   PLAN_CHOICE, holdsAnswers, isPlanNote, planAnswerOf, planAnswerPayload, planAnswerRow, planCanRequestChanges, planHasText,
-  planNotesFate, planNotesKey, planOfInput, planOutcome, planSendState, planTitle, planWaiting,
+  planAnswerWent, planNotesFate, planNotesKey, planOfInput, planOutcome, planResultCarries, planSendState, planTitle, planWaiting,
 } from "../planReview";
 import { formatPlanFeedback } from "../quoteFormat";
 
@@ -129,12 +129,21 @@ describe("planAnswerRow", () => {
 });
 
 describe("planSendState and planNotesFate", () => {
-  test("a queued answer is on its way, refused, or delivered; memory alone says delivered", () => {
+  test("a queued answer is on its way, refused, or delivered; one that left the queue is delivered only if it went", () => {
     expect(planSendState(undefined, false)).toBe("none");
     expect(planSendState({}, false)).toBe("flight");
     expect(planSendState({ _isFailed: true }, true)).toBe("failed");
     expect(planSendState({ _isSettled: true }, false)).toBe("delivered");
     expect(planSendState(undefined, true)).toBe("delivered");
+  });
+
+  test("an answer went when its row was settled or the transcript echoes it, and not because the queue let go of it", () => {
+    const sent = { answer: "changes" as const, clientId: "c1" };
+    expect(planAnswerWent(undefined, [{ client_id: "c1" }])).toBe(false);
+    expect(planAnswerWent(sent, undefined)).toBe(false);
+    expect(planAnswerWent(sent, [{ client_id: "c2" }, {}])).toBe(false);
+    expect(planAnswerWent(sent, [{ client_id: "c1" }])).toBe(true);
+    expect(planAnswerWent({ ...sent, settled: true }, [])).toBe(true);
   });
 
   test("a note is dropped only by a Request changes that went out, and moves when its plan can take no more", () => {
@@ -148,5 +157,16 @@ describe("planSendState and planNotesFate", () => {
     expect(fate(true, "changes", "delivered")).toBe("drop");
     expect(fate(false, "clear", "delivered")).toBe("move");
     expect(planNotesFate({ exit: false, stale: true, sent: null, state: "none" })).toBe("keep");
+  });
+
+  test("notes the plan's own result holds went out, whatever the queue and the card remember", () => {
+    const notes = "> a line\n\ntoo vague";
+    const said = { content: `The user rejected it. The user said:\n${formatPlanFeedback(notes).replace(/\n/g, "  \n")}` };
+    expect(planResultCarries(said, notes)).toBe(true);
+    expect(planResultCarries(said, "> a line\n\nadd tests")).toBe(false);
+    expect(planResultCarries({ content: "User has approved your plan." }, notes)).toBe(false);
+    expect(planResultCarries(said, " ")).toBe(false);
+    expect(planResultCarries(undefined, notes)).toBe(false);
+    expect(planNotesFate({ exit: true, stale: true, sent: null, state: "none", carried: true })).toBe("drop");
   });
 });

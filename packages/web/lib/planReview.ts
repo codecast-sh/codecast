@@ -2,12 +2,13 @@
 // (components/conversation/blocks) and the phone's (mobile PlanModeCard): which
 // key answers what, the poll payload, the plan's title, the key its notes sit
 // under, and when the card is live. Pure: no store, no React.
-import { isAskTool } from "@codecast/shared/render";
+import { isAskTool, isExitPlanTool } from "@codecast/shared/render";
 import { failureLine } from "./modernRow";
 import { planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 import { buildKeysPayload } from "./pollPayload";
 import { formatPlanFeedback } from "./quoteFormat";
 
+export { isExitPlanTool };
 export { planPlace } from "./planPlace";
 export { planUnderRevision };
 
@@ -33,7 +34,6 @@ export const PLAN_CHOICE: Record<PlanAnswer, string> = {
 
 const PLAN_NOTES_SUFFIX = "#plan";
 
-export const isExitPlanTool = (name: string): boolean => name === "ExitPlanMode" || name === "exit_plan_mode";
 export const isEnterPlanTool = (name: string): boolean => name === "EnterPlanMode" || name === "enter_plan_mode";
 
 /** Whether a message carries a question or a plan, whose answers are pressed inside it. */
@@ -91,6 +91,13 @@ export function planOutcome(result: { content?: string; is_error?: boolean } | u
   if (!result) return null;
   return result.is_error ? failureLine(result.content) || "rejected" : failureLine(result.content);
 }
+
+const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
+
+/** Whether a plan's result holds these notes: Claude was sent back with them, so they were
+ *  delivered even when neither the queue nor the card remembers sending them (the app was closed). */
+export const planResultCarries = (result: { content?: string } | undefined, notes: string): boolean =>
+  !!squash(notes) && squash(result?.content ?? "").includes(squash(notes));
 
 // ── Plan review rounds (convex lib/planReview*.ts) ───────────────────────────
 // An agent that ran `cast plan review <file>` waits on a card whose row carries
@@ -185,7 +192,7 @@ export function planAnswerOf(content: string | null | undefined): PlanAnswer | n
   return (Object.keys(PLAN_DISPLAY) as PlanAnswer[]).find((a) => PLAN_DISPLAY[a] === poll?.display && key === PLAN_KEYS[a]) ?? null;
 }
 
-type PlanRow = { _id: string; _clientId?: string; role?: string; content?: string; timestamp: number; _isFailed?: true; _isSettled?: true; tool_calls?: ReadonlyArray<{ id: string }> | null };
+type PlanRow = { _id: string; _clientId?: string; client_id?: string; role?: string; content?: string; timestamp: number; _isFailed?: true; _isSettled?: true; tool_calls?: ReadonlyArray<{ id: string }> | null };
 
 /** A send from a plan card may be stamped a little before the plan's own row (two clocks). */
 const PLAN_ANSWER_SLACK_MS = 3000;
@@ -213,28 +220,41 @@ export function planAnswerRow<R extends PlanRow>(messages: ReadonlyArray<PlanRow
   return undefined;
 }
 
-/** Where a plan's queued answer stands: not sent, on its way, refused (it can be sent
- *  again), or delivered (the server holds it, or the queue has dropped it). */
+/** What a card remembers of the answer it sent: which one, under which client id, and
+ *  whether its row was seen settled, so the server had it. */
+export type PlanSent = { answer: PlanAnswer; clientId: string; settled?: true };
+
+/**
+ * Whether an answer that is in the queue no more went to the agent: its row was
+ * settled before it left, or the transcript echoes it. Leaving the queue says
+ * nothing by itself, since a cancelled answer leaves it the same way.
+ */
+export const planAnswerWent = (sent: PlanSent | undefined, messages: ReadonlyArray<Pick<PlanRow, "client_id">> | undefined): boolean =>
+  !!sent && (!!sent.settled || !!messages?.some((m) => m.client_id === sent.clientId));
+
+/** Where a plan's answer stands: not sent (or cancelled before it went), on its way,
+ *  refused (it can be sent again), or delivered. `went` is planAnswerWent, for one the queue holds no more. */
 export type PlanSendState = "none" | "flight" | "failed" | "delivered";
 
-export function planSendState(row: { _isFailed?: true; _isSettled?: true } | undefined, remembered: boolean): PlanSendState {
+export function planSendState(row: { _isFailed?: true; _isSettled?: true } | undefined, went: boolean): PlanSendState {
   if (row?._isFailed) return "failed";
   if (row?._isSettled) return "delivered";
   if (row) return "flight";
-  return remembered ? "delivered" : "none";
+  return went ? "delivered" : "none";
 }
 
 /**
  * What becomes of a plan's notes (the quotes on its text, kept in the batch under its
  * own key). They are the person's words, so none is ever dropped unsent:
- *  - "drop": a Request changes that went out carried them.
+ *  - "drop": a Request changes that went out carried them, by the queue or by the plan's own result.
  *  - "move": the plan can no longer take them (answered elsewhere, passed by, or
  *    started without them), so they join the message's ordinary comments, which the
  *    next message carries.
  *  - "keep": the plan still waits, or its answer is on its way or can be sent again.
  */
-export function planNotesFate(o: { exit: boolean; stale: boolean; sent: PlanAnswer | null; state: PlanSendState }): "keep" | "drop" | "move" {
+export function planNotesFate(o: { exit: boolean; stale: boolean; sent: PlanAnswer | null; state: PlanSendState; carried?: boolean }): "keep" | "drop" | "move" {
   if (!o.exit) return "keep";
+  if (o.carried) return "drop";
   if (o.state === "delivered") return o.sent === "changes" ? "drop" : "move";
   if (o.state === "flight") return "keep";
   return o.stale ? "move" : "keep";

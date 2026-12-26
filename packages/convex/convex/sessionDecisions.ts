@@ -13,7 +13,7 @@
 // is routed through the org as a race (people in decision_inbox, roles on a
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
-import { lineFeedHoldsTask } from "./lib/lineFeed";
+import { namerFor } from "./lib/personNaming"; import { lineFeedHoldsTask } from "./lib/lineFeed";
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
@@ -47,7 +47,7 @@ import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
 import { answerBubbleShape } from "./lib/decisionAnswerBubble";
 import { settleDecisionWaiting } from "./lib/decisionRing";
-import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
+import { answerLabel, appFormAnswer, lateUnconfirmedNote, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { areaHandoff, coverPeople, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
@@ -1025,12 +1025,16 @@ async function noticeAnsweredForPeople(ctx: Ctx, row: DecisionRow, verdict: Verd
 export async function settleClientResolution(
   ctx: Ctx,
   row: DecisionRow,
-  patch: { status?: string; answer_index?: number; answer_text?: string; answer_json?: any },
+  patch: { status?: string; answer_index?: number; answer_text?: string; answer_json?: any; answer_unconfirmed?: string[] },
   userId: Id<"users">,
   now: number,
   presence?: string,
 ) {
   if (patch.status !== "answered" && patch.status !== "dismissed") return;
+  // The app sends the answer itself: one that got here before this row could mark it gets its note as a message of its own.
+  const late = patch.answer_unconfirmed ? await lateUnconfirmedNote(ctx, { ...row, ...patch } as DecisionRow) : null;
+  const asker = late ? await ctx.db.get(row.conversation_id) : null;
+  if (late && asker) await enqueuePendingMessage(ctx, asker, userId, { content: late, client_id: `decision-note:${row._id}:${now}` });
   // A person changing an answer on record (answerOpenToChange): the client sent
   // the new answer into the session, and the side effects already ran when
   // the row first settled, so the row only learns who answered last, and the
@@ -1306,7 +1310,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     ? { people: [areaOwner], covering_for: undefined }
     : await coverPeople(ctx, routedPeople, { conversation, task, category, team_id, addressed: !!addressed, trial: routed.trial, workflow_run_id: args.workflow_run_id, now });
   // Held for its readers: a card asked with them, or a re-ask of a card already in their hands or read before.
-  const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, kind, trial: !!trialProject }) || existing?.status === "checking";
+  const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, trial: !!trialProject }) || existing?.status === "checking";
   if (existing) {
     // A question a person gave to a teammate or escalated (decisionHandoff.ts) stays theirs when it is asked again.
     const given = existing.passed_to?.kind === "user" ? existing.asked_user_ids ?? [existing.passed_to.id as Id<"users">] : null;
@@ -1534,6 +1538,8 @@ export const edit = mutation({
     impact_reason: v.optional(v.string()),
     // `cast decide edit --reply -`: the presenter's answer to the last readers' findings, handed to the next ones.
     check_reply: v.optional(v.string()),
+    // The editor starts the card's readers when the edit needs them, as for `ask`.
+    check: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -2180,6 +2186,9 @@ export const resolve = mutation({
     if (!takesAnswerFrom(row, userId)) return { already_resolved: true };
     const verdict = normalizeVerdict(row, args);
     if ("error" in verdict) throw new Error(verdict.error);
+    const form = appFormAnswer(row, args, false);
+    if ("error" in form) throw new Error(form.error);
+    if (form.answer_unconfirmed) await ctx.db.patch(row._id, form);
     return finalizeAnswer(ctx, row, verdict, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: args.grant }, { deliver: false });
   },
 });
@@ -2398,9 +2407,9 @@ async function roleSummary(ctx: Ctx, roleId: Id<"org_roles">) {
     : null;
 }
 
-async function userSummary(ctx: Ctx, userId: Id<"users">) {
+async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">) {
   const u = await ctx.db.get(userId);
-  return u ? { _id: u._id, name: u.name ?? u.github_username ?? u.email?.split("@")[0] ?? "someone", avatar_url: u.avatar_url ?? u.image } : null;
+  return u ? { _id: u._id, name: await namerFor(ctx, viewerId).name(u), avatar_url: u.avatar_url ?? u.image } : null;
 }
 
 // Everything the document page renders around the row: the doc body, the
@@ -2416,7 +2425,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   }
   const asked_users = [];
   for (const id of row.asked_user_ids ?? [row.user_id]) {
-    const u = await userSummary(ctx, id);
+    const u = await userSummary(ctx, viewerId, id);
     if (u) asked_users.push(u);
   }
   const holder_role = row.holder?.kind === "role" ? await roleSummary(ctx, row.holder.id as Id<"org_roles">) : null;

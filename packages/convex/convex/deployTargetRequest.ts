@@ -1,5 +1,6 @@
 // Asking for a deploy of one target (docs/architecture/deploys.md DP13): the Deploy button, `cast deploy`, a role's
 // release and dispatch all go through requestTargetDeployCore; deployTargets.ts holds the mutation.
+import { personNameFor } from "./lib/personNaming";
 import type { Doc, Id } from "./_generated/dataModel";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
@@ -104,7 +105,7 @@ export async function requestTargetDeployCore(
   }
   const now = Date.now();
   const user = await ctx.db.get(userId);
-  const by = user?.name ?? user?.github_username ?? user?.email ?? "someone";
+  const by = user ? personNameFor(user, null) : "someone";
   // Codecast sends an exact commit: main's head as it has read it, when the deploy names none.
   if (viaGithub && !sha) {
     sha = (await mainCommitsAfter(ctx, t.repository, live?.sha ?? null)).commits.at(-1)?.sha;

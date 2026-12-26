@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
 import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "./gitFetch.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
@@ -61,11 +62,12 @@ export function expandDeployCommand(command: string, vars: { sha: string; deploy
   return command.replace(/\$(sha|deploy|actor|version)\b/g, (_, k: keyof typeof vars) => q(vars[k] ?? ""));
 }
 
-/** The default branch's head on origin, after a fetch: what a deploy of main puts out. */
-export function originHead(root: string): { sha: string | null; branch: string } {
+/** The default branch's head on origin, after a fetch: what a deploy of main puts out. Says so when it is the head as last fetched. */
+export async function originHead(root: string): Promise<{ sha: string | null; branch: string }> {
   const head = spawnSync("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: root, encoding: "utf-8" });
   const branch = head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, "") : "main";
-  spawnSync("git", ["fetch", "--quiet", "origin", branch], { cwd: root, encoding: "utf-8", timeout: 60_000 });
+  const fetched = await waitAtMost(fetchRemote(root, ["--quiet", "origin", branch]), MAIN_WAIT_MS);
+  if (!fetched?.ok) console.error(`origin did not answer; this is ${branch} as last fetched`);
   const sha = spawnSync("git", ["rev-parse", `origin/${branch}`], { cwd: root, encoding: "utf-8" });
   return { sha: sha.status === 0 ? String(sha.stdout).trim() : null, branch };
 }
@@ -237,7 +239,7 @@ export async function runDeployStep(opts: {
     return { code: 0, note: null };
   }
   let sha: string | null = d.sha ?? null;
-  if (!sha) sha = (opts.head ?? originHead)(opts.root).sha;
+  if (!sha) sha = (await (opts.head ?? originHead)(opts.root)).sha;
   if (!sha) return { code: 1, note: "Could not read the default branch's head on origin" };
   // Running, with the sha and the run, said once; a report never moves a deploy backwards.
   if (d.status === "requested" || !d.sha || (opts.runId && !d.run_id)) {
@@ -649,7 +651,7 @@ export async function deployProfileFor(d: { target: string; action?: string | nu
     // A checkout whose HEAD does not hold the deploy's commit on the default branch sends what that commit declares
     // (deployAtCommit.ts). A deploy that names no commit yet sends origin's head, which its first step fixes as its sha:
     // read that, fetched, as the steps will.
-    const sha = d.sha ?? originHead(root).sha;
+    const sha = d.sha ?? (await originHead(root)).sha;
     const behind = sha && (await behindCommit(root, sha)) === "behind" ? sha : null;
     const t = (behind ? (await commitTargets(root, behind)).targets : await checkoutTargets(root)).find((x) => x.name === d.target);
     if (!t) return { profile: null, root, why: `No target ${d.target} in ${behind ? `${behind.slice(0, 7)}'s` : "this checkout's"} .codecast/deploy.toml` };

@@ -1,10 +1,10 @@
-import { isAskTool } from "@codecast/shared/render";
+import { isAskTool, isExitPlanTool } from "@codecast/shared/render";
 
 type Call = { id: string; name?: string };
 type Row = { role?: string; tool_calls?: ReadonlyArray<Call> | null; tool_results?: ReadonlyArray<{ tool_use_id?: string }> | null };
 
 /** A call whose answer is pressed into the session as a menu key: a question or a plan. */
-const asksForKeys = (c: Call): boolean => (c.name != null && isAskTool(c.name)) || c.name === "ExitPlanMode" || c.name === "exit_plan_mode";
+const asksForKeys = (c: Call): boolean => c.name != null && (isAskTool(c.name) || isExitPlanTool(c.name));
 
 /**
  * Where an unanswered plan stands in the session's transcript, oldest first.

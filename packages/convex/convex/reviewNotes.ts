@@ -12,6 +12,7 @@
 // anyone's pull request. Everything downstream of the insert — access, edit,
 // delete, the web reads — is the shared code in codeComments.ts.
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -44,7 +45,7 @@ async function batchRows(
 }
 
 function actorNameOf(user: any): string {
-  return user?.name || user?.github_username || user?.email || "Someone";
+  return personNameFor(user, null);
 }
 
 const dispositionArgs = {

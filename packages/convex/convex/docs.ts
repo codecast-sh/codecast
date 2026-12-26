@@ -52,6 +52,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
 import { refuseRoleCharterWrite } from "./lib/roleCharter";
 import { publicPersonLabel } from "./lib/personLabel";
+import { emailFor, teamViewer } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
 
@@ -1611,6 +1612,7 @@ export const mentionSearch = query({
         .withIndex("by_team_id", (tm: any) => tm.eq("team_id", teamId))
         .collect();
       let count = 0;
+      const viewer = await teamViewer(ctx, userId, teamId); // the team's own members, listed to a member
       for (const m of memberships) {
         if (count >= perType) break;
         const u = await ctx.db.get(m.user_id);
@@ -1622,7 +1624,7 @@ export const mentionSearch = query({
           id: String(u._id),
           type: "person",
           label: u.name || u.github_username || "Unknown",
-          sublabel: u.github_username ? `@${u.github_username}` : u.email,
+          sublabel: u.github_username ? `@${u.github_username}` : emailFor(u, viewer) ?? undefined,
           image: u.image || u.github_avatar_url,
           shortId: u.github_username ? `@${u.github_username}` : undefined,
         });
