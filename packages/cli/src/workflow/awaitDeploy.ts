@@ -113,11 +113,13 @@ export async function landedChange(cwd: string, context: Record<string, string>)
 }
 
 /** Whether a run whose landing stations are `ids` put its change on the default branch, as git reads it: a sha one of them
- *  recorded in its JSON, on origin's branch (still read after a merge took the branch away), else landedChange. */
+ *  recorded in its JSON, on origin's branch (still read after a merge took the branch away), else landedChange. A
+ *  driver session whose outcome is a proof run landed nothing, even when main holds the change it replayed. */
 export async function changeLanded(cwd: string, ids: readonly string[], context: Record<string, string>): Promise<boolean> {
   for (const id of ids) {
-    let sha: unknown;
-    try { sha = JSON.parse(context[`${id}.json`] ?? "null")?.sha; } catch {}
+    let sha: unknown, outcome: unknown;
+    try { ({ sha, outcome } = JSON.parse(context[`${id}.json`] ?? "null") ?? {}); } catch {}
+    if (outcome === "proof") return false;
     if (typeof sha === "string" && sha && "sha" in (await mergedCommit(cwd, sha, context["default_branch"] || "main", [], { tries: 1, delayMs: 0 }))) return true;
   }
   return ids.length > 0 && !!(await landedChange(cwd, context));
