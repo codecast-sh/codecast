@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { cutDaemon } from "./test-helpers/cutDaemon.js";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
 
 installSchedulerHarness();
@@ -147,5 +148,53 @@ describe("shutdown", () => {
     const at = ["taskScheduler.beginShutdown()", "await stopWorktreePools()", "await flushRetryQueueForShutdown(", "taskScheduler.handBackUnstarted()", "await firingsHandedBack", "process.exit(0)"].map((s) => shutdown.indexOf(s));
     expect(at).not.toContain(-1);
     expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  // An update, a changed source or a remote restart ends the process without the graceful shutdown.
+  it("an update's restart hands back the firing it cuts off before the process ends", async () => {
+    const { task, began } = gated("t1", 0);
+    const { scheduler, calls } = makeScheduler([task], { claimResult });
+    void scheduler.poll();
+    await began();
+    const restarts: Array<[string, number]> = [];
+    const restarted = Promise.withResolvers<void>();
+    const daemon = await cutDaemon(["runSelfUpdate", "plannedRestart"], {
+      taskSchedulerRef: scheduler, updateRun: null, daemonVersion: "1.0.0", logLifecycle: () => {},
+      sendHeartbeat: async () => {}, flushRemoteLogs: async () => {}, performUpdate: async () => ({ success: true }),
+      selfUpdateOutcome: async () => null, updateRequestedFile: () => path.join(dir, "requested"),
+      restartDaemonProcess: (reason: string) => { restarts.push([reason, calls.handedBack.length]); restarted.resolve(); },
+    });
+    await daemon.runSelfUpdate("update asked for");
+    await restarted.promise;
+    expect(restarts).toEqual([["update asked for", 1]]);
+    expect(calls.handedBack).toEqual([[{ task_id: "t1", claimed_at: 77 }]]);
+    await scheduler.poll();
+    expect(calls.claimed).toEqual(["t1"]);
+  });
+
+  it("a restart goes ahead when the hand-back fails or no scheduler runs yet", async () => {
+    const restarts: string[] = [];
+    for (const taskSchedulerRef of [null, { handBackUnstarted: async () => { throw new Error("no"); } }]) {
+      const daemon = await cutDaemon(["plannedRestart"], { taskSchedulerRef, restartDaemonProcess: (reason: string) => { restarts.push(reason); } });
+      await daemon.plannedRestart("again").catch(() => {});
+    }
+    expect(restarts).toEqual(["again", "again"]);
+  });
+
+  it("a restart for stalled timers waits for nothing", async () => {
+    const restarts: unknown[][] = [];
+    const daemon = await cutDaemon(["selfHealIfTimersStalled"], {
+      lastEventLoopTick: 0, lastEventLoopTickMono: -1e9, selfHealing: false, SELF_HEAL_TICK_STALE_MS: 1, shouldSelfHeal: () => true,
+      log: () => {}, logLifecycle: () => {}, restartDaemonProcess: (...args: unknown[]) => { restarts.push(args); },
+      taskSchedulerRef: { handBackUnstarted: () => { throw new Error("asked"); } },
+    });
+    daemon.selfHealIfTimersStalled("watcher");
+    expect(restarts).toEqual([["event-loop timers stalled, via watcher", true]]);
+  });
+
+  it("only the planned restart and the stalled-timer one end the process for a restart", () => {
+    const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+    const callers = src.split("\n").filter((line) => /(?<!function )\brestartDaemonProcess\(/.test(line)).map((line) => line.trim());
+    expect(callers).toEqual(["restartDaemonProcess(reason);", "restartDaemonProcess(`event-loop timers stalled, via ${source}`, true);"]);
   });
 });
