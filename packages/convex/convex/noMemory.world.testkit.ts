@@ -7,7 +7,7 @@ export async function world() {
   const w = await seed();
   const quiet = await w.conv({ no_memory: true, title: "Quiet one", session_id: "sess-quiet" });
   const other = await w.conv({ title: "Ordinary one", session_id: "sess-other" });
-  const flag = async (id: unknown) => !!(await w.t.run((ctx: any) => ctx.db.get(id)))?.no_memory;
+  const flag = async (id: unknown) => !!((await w.t.run((ctx: any) => ctx.db.get(id))) as any)?.no_memory;
   const call = async (path: string, body: Record<string, unknown>, session?: string) => {
     const res = await w.t.fetch(path, {
       method: "POST",
