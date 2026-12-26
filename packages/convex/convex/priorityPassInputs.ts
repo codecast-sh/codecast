@@ -9,7 +9,9 @@
 import { v } from "convex/values";
 import { internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
+import { canAccessPullRequest } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
+import { prStatusFor } from "./lib/prStatusReaders";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { callSegments, passReadsCall } from "./priorityCallReads";
 import { isStandingSession } from "./lib/orgOwnership";
@@ -290,10 +292,12 @@ async function taskStatusAsOf(ctx: { db: any }, task: Doc<"tasks">, at: number):
  * first, while the pass's row budget lasts. `asOf` keeps only the pull
  * requests opened and linked by then, merged only if they had merged by
  * then; the folded one is current, so a replay reads it through its link.
+ * Only those `viewer`, whose pass it is, may read.
  */
-async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, runs: Doc<"workflow_runs">[], asOf?: number) {
+async function sessionPrs(ctx: { db: any }, viewer: Id<"users">, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, runs: Doc<"workflow_runs">[], asOf?: number) {
   const out = new Map<string, { ref: string; merged: boolean }>();
-  if (conv.pr_status && asOf === undefined) out.set(String(conv.pr_status.pr_id), { ref: `${conv.pr_status.repository}#${conv.pr_status.number}`, merged: conv.pr_status.state === "merged" });
+  const own = asOf === undefined ? await prStatusFor(ctx, viewer, conv) : null;
+  if (own) out.set(String(own.pr_id), { ref: `${own.repository}#${own.number}`, merged: own.state === "merged" });
   for (const run of runs) {
     if (!run.pr || (asOf !== undefined && run.pr.at > asOf)) continue;
     const ref = `${run.pr.repository}#${run.pr.number}`;
@@ -309,7 +313,7 @@ async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: 
       if (budget.left <= 0) break;
       budget.left--;
       const row: Doc<"pull_requests"> | null = await ctx.db.get(link.pull_request_id);
-      pr = !row || (asOf !== undefined && row.created_at > asOf) ? null : { ref: `${row.repository}#${row.number}`, merged: asOf === undefined ? row.state === "merged" : (row.merged_at ?? Infinity) <= asOf };
+      pr = !row || !(await canAccessPullRequest(ctx, viewer, row)) || (asOf !== undefined && row.created_at > asOf) ? null : { ref: `${row.repository}#${row.number}`, merged: asOf === undefined ? row.state === "merged" : (row.merged_at ?? Infinity) <= asOf };
       budget.seen.set(key, pr);
     }
     if (pr) out.set(key, pr);
@@ -651,7 +655,7 @@ export const passInputs = internalQuery({
         last_active: t.last,
         tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs, planIds, args.user_id),
         plans: await sessionPlans(ctx, conv, args.workspace, planIds, args.now),
-        prs: await sessionPrs(ctx, conv, prBudget, runs, args.now),
+        prs: await sessionPrs(ctx, args.user_id, conv, prBudget, runs, args.now),
         pin_events: t.pin_events,
         typed: t.typed,
         ...(await personLinks(conv, shortId)),
