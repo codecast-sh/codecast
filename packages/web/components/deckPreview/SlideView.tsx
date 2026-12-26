@@ -27,10 +27,11 @@ function Paragraph({ p, d, as: Tag = "p" }: { p: Para; d: Draw; as?: "p" | "span
   if (p.cut) runs.push(<span key="cut" className="dk-more">{"\u2026"}</span>);
   const className = ["dk-p", Tag === "span" ? "dk-block" : "", FACE[p.f]].filter(Boolean).join(" ");
   if (p.bu) {
+    // The paragraph starts where the mark does (paraStyle), and the mark is as wide as the indent: the words begin at the margin, or after a mark wider than that.
     const hang = Math.max(0, -(p.ind ?? 0));
     return (
       <Tag className={`${className} dk-bullet`} style={{ ...style, display: "flex", textIndent: 0 }}>
-        <span className="dk-mark" aria-hidden style={{ width: cq(hang, d.cx), marginLeft: cq(-hang, d.cx), color: p.bu.c, fontSize: p.bu.sz ? pt(p.bu.sz, d.cx) : undefined }}>{p.bu.t}</span>
+        <span className="dk-mark" aria-hidden style={{ minWidth: cq(hang, d.cx), color: p.bu.c, fontSize: p.bu.sz ? pt(p.bu.sz, d.cx) : undefined }}>{p.bu.t}</span>
         <span className="dk-run">{runs}</span>
       </Tag>
     );
@@ -53,9 +54,11 @@ function Text({ s, d }: { s: Extract<Shape, { k: "sp" }>; d: Draw }) {
     style.writingMode = "vertical-rl";
     if (text.vert !== "ea") style.textOrientation = "sideways";
   }
+  // A line leaves its words no width to wrap in when it stands straight up: they stay on one line rather than a letter to each.
+  const nowrap = text.nowrap || (s.geom === "line" && s.w <= l + r);
   const Wrap = text.head ? "h3" : "div";
   return (
-    <Wrap className={`dk-text${text.nowrap ? " dk-nowrap" : ""}`} style={style}>
+    <Wrap className={`dk-text${nowrap ? " dk-nowrap" : ""}`} style={style}>
       {text.paras.map((p, i) => <Paragraph key={i} p={p} d={d} as={text.head ? "span" : "p"} />)}
     </Wrap>
   );
@@ -116,7 +119,11 @@ function Table({ s, d, chunks, n }: { s: Extract<Shape, { k: "tbl" }>; d: Draw; 
 }
 
 const ShapeView = memo(function ShapeView({ s, d, chunks, n }: { s: Shape; d: Draw; chunks?: Row[][]; n: number }) {
-  if (s.k === "sp" && s.geom === "line") return <div className="dk-sh dk-line" style={diagonalStyle(s, s.ln, d.cx)} />;
+  if (s.k === "sp" && s.geom === "line") {
+    const bar = <div className="dk-sh dk-line" style={diagonalStyle(s, s.ln, d.cx)} />;
+    // The words on a line sit in its box, which the bar alone does not fill.
+    return s.text ? <>{bar}<div className="dk-sh" style={boxStyle(s, d.cx)}><Text s={s} d={d} /></div></> : bar;
+  }
   const style = boxStyle(s, d.cx);
   if (s.k === "sp") {
     Object.assign(style, fillStyle(s.fill, d.urls), lineStyle(s.ln, d.cx));
@@ -161,8 +168,8 @@ const SlideShapes = memo(function SlideShapes({ slide, layers, d, near }: { slid
     if (done) return "";
     const own = Math.max(0, progress.shapes - plan.layers);
     const rows = (at: number) => (plan.entries[plan.layers + at].chunks ?? []).slice(0, progress.chunks.get(plan.layers + at) ?? 0).reduce((n, c) => n + c.length, 0);
-    return outlineOf(slide, { shapes: own, rows });
-  }, [done, slide, plan, progress]);
+    return outlineOf(slide, { shapes: own, rows }, d.number);
+  }, [done, slide, plan, progress, d.number]);
   // The title is a heading on the page once its shape is.
   const titled = progress.shapes - plan.layers > 0 && slide.shapes.slice(0, progress.shapes - plan.layers).some((s) => s.k === "sp" && s.text?.head);
   return (

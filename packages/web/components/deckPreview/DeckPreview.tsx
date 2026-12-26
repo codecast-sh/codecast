@@ -36,7 +36,7 @@ export function DeckPreview({ url, name, size, height = 448, actions, failure }:
   const failed = (f: PreviewFailure) => <PreviewFailed failure={f} noun="presentation" actions={actions} custom={failure} onRetry={() => setAttempt((n) => n + 1)} />;
   if (state.status === "failed") return failed(state.failure);
 
-  const { slides, cut, stopped, left } = state.data;
+  const { slides, cut, stopped, left, simpler } = state.data;
   // A deck cut before its first whole slide is not an empty one: it says it was cut, with Download beside it.
   if (!slides.length && !cut && !left.length) return <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty presentation")}</div>;
   return (
@@ -49,12 +49,14 @@ export function DeckPreview({ url, name, size, height = 448, actions, failure }:
         </div>
       </ErrorBoundary>
       {/* What is left out is said once, beside Download; a deck that was cut says so first, and the one line carries both when both are true. */}
-      {(cut || left.length > 0) && (
+      {(cut || left.length > 0 || simpler) && (
         <div className="flex items-center gap-3 border-t border-sol-border px-3 py-1.5 text-meta text-sol-text-dim">
           <span className="min-w-0 flex-1">
             {cut && <span data-deck-cut>{stopped ? t("Showing the first part of this presentation") : t("Some of this presentation is not shown")}</span>}
-            {cut && left.length > 0 && " "}
+            {cut && left.length > 0 && " \u00b7 "}
             {left.length > 0 && <span data-deck-left>{leftText(left, t, locale)}</span>}
+            {(cut || left.length > 0) && simpler && " \u00b7 "}
+            {simpler && <span data-deck-simpler>{t("Some shapes are drawn in a simpler form")}</span>}
           </span>
           {actions}
         </div>

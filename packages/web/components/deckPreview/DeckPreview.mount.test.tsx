@@ -345,8 +345,82 @@ test("a deck that was cut and left things out says both, in one line", async () 
   mount(card({ actions: <button>Download</button> }));
   await settle();
   const line = drawn().querySelector("[data-deck-cut]")!.parentElement!.parentElement!;
-  expect(line.textContent).toContain("Showing the first part of this presentation Comments aren't shown");
+  expect(line.textContent).toContain("Showing the first part of this presentation \u00b7 Comments aren't shown");
   expect(line.querySelector("button")?.textContent).toBe("Download");
+});
+
+test("a deck with shapes drawn in a plainer form says so, beside what is left out", async () => {
+  await rich();
+  mount(card());
+  await settle();
+  expect(drawn().querySelector("[data-deck-simpler]")!.textContent).toBe("Some shapes are drawn in a simpler form");
+  data = { ...data, left: ["comments"] };
+  mount(card());
+  expect(drawn().querySelector("[data-deck-simpler]")!.parentElement!.textContent).toBe("Comments aren't shown \u00b7 Some shapes are drawn in a simpler form");
+  data = { ...data, left: [], simpler: undefined };
+  mount(card());
+  expect(drawn().querySelector("[data-deck-simpler]")).toBeNull();
+});
+
+test("a bullet and a list number start where the paragraph does, as wide as the indent, so the words begin at the margin", async () => {
+  const at = '<a:pPr marL="457200" indent="-457200"><a:buAutoNum type="arabicPeriod"/></a:pPr>';
+  data = await parseDeckPreview(deckOf({ slides: [sp({ txBox: true, box: [0, 0, 6096000, 1000000], paras: para(run("First"), at) + para(run("Second"), at) })] }), "a.pptx");
+  mount(card());
+  await settle();
+  const marks = [...slideAt(0).querySelectorAll<HTMLElement>(".dk-mark")];
+  expect(marks.map((m) => m.textContent)).toEqual(["1.", "2."]);
+  for (const m of marks) {
+    // The indent is taken off once, by the paragraph: the mark has no margin of its own.
+    expect(m.style.marginLeft).toBe("");
+    expect(m.style.minWidth).toBe("3.75cqw");
+    expect(m.parentElement!.style.paddingLeft).toBe("0cqw");
+  }
+});
+
+test("the words on a line are drawn with it, in the box the line crosses", async () => {
+  const ln = '<a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>';
+  const words = para(run("Phase two starts"));
+  data = await parseDeckPreview(deckOf({ slides: [sp({ box: [1219200, 0, 6096000, 0], geom: "line", ln, paras: words }), sp({ box: [1219200, 0, 0, 3000000], geom: "line", ln, paras: words })] }), "a.pptx");
+  mount(card());
+  await settle();
+  for (const i of [0, 1]) {
+    expect(slideAt(i).querySelector<HTMLElement>(".dk-line")!.style.borderTop).toContain("solid");
+    expect(slideAt(i).querySelector(".dk-text")!.textContent).toBe("Phase two starts");
+  }
+  expect(slideAt(0).querySelector(".dk-text")!.parentElement!.style.left).toBe("10cqw");
+  // A line that stands straight up leaves no width to wrap in.
+  expect([0, 1].map((i) => slideAt(i).querySelector(".dk-text")!.classList.contains("dk-nowrap"))).toEqual([false, true]);
+});
+
+test("a box that does not wrap keeps each paragraph on one line, a bulleted one included, and an ordinary box wraps", async () => {
+  const css = document.createElement("style");
+  css.textContent = readFileSync(new URL("./deckPreview.css", import.meta.url), "utf8");
+  document.head.append(css);
+  try {
+    const bullet = '<a:pPr marL="342900" indent="-342900"><a:buChar char="-"/></a:pPr>';
+    const paras = para(run("Two words")) + para(run("Two more"), bullet);
+    const box = (body: string) => sp({ txBox: true, box: [0, 0, 100000, 100000], paras, body });
+    data = await parseDeckPreview(deckOf({ slides: [box('wrap="none"'), box("")] }), "a.pptx");
+    mount(card());
+    await settle();
+    const spaces = (i: number) => [slideAt(i).querySelector(".dk-p")!, slideAt(i).querySelector(".dk-bullet .dk-run")!].map((e) => getComputedStyle(e).whiteSpace);
+    expect(spaces(0)).toEqual(["pre", "pre"]);
+    expect(spaces(1)).toEqual(["pre-wrap", "pre-wrap"]);
+  } finally {
+    css.remove();
+  }
+});
+
+test("a slide number field shows the number the deck gives the slide", async () => {
+  const field = sp({ txBox: true, box: [0, 0, 100, 100], paras: '<a:p><a:fld id="{2}" type="slidenum"><a:rPr/><a:t>7</a:t></a:fld></a:p>' });
+  data = await parseDeckPreview(deckOf({ slides: [field, field] }), "a.pptx");
+  mount(card());
+  await settle();
+  expect([0, 1].map((i) => slideAt(i).querySelector(".dk-text")!.textContent)).toEqual(["1", "2"]);
+  data = { ...data, slides: data.slides.map((s, i) => ({ ...s, number: 5 + i })) };
+  mount(card());
+  await settle();
+  expect([0, 1].map((i) => slideAt(i).querySelector(".dk-text")!.textContent)).toEqual(["5", "6"]);
 });
 
 test("a deck with no slides that left something out is not called empty", () => {

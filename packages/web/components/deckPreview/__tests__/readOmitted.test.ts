@@ -188,7 +188,7 @@ describe("what the reader ignores on purpose does not set the notice", () => {
     const ph = (type: string, inner: string) => sp({ name: type, ph: `type="${type}" idx="11"`, box: [1, 1, 500, 100], paras: para(inner) });
     const d = await read(ph("ftr", run("Example Supplier Ltd")) + ph("sldNum", field("slidenum", "4")) + ph("dt", field("datetime1", "12/26/2026")));
     expect(shown(d)).toContain("Example Supplier Ltd");
-    expect(shown(d)).toContain("4");
+    expect(JSON.stringify(d.slides[0].shapes)).toContain('"n":true');
     expect(shown(d)).toContain("12/26/2026");
     expect(d.left).toEqual([]);
   });

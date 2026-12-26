@@ -12,10 +12,12 @@
 .dk-sh { position: absolute; box-sizing: border-box; }
 .dk-line { border-radius: 0; }
 .dk-text { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; margin: 0; font: inherit; font-weight: inherit; overflow-wrap: break-word; }
-.dk-text.dk-nowrap { white-space: nowrap; overflow-wrap: normal; }
 .dk-p { margin: 0; white-space: pre-wrap; }
 .dk-block { display: block; }
 .dk-bullet .dk-run { flex: 1; min-width: 0; white-space: pre-wrap; }
+/* Words a box does not wrap: said on the paragraphs, which set how they wrap themselves. */
+.dk-nowrap { overflow-wrap: normal; }
+.dk-nowrap .dk-p, .dk-nowrap .dk-bullet .dk-run { white-space: pre; }
 .dk-mark { flex: none; white-space: pre; }
 .dk-serif { font-family: Cambria, "Times New Roman", Georgia, serif; }
 .dk-mono { font-family: Consolas, "Courier New", Menlo, monospace; }

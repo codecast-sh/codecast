@@ -88,15 +88,20 @@ export function place(box: Box, tfs: Tf[]): Box {
   return out;
 }
 
-export type Geom = { geom: "rect" | "round" | "ellipse" | "line"; radius?: number };
+/** `simpler`: the page draws a plainer shape than the deck names (a box for a star, a straight line for a curved one). */
+export type Geom = { geom: "rect" | "round" | "ellipse" | "line"; radius?: number; simpler?: true };
+
+/** Presets that are a plain box: a rectangle, the process box of a flow chart and a text box's own shape. */
+const BOXES = new Set(["rect", "flowChartProcess", "textPlain", "textNoShape"]);
 
 /** The preset shapes the page draws as themselves; every other one is drawn as its bounding box, with its fill. A bent or curved connector is drawn as the straight line between its ends. */
 export function geomOf(prst: string | undefined, adj: number | undefined): Geom {
   if (!prst) return { geom: "rect" };
   if (prst === "ellipse") return { geom: "ellipse" };
   if (prst === "roundRect") return { geom: "round", radius: Math.min(0.5, Math.max(0, (adj ?? 16_667) / 100_000)) };
-  if (prst === "line" || prst === "straightConnector1" || /^(bent|curved)Connector\d$/.test(prst)) return { geom: "line" };
-  return { geom: "rect" };
+  if (prst === "line" || prst === "straightConnector1") return { geom: "line" };
+  if (/^(bent|curved)Connector\d$/.test(prst)) return { geom: "line", simpler: true };
+  return BOXES.has(prst) ? { geom: "rect" } : { geom: "rect", simpler: true };
 }
 
 /** Reads the `a:prstGeom` the scanner has just opened, with its first adjustment. */

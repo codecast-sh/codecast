@@ -1,6 +1,7 @@
 // Fills and outlines a deck gives a shape, read as specs (colors still unresolved: see color.ts) and
 // resolved against a palette once the shape is known. A gradient keeps at most DECK_MAX_STOPS stops.
 import { eachChild, intAttr, Walk } from "../filePreview/walk";
+import type { Rel } from "../filePreview/parts";
 import type { Scanner } from "../filePreview/xml";
 import { cssColor, readColor, type ColorSpec, type Palette, type Rgb } from "./color";
 import { DECK_MAX_LINE_EMU, DECK_MAX_STOPS } from "./limits";
@@ -9,7 +10,8 @@ import type { Fill, Line } from "./model";
 export type SFill =
   | { k: "solid"; c: ColorSpec }
   | { k: "grad"; deg: number; radial: boolean; stops: Array<[number, ColorSpec]> }
-  | { k: "pic"; rid: string };
+  /** A picture by its relationship: of the part being read, or of the theme when the fill is one of its styles (`from`). `tone` is the lighter of the two colors a duotone paints it in. */
+  | { k: "pic"; rid: string; tone?: ColorSpec; from?: { rels: Map<string, Rel>; dir: string } };
 export type SLine = { w?: number; fill?: SFill | null; dash?: "dash" | "dot" };
 
 const FILLS = new Set(["a:solidFill", "a:gradFill", "a:blipFill", "a:noFill", "a:pattFill"]);
@@ -69,10 +71,22 @@ export function readFill(sc: Scanner): SFill | null | undefined {
     }
     case "a:blipFill": {
       let rid: string | undefined;
+      let tone: ColorSpec | undefined;
       eachChild(sc, (name) => {
-        if (name === "a:blip") rid = sc.attr("r:embed");
+        if (name !== "a:blip") return;
+        rid = sc.attr("r:embed") ?? sc.attr("r:link");
+        eachChild(sc, (n) => {
+          if (n !== "a:duotone") return;
+          // The darker color comes first, the lighter second.
+          eachChild(sc, () => {
+            tone = readColor(sc) ?? tone;
+            return Walk.Done;
+          });
+          return Walk.Done;
+        });
+        return Walk.Done;
       });
-      return rid ? { k: "pic", rid } : undefined;
+      return rid ? { k: "pic", rid, ...(tone ? { tone } : {}) } : undefined;
     }
   }
   return undefined;
