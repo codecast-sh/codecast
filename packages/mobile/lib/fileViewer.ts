@@ -12,6 +12,7 @@
 
 import { MAX_USER_FILE_SIZE, fileExtension } from '@codecast/shared/files';
 import type { ViewerFailure, FileViewerNative } from '../modules/codecast-file-viewer';
+import { certRefusalMessage } from './clientCert';
 
 /** The kinds the viewer takes, by extension. Documents, spreadsheets, slides,
  *  csv, plain text, rich text and pictures. Never html or svg: they can carry
@@ -96,8 +97,9 @@ export function viewerTitle(name: string): string {
   return Array.from(shown.trim() || 'File').slice(0, 120).join('');
 }
 
-/** What the card says when the viewer did not open, and what to do. */
-export function failureText(reason: ViewerFailure): string {
+/** What the card says when the viewer did not open, and what to do. `url` is the file's address, whose
+ *  server a refused certificate is named after. */
+export function failureText(reason: ViewerFailure, url?: string): string {
   switch (reason) {
     case 'too_large': return 'Too large to preview here';
     case 'timeout': return 'No answer. Try again';
@@ -107,6 +109,8 @@ export function failureText(reason: ViewerFailure): string {
     case 'proxy': return 'Got a sign-in page, not the file';
     case 'mismatch': return 'Not the file that was sent';
     case 'insecure': return 'Not a secure address';
+    case 'cert_required': return url ? certRefusalMessage(url, 'required') : 'Needs a certificate';
+    case 'cert_rejected': return url ? certRefusalMessage(url, 'rejected') : 'Certificate refused';
     case 'empty': return 'The file is empty';
     case 'damaged': return 'The file looks damaged';
     case 'unsupported': return 'Cannot preview this file';

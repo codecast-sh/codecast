@@ -15,6 +15,7 @@ import {
   type CardState,
   type FileViewerDeps,
 } from './fileViewer';
+import { certRefusalMessage } from './clientCert';
 import type { FileViewerNative, ViewerOpenOptions, ViewerOpenResult } from '../modules/codecast-file-viewer';
 
 describe('viewerExtension: which files the viewer takes', () => {
@@ -150,7 +151,7 @@ describe('viewerTitle', () => {
 
 describe('failure text', () => {
   test('every reason says something short and different where it matters', () => {
-    const reasons = ['too_large', 'timeout', 'offline', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged', 'error', 'http', 'insecure'] as const;
+    const reasons = ['too_large', 'timeout', 'offline', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged', 'error', 'http', 'insecure', 'cert_required', 'cert_rejected'] as const;
     for (const r of reasons) {
       expect(failureText(r).length).toBeGreaterThan(0);
       expect(failureText(r).length).toBeLessThan(40);
@@ -165,10 +166,22 @@ describe('failure text', () => {
     expect(failureText('insecure')).not.toBe(failureText('error'));
   });
 
+  test('a refused certificate says which, and names the server of the file when it is known', () => {
+    const url = 'https://convex.example.com:8443/files/report.pdf';
+    // the sentence the app already says for a refused request
+    expect(failureText('cert_required', url)).toBe(certRefusalMessage(url, 'required'));
+    expect(failureText('cert_rejected', url)).toBe(certRefusalMessage(url, 'rejected'));
+    expect(failureText('cert_required', url)).toContain('convex.example.com:8443');
+    expect(failureText('cert_required', url)).not.toBe(failureText('cert_rejected', url));
+    expect(failureText('cert_required')).toBe('Needs a certificate');
+    expect(failureText('cert_rejected')).toContain('refused');
+    for (const r of ['cert_required', 'cert_rejected'] as const) expect(failureText(r, url)).not.toBe(failureText('error'));
+  });
+
   test('only a failure another try can fix is retried', () => {
     for (const r of ['timeout', 'offline', 'error', 'http'] as const) expect(retryable(r)).toBe(true);
     // an address that is not https stays that way on the next try, so the tap goes to the browser
-    for (const r of ['too_large', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged', 'insecure'] as const) expect(retryable(r)).toBe(false);
+    for (const r of ['too_large', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged', 'insecure', 'cert_required', 'cert_rejected'] as const) expect(retryable(r)).toBe(false);
   });
 });
 
@@ -489,7 +502,7 @@ describe('createFileViewer', () => {
   });
 
   test.each([
-    ['too_large'], ['timeout'], ['offline'], ['not_found'], ['denied'], ['proxy'], ['mismatch'], ['unsupported'], ['empty'], ['damaged'], ['http'], ['insecure'], ['error'],
+    ['too_large'], ['timeout'], ['offline'], ['not_found'], ['denied'], ['proxy'], ['mismatch'], ['unsupported'], ['empty'], ['damaged'], ['http'], ['insecure'], ['cert_required'], ['cert_rejected'], ['error'],
   ] as const)('a %s failure shows on the card and frees the viewer', async (reason) => {
     const h = harness({ autoResult: { status: 'failed', reason } });
     expect(await h.viewer.open('a', file(), (s) => h.states.push(s))).toBe('failed');

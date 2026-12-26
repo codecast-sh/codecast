@@ -97,7 +97,7 @@ function FileCard({ file }: { file: SentFileData }) {
   const detail = undelivered
     ? `${meta} — ${ERROR_TEXT[file.error ?? ''] ?? 'not attached'}`
     : loading ? 'Opening, tap to cancel'
-    : failed ? failureText(state.reason)
+    : failed ? failureText(state.reason, url ?? undefined)
     : meta;
 
   return (
