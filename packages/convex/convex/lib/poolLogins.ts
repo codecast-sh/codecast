@@ -25,6 +25,10 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A profile name a pool copy takes, as `poolProfileName` (accountPool.ts) makes it: the part before the @, with `pool-` in front. */
 const derivedName = (login: string): string => `pool-${(login.trim().toLowerCase().split("@")[0] || "").replace(/[^a-z0-9._-]/g, "") || "account"}`.slice(0, 41);
 const POOL_TOKEN = /(?<![A-Za-z0-9._+-])pool-[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/gi;
+/** The pooled copy names a text holds (`pool-...`). POOL_TOKEN is global and keeps its position, so each read takes a copy of it. */
+export function pooledNamesIn(text: string | null | undefined): string[] {
+  return text && /pool-/i.test(text) ? (text.match(new RegExp(POOL_TOKEN.source, POOL_TOKEN.flags)) ?? []) : [];
+}
 const ADDRESS_TOKEN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 const stripCount = (lower: string): string => lower.replace(/-\d+$/, "");
 const AMBIGUOUS = "That name no longer stands for one account on every machine. Open the account list again and pick the machine.";
@@ -162,6 +166,11 @@ export class PoolMasks {
     let gone = false;
     const named = out.replace(POOL_TOKEN, (hit) => (this.knownProfile(hit) ? hit : ((gone = true), REMOVED_PROFILE)));
     return (gone ? named.replace(ADDRESS_TOKEN, (hit) => (this.knownLogin(hit) ? hit : REMOVED_SHARE)) : named) as T;
+  }
+  /** A start error as this viewer may read it: each pooled profile name the way the session's own account reads on its
+   *  machine (`name`, so the same label), then what `text` masks of the rest, a login among it. */
+  error<T extends string | null | undefined>(s: T, device?: string | null): T {
+    return (s ? this.text(s.replace(new RegExp(POOL_TOKEN.source, POOL_TOKEN.flags), (hit) => this.name(hit, device))) : s) as T;
   }
   /** A login recorded beside the profile name it was recorded for: the label when it is masked, removed when the name
    *  is a copy that stands for nothing any more and the login is not the reader's own, else as it is. */
@@ -424,20 +433,20 @@ export const sessionAccountNames = (c: AccountNamed): string[] => [...accountNam
 
 /** A session's `session_error` as this reader may read it. Its person, and anyone while that person hides nothing
  *  (readsSessionAccount), read it as stored. Everyone else reads ACCOUNT_ERROR_TEXT when it names an account: it has one of
- *  the known shapes above, or quotes (or, for a login, spells) a name the session itself holds. An ordinary error (a missing
+ *  the known shapes above, names a pooled copy, or quotes (or, for a login, spells) a name the session itself holds. An ordinary error (a missing
  *  checkout, an API error, a refused pane, a safety banner) is theirs unchanged. */
 export function sessionErrorFor<E extends string | null | undefined>(error: E, mayReadAccount: boolean, names: ReadonlyArray<string> = []): E | string {
   if (!error || mayReadAccount) return error;
   const lower = error.toLowerCase();
   const named = names.some((n) => !!n && (lower.includes(`"${n.toLowerCase()}"`) || lower.includes(`'${n.toLowerCase()}'`) || (n.includes("@") && lower.includes(n.toLowerCase()))));
-  return named || ACCOUNT_ERROR_SHAPES.some((rx) => rx.test(error)) ? ACCOUNT_ERROR_TEXT : error;
+  return named || pooledNamesIn(error).length > 0 || ACCOUNT_ERROR_SHAPES.some((rx) => rx.test(error)) ? ACCOUNT_ERROR_TEXT : error;
 }
 
 /** What a read of a session says about the account it is pinned to, as this viewer may read it: the profile name and the
  *  profiles the pin tried, a pooled copy of a login its sharer hides reading as its label. The owner's read already holds
  *  the fields, so this only rewrites them; a teammate or co-owner (`access` owner or team) gets them added while the
  *  session's person hides nothing, `owner` being their row when the caller has it. */
-export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; owner_device_id?: string | null; cc_account?: string | null; codex_account?: string | null; cc_account_model_pin?: { profile?: string; tried?: Array<{ profile: string; at: number }> } | null }, viewerId: unknown, access: string, owner?: { hide_email?: boolean | null } | null): Promise<Record<string, unknown>> {
+export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; owner_device_id?: string | null; cc_account?: string | null; codex_account?: string | null; cc_account_model_pin?: { profile?: string; tried?: Array<{ profile: string; at: number }> } | null; session_error?: string | null }, viewerId: unknown, access: string, owner?: { hide_email?: boolean | null } | null): Promise<Record<string, unknown>> {
   if (viewerId == null) return {};
   const own = String(viewerId) === String(conversation.user_id);
   if (!own) {
@@ -449,26 +458,45 @@ export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown
   const fields: Record<string, unknown> = {};
   for (const k of SESSION_ACCOUNT_FIELDS) if ((conversation as any)[k] !== undefined) fields[k] = (conversation as any)[k];
   // The read that took the account fields off (conversationForAccess) read the error as a stranger would: its reader gets it back as stored.
-  if (!own && (conversation as any).session_error !== undefined) fields.session_error = (conversation as any).session_error;
-  const masks = namesPooledCopy(conversation.cc_account, pin) ? await livePoolMasks(ctx, viewerId as Id<"users">, conversation.user_id as Id<"users">, accountNamesOf(conversation.cc_account, pin)) : null;
+  const error = conversation.session_error ?? undefined;
+  if (!own && error !== undefined) fields.session_error = error;
+  // The masks are made once, for the pooled names of the account fields and of the error, and not at all when it holds none.
+  const asked = [...accountNamesOf(conversation.cc_account, pin), ...pooledNamesIn(error)];
+  const masks = asked.some(isPooledName) ? await livePoolMasks(ctx, viewerId as Id<"users">, conversation.user_id as Id<"users">, asked) : null;
   if (masks?.active) {
     if (conversation.cc_account) fields.cc_account = masks.account(conversation.cc_account, conversation.owner_device_id);
     if (pin) fields.cc_account_model_pin = masks.pin(pin, conversation.owner_device_id);
+    if (error !== undefined) fields.session_error = masks.error(error, conversation.owner_device_id);
   } else if (own) return {};
   return fields;
 }
 
 const forGetDoc = new WeakMap<object, Map<string, Promise<PoolMasks>>>();
+/** The masks for one reader of one person's machines over some names, made once per memoized read (an inbox recompute
+ *  stamps hundreds of rows). With no way to read the machines, a reader is masked as strictly as one who knows nothing. */
+function memoMasks(getDoc: { ctx?: Ctx }, viewerId: unknown, runnerId: unknown, names: string[]): Promise<PoolMasks> {
+  const memo = forGetDoc.get(getDoc) ?? new Map<string, Promise<PoolMasks>>();
+  forGetDoc.set(getDoc, memo);
+  const key = `${viewerId}\u0000${runnerId}\u0000${names.map((n) => n.toLowerCase()).sort().join("\u0000")}`;
+  if (!memo.has(key)) memo.set(key, getDoc.ctx ? livePoolMasks(getDoc.ctx, viewerId as Id<"users">, runnerId as Id<"users">, names) : Promise.resolve(new PoolMasks([], true)));
+  return memo.get(key)!;
+}
 /** The account an inbox row says it runs under, as the viewer may read it. An account that is no pooled copy costs no
- *  read, and each pooled one is looked up once per memoized read (an inbox recompute stamps hundreds of rows). */
+ *  read, and each pooled one is looked up once per memoized read. */
 export async function liveAccountLabel(getDoc: { ctx?: Ctx }, viewerId: unknown, conv: { user_id: unknown; cc_account?: string | null; owner_device_id?: string | null }): Promise<string | null> {
   const account = conv.cc_account;
   if (!account || !isPooledName(account)) return account ?? null;
-  const memo = forGetDoc.get(getDoc) ?? new Map<string, Promise<PoolMasks>>();
-  forGetDoc.set(getDoc, memo);
-  const key = `${viewerId}\u0000${conv.user_id}\u0000${account.toLowerCase()}`;
-  if (!memo.has(key)) memo.set(key, getDoc.ctx ? livePoolMasks(getDoc.ctx, viewerId as Id<"users">, conv.user_id as Id<"users">, [account]) : Promise.resolve(new PoolMasks([], true)));
-  return (await memo.get(key)!).account(account, conv.owner_device_id);
+  return (await memoMasks(getDoc, viewerId, conv.user_id, [account])).account(account, conv.owner_device_id);
+}
+
+/** A start error its reader gets as stored (sessionErrorFor), with its pooled names, and the logins of a copy the session
+ *  runs on, read the way the session's account reads. The masks are made once per memoized read (the account field's own
+ *  when the session runs on a pooled copy), over the pooled names of the account and of the error, and not at all when
+ *  neither holds one: a session on a plain account whose error names no copy costs no read. */
+export async function maskedSessionError(getDoc: { ctx?: Ctx }, viewerId: unknown, conv: { user_id: unknown; owner_device_id?: string | null; cc_account?: string | null }, error: string | null | undefined): Promise<string | null | undefined> {
+  const names = [...(conv.cc_account && isPooledName(conv.cc_account) ? [conv.cc_account] : []), ...pooledNamesIn(error)];
+  if (!error || !names.length || viewerId == null) return error;
+  return (await memoMasks(getDoc, viewerId, conv.user_id, names)).error(error, conv.owner_device_id);
 }
 
 /** The account a run reports is the login of the machine that ran it, or a pooled copy's profile name. It goes to the

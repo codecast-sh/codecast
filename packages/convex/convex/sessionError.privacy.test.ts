@@ -42,7 +42,7 @@ const accountTexts = (name: string): Record<string, string> => {
   const notAName = startAccountProblem({ cc_account_required: true, cc_account: `${name} x` })!;
   // pinnedAccountProblem for a saved profile with no token, the list of the machine's other accounts, and the daemon's inline wording.
   const noCredential = `account "${name}" has no launch credential on this machine. Sign into it again from Settings, or run: cast accounts token ${name}`;
-  const listsOthers = `no saved account named "${name}" on this machine (saved: ${OTHER}, ${POOLED}). Sign into it, then run: cast accounts save ${name}`;
+  const listsOthers = `no saved account named "${name}" on this machine (saved: ${OTHER}, mia.third). Sign into it, then run: cast accounts save ${name}`;
   return {
     "a start for an account this machine does not have": `Not started: ${noSaved}`,
     "a start for an account whose name is no profile name": `Not started: ${notAName}`,

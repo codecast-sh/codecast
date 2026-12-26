@@ -17,7 +17,7 @@ import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
-import { accountNamesOf, livePoolMasks, namesPooledCopy, readsSessionAccount, SESSION_ACCOUNT_FIELDS, sessionAccountNames, sessionErrorFor, type PoolMasks } from "./lib/poolLogins";
+import { accountNamesOf, livePoolMasks, namesPooledCopy, pooledNamesIn, readsSessionAccount, SESSION_ACCOUNT_FIELDS, sessionAccountNames, sessionErrorFor, type PoolMasks } from "./lib/poolLogins";
 import type { Id } from "./_generated/dataModel";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
@@ -729,7 +729,7 @@ export async function readRangePage(
   const masksFor = (runner: string) => {
     const hit = masks.get(runner) ?? livePoolMasks({ db }, viewer!.userId as Id<"users">, runner as Id<"users">, [...new Set<string | null | undefined>(rows
       .filter((r: any) => r.entity_type === "conversations" && r.patch && String(r.access_owner ?? viewer!.userId) === runner)
-      .flatMap((r: any) => accountNamesOf(typeof r.patch.cc_account === "string" ? r.patch.cc_account : undefined, r.patch.cc_account_model_pin)))]);
+      .flatMap((r: any) => [...accountNamesOf(typeof r.patch.cc_account === "string" ? r.patch.cc_account : undefined, r.patch.cc_account_model_pin), ...pooledNamesIn(r.patch.session_error)]))]);
     masks.set(runner, hit);
     return hit;
   };
@@ -748,7 +748,7 @@ export async function readRangePage(
     // Only a row another person reads and that carries an account field costs a read of its owner, once per owner on the page.
     let owner: { hide_email?: boolean | null } | null = null;
     if (opts.cargo && !pending?.pending && viewer && row.entity_type === "conversations" && row.access_owner && viewer.userId !== row.access_owner
-      && [...Object.keys(row.patch ?? {}), ...(row.unset ?? [])].some((k) => (SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k))) {
+      && [...Object.keys(row.patch ?? {}), ...(row.unset ?? [])].some((k) => k === "session_error" || (SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k))) {
       const key = String(row.access_owner);
       if (!owners.has(key)) owners.set(key, await db.get(row.access_owner));
       owner = owners.get(key) ?? null;
@@ -764,14 +764,14 @@ export async function readRangePage(
       break;
     }
     bytes += size;
-    // The account a session is pinned to is a profile named on the owner's machine: a pooled copy of a login its sharer hides reads as its label, as it does on the owner's other reads.
+    // The account a session is pinned to is a profile named on the owner's machine: a pooled copy of a login its sharer hides reads as its label, as it does on the owner's other reads, and so does the one its error names.
     const pin = a.entity_type === "conversations" && viewer ? a.patch : undefined;
-    if (pin && namesPooledCopy(typeof pin.cc_account === "string" ? pin.cc_account : undefined, pin.cc_account_model_pin)) {
+    if (pin && (namesPooledCopy(typeof pin.cc_account === "string" ? pin.cc_account : undefined, pin.cc_account_model_pin) || pooledNamesIn(pin.session_error).length > 0)) {
       const held = pin.cc_account_model_pin;
       // Two machines can give one copy name to two people's accounts, so the session's machine decides, as on its other reads.
       const device = typeof pin.owner_device_id === "string" ? pin.owner_device_id : await machineOf(a.entity_id);
       const label = await masksFor(String(row.access_owner ?? viewer!.userId));
-      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: label.account(pin.cc_account, device) } : {}), ...(held ? { cc_account_model_pin: label.pin(held, device) } : {}) } });
+      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: label.account(pin.cc_account, device) } : {}), ...(held ? { cc_account_model_pin: label.pin(held, device) } : {}), ...(typeof pin.session_error === "string" ? { session_error: label.error(pin.session_error, device) } : {}) } });
       continue;
     }
     actions.push(a);
