@@ -30,7 +30,7 @@ import {
 import { LEFT_KINDS, type DeckPreviewData, type Shape, type Slide } from "./model";
 import { readNotes } from "./notes";
 import { ShapeReader, type ReadEnv } from "./shapes";
-import { Spend } from "./spend";
+import { Spend, type Said } from "./spend";
 import { newStyle, readListStyle } from "./textStyle";
 import { readTheme, emptyTheme, type Theme } from "./theme";
 import { drawnWeight, layerWeight } from "./weight";
@@ -151,7 +151,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   const layers: Shape[][] = [];
   const uses = new ImageUses();
   const title = { plain: "" };
-  const ctx: LayerCtx = { spend, uses, defStyle, layers, simpler: new Set(), title };
+  const ctx: LayerCtx = { spend, uses, defStyle, layers, title };
   const themes = new Map<string, Theme>();
   const masters = new Map<string, Master | null>();
   const layouts = new Map<string, Layout | null>();
@@ -223,6 +223,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   };
 
   const slides: Slide[] = [];
+  /** What the layers and backgrounds the slides show said of themselves. */
+  const shown = new Set<Said>();
   /** The comments parts looked into, each once, so that a deck of a thousand slides is not a thousand reads. */
   const comments = new Set<string>();
   /** Whether a comments part holds a comment (legacy `p:cm`, modern `p188:cm`): one that cannot be read may hold anything. */
@@ -288,8 +290,10 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     const { image, what } = await loadImage(zip, part, spent);
     // Each part counts once, in the order the deck first uses it, against what all the pictures together may ask a browser to decode.
     if (image && pixels + image.w * image.h > DECK_MAX_IMAGES_TOTAL_PIXELS) {
-      spend.omit("images");
-      for (const use of list) use.unshown("tooLarge");
+      for (const use of list) {
+        use.said.left.add("images");
+        use.unshown("tooLarge");
+      }
     } else if (image) {
       spent += image.bytes.length;
       pixels += image.w * image.h;
@@ -297,7 +301,12 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       for (const use of list) use.at(images.length - 1);
     } else for (const use of list) use.unshown(what);
   }
-  return { cx, cy, slides, layers, images, cut: spend.cut, left: LEFT_KINDS.filter((k) => spend.left.has(k)), ...(spend.simpler ? { simpler: true as const } : {}), ...(stopped ? { stopped: true as const } : {}) };
+  for (const { left, simpler } of shown) {
+    for (const k of left) spend.omit(k);
+    if (simpler) spend.said.simpler = true;
+  }
+  const { said } = spend;
+  return { cx, cy, slides, layers, images, cut: spend.cut, left: LEFT_KINDS.filter((k) => said.left.has(k)), ...(said.simpler ? { simpler: true as const } : {}), ...(stopped ? { stopped: true as const } : {}) };
 
   async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: Found | null, c: LayerCtx, number: number): Promise<Slide | null> {
     const master = found?.master;
@@ -353,6 +362,10 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     const inherited = remapped ? (found!.layout.bg ? found!.layout.bgAgain : master?.bgAgain)?.(env.pal) : undefined;
     const bg = cs.bg ?? inherited ?? found?.layout.bg ?? master?.bg;
     if (bg) slide.bg = bg;
+    if (found && !cs.bg) {
+      shown.add(found.layout.said.bg);
+      if (!found.layout.bg) shown.add(found.master.said.bg);
+    }
     // What the slide shows of its master and layout: each counted by what its shapes weigh.
     if (found && showMaster) {
       // What a slide shows of them goes through its own color map, so a slide whose map is not the one they were read with has them read again.
@@ -365,9 +378,11 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
           c.spend.cut = true;
           return null;
         }
-        if (c.simpler.has(i)) c.spend.simpler = true;
         slide.layers.push(i);
       }
+      // By the part and not by its layer: one whose only shape could not be drawn has no layer, and still says so.
+      shown.add(found.layout.said.shapes);
+      if (found.layout.showMaster) shown.add(found.master.said.shapes);
     }
     return slide;
   }

@@ -88,6 +88,7 @@ function readRow(sc: Scanner, env: Omit<TextEnv, "units">, index: number, ncols:
     col += 1;
     let text: ReturnType<typeof readText>;
     let fill: string | undefined;
+    let painted: "grad" | "pic" | undefined;
     let anchor: Cell["anchor"];
     let line: string | undefined;
     eachChild(sc, (n) => {
@@ -103,6 +104,10 @@ function readRow(sc: Scanner, env: Omit<TextEnv, "units">, index: number, ncols:
             const f = readFill(sc);
             if (f === null) fill = "transparent";
             else if (f?.k === "solid") fill = cssColor(f.c, pal) ?? fill;
+            else if (f?.k === "grad") {
+              fill = cssColor(f.stops[0][1], pal) ?? fill;
+              painted = "grad";
+            } else if (f?.k === "pic") painted = "pic";
             return Walk.Done;
           }
           if (/^a:ln[LRTB]$/.test(m)) {
@@ -134,6 +139,9 @@ function readRow(sc: Scanner, env: Omit<TextEnv, "units">, index: number, ncols:
       return Walk.Done;
     }
     spend.cell();
+    // A cell is drawn in one color: a gradient by its first, and a picture not at all.
+    if (painted === "grad") spend.said.simpler = true;
+    else if (painted === "pic") spend.omit("images");
     const cell: Cell = { paras: text?.paras ?? [] };
     if (span > 1) cell.span = Math.min(span, ncols - at);
     if (rowSpan > 1) {

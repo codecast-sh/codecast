@@ -16,7 +16,7 @@ import type { ImageUses } from "./imageUses";
 import { DECK_MAX_GROUP_DEPTH, DECK_MAX_SHAPE_UNITS } from "./limits";
 import type { Box, Fill, Placeholder, Shape, TextBody } from "./model";
 import { findIn, findInMaster, record, typeOf, type PhInfo, type PhMap, type PhRef } from "./placeholders";
-import type { Spend } from "./spend";
+import { nothingSaid, type Spend } from "./spend";
 import { readTable } from "./table";
 import { readBodyPr, readText, type BodyProps, type TextEnv } from "./text";
 import { newStyle, readListStyle, type Style } from "./textStyle";
@@ -177,7 +177,9 @@ export class ShapeReader {
     this.ofGroup = undefined;
     eachChild(sc, (name) => {
       if (name === "p:nvGrpSpPr") {
-        hidden = readNv(sc).hidden;
+        const nv = readNv(sc);
+        hidden = nv.hidden;
+        this.hush(nv);
         return Walk.Done;
       }
       if (name === "p:grpSpPr") {
@@ -211,8 +213,19 @@ export class ShapeReader {
     this.spend.leave();
   }
 
+  /** Of a layout or master its placeholders and what it hides are on no slide: nothing one of them holds is said (until its end, see `readOne`). */
+  private hush(nv: Nv): void {
+    if (this.env.collect && (nv.ph || nv.hidden)) this.spend.said = nothingSaid();
+  }
+
   /** One child of a tree: the element the scanner has just opened. */
   private readOne(sc: Scanner, name: string, out: Shape[], tfs: Tf[]): void {
+    const { said } = this.spend;
+    this.readKind(sc, name, out, tfs);
+    this.spend.said = said;
+  }
+
+  private readKind(sc: Scanner, name: string, out: Shape[], tfs: Tf[]): void {
     switch (name) {
       case "p:sp":
       case "p:cxnSp":
@@ -260,6 +273,7 @@ export class ShapeReader {
     eachChild(sc, (name) => {
       if (name === "p:nvSpPr" || name === "p:nvCxnSpPr") {
         nv = readNv(sc);
+        this.hush(nv);
         if (nv.ph && !env.collect) info = { layout: findIn(env.layout, nv.ph), master: findInMaster(env.master, nv.ph) };
         return Walk.Done;
       }
@@ -348,7 +362,7 @@ export class ShapeReader {
     const line = resolveLine(sln, pal, linePh);
     if (!resolved && !line && !text) return undefined;
     // An arrow or a star drawn as its box looks like one only where the box is seen: words in a shape with no fill and no outline are where they belong.
-    if (g.simpler && (resolved || line)) this.spend.simpler = true;
+    if (g.simpler && (resolved || line)) this.spend.said.simpler = true;
     const shape: Shape = { k: "sp", ...box, geom: g.geom };
     if (g.radius !== undefined) shape.radius = g.radius;
     if (resolved) shape.fill = resolved;
@@ -364,7 +378,7 @@ export class ShapeReader {
       return undefined;
     }
     const drawn = this.fill(f, undefined);
-    if (drawn?.k === "grad") this.spend.simpler = true;
+    if (drawn?.k === "grad") this.spend.said.simpler = true;
     return drawn;
   }
 
@@ -385,13 +399,15 @@ export class ShapeReader {
         return undefined;
       }
       const fill = { k: "pic" as const, at: -1 };
+      const { said } = env.spend;
       env.uses.add(found.part, {
+        said,
         at: (i) => {
           fill.at = i;
         },
         unshown: () => {
           Object.assign(fill, { k: "solid", c: "rgba(0,0,0,0)" }, { at: undefined });
-          env.spend.omit("images");
+          said.left.add("images");
         },
       });
       return fill;
@@ -444,6 +460,7 @@ export class ShapeReader {
     eachChild(sc, (name) => {
       if (name === "p:nvPicPr") {
         nv = readNv(sc);
+        this.hush(nv);
         if (nv.ph && !env.collect) info = findIn(env.layout, nv.ph) ?? findInMaster(env.master, nv.ph);
         return Walk.Done;
       }
@@ -482,7 +499,7 @@ export class ShapeReader {
       this.spend.omit("images");
       return undefined;
     }
-    if (geom?.simpler) this.spend.simpler = true;
+    if (geom?.simpler) this.spend.said.simpler = true;
     if (nv.media) return { k: "ph", ...box, what: nv.media, alt: nv.alt || undefined };
     const found = env.uses.find(env.spend, env.rels, env.dir, rid);
     if (found.linked) return { k: "ph", ...box, what: "linked", alt: nv.alt || undefined };
@@ -493,6 +510,7 @@ export class ShapeReader {
     const line = resolveLine(ln, env.pal, undefined);
     if (line) shape.ln = line;
     env.uses.add(found.part, {
+      said: env.spend.said,
       at: (i) => void (shape.at = i),
       unshown: (what) => {
         const keep = { x: shape.x, y: shape.y, w: shape.w, h: shape.h, rot: shape.rot, fh: shape.fh, fv: shape.fv };
@@ -532,6 +550,7 @@ export class ShapeReader {
     eachChild(sc, (name) => {
       if (name === "p:nvGraphicFramePr") {
         nv = readNv(sc);
+        this.hush(nv);
         return Walk.Done;
       }
       if (name === "p:xfrm") {

@@ -58,7 +58,13 @@ export function readNotes(sc: Scanner, spend: Spend): string | undefined {
         // Words in a text box of the page are notes the preview does not show.
         const target = sc.depth - 1;
         // (An empty `p:txBody` has nothing in it; an empty child inside one must not end the walk, so `empty` is read only here.)
-        if (!sc.empty) while (sc.depth > target && sc.next()) if (sc.type === 1 && sc.name === "a:t" && /\S/.test(sc.text())) spend.omit("other");
+        if (!sc.empty)
+          while (sc.depth > target && sc.next()) {
+            if (sc.type !== 1) continue;
+            // The number of the slide and the date are furniture in a text box too.
+            if (sc.name === "a:fld" && /^(slidenum|datetime)/.test(sc.attr("type") ?? "")) sc.skip();
+            else if (sc.name === "a:t" && /\S/.test(sc.text())) spend.omit("other");
+          }
         return Walk.Done;
       }
     });

@@ -17,13 +17,15 @@ import {
   DECK_MAX_SHAPES,
 } from "./limits";
 
+/** What the page says beside the slides: what the deck holds that is not drawn (see `omit`), and whether a shape is drawn as a plainer one than the deck names (geometry.ts). */
+export type Said = { left: Set<Left>; simpler: boolean };
+export const nothingSaid = (): Said => ({ left: new Set(), simpler: false });
+
 export class Spend {
   /** Something was cut short: a shape, some text, a slide, the rest of the deck. */
   cut = false;
-  /** What the deck holds that the page does not draw (see `omit`). */
-  readonly left = new Set<Left>();
-  /** A shape is drawn as a plainer one than the deck names (geometry.ts). */
-  simpler = false;
+  /** Where what is read now says it: the deck's own, or while a layout or master is read the layer's, which is the deck's once a slide shows the layer. */
+  said = nothingSaid();
   nest = 0;
   private drawn = DECK_MAX_DRAWN;
   private chars = DECK_MAX_CHARS;
@@ -90,11 +92,11 @@ export class Spend {
   }
   /** Notes that something is in the deck that the page does not draw. */
   omit(kind: Left = "other"): void {
-    this.left.add(kind);
+    this.said.left.add(kind);
   }
   /** An element the reader reached and has no reading for: one it leaves out on purpose (`ignored.ts`) passes, any other is something a person could have wanted. */
   unknown(name: string): void {
-    if (!isIgnored(name)) this.left.add("other");
+    if (!isIgnored(name)) this.said.left.add("other");
   }
   /** Whether a nesting level may be entered: past the limit the element is stepped over, and the deck says it was cut. */
   enter(): boolean {

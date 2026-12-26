@@ -158,6 +158,15 @@ describe("an element the reader does not know is never dropped without a word", 
   });
 });
 
+test("a text box of the notes page that holds only the slide's number or a date is furniture, and one with a word beside it is not", async () => {
+  const field = (type: string, t: string) => `<a:fld id="{1}" type="${type}"><a:rPr/><a:pPr/><a:t>${t}</a:t></a:fld>`;
+  const page = (inner: string) => `<p:notes ${NS}><p:cSld><p:spTree>${sp({ ph: 'type="body" idx="1"', paras: para(run("the note")) })}${sp({ txBox: true, box: [1, 1, 50, 50], paras: inner })}</p:spTree></p:cSld></p:notes>`;
+  const left = async (inner: string) => (await read(rect([1, 1, 2, 2]), { notes: { 0: "x" }, parts: { "ppt/notesSlides/notesSlide1.xml": page(inner) } })).left;
+  for (const alone of [field("slidenum", "4"), field("datetime1", "12/26/2026"), field("datetimeFigureOut", "12/26/2026"), field("slidenum", "4") + run(" ")]) expect(await left(para(alone))).toEqual([]);
+  for (const beside of [run("Page ") + field("slidenum", "4"), field("slidenum", "4") + run(" of nine"), field("", "words"), field("slidenum", "4") + field("other", "words")]) expect(await left(para(beside))).toEqual(["other"]);
+  expect(await left(para(field("slidenum", "4")) + para(run("words")))).toEqual(["other"]);
+});
+
 describe("what the reader ignores on purpose does not set the notice", () => {
   test("every element on the list can sit where a slide, its tree, a shape and its text hold it", async () => {
     for (const name of IGNORED_ELEMENTS) {

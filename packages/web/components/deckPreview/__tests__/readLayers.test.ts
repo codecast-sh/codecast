@@ -2,6 +2,7 @@
 // another form than the deck names: each is on the page, or the page says that it is not.
 // Run: bun test components/deckPreview/__tests__/readLayers.test.ts
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { DECK_MAX_IMAGES_TOTAL_PIXELS, DECK_MAX_LAYER_SHAPES } from "../limits";
 import type { DeckPreviewData, Shape } from "../model";
 import { parseDeckPreview } from "../parse";
 import { NS, THEME, deckOf, frameOf, grp, imageRel, layoutOf, line, masterOf, para, pic, pngOf, run, solid, sp, table, tc, title, tr, xfrm, type DeckParts } from "./deckFixture";
@@ -248,4 +249,78 @@ test("a transition stored in a layout or a master is how a slide plays, and says
   const transition = '<mc:AlternateContent><mc:Choice Requires="p14"><p:transition spd="slow"/></mc:Choice><mc:Fallback><p:transition/></mc:Fallback></mc:AlternateContent>';
   const d = await read(title("A"), { layout: layoutOf().replace("</p:sldLayout>", `${transition}</p:sldLayout>`), master: masterOf().replace("</p:sldMaster>", `${transition}</p:sldMaster>`), tails: { 0: transition } });
   expect(d.left).toEqual([]);
+});
+
+describe("what a master or a layout leaves out is said once a slide shows it, and not before", () => {
+  const blip = (rid: string) => `<a:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`;
+  const filled = (rid: string) => sp({ box: [1, 1, 50, 50], fill: blip(rid) });
+  const invented = "<p:inventedElement/>";
+  const bad = { "ppt/media/logo.png": "not a picture" };
+  const HIDE = 'showMasterSp="0"';
+  const cases: Array<[string, string, DeckPreviewData["left"], DeckParts["parts"]?]> = [
+    ["a shape filled with a picture that is not in the file", filled("rIdGone"), ["images"]],
+    ["a shape filled with a picture that cannot be read", filled("rIdLogo"), ["images"], bad],
+    ["a table cell filled with a picture", table([0, 0, 100, 100], [100], [tr([tc("a", "", blip("rIdLogo"))])]), ["images"]],
+    ["a chart with no place", chart.replace(/<p:xfrm>.*?<\/p:xfrm>/, ""), ["shapes"]],
+    ["an element nobody knows", invented, ["other"]],
+  ];
+  for (const [what, inner, left, extra] of cases) {
+    test(what, async () => {
+      const parts = { ...LOGO, ...extra };
+      const onMaster = { master: masterOf(inner), parts };
+      const onLayout = { layout: layoutOf(inner), parts };
+      expect((await read(title("A"), onMaster)).left).toEqual(left);
+      expect((await read(title("A"), onLayout)).left).toEqual(left);
+      expect((await read(title("A"), { ...onMaster, layout: layoutOf("", HIDE) })).left).toEqual([]);
+      expect((await read(title("A"), { ...onMaster, slideAttrs: { 0: HIDE } })).left).toEqual([]);
+      expect((await read(title("A"), { ...onLayout, slideAttrs: { 0: HIDE } })).left).toEqual([]);
+      // One slide that shows it is enough, whichever comes first.
+      for (const i of [0, 1]) expect((await read([title("A"), title("B")], { ...onMaster, slideAttrs: { [i]: HIDE } })).left).toEqual(left);
+    });
+  }
+
+  test("a background, which a slide shows unless it has its own, and shows with the shapes hidden too", async () => {
+    const bg = (fill: string) => `<p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p:bg>`;
+    const own = { bgs: { 0: bg(solid("FFFFFF")) } };
+    for (const [rid, parts] of [["rIdGone", LOGO], ["rIdLogo", { ...LOGO, ...bad }]] as const) {
+      const onMaster = { master: masterOf("", bg(blip(rid))), parts };
+      const onLayout = { layout: layoutOf().replace("<p:spTree>", `${bg(blip(rid))}<p:spTree>`), parts };
+      for (const extra of [onMaster, onLayout]) {
+        expect((await read(title("A"), extra)).left).toEqual(["images"]);
+        expect((await read(title("A"), { ...extra, slideAttrs: { 0: HIDE } })).left).toEqual(["images"]);
+        expect((await read(title("A"), { ...extra, ...own })).left).toEqual([]);
+      }
+      const covered = { ...onMaster, layout: layoutOf().replace("<p:spTree>", `${bg(solid("FFFFFF"))}<p:spTree>`) };
+      expect((await read(title("A"), covered)).left).toEqual([]);
+    }
+  });
+
+  test("a picture past what the pictures may hold in all", async () => {
+    const n = Math.floor(DECK_MAX_IMAGES_TOTAL_PIXELS / (7000 * 7000)) + 1;
+    const ids = Array.from({ length: n }, (_, i) => i);
+    const rels = LOGO["ppt/slideMasters/_rels/slideMaster1.xml.rels"].replace("</Relationships>", `${ids.map((i) => imageRel(`rIdP${i}`, `../media/i${i}.png`)).join("")}</Relationships>`);
+    const parts = { ...Object.fromEntries(ids.map((i) => [`ppt/media/i${i}.png`, pngOf(7000, 7000)])), "ppt/slideMasters/_rels/slideMaster1.xml.rels": rels };
+    const extra = { master: masterOf(ids.map((i) => pic(`rIdP${i}`, [0, 0, 10, 10])).join("")), parts };
+    expect((await read(title("A"), extra)).left).toEqual(["images"]);
+    expect((await read(title("A"), { ...extra, slideAttrs: { 0: HIDE } })).left).toEqual([]);
+  });
+
+  test("a placeholder, and what the layout hides, say nothing of what they hold", async () => {
+    const holds = (xml: string) => xml.replace(/<\/p:(sp|pic|graphicFrame|grpSp)>$/, (end) => invented + end);
+    const words = sp({ box: [1, 1, 50, 50], paras: para(run("prompt")) });
+    for (const xml of [words, logo, chart, grp([0, 0, 10, 10], [0, 0, 10, 10], words)].map(holds)) {
+      expect((await read(title("A"), { layout: layoutOf(xml), parts: LOGO })).left).toEqual(["other"]);
+      expect((await read(title("A"), { layout: layoutOf(hide(xml)), parts: LOGO })).left).toEqual([]);
+      // What comes after it is said again.
+      expect((await read(title("A"), { layout: layoutOf(hide(xml) + invented), parts: LOGO })).left).toEqual(["other"]);
+    }
+    const prompt = sp({ ph: 'type="body" idx="30"', box: [1, 1, 50, 50], paras: para(run("prompt")) });
+    for (const xml of [prompt, asPlaceholder(logo), asPlaceholder(chart)].map(holds)) expect((await read(title("A"), { layout: layoutOf(xml), parts: LOGO })).left).toEqual([]);
+  });
+
+  test("a limit reached in a layer no slide shows is said all the same", async () => {
+    const many = sp({ box: [1, 1, 5, 5], fill: solid("A5A5A5") }).repeat(DECK_MAX_LAYER_SHAPES + 1);
+    const d = await read(title("A"), { master: masterOf(many), slideAttrs: { 0: HIDE } });
+    expect({ cut: d.cut, left: d.left }).toEqual({ cut: true, left: [] });
+  });
 });

@@ -4,9 +4,10 @@
 import { decodedTarget, partPath, type Rel } from "../filePreview/parts";
 import type { ImageUnshown } from "../filePreview/images";
 import { DECK_MAX_IMAGES } from "./limits";
-import type { Spend } from "./spend";
+import type { Said, Spend } from "./spend";
 
-export type Use = { at(index: number): void; unshown(what: ImageUnshown | "linked"): void };
+/** `said` is where a use that is not drawn says so: the pictures are read last, after every slide and layer. */
+export type Use = { said: Said; at(index: number): void; unshown(what: ImageUnshown | "linked"): void };
 
 export class ImageUses {
   /** The uses of each picture part, in the order the deck meets them. */
