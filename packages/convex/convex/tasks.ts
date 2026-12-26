@@ -5,6 +5,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
+import { schedulePushComment } from "./lib/issueRestricted";
 import { unlandedChange } from "./lib/unlandedChange";
 import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
@@ -1100,15 +1101,10 @@ async function rollUpParentStart(ctx: any, task: any, newStatus: string | undefi
 
 // ── Outbound issue sync (docs/architecture/issue-sync.md S5) ──
 // Field writes push through lib/taskWrite.patchTask (every synced-field write
-// on a task goes through it, never a raw patch). Comments and new tasks
-// schedule here: the inbound path (issueSync.applyRemote) never schedules a
+// on a task goes through it, never a raw patch). Comments (lib/issueRestricted
+// schedulePushComment) and new tasks schedule here: the inbound path (issueSync.applyRemote) never schedules a
 // push, which is what keeps provider and codecast from echoing at each other
 // (S4.1).
-
-async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
-  if (!task?.external) return;
-  await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId });
-}
 
 /** A task born in a project whose source mirrors new tasks gets a provider twin. */
 async function schedulePushNewTask(ctx: any, projectId: Id<"projects"> | undefined, taskId: Id<"tasks">) {
@@ -4154,7 +4150,7 @@ export async function spawnSessionForTask(
 export async function notePickupOnIssue(ctx: any, task: any, conversationId: Id<"conversations">): Promise<void> {
   if (!task.external) return;
   const text = `Codecast session ${conversationId.toString().slice(0, 7)} picked this up: ${webBaseUrl()}/conversation/${conversationId}`;
-  await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }));
+  await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }), false);
 }
 
 export const assignToAgent = mutation({
@@ -4937,7 +4933,7 @@ export const adminDeleteTask = internalMutation({
       .withIndex("by_short_id", (q) => q.eq("short_id", args.short_id))
       .first();
     if (!task) return { found: false };
-    for (const table of ["task_comments", "task_history"] as const) {
+    for (const table of ["task_comments", "task_history", "issue_sync_digests"] as const) {
       const rows = await ctx.db
         .query(table)
         .withIndex("by_task_id", (q: any) => q.eq("task_id", task._id))

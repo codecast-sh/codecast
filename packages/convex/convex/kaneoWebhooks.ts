@@ -15,6 +15,8 @@
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { action, internalAction, internalMutation, internalQuery } from "./functions";
 import { HEALTH_STAMP_MS, applyRemoteInner, stampInboundHealth, type SourceDoc } from "./issueSync";
 import { scrubEndpoint } from "./lib/issueEndpoint";
@@ -22,6 +24,8 @@ import { adapterFor } from "./lib/issueProviders";
 import { readKaneoTask } from "./lib/issueProviders/kaneo";
 import { goneIssue } from "./lib/issueProviders/kaneoMapping";
 import { lookAtTask } from "./lib/issueProviders/kaneoApi";
+import { goneJiraIssue } from "./lib/issueProviders/jiraMapping";
+import { levelIsNews, redactRestricted } from "./lib/issueRestricted";
 import type { NormalizedIssue } from "./lib/issueMapping";
 import type { ProviderConn } from "./lib/issueProviders/types";
 import { connectionSecretsKey, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CONFIGURED } from "./tokenConnectors";
@@ -47,20 +51,20 @@ export const HELD_TASKS_MAX = 1000;
 
 /** What the route needs to judge a delivery: the source's project and its secret, still encrypted. */
 export const webhookTarget = internalQuery({
-  args: { source: v.string() },
+  args: { source: v.string(), provider: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const id = ctx.db.normalizeId("issue_sync_sources", args.source);
     const source = id ? await ctx.db.get(id) : null;
-    if (!source || source.provider !== "kaneo") return null;
+    if (!source || source.provider !== (args.provider ?? "kaneo")) return null;
     return { source_id: source._id, project_id: source.external_id, secret_enc: source.webhook_secret_enc ?? null };
   },
 });
 
 export const sourceForDelivery = internalQuery({
-  args: { source_id: v.id("issue_sync_sources") },
+  args: { source_id: v.id("issue_sync_sources"), provider: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const source = await ctx.db.get(args.source_id);
-    return source?.provider === "kaneo" ? source : null;
+    return source?.provider === (args.provider ?? "kaneo") ? source : null;
   },
 });
 
@@ -247,6 +251,103 @@ export const onKaneoDelivery = internalAction({
   },
 });
 
+/* ---------------- Jira ----------------
+ * Jira deliveries are handled in lib/issueProviders/jiraWebhook.ts. The functions are here because a
+ * Convex function needs a module the generated api lists, and this one already serves every provider's
+ * per-source webhook (the secret, below, is the same for both). */
+
+/** Stamp a source as heard from, once a minute at most: a Jira delivery keeps no row of its own. */
+export const heardFrom = internalMutation({
+  args: { source_id: v.id("issue_sync_sources") },
+  handler: async (ctx, args) => {
+    const source = await ctx.db.get(args.source_id);
+    if (source && !(Date.now() - (source.last_webhook_at ?? 0) < HEALTH_STAMP_MS)) await stampInboundHealth(ctx, source as unknown as SourceDoc, Date.now());
+  },
+});
+
+/** The task of a Jira issue in the source's workspace. Two teams on one site may each hold the issue, so the id alone is not the task. */
+async function jiraTaskOf(ctx: QueryCtx, sourceId: Id<"issue_sync_sources">, issueId: string) {
+  const source = await ctx.db.get(sourceId);
+  if (!source) return null;
+  const tasks = await ctx.db.query("tasks").withIndex("by_external", (q) => q.eq("external.provider", "jira").eq("external.id", issueId)).collect();
+  // A task whose workspace changed since (its session was made private) is still the source's own: only one that no workspace
+  // holds falls back to the source that linked it.
+  return tasks.find((t) => t.workspace === source.workspace) ?? tasks.find((t) => t.external?.source_id === sourceId) ?? null;
+}
+
+/** The issue a Jira id stands for, as the issue we hold marked as gone, with the task and the source that holds it. Null when we hold none. */
+export const heldJiraIssue = internalQuery({
+  args: { source_id: v.id("issue_sync_sources"), issue_id: v.string() },
+  handler: async (ctx, args): Promise<{ task_id: string; source_id?: string; issue: NormalizedIssue } | null> => {
+    const task = await jiraTaskOf(ctx, args.source_id, args.issue_id);
+    if (!task?.external) return null;
+    return { task_id: String(task._id), source_id: task.external.source_id ? String(task.external.source_id) : undefined, issue: goneJiraIssue(task) };
+  },
+});
+
+/**
+ * The next Jira issues of a source to ask about (held, not already gone): a reconcile asks Jira which of them now sit in
+ * another project. A source that holds more than a pull asks about is read a window at a time, in the order its tasks were
+ * made: the source keeps where the window ended (`held_after`) and the next pull goes on from there, so every held issue
+ * has its turn and no pull reads more than a window.
+ */
+export const nextHeldJira = internalMutation({
+  args: { source_id: v.id("issue_sync_sources") },
+  handler: async (ctx, args): Promise<Array<{ id: string; project_id?: string }>> => {
+    const source = await ctx.db.get(args.source_id);
+    if (!source) return [];
+    const window = (after: number) =>
+      ctx.db
+        .query("tasks")
+        .withIndex("by_external_source", (q) => q.eq("external.source_id", args.source_id).eq("external.gone", undefined).gt("_creationTime", after))
+        .take(HELD_TASKS_MAX);
+    let tasks = await window(source.held_after ?? 0);
+    if (!tasks.length && source.held_after !== undefined) tasks = await window(0);
+    const next = tasks.length === HELD_TASKS_MAX ? tasks[tasks.length - 1]._creationTime : undefined;
+    if (next !== source.held_after) await ctx.db.patch(source._id, { held_after: next });
+    return tasks.filter((t) => t.external?.provider === "jira").map((t) => ({ id: t.external!.id, project_id: t.external!.project_id }));
+  },
+});
+
+/**
+ * Apply a Jira issue as gone (deleted, or moved to a project the source is not), if the task is still what the caller
+ * looked at: held by this source, under the project the caller saw, and not already gone (as `markGone` does for Kaneo).
+ */
+export const markJiraGone = internalMutation({
+  args: {
+    source_id: v.id("issue_sync_sources"),
+    issue_id: v.string(),
+    project_id: v.optional(v.string()),
+    /** The issue that left the project also sits under a level (the time of the read that saw it): its content comes out first. */
+    restricted_at: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<{ applied?: true; skipped?: string }> => {
+    const task = await jiraTaskOf(ctx, args.source_id, args.issue_id);
+    const ext = task?.external;
+    if (!task || !ext) return { skipped: "no_task" };
+    // The level comes out before anything else is asked: a task that is gone, or moved on since the caller looked, still holds what Jira said.
+    if (args.restricted_at !== undefined && ext.source_id === args.source_id && levelIsNews(ext, args.restricted_at)) await redactRestricted(ctx, task, args.restricted_at, Date.now());
+    if (ext.gone || ext.source_id !== args.source_id || ext.project_id !== args.project_id) return { skipped: "changed" };
+    await applyRemoteInner(ctx, { source_id: args.source_id, issue: goneJiraIssue((await ctx.db.get(task._id)) ?? task) } as any);
+    return { applied: true };
+  },
+});
+
+export const onJiraDelivery = internalAction({
+  args: {
+    source_id: v.id("issue_sync_sources"),
+    event: v.string(),
+    issue_id: v.string(),
+    comment_id: v.optional(v.string()),
+    /** The project the delivery says the issue is in, so a delivery for another project is dropped without a read. */
+    project: v.optional(v.string()),
+    /** Set by the delivery's own retry: the issue is read now, whether or not a task holds it yet. */
+    deferred: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args): Promise<{ skipped?: string; applied?: boolean; error?: string }> =>
+    await (await import("./lib/issueProviders/jiraWebhook")).handleJiraDelivery(ctx, args),
+});
+
 /* ---------------- The webhook's secret ---------------- */
 
 /**
@@ -278,8 +379,9 @@ export const setupWebhook = action({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
     await ctx.runQuery(internal.issueSync.assertSourceAccess, { user_id: userId, id: args.source_id });
-    const source: any = await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id });
-    if (!source) return { error: "Only a Kaneo project has a webhook" };
+    const source: any = (await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id }))
+      ?? (await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id, provider: "jira" }));
+    if (!source) return { error: "Only a Kaneo or Jira project has a webhook" };
     const key = connectionSecretsKey();
     if (!key) return { error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
     const site = (process.env.CONVEX_SITE_URL ?? "").replace(/\/+$/, "");
@@ -290,6 +392,6 @@ export const setupWebhook = action({
       source_id: args.source_id, enc: await encryptConnectionSecret(secret, key), by: userId, ...(args.rotate ? { rotate: true } : {}),
     });
     if (!stored) return { error: "A webhook is already set up: rotate it to get a new secret", code: "already_set" };
-    return { url: `${site}/api/webhooks/kaneo?source=${args.source_id}`, secret };
+    return { url: `${site}/api/webhooks/${source.provider}?source=${args.source_id}`, secret };
   },
 });

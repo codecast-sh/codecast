@@ -11,7 +11,7 @@
 
 import { pushingFields } from "./pushLease";
 
-export type IssueProvider = "linear" | "github" | "kaneo";
+export type IssueProvider = "linear" | "github" | "kaneo" | "jira";
 
 /** A provider issue reduced to our vocabulary. Mirrors normalizedIssueValidator. */
 export type NormalizedIssue = {
@@ -51,6 +51,10 @@ export type NormalizedIssue = {
    * value moved off the one last seen.
    */
   seen?: Record<string, string>;
+  /** The provider hides the issue from some of the people who can see its project (a Jira security level): its content is not imported. */
+  restricted?: boolean;
+  /** A last_error of the task that contains this text describes what this read disproves, so the read clears it. */
+  clears_error?: string;
 };
 
 export type NormalizedComment = {
@@ -65,6 +69,8 @@ export type NormalizedComment = {
   created_at: number;
   updated_at?: number;
   deleted?: boolean;
+  /** Only some can see it at the provider (a role, a group, an internal note): it is not the team's, and one we hold is removed. */
+  restricted?: boolean;
 };
 
 /** The fields a provider issue can move on a task. Order is the diff order. */
@@ -296,7 +302,7 @@ export type DiffableTask = {
   priority?: string;
   assignee?: string;
   labels?: string[];
-  external?: { field_ts?: Record<string, number>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean };
+  external?: { field_ts?: Record<string, number>; pushed_over?: Record<string, { at: number; was: string }>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean; gone_dropped?: boolean; restricted?: boolean; sent?: Record<string, string[]> };
 };
 
 /** Does the provider show anyone on the issue at all? */
@@ -372,9 +378,21 @@ export function diffAgainstTask(
 export const overtakenIssue = (task: { external?: { remote_updated_at?: number } } | null, issue: NormalizedIssue): boolean =>
   issue.provider === "github" && issue.remote_updated_at < (task?.external?.remote_updated_at ?? 0);
 
-/** GitHub says the same as the task holds, but later: worth keeping, or `overtakenIssue` would let an event between the two through. */
+/**
+ * A read that brings nothing, a comment included. One fetched before the level was set (or at that same time) is older
+ * news than what was taken out. And a Jira read older than the one the task holds (two fetches landing out of order):
+ * the newer one saw the issue as it is, and what only the older one saw (a comment limited since) is not the team's.
+ */
+export function staleRead(task: { external?: { restricted?: boolean; restricted_at?: number; remote_updated_at?: number } } | null, issue: NormalizedIssue): boolean {
+  const had = task?.external;
+  if (!had || issue.deleted) return false;
+  if (had.restricted && issue.remote_updated_at <= (had.restricted_at ?? 0)) return true;
+  return issue.provider === "jira" && issue.remote_updated_at < (had.remote_updated_at ?? 0);
+}
+
+/** GitHub or Jira says the same as the task holds, but later: worth keeping, or an event between the two would pass for news. */
 export const provenNewer = (task: { external?: { remote_updated_at?: number } }, issue: NormalizedIssue): boolean =>
-  issue.provider === "github" && issue.remote_updated_at > (task.external?.remote_updated_at ?? 0);
+  (issue.provider === "github" || issue.provider === "jira") && issue.remote_updated_at > (task.external?.remote_updated_at ?? 0);
 
 /**
  * The feed kind (S8) a change deserves when no webhook action named one: a
@@ -433,17 +451,34 @@ export function linearStateFor(
  * field's record. Only reads move it, never a push's stamp, so a push can tell
  * whether a read came in between (see `stampSeen`).
  */
-export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<string, string>; read_n?: Record<string, number> } {
-  if (!issue.seen) return { seen: prev?.seen, read_n: prev?.read_n };
+export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<string, string>; read_n?: Record<string, number>; sent?: Record<string, string[]> } {
+  if (!issue.seen) return { seen: prev?.seen, read_n: prev?.read_n, sent: prev?.sent };
   const fieldTs: Record<string, number> = prev?.field_ts ?? {};
   const busy = pushingFields(prev);
-  const judged = Object.entries(issue.seen).filter(([field]) => !busy.has(field) && issue.remote_updated_at >= (fieldTs[field] ?? 0));
+  // A field of Jira's that waits to be sent (S5) is not judged either: the record stays what we last read of it, so the push that carries it finds
+  // a Jira that moved on since, and leaves it to the read (the usual rule gives Jira the win), instead of taking Jira's word for something we never saw.
+  if (issue.provider === "jira") for (const field of prev?.held_fields ?? []) busy.add(field);
+  const judged = Object.entries(issue.seen).filter(([field]) => !busy.has(field) && issue.remote_updated_at >= (fieldTs[field] ?? 0) && !overtaken(prev, issue, field));
   const moved = judged.filter(([field, value]) => prev?.seen?.[field] !== value).map(([field]) => [field, (prev?.read_n?.[field] ?? 0) + 1]);
-  return { seen: { ...prev?.seen, ...Object.fromEntries(judged) }, read_n: { ...prev?.read_n, ...Object.fromEntries(moved) } };
+  // The writes whose answer never came (`sent`): a read that shows one of them is the write landing, and those before it are history; a read
+  // that shows something else than the record held is Jira moving on, and none of them can still land as the last word.
+  const sent: Record<string, string[]> = { ...prev?.sent };
+  for (const [field, value] of judged) {
+    const at = sent[field]?.indexOf(value) ?? -1;
+    if (at >= 0) sent[field] = sent[field].slice(at + 1);
+    else if (value !== prev?.seen?.[field]) delete sent[field];
+    if (sent[field]?.length === 0) delete sent[field];
+  }
+  return { seen: { ...prev?.seen, ...Object.fromEntries(judged) }, read_n: { ...prev?.read_n, ...Object.fromEntries(moved) }, ...(Object.keys(sent).length ? { sent } : {}) };
 }
 
+/** How many unanswered writes of one field are kept: enough for a few in a row, few enough that a coincidence stays a coincidence. */
+export const SENT_KEPT = 4;
+/** Whether `digest` is something this task wrote to the provider and never heard back of: a read of it is our own write, not an edit. */
+export const wasSent = (ext: any, field: string, digest: string | undefined): boolean => digest !== undefined && !!ext?.sent?.[field]?.includes(digest);
+
 /** What `external` says of a task the provider no longer holds where we hold it (Kaneo only, whose pushes check it). */
-export const goneAfter = (issue: NormalizedIssue): { gone?: true } => (issue.provider === "kaneo" && issue.deleted ? { gone: true } : {});
+export const goneAfter = (issue: NormalizedIssue): { gone?: true } => ((issue.provider === "kaneo" || issue.provider === "jira") && issue.deleted ? { gone: true } : {});
 
 /**
  * The round a pull of `source` counts as. A provider that spreads its comment
@@ -463,9 +498,61 @@ export const roundFor = (source: any): number | undefined => source.comment_roun
  */
 export function externalFacts(ext: any): string {
   if (!ext) return "";
-  const { synced_at: _s, remote_updated_at: _r, field_ts: _f, read_n: _n, push_lease: _l, push_fields: _pf, push_queued: _q, seen, ...facts } = ext;
+  const { synced_at: _s, remote_updated_at: _r, clear_at: _c, field_ts: _f, pushed_over: _po, read_n: _n, push_lease: _l, push_fields: _pf, push_queued: _q, seen, ...facts } = ext;
   // `seen` is a nested record, and the key list that sorts the rest would filter its keys out.
   return JSON.stringify(facts, Object.keys(facts).sort()) + JSON.stringify(seen ? Object.entries(seen).sort() : null);
+}
+
+/**
+ * A read fetched before a push ended that still shows the value the push replaced: it says nothing about the field. A push writes
+ * its fields one after the other, so a read taken between two of them lands after the push is stamped and, being newer than the
+ * time the push began, would put the old value back. A change made at the provider after the push ended is later than `at`.
+ */
+export function overtaken(ext: DiffableTask["external"], issue: NormalizedIssue, field: string): boolean {
+  const over = ext?.pushed_over?.[field];
+  return over !== undefined && issue.seen?.[field] === over.was && issue.remote_updated_at <= over.at;
+}
+
+/**
+ * What a completed Jira push adds to `pushed_over`: per field it changed, the time it ended and the digest of the value it replaced
+ * (what Jira held when the push looked). A field it did not send, or whose value the push
+ * left as it was, adds nothing. The time of the push's own write is `field_ts`, which is its beginning, and `at` is its end.
+ */
+export function pushedOver(ext: any, args: { fields: string[]; unsent?: string[]; seen?: Record<string, string>; replaced?: Record<string, string> }, now: number): Record<string, { at: number; was: string }> | undefined {
+  if (ext.provider !== "jira") return ext.pushed_over;
+  const out = { ...(ext.pushed_over ?? {}) };
+  for (const field of args.fields) {
+    const was = args.replaced?.[field];
+    if (!args.unsent?.includes(field) && was !== undefined && args.seen?.[field] !== undefined && args.seen[field] !== was) out[field] = { at: now, was };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * What a read of a provider with no per-field version may not apply (Kaneo and Jira). A field a push is writing or has
+ * waiting shows a value in flight (lib/pushLease), and a field the provider still holds as we last saw it (`seen`, from a read
+ * or from our own push) brings nothing new, so a local value that never reached it stays. A field the provider moved applies,
+ * which makes the provider the winner when both sides changed one field since `seen`. A task with no record applies
+ * whatever differs. `keep` names fields the caller applies whatever `seen` says.
+ */
+export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, issue: NormalizedIssue, keep: ReadonlySet<string> = new Set()): D {
+  for (const field of pushingFields(task.external)) delete (diff as Record<string, unknown>)[field];
+  for (const field of Object.keys(diff)) if (overtaken(task.external, issue, field)) delete (diff as Record<string, unknown>)[field];
+  const seen = task.external?.seen;
+  if ((!seen && !task.external?.sent) || !issue.seen) return diff;
+  const out: Record<string, unknown> = { ...diff };
+  const ours = task.external?.field_ts ?? {};
+  for (const field of Object.keys(out)) {
+    if (keep.has(field) || issue.seen[field] === undefined) continue;
+    // The read that lifts a level is an ordinary first read: what we sent before the level (`sent` outlives it, to say whose text a write in flight left) is Jira's value now.
+    const lifting = !!task.external?.restricted;
+    if (issue.seen[field] === seen?.[field] || (!lifting && wasSent(task.external, field, issue.seen[field]))) delete out[field];
+    // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused) or
+    // that the create could not read back (the status a project starts its issues in, the assignee it gives them): this read only
+    // records it. What it shows is how the provider was left, and the next read judges by it.
+    else if (seen?.[field] === undefined && ours[field] !== undefined) delete out[field];
+  }
+  return out as D;
 }
 
 /**
@@ -485,5 +572,7 @@ export function stampSeen(ext: any, args: { fields: string[]; seen?: Record<stri
   const keep = Object.keys(seen).filter((f) => !built || (ext.read_n?.[f] ?? 0) === (built.marks[f] ?? 0));
   // What the holder has stamped is no longer in flight: only the fields it has yet to write stay guarded.
   const settled = built?.lease !== undefined && ext.push_fields ? { push_fields: ext.push_fields.filter((f: string) => !args.fields.includes(f)) } : {};
-  return { seen: { ...ext.seen, ...Object.fromEntries(keep.map((f) => [f, seen[f]])) }, ...settled };
+  // What the answer settled needs no memory of unanswered writes.
+  const sent = ext.sent ? Object.fromEntries(Object.entries(ext.sent).filter(([f]) => !keep.includes(f))) : undefined;
+  return { seen: { ...ext.seen, ...Object.fromEntries(keep.map((f) => [f, seen[f]])) }, ...settled, ...(ext.sent ? { sent: sent && Object.keys(sent).length ? sent : undefined } : {}) };
 }

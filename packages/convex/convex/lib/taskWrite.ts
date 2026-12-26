@@ -12,7 +12,9 @@
 // schedules a push: that asymmetry is what keeps provider and codecast from
 // echoing at each other (S4.1). This module is for OUR writes only.
 
-import { internal } from "../_generated/api";
+import { pushAfter, union } from "./pushLease";
+import { patchExternal } from "./issueDigests";
+import { JIRA_SENT } from "./issueProviders/jiraMapping";
 import { linkedTaskMoved, movesCriticalPath } from "./priorityLinks";
 
 export const SYNCED_EXTERNAL_FIELDS = ["title", "description", "status", "priority", "assignee", "labels", "parent_id"] as const;
@@ -37,7 +39,15 @@ export async function schedulePushTask(ctx: any, task: any, updates: Record<stri
   if (!task?.external) return;
   const fields = changedExternalFields(task, updates);
   if (fields.length === 0) return;
-  await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: task._id, fields });
+  // Nothing written while a security level is on is ever sent, and nothing waits for the lift (issue-sync.md S14).
+  if (task.external.restricted) return;
+  // A Jira edit is unconfirmed from now until a push of it is accepted: a level that comes first names it. A field Jira is never sent (a priority) has nothing to accept.
+  const sent = fields.filter((f) => JIRA_SENT.includes(f));
+  if (task.external.provider === "jira" && sent.length > 0) {
+    const now = await ctx.db.get(task._id);
+    await patchExternal(ctx, task._id, { ...now.external, unconfirmed: union(now.external.unconfirmed, sent) });
+  }
+  await pushAfter(ctx, 0, task, { fields });
 }
 
 /**

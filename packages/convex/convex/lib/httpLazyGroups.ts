@@ -44,6 +44,20 @@ export const LAZY_ROUTE_GROUPS = {
     ],
     load: async () => (await import("./pushRelayRoutes")).registerPushRelayRoutes,
   },
+  // The issue trackers whose webhooks are signed per source (lib/kaneoHttp.ts, lib/jiraHttp.ts).
+  issueWebhooks: {
+    routes: [
+      { path: "/api/webhooks/kaneo", method: "POST" },
+      { path: "/api/webhooks/jira", method: "POST" },
+    ],
+    load: async () => {
+      const [{ kaneoWebhook }, { jiraWebhook }] = await Promise.all([import("./kaneoHttp"), import("./jiraHttp")]);
+      return (router) => {
+        router.route({ path: "/api/webhooks/kaneo", method: "POST", handler: kaneoWebhook });
+        router.route({ path: "/api/webhooks/jira", method: "POST", handler: jiraWebhook });
+      };
+    },
+  },
   // The person's own mail and texts (lib/personalRoutes.ts).
   personal: {
     routes: [

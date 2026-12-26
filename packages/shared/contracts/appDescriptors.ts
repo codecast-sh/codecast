@@ -35,7 +35,7 @@
 // `scopes` names which of the two a connector can bind to; Gmail is personal
 // by nature (mail belongs to a person), the rest take either.
 
-export const APP_IDS = ["slack", "github", "gmail", "linear", "notion", "sentry", "posthog", "app", "kaneo"] as const;
+export const APP_IDS = ["slack", "github", "gmail", "linear", "notion", "sentry", "posthog", "app", "kaneo", "jira"] as const;
 
 export type AppId = (typeof APP_IDS)[number];
 
@@ -48,7 +48,7 @@ export type AppConnectKind = "oauth-popup" | "github-app-install" | "token-paste
  * connection card, the CLI disconnect and the web revoke all find these rows
  * the same way instead of each naming providers.
  */
-export const APP_INSTALLATION_APPS: readonly AppId[] = ["linear", "notion", "sentry", "posthog", "app", "kaneo"];
+export const APP_INSTALLATION_APPS: readonly AppId[] = ["linear", "notion", "sentry", "posthog", "app", "kaneo", "jira"];
 
 export function isAppInstallationApp(id: AppId): boolean {
   return APP_INSTALLATION_APPS.includes(id);
@@ -249,6 +249,24 @@ export const APP_DESCRIPTORS: Record<AppId, AppDescriptor> = {
     tokenHelp: { createUrl: "{base_url}/dashboard/settings/account/developer", scopes: [], unscoped: true },
     tokenConfig: [],
     endpoint: { placeholder: "https://kaneo.example.com", required: true },
+  },
+  jira: {
+    id: "jira",
+    name: "Jira",
+    tagline: "Keep a Jira Cloud project in step with the code agents ship.",
+    bullets: [
+      "Import a Jira project as a codecast project, its issues as tasks",
+      "Write a task's summary, description, status, assignee, labels and comments back",
+      "Move an issue only along the transitions its workflow allows",
+    ],
+    connectKind: "token-paste",
+    scopes: ["team", "personal"],
+    tokenLabel: "API token",
+    tokenHelp: { createUrl: "https://id.atlassian.com/manage-profile/security/api-tokens", scopes: [], unscoped: true },
+    tokenConfig: [
+      { key: "email", label: "Account email", flag: "email", placeholder: "you@company.com" },
+    ],
+    endpoint: { placeholder: "https://your-site.atlassian.net", required: true },
   },
   app: {
     id: "app",

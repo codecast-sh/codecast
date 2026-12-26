@@ -180,38 +180,46 @@ async function nameRow(ctx: ActionCtx, id: Id<"conversations"> | Id<"tasks"> | I
     // the same 80 rows every two minutes and held the scheduler's slots
     // doing it.
     const shortTitle = cleanShortTitle(extractTitleJson(reply.text)?.short_title) ?? "";
-    await ctx.runMutation(internal.titleGeneration.setShortTitle, { id, short_title: shortTitle });
+    await ctx.runMutation(internal.titleGeneration.setShortTitle, { id, short_title: shortTitle, named: { title: row.title, context: row.context } });
   } catch (error) {
     console.error("Failed to generate short title:", error);
   }
+}
+
+/** What a short name is made from: the row's kind, its title and the text beside it (a plan's goal, a session's subtitle, a task's description). */
+function shortTitleRow(row: any) {
+  // Which kind the id names is in the id itself; the row's shape tells it apart without a second read.
+  const short_title = row.short_title as string | undefined;
+  // Whose words the title is (lib/vendorGuard); a session's answers to its conversation's team.
+  const workspace = (row.workspace as string | undefined) ?? null;
+  if ("goal" in row || "acceptance_criteria" in row) {
+    return { kind: "plan" as const, title: row.title as string | undefined, context: row.goal as string | undefined, short_title, workspace };
+  }
+  if ("session_id" in row && "agent_type" in row) {
+    return { kind: "session" as const, title: row.title as string | undefined, context: row.subtitle as string | undefined, short_title, workspace };
+  }
+  return { kind: "task" as const, title: row.title as string | undefined, context: (row.description as string | undefined)?.slice(0, 300), short_title, workspace };
 }
 
 export const getRowForShortTitle = internalQuery({
   args: { id: shortTitleTarget },
   handler: async (ctx, args) => {
     const row: any = await ctx.db.get(args.id);
-    if (!row) return null;
-    // Which kind the id names is in the id itself; the row's shape tells it
-    // apart without a second read.
-    const short_title = row.short_title as string | undefined;
-    // Whose words the title is (lib/vendorGuard); a session's answers to its conversation's team.
-    const workspace = (row.workspace as string | undefined) ?? null;
-    if ("goal" in row || "acceptance_criteria" in row) {
-      return { kind: "plan" as const, title: row.title as string | undefined, context: row.goal as string | undefined, short_title, workspace };
-    }
-    if ("session_id" in row && "agent_type" in row) {
-      return { kind: "session" as const, title: row.title as string | undefined, context: row.subtitle as string | undefined, short_title, workspace };
-    }
-    return { kind: "task" as const, title: row.title as string | undefined, context: (row.description as string | undefined)?.slice(0, 300), short_title, workspace };
+    return row ? shortTitleRow(row) : null;
   },
 });
 
 export const setShortTitle = internalMutation({
-  args: { id: shortTitleTarget, short_title: v.string() },
+  args: { id: shortTitleTarget, short_title: v.string(), named: v.optional(v.object({ title: v.optional(v.string()), context: v.optional(v.string()) })) },
   handler: async (ctx, args) => {
     const row: any = await ctx.db.get(args.id);
     // A name that landed meanwhile (or a title pass for a session) wins.
     if (!row || row.short_title) return;
+    // A name made from a title or a text the row no longer holds is not its name (a restriction took the text out while the model was asked).
+    if (args.named) {
+      const now = shortTitleRow(row);
+      if (now.title !== args.named.title || now.context !== args.named.context) return;
+    }
     await ctx.db.patch(args.id as any, { short_title: args.short_title });
   },
 });

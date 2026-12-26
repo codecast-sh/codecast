@@ -3,6 +3,7 @@
 // without a read, a task another source holds is never touched, each source
 // has its own signing secret, and no secret reaches a stored error, a log line
 // or the answer (issue-sync.md S13).
+import { LAZY_ROUTE_GROUPS } from "./lib/httpLazyGroups";
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { createHmac } from "node:crypto";
@@ -683,8 +684,8 @@ describe("the delivery route", () => {
   });
 
   test("the route is registered in http.ts, and no deployment-wide secret remains", async () => {
-    const source = await Bun.file(`${import.meta.dir}/http.ts`).text();
-    expect(source).toContain('path: "/api/webhooks/kaneo"');
+    expect(await Bun.file(`${import.meta.dir}/http.ts`).text()).toContain("registerLazyRoutes(http, LAZY_ROUTE_GROUPS.issueWebhooks.routes, LAZY_ROUTE_GROUPS.issueWebhooks.load)");
+    expect(LAZY_ROUTE_GROUPS.issueWebhooks.routes).toContainEqual({ path: "/api/webhooks/kaneo", method: "POST" });
     const adapter = await Bun.file(`${import.meta.dir}/lib/kaneoHttp.ts`).text();
     expect(adapter).not.toContain("KANEO_WEBHOOK_SECRET");
   });
@@ -767,7 +768,7 @@ describe("setting up a source's webhook", () => {
     expect(listed[0].webhook_set_at).toBe(second.webhook_set_at);
   });
 
-  test("only someone who can reach the source may set it up, and only a Kaneo source has one", async () => {
+  test("only someone who can reach the source may set it up, and only a Kaneo or Jira source has one", async () => {
     process.env.CONVEX_SITE_URL = "https://site.example.com";
     const w = await world({ webhook_secret_enc: undefined });
     const stranger = await w.t.run(async (ctx) => await ctx.db.insert("users", { name: "Eve", email: "eve@elsewhere.dev" } as any));
@@ -779,6 +780,6 @@ describe("setting up a source's webhook", () => {
       project_id: w.ids.project, user_id: w.ids.user, team_id: w.ids.team, workspace: `team:${w.ids.team}`, status: "active",
       auto_spawn: false, push_new_tasks: false, created_at: NOW, updated_at: NOW,
     } as any));
-    expect(await asOwner(w).action(api.kaneoWebhooks.setupWebhook, { source_id: github })).toEqual({ error: "Only a Kaneo project has a webhook" });
+    expect(await asOwner(w).action(api.kaneoWebhooks.setupWebhook, { source_id: github })).toEqual({ error: "Only a Kaneo or Jira project has a webhook" });
   });
 });

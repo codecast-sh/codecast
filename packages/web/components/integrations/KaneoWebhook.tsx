@@ -1,5 +1,5 @@
-// A Kaneo project's webhook (docs/architecture/issue-sync.md S13). Kaneo can't
-// be told where to send events, so the person adds one in Kaneo with the URL
+// A Kaneo or Jira project's webhook (docs/architecture/issue-sync.md S13, S14).
+// The tracker can't be told where to send events, so the person adds one there with the URL
 // and secret shown here. The secret is shown once: after the reveal is closed
 // the row says only "set" or "not set", and Rotate is the way to see a new one.
 import { useState } from "react";
@@ -41,7 +41,7 @@ function CopyField({ label, value, secret }: { label: string; value: string; sec
   );
 }
 
-export function KaneoWebhook({ sourceId, name, isSet, setAt, setup }: { sourceId: string; name: string; isSet: boolean; setAt?: number; setup: WebhookSetup }) {
+export function KaneoWebhook({ sourceId, name, isSet, setAt, setup, vendor = "Kaneo" }: { sourceId: string; name: string; isSet: boolean; setAt?: number; setup: WebhookSetup; vendor?: string }) {
   const [busy, setBusy] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [shown, setShown] = useState<{ url: string; secret: string } | null>(null);
@@ -87,7 +87,7 @@ export function KaneoWebhook({ sourceId, name, isSet, setAt, setup }: { sourceId
       </div>
       {reviewing && (
         <SwitchReview
-          ledger={rotateWebhookLedger({ source: name })}
+          ledger={rotateWebhookLedger({ source: name, vendor })}
           onClose={() => setReviewing(false)}
           onConfirm={() => {
             setReviewing(false);
@@ -97,7 +97,7 @@ export function KaneoWebhook({ sourceId, name, isSet, setAt, setup }: { sourceId
       )}
       {shown && (
         <div className="space-y-1.5 rounded border border-sol-border bg-sol-bg px-2.5 py-2" data-webhook-reveal>
-          <div className="text-xs text-sol-text">Set up the webhook in Kaneo</div>
+          <div className="text-xs text-sol-text">Set up the webhook in {vendor}</div>
           <CopyField label="URL" value={shown.url} />
           <CopyField label="Secret" value={shown.secret} secret />
           <div className="flex justify-end">

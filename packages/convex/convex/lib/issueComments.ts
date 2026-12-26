@@ -2,6 +2,7 @@
 
 import type { Id } from "../_generated/dataModel";
 import type { NormalizedComment } from "./issueMapping";
+import { adapterFor } from "./issueProviders";
 import { insertTaskComment } from "../tasks";
 
 /** How long a comment we pushed may wait for its provider id: an inbound with the same text in this window is ours. */
@@ -17,31 +18,50 @@ const COMMENT_LINK_WINDOW_MS = 5 * 60 * 1000;
  */
 export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedComment, first = false): Promise<boolean> {
   if (!comment.id) return false;
-  const existing = await ctx.db
+  const named = ctx.db
     .query("task_comments")
     .withIndex("by_external", (q: any) =>
-      q.eq("external.provider", comment.provider).eq("external.id", comment.id))
-    .first();
+      q.eq("external.provider", comment.provider).eq("external.id", comment.id));
+  // Where one id may be held in several workspaces, the comment is the one of this task: another workspace's copy is not ours to touch.
+  const existing = adapterFor(comment.provider).idsSharedAcrossWorkspaces
+    ? (await named.collect()).find((c: any) => c.task_id === taskId)
+    : await named.first();
 
+  const same = adapterFor(comment.provider).sameComment ?? ((x: string, y: string) => x === y);
   if (existing) {
+    if (comment.restricted) {
+      if (existing.external?.ours) return false;
+      await ctx.db.delete(existing._id);
+      // As every deletion of a comment: a replica refetches the thread when the task says it moved.
+      const now = Date.now();
+      await ctx.db.patch(taskId, { updated_at: now, last_comment_at: now });
+      return false;
+    }
     // The stored text is the first one or an edit of it.
     if (comment.deleted || first) return false;
     const { updated_at: had } = existing.external;
     if (had && comment.updated_at && comment.updated_at < had) return false;
     const newer = !!had && !!comment.updated_at && comment.updated_at > had;
-    if (existing.text !== comment.body || newer) {
-      await ctx.db.patch(existing._id, { text: comment.body, external: { ...existing.external, updated_at: comment.updated_at ?? had } });
+    const changed = !same(existing.text, comment.body);
+    // A comment of ours that was edited there holds the provider's text now, and is the provider's: a restriction takes it out.
+    const { ours: _ours, ...theirs } = existing.external;
+    if (changed || newer) {
+      await ctx.db.patch(existing._id, { ...(changed ? { text: comment.body } : {}), external: { ...(changed ? theirs : existing.external), updated_at: comment.updated_at ?? had } });
     }
     return false;
   }
-  if (comment.deleted) return false;
+  if (comment.deleted || comment.restricted) return false;
 
   const recent = await ctx.db
     .query("task_comments")
     .withIndex("by_task_created", (q: any) =>
       q.eq("task_id", taskId).gte("created_at", Date.now() - COMMENT_LINK_WINDOW_MS))
     .collect();
-  const twin = recent.find((c: any) => !c.external && c.text === comment.body);
+  // An unmarked comment of ours with these words is looked for first (its own post is still to be stamped). A comment marked "not sent" counts only when its answer was really lost (`answer_lost`: the post may
+  // have landed), and then by the time the provider says the comment was made, within the window of ours, so that a delivery that comes at the next reconcile finds it too and a refused one never does.
+  const twin = recent.find((c: any) => !c.external && same(c.text, comment.body))
+    ?? (await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", taskId).gte("created_at", comment.created_at - COMMENT_LINK_WINDOW_MS).lte("created_at", comment.created_at + COMMENT_LINK_WINDOW_MS)).collect())
+      .find((c: any) => c.external?.not_sent && c.external.answer_lost && c.external.provider === comment.provider && same(c.text, comment.body));
   const external = {
     provider: comment.provider,
     id: comment.id,
@@ -50,7 +70,8 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     updated_at: comment.updated_at,
   };
   if (twin) {
-    await ctx.db.patch(twin._id, { external });
+    // The twin is a comment of ours that the provider shows back: it stays ours, so that a read of it as restricted cannot take it away. The new external has no `not_sent`.
+    await ctx.db.patch(twin._id, { external: { ...external, ours: true } });
     return false;
   }
 

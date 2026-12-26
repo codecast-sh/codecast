@@ -31,7 +31,7 @@ const newestFirst = (a: any, b: any) => (b.created_at ?? 0) - (a.created_at ?? 0
  * workspace-scoped — the store caches rows from every workspace the user has
  * viewed, and a raw enumeration would show another team's imports.
  */
-export function useIssueSyncSources(provider?: "linear" | "github" | "kaneo"): any[] {
+export function useIssueSyncSources(provider?: "linear" | "github" | "kaneo" | "jira"): any[] {
   const rows = useWorkspaceCollection<any>("issueSyncSources", issueSyncSourceSig);
   return useMemo(
     () => rows.filter((r) => !provider || r.provider === provider).sort(newestFirst),

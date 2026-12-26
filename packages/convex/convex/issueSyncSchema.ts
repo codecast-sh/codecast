@@ -7,7 +7,7 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
-export const issueProviderValidator = v.union(v.literal("linear"), v.literal("github"), v.literal("kaneo"));
+export const issueProviderValidator = v.union(v.literal("linear"), v.literal("github"), v.literal("kaneo"), v.literal("jira"));
 
 /** S1.1 */
 export const taskExternalValidator = v.object({
@@ -26,7 +26,7 @@ export const taskExternalValidator = v.object({
   remote_updated_at: v.number(),
   synced_at: v.number(),
   field_ts: v.optional(v.record(v.string(), v.number())),
-  /** What the provider held per synced field at the last look (a provider with no update time). */
+  /** What the provider held per synced field at the last look (Kaneo: a Jira task's is in `issue_sync_digests`). */
   seen: v.optional(v.record(v.string(), v.string())),
   /** Reads that changed each field's `seen`: a push is recorded only past no read since it began. */
   read_n: v.optional(v.record(v.string(), v.number())),
@@ -34,9 +34,25 @@ export const taskExternalValidator = v.object({
   push_lease: v.optional(v.number()),
   /** The task is no longer in the provider project we hold it under (deleted or moved out): nothing is pushed to it. */
   gone: v.optional(v.boolean()),
+  /** Jira: the read that marked the task gone dropped it, so the read that finds the issue back in the project undoes that drop and no other. */
+  gone_dropped: v.optional(v.boolean()),
+  /** The issue sits under a Jira security level: its content was taken out and nothing syncs until the level is lifted (lib/issueRestricted). */
+  restricted: v.optional(v.boolean()),
+  /** The time of the read that found it so (the issue's `updated`): a read fetched before it, or at it, is skipped. */
+  restricted_at: v.optional(v.number()),
+  /** How many times a level took the task out: a push, a retry, a late stamp or a comment carries the number it began with, and one that finds another sends and records nothing. */
+  level_n: v.optional(v.number()),
+  /** The time of the read that lifted the level: a restricted read of the same time or before cannot take it back. */
+  lifted_at: v.optional(v.number()),
+  /** The time of the newest read of the issue that found no level: a restricted read older than it is old news, and one of the same time or later takes the task out. */
+  clear_at: v.optional(v.number()),
+  /** When a level took the task out (our clock) and the names of the fields that waited to be sent: the lift's read says in the history which edits of a person's it replaced. */
+  dropped: v.optional(v.object({ at: v.number(), fields: v.array(v.string()) })),
+  /** The fields edited here that Jira has not accepted: one enters when its push is scheduled and leaves when a push of it is accepted or a read takes Jira's value over it. A level names them in `dropped`. */
+  unconfirmed: v.optional(v.array(v.string())),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
-  /** Synced fields edited while the task was outside its issue's workspace: not sent, and not overwritten, until it is back (issue-sync.md S5). Names only. */
+  /** Synced fields edited while the task was outside its issue's workspace: not sent, and not overwritten, until the task is back (issue-sync.md S5). Names only. */
   held_fields: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),
   state_name: v.optional(v.string()),
@@ -46,10 +62,17 @@ export const taskExternalValidator = v.object({
 /** S1.2 */
 export const taskCommentExternalValidator = v.object({
   provider: issueProviderValidator,
-  id: v.string(),
+  /** The provider's id of the comment. Absent on a Jira comment that was never sent (`not_sent`). */
+  id: v.optional(v.string()),
   url: v.optional(v.string()),
   author: v.optional(v.string()),
-  // When the provider last changed the text we hold, so an older edit that comes late does not replace it.
+  /** A Jira comment written while the task was restricted or filed elsewhere: it stays here, for good, and the thread says so (issue-sync.md S14). */
+  not_sent: v.optional(v.boolean()),
+  /** With `not_sent`: the post may have landed (a timeout, a 5xx, a lost connection), so the comment Jira delivers with the same words in the next minutes is this one. Never set for a refusal or a comment never posted. */
+  answer_lost: v.optional(v.boolean()),
+  /** Posted from here: a provider that reads it back as restricted (Jira's internal comments) must not take it away again. */
+  ours: v.optional(v.boolean()),
+  /** When the provider last changed the text we hold, so an older edit that comes late does not replace it. */
   updated_at: v.optional(v.number()),
 });
 
@@ -58,9 +81,25 @@ export const issueSyncSourceKindValidator = v.union(
   v.literal("linear_team"),
   v.literal("github_repo"),
   v.literal("kaneo_project"),
+  v.literal("jira_project"),
 );
 
 export const issueSyncTables = {
+  /**
+   * What Jira said and what we said to it, as digests, one row a Jira task (lib/issueDigests). A short title can be guessed from its hash, so none of it rides on the task record:
+   * no query, route or export returns this table, and its rows go with the task only (a source removed leaves them).
+   * `seen`: what Jira held per field at the last look. `sent`: the digests of writes that never got an answer, oldest first. `from_jira`: per field, what the last read wrote, and the
+   * lists of every text it ever wrote. `wrote_ever`: the texts we wrote, newest last. `pushed_over`: per field a push changed, when it ended and the digest of the value it replaced.
+   */
+  issue_sync_digests: defineTable({
+    task_id: v.id("tasks"),
+    seen: v.optional(v.record(v.string(), v.string())),
+    sent: v.optional(v.record(v.string(), v.array(v.string()))),
+    from_jira: v.optional(v.record(v.string(), v.string())),
+    wrote_ever: v.optional(v.record(v.string(), v.string())),
+    pushed_over: v.optional(v.record(v.string(), v.object({ at: v.number(), was: v.string() }))),
+  }).index("by_task_id", ["task_id"]),
+
   /** S1.3: one imported container -> one codecast project. */
   issue_sync_sources: defineTable({
     provider: issueProviderValidator,
@@ -77,6 +116,10 @@ export const issueSyncTables = {
     last_synced_at: v.optional(v.number()),
     /** Pulls completed, counted by markSourceSynced: the step a provider that reads part of the source each time rotates by. */
     comment_round: v.optional(v.number()),
+    /** The import that waits out a rate limit, the one chain a source has: its name and when it goes on. A run that is not this chain stops, and nothing else starts a pull while it waits. */
+    import_wait: v.optional(v.object({ chain: v.string(), until: v.number() })),
+    /** Jira: the creation time of the last held task a pull asked about, when the source holds more than one pull asks about. */
+    held_after: v.optional(v.number()),
     last_webhook_at: v.optional(v.number()),
     last_error: v.optional(v.string()),
     delegate_label: v.optional(v.string()),

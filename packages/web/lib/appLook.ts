@@ -19,6 +19,7 @@ export const APP_LOOK: Record<AppId, { icon: AppIcon; accent: string }> = {
   gmail: { icon: Mail, accent: "var(--sol-red)" },
   linear: { icon: trackerGlyph("linear"), accent: "var(--sol-blue)" },
   kaneo: { icon: trackerGlyph("kaneo"), accent: "var(--sol-green)" },
+  jira: { icon: trackerGlyph("jira"), accent: "var(--sol-cyan)" },
   notion: { icon: NotebookText, accent: "var(--sol-yellow)" },
   sentry: { icon: Bug, accent: "var(--sol-orange)" },
   posthog: { icon: ChartLine, accent: "var(--sol-cyan)" },
@@ -26,12 +27,12 @@ export const APP_LOOK: Record<AppId, { icon: AppIcon; accent: string }> = {
 };
 
 /** How each tracker an issue link can name is drawn, by its id: the synced
- *  providers' look from APP_LOOK, and Jira and Basecamp, whose links are read
- *  from an address and never synced. An id not listed here draws the plug. */
+ *  providers' look from APP_LOOK, and Basecamp, whose links are read from an
+ *  address and never synced. An id not listed here draws the plug. */
 export const TRACKER_LOOK: Record<string, { icon: AppIcon; accent: string } | undefined> = {
   github: APP_LOOK.github,
   linear: APP_LOOK.linear,
   kaneo: APP_LOOK.kaneo,
-  jira: { icon: trackerGlyph("jira"), accent: "var(--sol-cyan)" },
+  jira: APP_LOOK.jira,
   basecamp: { icon: trackerGlyph("basecamp"), accent: "var(--sol-yellow)" },
 };

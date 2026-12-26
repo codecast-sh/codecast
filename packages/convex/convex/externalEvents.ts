@@ -20,6 +20,7 @@ import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { normalizeRepository } from "./lib/gitRefs";
 import { markEventDirty } from "./lib/changesDirty";
+import { withheldEvent } from "./lib/issueRestricted";
 import { lateMadeAt } from "./lib/lateNews";
 import { externalEventDataValidator } from "./ingestSchema";
 import {
@@ -205,7 +206,8 @@ export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs
 export const record = internalMutation({
   args: recordArgs,
   handler: async (ctx, args): Promise<Id<"external_events">> => {
-    return await recordExternalEvent(ctx, args as RecordArgs);
+    // A row of Jira's scheduled before its issue got a level and written after it holds no title.
+    return await recordExternalEvent(ctx, await withheldEvent(ctx, args as RecordArgs));
   },
 });
 

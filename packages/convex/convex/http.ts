@@ -328,8 +328,8 @@ http.route({
 // Sentry issue and alert hooks (external-data.md X2, X7): verified, deduped by
 // Request-ID and scheduled in sources/sentry.ts, so a test drives the real
 // handler.
-// Kaneo project webhooks: signed per source, verified by the Kaneo adapter, then a nudge to read the task again (lib/kaneoHttp.ts).
-http.route({ path: "/api/webhooks/kaneo", method: "POST", handler: lazyHttp(async () => (await import("./lib/kaneoHttp")).kaneoWebhook) });
+// Kaneo and Jira webhooks: signed per source, verified by the adapter, then a nudge to read the issue again (lib/kaneoHttp.ts, lib/jiraHttp.ts).
+registerLazyRoutes(http, LAZY_ROUTE_GROUPS.issueWebhooks.routes, LAZY_ROUTE_GROUPS.issueWebhooks.load);
 http.route({ path: "/api/webhooks/sentry", method: "POST", handler: lazyHttp(async () => (await import("./lib/sentryHttp")).sentryWebhook) });
 // Stripe: plans, top-ups and renewals onto the wallet (billing.ts).
 http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async () => (await import("./billing")).stripeWebhook) });

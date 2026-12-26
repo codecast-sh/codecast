@@ -88,7 +88,7 @@ describe("a sync error never carries the connection's token", () => {
 
     mutations = [];
     logged = [];
-    await (reconcileSources as any)._handler(connected({ runQuery: async () => [source] }), {});
+    await (reconcileSources as any)._handler(connected({ runQuery: async (_ref: any, args: any) => (args?.source_id ? source : [source]) }), {});
     expect(mutations[0].error).toContain("connect failed");
     expectClean();
   });

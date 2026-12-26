@@ -30,6 +30,8 @@ export type ProviderScope = {
 /** What a provider call needs: the credential, and where it goes when the connection overrides the default. */
 export type ProviderConn = {
   token: string;
+  /** The account the token belongs to, for a provider that signs in with a pair (Jira Cloud: the email beside the API token). */
+  user?: string;
   /** Set only for a connection whose adapter allows one (`customEndpoint`). Never sent to a client. */
   endpoint?: ConnectionEndpoint;
 };
@@ -61,10 +63,16 @@ export type AdapterExternal = {
   team_id?: string;
   /** The provider's container id for the issue (a Kaneo project). */
   project_id?: string;
+  /** What the provider held per synced field at the last look or push of ours (issue-sync.md S13, S14). */
+  seen?: Record<string, string>;
 };
 
 /** What `issueSync.taskPushContext` hands a push: our task, in the provider's terms. */
 export type TaskPushInfo = {
+  /** The task, for a push that must say something to it before the write (what it is about to send). */
+  task_id?: Id<"tasks">;
+  /** The lease the push holds, when it holds one: a write that must be the newest looks at it right before it goes. */
+  lease?: number;
   external: AdapterExternal;
   parent_issue_id?: string | null;
   title: string;
@@ -79,17 +87,27 @@ export type TaskPushInfo = {
 };
 
 /** What `issueSync.newTaskPushContext` hands a create. */
-export type NewTaskInfo = Omit<TaskPushInfo, "external" | "assignee_cleared" | "status_name"> & {
+export type NewTaskInfo = Omit<TaskPushInfo, "task_id" | "external" | "assignee_cleared" | "status_name"> & {
   parent_issue_id?: string;
 };
 
+/** What a push got to Jira before it failed: the fields that landed, with what Jira holds of them now and what they replaced. A push that throws after a write carries this on the error (`landed`), so the engine stamps it and retries the rest. */
+export type PushLanded = { fields: string[]; seen?: Record<string, string>; replaced?: Record<string, string> };
+export const landedOf = (error: unknown): PushLanded | undefined => (error as { landed?: PushLanded } | null)?.landed;
+export function withLanded<E>(error: E, landed: PushLanded): E {
+  if (landed.fields.length === 0) return error;
+  if (error !== null && typeof error === "object") return Object.assign(error as object, { landed }) as E;
+  return Object.assign(new Error(String(error)), { landed }) as E;
+}
+
 export type PushOutcome =
   /** The write landed. `refused` lists labels the tracker would not take; the rest of the push stands. */
-  | { pushed: true; refused?: { labels: string[]; note: string }; seen?: Record<string, string> }
-  /** Nothing was sent, and why (a reason code the engine returns as `skipped`). */
-  | { skipped: string };
+  | { pushed: true; refused?: { labels: string[]; note: string }; seen?: Record<string, string>; unsent?: string[]; replaced?: Record<string, string> }
+  /** Nothing was sent, and why (a reason code the engine returns as `skipped`). `restricted_at` is the time the tracker says the level was set, for a push that found it. */
+  | { skipped: string; restricted_at?: number };
 
-export type CreateOutcome = { issue: NormalizedIssue } | { skipped: string };
+/** `then`: the fields still to push once the task is linked (a status no create call can set), scheduled in the step that links. */
+export type CreateOutcome = { issue: NormalizedIssue; then?: string[] } | { skipped: string };
 
 /** What a normalizer may be told beyond the payload: GitHub needs the repository, a comment needs its issue. */
 export type NormalizeOpts = { repo?: string; issue_id?: string; deleted?: boolean; actor?: string; now?: number };
@@ -124,6 +142,21 @@ export interface IssueProviderAdapter {
    * override could only send it elsewhere.
    */
   readonly customEndpoint: boolean;
+  /**
+   * The provider carries no parent for an issue that we mirror, so a parent set here is ours: a read never moves or clears it
+   * (otherwise every read of a sub-task a person nested under another task would take it out again).
+   */
+  readonly keepsLocalParent?: boolean;
+
+  /**
+   * One provider id may be held by tasks of several workspaces (two teams on one Jira site, where an issue can move from
+   * one team's project to the other's). A lookup by id then picks the task of the source's workspace, and a source never
+   * writes to, or rebinds, a task of another workspace.
+   */
+  readonly idsSharedAcrossWorkspaces?: boolean;
+
+  /** A description a read replaces is recorded in the task's history with the text it replaced (a push can be refused here, so ours may never have been sent), and so are the labels it sets: the history tells a field a read wrote from one a person did. */
+  readonly tracesDescription?: boolean;
 
   /** The credential for a call, or null when no connection serves it. A refused refresh is thrown. */
   connect(ctx: any, scope: ProviderScope): Promise<ProviderConn | null>;
@@ -137,8 +170,10 @@ export interface IssueProviderAdapter {
   pushTask(ctx: any, conn: ProviderConn, info: TaskPushInfo, fields: ReadonlySet<string>): Promise<PushOutcome>;
   /** Create the issue for a task born on our side (S1.3 push_new_tasks). */
   createIssue(ctx: any, conn: ProviderConn, source: AdapterSource, info: NewTaskInfo): Promise<CreateOutcome>;
-  /** Post a comment on an issue; null when the issue cannot be addressed (no repo, no number). */
-  pushComment(conn: ProviderConn, ext: AdapterExternal, text: string): Promise<{ id: string; url?: string } | null>;
+  /** Whether a comment we hold and one the provider gives are one text, when the provider spells what we sent differently (default: equal strings). */
+  sameComment?(local: string, remote: string): boolean;
+  /** Post a comment on an issue; null when the issue cannot be addressed (no repo, no number), and `restricted_at` (Jira's time of the issue's last change) when it sits under a level the task does not know. */
+  pushComment(conn: ProviderConn, ext: AdapterExternal, text: string): Promise<{ id: string; url?: string } | { restricted_at: number } | null>;
 
   /** Judge one webhook delivery: secret, signature, replay window, body (S6). */
   verifyWebhook(req: WebhookRequest): Promise<WebhookVerdict>;
@@ -154,20 +189,23 @@ export interface IssueProviderAdapter {
     source: AdapterSource,
     opts: { since?: number; resume: PullResume; maxPages: number },
     apply: (issue: NormalizedIssue, comments: NormalizedComment[]) => Promise<void>,
-  ): Promise<{ next?: PullResume; seen?: string[] }>;
+  ): Promise<{ next?: PullResume; seen?: string[]; wait?: number }>;
 
   /**
    * After a pull: `seen` is every issue id the board listed when this one run
    * listed all of it, and absent otherwise. A provider whose board does not say
    * when an issue left it (Kaneo) checks the ones it holds that are missing.
    */
-  afterPull?(ctx: any, conn: ProviderConn, source: AdapterSource & { _id: Id<"issue_sync_sources"> }, seen?: string[]): Promise<void>;
+  afterPull?(ctx: any, conn: ProviderConn, source: AdapterSource & { _id: Id<"issue_sync_sources"> }, seen?: string[], more?: boolean): Promise<void>;
 
   /**
    * After an inbound read changed (or confirmed) a task we hold: `task` is the row as it was before,
    * `applied` what the read wrote. Runs inside the same mutation, so it may only schedule.
    */
   afterUpdate?(ctx: any, task: any, issue: NormalizedIssue, applied: TaskDiff, resolved?: { assignee?: string }): Promise<void>;
+
+  /** The part of the task's last note that a push of `pushed` (the fields that went through) leaves standing: a note a read does not clear and no push of its field has replaced. */
+  keptNote?(note: string | undefined, pushed: readonly string[]): string | undefined;
 
   /**
    * How long to wait before pushing the same fields again after this failure, or null to leave the

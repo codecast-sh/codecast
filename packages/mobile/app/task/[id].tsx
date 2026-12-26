@@ -32,7 +32,7 @@ import {
   PRIORITY_CONFIG,
 } from "@/components/TaskItem";
 import { PriorityMark, TaskStatusMark } from "@/components/marks";
-import { TaskTitleLines } from "@/components/tasks/TaskTitleLines";
+import { CommentNotSent, TaskTitleLines } from "@/components/tasks/TaskTitleLines";
 
 type TaskStatus = keyof typeof STATUS_CONFIG;
 type TaskPriority = keyof typeof PRIORITY_CONFIG;
@@ -402,6 +402,7 @@ export default function TaskDetailScreen() {
                   {typeof c.created_at === "number" && (
                     <RNText style={styles.commentTime}>{formatRelativeTime(c.created_at)}</RNText>
                   )}
+                  <CommentNotSent external={c.external} style={styles.commentTime} />
                 </RNView>
                 <MarkdownContent text={c.text} baseStyle={styles.commentBody} />
               </RNView>

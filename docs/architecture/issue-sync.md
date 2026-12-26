@@ -1,6 +1,6 @@
-# Issue sync: Linear, GitHub and Kaneo issues as tasks
+# Issue sync: Linear, GitHub, Kaneo and Jira issues as tasks
 
-A task can be backed by a Linear issue, a GitHub issue or a Kaneo task. The task is the
+A task can be backed by a Linear issue, a GitHub issue, a Kaneo task or a Jira issue. The task is the
 codecast citizen: it has a short id, a workspace, a board column, sessions and
 comments like every other task. The issue is its twin on the provider. Changes
 on either side land on the other. This doc is the contract for the data model,
@@ -44,7 +44,7 @@ any other task field.
 ### S1.2 `task_comments.external` (optional object)
 
 ```ts
-external: { provider: "linear" | "github", id: string, url?: string, author?: string }
+external: { provider: "linear" | "github" | "kaneo" | "jira", id?: string, url?: string, author?: string, not_sent?: boolean }
 ```
 
 Index: `by_external ["external.provider", "external.id"]`. A comment with
@@ -294,6 +294,10 @@ workspace, or no connection, is a no.
   Ours wins over what the provider did to them meanwhile.
 - A completed push takes its fields off the list. One that fails leaves them,
   and the next push of the task carries them too.
+- Jira follows the same list. Its three ways out (`taskPushContext`, `commentPushContext`, `newTaskPushContext`) ask `taskMaySync`
+  where they read the task's content, and every send, a field push, a comment and a new issue, goes through
+  one of them. A security level drops the list with everything else that waited (S14). Jira keeps its own conflict rule on top: a held field is left out of `seen`,
+  so a push that finds Jira changed it meanwhile writes nothing over it, and the next read gives Jira the win.
 
 `issueSync.pushComment` posts one comment (`commentCreate` or
 `POST /issues/{n}/comments`) and writes the id back.
@@ -871,3 +875,404 @@ twice.
 **Errors.** Every message that leaves the adapter goes through the scrub: the
 key, the header values and the address never reach `last_error`, a log line or a
 client.
+
+## S14. Jira
+
+Jira Cloud is the fourth adapter, spoken to at the owner's own site address (S11, S12). Source:
+`lib/issueProviders/jira*.ts` and `adf*.ts`/`markdownToAdf.ts`, `lib/jiraHttp.ts`. The webhook handlers
+live in `kaneoWebhooks.ts` (`onJiraDelivery`, `heardFrom`, `heldJiraIssue`, `nextHeldJira`, `markJiraGone`) because a new module of Convex functions
+needs a generated api entry, so they can move to a module of their own with the next codegen.
+
+**Connection.** A token-paste app (`jira`) with three fields: the account email (stored in `config`, not a secret),
+an API token (encrypted like every token) and the site address (the encrypted endpoint, S11, required). Calls use
+HTTP basic auth, `email:token`, through `endpointRequest`, so the https only rule, the private address refusal at save
+time and per request, `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` and the no redirect rule apply. Saving calls
+`GET /rest/api/3/myself`. The token, the basic pair and the header values go through the scrub on every error path,
+and the error body is scrubbed whole before it is cut.
+
+**Sources.** One Jira project is one source (`jira_project`): `external_id` is the project id and `external_key` the
+key. The picker lists projects through `GET /project/search`, minus archived ones. An issue's id is Jira's numeric id and
+its identifier is the key. A project key can change and an issue can move, so the numeric ids are what is stored and
+searched (`project = <id>`, digits only, never a string from a person).
+
+**Ids belong to a site.** Jira numbers its projects, issues and comments per site, so two sites hand out the same ids. Every
+Jira id codecast stores carries the site in front: `acme.atlassian.net:10001` for an issue, the same form for a project (a
+source's `external_id`) and a comment. The site is the host in lower case without a trailing dot, the port when there is one and
+the path of the address without a trailing slash. The path matters: a scoped API token reaches a site through
+`https://api.atlassian.com/ex/jira/<cloudId>`, so every such customer shares one host, and only the cloud id tells their sites
+apart (`api.atlassian.com/ex/jira/<cloudId>:10001`). An id splits at its last colon, and the key is only ever data (never put in a
+URL path, a query string or an index by itself). `jiraMapping.ts` makes the id (`scopedId`) and takes it off again before any
+call (`bareId`, which refuses an id of another site and anything that is not a number, since the id goes into a path). A source
+whose site is not the one its connection points at reads and writes nothing and says so.
+
+The link to an issue is `<site address>/browse/<KEY>` when the address has no path. A gateway address has no `/browse` of its own,
+and the real address of the site is not known from the connection, so a task on a gateway address has no link rather than a wrong one.
+
+A team can add a source only for the site its own connection is for (`connectionReaches`): the id says which site it is, and
+a team that holds a connection to its own site must not claim a project of another and so shut out the team that is connected
+to it.
+
+**One site, two teams.** Two teams may sync different projects of one site, and an issue can be moved from the project of one
+to the project of the other. Then both teams hold the same issue id. Everything that finds a Jira task or comment by its id
+takes the one in the source's workspace (`taskByExternal` with the source's workspace, the held issue lookups of the webhook
+handlers, the comment lookup by task), so a team's reconcile never writes into the other team's task and never rebinds it.
+A Jira read that names no workspace finds no task (there is nobody's workspace to look in), and a read whose source was removed while
+the pull or the delivery was running applies to nothing (`applyRemote` answers `no_source`): the lookup by id alone would take the
+first task with that id in any workspace. Every caller in production names a source. The other providers' ids are one row each,
+so for them the same early return is what keeps a removed source from reaching a task. The
+team the issue moved to imports it as its own task, with the title, description and comments Jira shows that team's account,
+and the first team's task is marked gone by that team's own check, as for any issue that left its project. Nothing is copied
+between the two. Other providers keep the single lookup by id. If a site's project is renamed or moved to another address, the
+site key changes: see Renamed site below.
+
+**Renamed site.** The key is the address the connection points at. When the address changes (a site renamed, a gateway
+replaced by a direct address) the ids of the existing tasks and sources no longer name it and the source parks with the message
+that the site is not the one connected. Remove the source and import the project again under the new address. The import creates
+new tasks, and the old ones stay on codecast with their history (gone from the source), so expect duplicates until they are
+dropped. Nothing is merged for the person.
+
+**Fields.** Summary, description, status, assignee, labels and comments. Priority is not synced and is never touched.
+- Summary is one line of at most 255 characters, so a title with a line break goes as one line.
+- A label has no spaces, so `needs review` goes as `needs-review`. Labels go out as the labels added and removed since Jira's set was
+  last seen (`update.labels` with `add` and `remove`), computed against `external.seen.labels`, so a label someone added in Jira in
+  the meantime is not taken off. A task with nothing recorded compares with what Jira shows when the push reads it, which takes off
+  what Jira has and the task lacks, as the whole set did before. What a push records as seen is the set the task holds (what we
+  sent), not Jira's set at that time: a label someone added in Jira meanwhile is then a change the next read brings into the task,
+  and a label someone removed is gone from the task after it. Recording Jira's own set would hide both from every later read.
+- The description and comments are ADF (REST v3). `markdownToAdf.ts` and `adfToMarkdown.ts` convert both ways and must not lose
+  text. A construct with no counterpart falls back to readable plain text (panels become a quote with a bold label, tables
+  become pipe tables, task lists become `- [ ]`, an unknown node becomes its text). A mention is kept as
+  `[@Name](jira-mention:<id>)` and an attachment or media node as `[label](jira-adf:<base64url json>)` limited to a
+  list of node types, so a round trip keeps both and a forged link of that scheme is refused. `adf.test.ts` holds a corpus,
+  a second trip that must not change anything and a seeded fuzz that checks no word is lost. A task list inside a bullet, a
+  quote or an ordered item, where ADF refuses one, is written as a bullet list that keeps its `[ ]` and `[x]`.
+- Reading and writing take time linear in the text (`adfSafety.test.ts` holds a bound with slack for the inputs that made
+  the first version quadratic).
+- A description pushed from here replaces Jira's document whole. Before it goes, `adfLoss.ts` writes the description Jira
+  holds now through Markdown and back and compares the two, ignoring what Jira fills in itself (ids, layout, widths). When
+  they differ (a panel, a colour, a macro or extension, an emoji, a merged cell, a status lozenge and the like) the description
+  is not sent. The title, labels, assignee and status of the same push still go, and the task's `last_error` says which
+  kind of content stopped it, so the person edits that description in Jira. What is lost on a round trip is therefore
+  never written over, and what cannot be written back is the reason a description stays unchanged at Jira. A difference of
+  whitespace alone is no loss (a trailing space, an empty paragraph, a bold run that ends in a space, a trailing line break),
+  and a pasted link that Jira shows as a card is the same link.
+- The description a person wrote and Jira would not take stays theirs. The note is made on every push, not only the one that
+  tried, for as long as ours and Jira's differ. The push also records a digest of the description Jira held then
+  (`external.seen.description`, see Conflict and echo), so the echo of a later push, which carries Jira's old description with a
+  newer time, is no edit. It records that digest only when nothing was recorded yet: a push that sent only a title never hides a
+  description someone edited in Jira meanwhile, and the next read brings that edit in. When Jira's description moves, the normal rules apply: it replaces ours (unless a newer local edit
+  protects it), the text it replaced is kept in the task's history, and the note goes.
+- Parent and subtask links are not synced. A parent set in codecast stays as it is: a read of the issue never moves or
+  clears it (`keepsLocalParent`).
+- The assignee is matched on push only by an email Jira shows (`/user/assignable/search?issueId=<id>`, the id and not the key),
+  never by a guess. A person whose email Jira hides is left as they are. A lookup that fails for a reason that would come back
+  the same does not stop the status move after it: the rest of the push goes and the note says the assignee was not changed
+  and why. A rate limit or a server error is thrown for the push to retry.
+
+**Status.** Jira's statuses are a workflow, not a list, so a status is moved only through a transition the issue offers now
+(`GET /issue/{id}/transitions`, then `POST` the transition id). The transition is chosen by the target's status category
+(`new` is open, `indeterminate` is in progress, `done` is done), refined by the status name (backlog, review) and the
+resolution (a won't do or duplicate is dropped), and by the exact status name when the task has one. A transition whose
+screen asks for a field with no default is not run. When no transition leads there, nothing is forced: the issue stays,
+and the reason (the status it is in and what the workflow offers) lands in the task's `last_error` while the other
+fields of the push still go. A per source map of custom statuses is not part of this change.
+
+When a category has no status of its own (a review with no review status, a backlog with no backlog status) the move falls
+back to the neighbour (in progress, to do). If the issue is already in that neighbour category nothing moves. Among several
+transitions to a category the status the task last held wins, then one whose name fits the category (In Progress for in
+progress, In Review for review), then one that is not named like a stop (Blocked, On hold, Waiting) and only then any.
+
+**Conflict and echo.** Jira stamps `updated`, so S3 applies as for Linear and GitHub: `field_ts` decides. But `updated` moves for
+anything (a comment, a field we do not sync), so a read newer than our edit says nothing about whether Jira holds our value. Jira
+therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `lib/issueMapping.ts`, and the lease of
+`lib/pushLease.ts`):
+- `external.seen` holds, per field, what Jira held when we last looked: a digest of the title, of the description as Markdown, the
+  id of the status, a digest of each label (sorted) and the assignee's account id. A read records them (`readAfter`), and a push records what
+  went through (the result it returns, `stampSeen`), never what it only meant to send.
+- A read of an issue that is older than the one the task holds (`external.remote_updated_at`; equal times apply) brings nothing, its
+  comments included: two fetches that land out of order cannot put an older title back, nor a comment that was limited to a role since.
+  The newer read saw the issue as it is, and what only the older one saw is not the team's to keep (a comment that is still there comes
+  with the next read, which lists them all). The clock moves with every newer read, also one that changed nothing, and a comment
+  delivery applies the whole issue it read like any other. A restricted task, and the read that lifts its level, are judged by the
+  level's own times (below).
+- A write whose answer never came (a 502, a dropped connection, an action that died after the PUT) may have landed. The push says what
+  it is about to write of the title and the description before it writes (`sent` of the digests table, a digest per field, the last four of each, no label),
+  and Jira showing one of them is our own write: the guard of the next push and `dropUnmoved` count it as ours, so the person's next
+  edit goes out and the read that shows the first one puts nothing back over the second. A read that shows one settles it (and those
+  before it), a read that shows something else says Jira moved on, an answered push of the field clears them, and a restriction keeps them, only to say that a text coming back is ours. A read
+  records a text as Jira's only when it differs from the record and is not one of these, so a person's own words are never taken for Jira's. A write Jira refused
+  for good (a 400, a 404: nothing was written) is forgotten again at once, but only the digest that very push added, so the same text typed in
+  Jira later is Jira's own edit and an earlier unanswered write is not forgotten with it. A timeout, a 5xx and a 429 may have written it and stay.
+- A remote field applies only when Jira has moved off what we saw. A read that shows Jira unchanged leaves a local edit that never
+  got there (a 429, a status no transition reaches, an assignee Jira would not take) where it is, whatever Jira's `updated` says.
+  When both sides changed the same field since `seen`, Jira wins, as on Kaneo.
+- Jira's pushes take the task's lease, one at a time, and a field a push is writing is left alone by a read meanwhile. The time of
+  a push (`field_ts`) is the time it began, not the time it ended: Jira stamps `updated` when the write arrives, and an edit made in
+  Jira while the push ran is later than the beginning and earlier than the end, which a read would otherwise take for older than
+  our write and never bring in. A push of several groups (`pushApart`) can outlast the lease (5 minutes) on a very slow Jira, and the lease is not renewed: a push that took it over is judged by the
+  number and by its own read, as any push is. Two refusals in one push leave a note naming the first. A push looks at its lease and at the task once more right before the write of its title, description and labels (`noteSent`): one that no longer holds the lease, because another push took it over, sends nothing and its fields queue behind the holder, so an older push cannot overwrite a newer one. One whose task a level took out since it began sends nothing either, queues nothing and notes nothing, so no word of ours is taken for Jira's at a later level. A request already on its way cannot be recalled. The status move and the assignee write of a push are not behind that look: a push that lost its lease can still send them, and the stamp of a lost push records nothing.
+- A push does not take from Jira what the last read of ours did not see. A title or a description whose value in Jira is no longer
+  the one on record (`seen`) is not sent: the push says so in the task's note (`its description changed in Jira since it was last
+  read`), and the next read brings Jira's value in, with the usual rule that Jira wins. The note of a description stays after that read, the only word the person gets that their edit was not sent, until the description is edited again or a push of it goes through, or a later read brings a description that replaces one Jira said (a change made after the refusal). The title's note goes with its read. A label is added when it is not on record
+  and removed only when Jira holds it, the record has it and the task no longer does, so a label someone added in Jira is never
+  taken off.
+- A push that did part of its work records only that part. A push that throws after a write (the title went, the status move met a
+  429) carries what landed on the error (`landed`: the fields, what Jira holds of them now, what they replaced), and the engine stamps
+  that before it records the error, and retries only the rest. Without it the next edit of the title would be judged as Jira's
+  change and lost. One result shape serves a success, a refused label and a failure, and the engine stamps it as it is, so a field the
+  adapter learns to report cannot be forgotten on one of the paths. A push also stamps the time (`field_ts`) only of the fields it sent: the adapter names the ones it did not
+  (`unsent`: a title or a description Jira moved first, a description that would lose content, a status no transition reaches, an
+  assignee Jira has no account for), and a field left unstamped is judged by the next read as if no push had been tried, so Jira's
+  value that was there first comes in instead of being called older than a push that sent nothing.
+- A read fetched while a push runs can be newer than the beginning of the push and older than its end. The push writes a title
+  and then moves the status, a read fetched between the two shows the new title and the old status, and it lands after the push is
+  stamped. So a Jira push also records, per field it changed, the time it ended and the digest of what Jira held when the push
+  looked (`external.pushed_over`; not the last read's record, which Jira may have moved off unread). The digest comes from the push's
+  own first read of the issue, for every field the push changed (title, description, status, labels and assignee alike; labels go out as additions and removals, so a push that sent none replaced nothing and a label added in Jira meanwhile is news to the next read). A read that was made at or before that time and still shows the replaced value says nothing about the
+  field: it is not applied and not recorded. A change made in Jira after the push ended is later than that time and applies, also when
+  it moves the field back to the old value. A change made in Jira inside the window, to exactly the old value, is lost until the
+  next edit (it cannot be told from the late read).
+- A status the workflow cannot reach, or an In review it cannot hold, is recorded as what Jira holds then, so a reconcile keeps ours,
+  and a real status change in Jira afterwards still applies. A task with no status recorded yet (one just made here) takes the status
+  Jira held when the refused push looked.
+- A field with no record of its own on a task that has a record for others, and a local edit stamped on it, is the case of a task
+  just made here (its status was set at create, its description empty). The first read of such a field only records what Jira holds
+  and applies nothing, so a status set at create that a refused push never moved survives the reads that come before the retry.
+  A create therefore also records an empty description as seen (it sends none), so a description written after it is not mistaken
+  for an unrecorded field Jira holds. The link of a task made here stamps its status as ours for the same reason, whatever the
+  create sent (the issue starts in Jira's first status, which no read has recorded): a status set soon after, which a rate limit
+  refused, is not undone by the read of the create. The create also reads the issue once, right after Jira returns the id, for its
+  status and the time it was last changed, and records them as what the task has seen, so the first read of the issue is judged like
+  any other: a workflow that starts in a backlog status or in one counted as in progress leaves an open task open, and a move of the
+  issue in Jira before that first read still applies (a task made as open and moved to Done in Jira ends as done). The same read
+  takes the assignee a project gives a new issue by default. When it fails, the status and the assignee stay unrecorded, the link
+  carries no time of Jira's (our own clock would be later than Jira's, and the first read would be taken for an older one), and the
+  first read of the issue records both and moves nothing: they are stamped at the earliest time, so that read is judged whenever it
+  was made and the rule of a field with no record of its own drops what it shows. A move made at Jira before that read is recorded
+  with it and applies from the next one. There is no exception for an open task any more. Jira's priority is not synced, so a default
+  priority is no move either. The read cannot stop the link: its failure is caught. A field edited while the create ran is pushed after the link, as the ones the create could
+  not set are.
+- A row that has nothing recorded at all (made before this) behaves as before: nothing is dropped. The record of the status, the labels
+  and the assignee exist only for Jira and Kaneo, so Linear and GitHub rows are unchanged.
+- Known limit: the status is recorded by id, so a change of resolution alone (Done to Won't do, with the same status) is not
+  noticed while the task holds that status.
+The one extra rule is the echo of our own write in Jira's spelling. The adapter's `diff` drops a
+title, description or label set that equals ours once both are written the way Jira writes them
+(`canonicalTitle`, `canonicalLabels`, `canonicalDescription`), so a push is not undone by its own return.
+A description write is not read back: Jira may give the text back respelled (case, formatting, whitespace, punctuation), and a second request would also see an edit someone made in Jira
+between the two. What a read finds is Jira's, whatever it looks like. A person's own words are known by the digests noted before the write (below), and the only cost is a known limit: when
+Jira respells a description we wrote, a second edit of it made before the next read of the issue is refused as a change of Jira's (the push says so in the task's note, and the person's text stays on the task and in its history),
+and the read that brings Jira's spelling in puts the words of that text in the history. A level takes Jira's spelling out like any text of Jira's.
+
+**Webhooks.** An administrator creates the webhook in Jira (Settings, System, WebHooks), with the URL
+`/api/webhooks/jira?source=<id>` from `setupWebhook` and its secret. Jira Cloud signs the exact body with it:
+`X-Hub-Signature: sha256=<hex HMAC>`. The adapter refuses a delivery with no signature, another method or a wrong
+value, compares in constant time (`lib/hmac.ts`), and answers an unknown source or a source with no secret with the same 401 as
+a wrong signature, with the HMAC run against a placeholder so the work is alike. A deployment with no connection key answers 500
+for every target so Jira retries. The URL says which secret to judge by. Jira retries a failed delivery up to five times, and a
+delivery is a nudge: the issue is read again from Jira and applied through `applyRemote`, so a replay or a duplicate changes
+nothing and no coalescing table is needed. A comment event reads the issue with its comments. A deleted comment stays on
+our side, as it does for every provider. A task held under another source is never touched.
+
+An issue is gone only when Jira's own signed `jira:issue_deleted` says so, Jira still answers 404 for it, and a call that needs
+the account (`GET /myself`) succeeds. A 404 is also what Jira says for an issue the account lost the right to see, and a
+task dropped for a permission would be a task lost. So a 404 on any other event keeps the task, stamps it with a line that the
+issue is not there for this account, and leaves it to the next reconcile. Any other failure waits for the reconcile.
+
+An issue that sits in another project than its source's is gone from this one, the way a deleted issue is: the task is
+dropped, marked gone (`external.gone`), and no push or comment is sent for it any more. A delivery says so by reading the new
+project (the route passes the project a delivery names to the handler, which holds the tasks and decides). A reconcile says
+so too, since a moved issue leaves the project's search without a word: after each pull the adapter asks Jira for the held issues
+that are outside the project (`id in (<up to 50 ids>) AND project != <id>`, at most 1000 held tasks a pull, so at most 20
+queries, and a source that holds more goes on in the next pull from where this one stopped, `held_after`) and applies those as gone. The
+check runs only when the pull is whole (never between the pages of one that goes on) and a chunk Jira answers with an error
+(it answers 400 when none of the ids of a `id in` search is visible) is logged without content and skipped: the rest goes on,
+the pull's sync mark moves and nothing is marked gone on the strength of a check that failed. A push of a field and a comment
+posted from here are both refused when the issue now lives in another project than the one imported, before anything is written.
+
+A delivery for an issue we hold nothing of waits 20 seconds and is then run once more, whatever its event (except a
+deletion). An issue made at Jira by a push here is announced before its id has been linked to the task that made it, and a
+read in that window would import it as a second task. So the create links the task the moment Jira returns the id: it makes the
+issue, moves nothing and reads back only its status and time (a failed read changes nothing). When the task's status is not open, the same step that links also takes the task's
+lease for a push of the status and schedules it (`then`), so the move is an ordinary push (it takes the lease, records what it
+did, and leaves the usual note when no transition reaches the status). A read or a delivery that comes in between finds the link,
+and the status it shows (as the create left it) is not taken for Jira's move. If the action dies right after the link, the
+scheduled push is still there, and a later push of the status finishes it once the lease runs out. The hand-off is the one every
+other push gets (`handOff` in `issuePush.ts`): the push, and the expiry that frees the lease if the push never runs.
+
+Known window: one round trip is left, between Jira's answer to the create and the step that links the task. A reconcile whose
+search lands in it imports the new issue as a task of its own, next to the one that made it. Merging the two would mean choosing
+what to keep of the comments, history, links and children a person made on either, and a wrong choice loses their work, so
+nothing merges them. Both tasks then name the same issue, reads go to one of them, and the person drops the one they do not want.
+
+**Reconcile.** Every 15 minutes through `POST /rest/api/3/search/jql` (the current search endpoint, paged by
+`nextPageToken`), ordered by `updated, key`. A JQL date is read in the time zone of the account that searches, so the
+window is written as relative minutes, `updated >= "-Nm"`, with N counting from the last sync minus the overlap, which no zone
+moves. A 429 is honored: a `Retry-After` of five seconds or less is waited out once, a longer one is thrown with its delay
+(`retry in Ns`), and an outbound push retries after the delay (`pushRetry`). A 429 in the middle of a pull goes on from the page it
+was reading, after the wait Jira asked for (`lib/issueImport.ts`), so a big project is not read from its first page again by every
+run that meets the limit. The source shows the wait in its note, and the chain gives up with an error only when the limit stops it
+20 times at the same page, after which the next sync starts from the first page. A run that goes on after a limit counts no hop of the
+50 a listing may chain. The window's minutes ride in the page token and only with one: a run stopped before any page (the first search,
+or the check of who the token is, when a page to go on from exists) starts again from `since` and counts the minutes then, so the
+window does not begin where the first look did, minutes before. A 429 on the very first request of a run with no page to go on from is
+the plain error. The check of who the token is sits inside the same handling, so a continuation whose first request meets the limit
+waits at the same page instead of losing it.
+
+A source has at most one such import waiting (`issue_sync_sources.import_wait`: the name of the chain and the time it goes on). A run
+that meets the limit while another chain waits is the duplicate and schedules nothing. A reconcile leaves a source whose chain waits
+alone (it reads the source again at its turn, since a chain may have begun to wait, or the source been paused, after the list was
+made), and a sync pressed meanwhile (the web, the CLI) starts no second chain: the source's note already says it goes on by itself, and
+the press returns at once. A continuation runs only while the source names its chain, so one that is not the current chain, one of a
+source that was paused (a pause clears the wait), removed or added again, stops without a request. Only the chain ends or replaces a
+live wait: a run of another (a reconcile that ends, or fails) leaves it and its note as they are, and the run that was reading when the
+source was paused gets no wait from its limit. Each hop of the chain renews the wait, so a chain that has run for hours is never taken
+for a dead one; one whose job was lost (a deploy between) stops blocking when its time is over by 15 minutes, and the next reconcile reads
+the source again. The chain's own end, or failure, clears the wait. What `Retry-After` asks is waited out for 6 hours at most.
+
+A pull starts by asking who the token is (`GET /myself`). Jira answers a search with a token it does not know with 200 and an
+empty page, which would read as a healthy project and move the window, so a pull whose token has no account behind it is
+parked with the 401 and nothing is read. The window of a run that continues (`nextPageToken`) is the one it began with, kept
+in the carried page token as `<minutes>:<token>`, because a page token belongs to one query. A comment list that the search
+embedded in part is read again from the first comment.
+
+A good read of an issue takes away the note that said Jira does not show it to this account (clears_error), and only that
+note. A note about a push stays until a push clears it.
+
+**Security level.** An issue under a Jira security level is visible to only some of the people who can see the project, and a
+team is those people and more. Every read asks Jira for the `security` field and for `issuerestriction` (search, single issue,
+the delivery's read, the read a push starts with, the check for issues moved out of the project).
+- An issue with a level is not imported, and neither are its comments.
+- A team-managed project has no security levels: it limits an issue to project roles (the padlock), the field `issuerestriction`
+  with the shape `{ "issuerestrictions": { "projectrole": [...] }, "shouldDisplay": true }`, empty when there is no limit. A
+  non-empty `issuerestrictions` counts as restricted, as a level does. This shape is taken from Atlassian's documentation and is
+  unverified against a real site (see Not checked against a live site).
+- A task already held whose issue gets a level stops syncing and has what Jira wrote into it taken out (`lib/issueRestricted.ts`).
+  One rule holds for every task, imported ones too: a value goes when a read of Jira wrote it, and stays when a person or an agent
+  wrote it here. The record of it is `external.from_jira`, and it never holds a text. The title and the description have a digest of
+  what the last read put there: a field whose value still matches goes, one that differs was changed since and stays, and so does a field no
+  read ever wrote. A title or a description that matches any a read ever wrote goes too (`titles_ever`, `descriptions_ever`): a person who
+  put an earlier text of Jira's back wrote nothing that Jira did not. The labels are judged one by one (the digests of the labels reads
+  added, `labels_ever` for the copies), in Jira's spelling. A person who typed exactly what Jira had written cannot be told from the read, so
+  that text goes too. The digests are bounded (200 a field): a field that goes past the bound is marked (`titles_over`,
+  `descriptions_over`) and every text of it is taken for Jira's, which costs a person's own text on that task and nothing else. A text a
+  person types while the task is restricted is theirs and is not cleaned.
+  A copy (a session's names, a history row, a notification, a feed row) is taken out whenever it may hold what Jira said, without
+  asking whose text it looks like: the person's own text is safe on the task or in the row kept for it. The title becomes
+  `<key> (restricted in Jira)`, the description is cleared, and `external.restricted` is set. The comments Jira brought in are deleted
+  (a person's own, and one of ours that Jira shows back, stay, until Jira shows back a text that is not ours). The activity rows of Jira
+  lose the title and the summary, every notification about the task is replaced, the short name and the sessions' names made from the title
+  go (a session a person named keeps its name), the search index follows the title. What stays: the key and link, the status and its
+  history, and the person's own comments.
+- **The digests are not on the task.** A hash of a short title or label can be guessed, so `seen` (of a Jira task), `sent`, `from_jira` with its lists, `wrote_ever` and `pushed_over` are one row a Jira task in the table `issue_sync_digests` (`lib/issueDigests`, one row, index `by_task_id`), and the task record never holds them.
+  No client query, no sync log row, no CLI or HTTP route, no export and no dispatch answer returns a row of it: only the engine reads it (`issueSync`, `issuePush`, `lib/issueRestricted`), through `withDigests`, and writes it through `patchWithDigests`,
+  which takes the digests out of an `external` it is given and keeps the row to exactly what that `external` carries. A lease or a hold is a plain patch of the task and never touches the row. Only the two deletes below remove a row: no push, read or dispatch path does, so a row left with no digest holds nothing. Every write of a task's `external` goes through `lib/issueDigests` (`patchWithDigests`, or `patchExternal` for a record that may carry digests the row must not lose), and a source test fails a plain patch of it anywhere else, so a stamp, a lease or a hold cannot put the digests back on the task.
+  The row goes with its task only, by the two paths that delete a task row: `tasks.adminDeleteTask`, and the deletion of a whole team (`lib/deletionPlans`). A source removed leaves it: the project may be added again, and a missing row reads as nothing being Jira's, so a level after that would leave Jira's words readable. Kaneo keeps its `seen` where it was.
+  The table is new in this change: nothing was deployed with the digests on the task, so there is no migration. `jiraDigests.test.ts` reads every public task query, the CLI's and the sync log as a teammate who joined after the level, and finds neither a name nor a hash;
+  it checks the delete, a source removed and added again with a level before or after the read, and fails when a public function reads the table or a plain write puts `external` on a task. The source test is a pattern and is easy to pass by accident (a variable, a `replace`, a spread), so the settle every Jira test makes also checks, at run time, that no task row holds one of the five fields.
+- **Our words are noted before the write.** The adapter notes the texts of a push before it sends them (`noteSent`: `sent` for the title and the description, `wrote_ever` for those and for the labels it adds), so a write that lands and whose answer is lost (a 502, a dropped connection, a dead action) leaves them
+  noted at any level that comes after. A write that never reached Jira leaves the same digests behind: they say only "this text is ours", it is a text a person typed here, which is on the task and in its history, and a text Jira had said first is never noted (the rule below), so a digest of
+  it can neither send nor drop anything and costs no more than its bytes (bounded, 50 a field). A write Jira refused for good (a 4xx, not a 408, 425 or 429) takes back exactly what its own call added to `sent` and to `wrote_ever` (`forgetSent`), and nothing an earlier write noted. A timeout, a 5xx and a lost connection take back nothing.
+- **Nothing written under a level is ever sent, and the lift is an ordinary first read.** The restriction drops everything that waited:
+  `held_fields` (a task filed elsewhere too: the level wins), the push lease and its queue, `unconfirmed`, `seen`, `field_ts`, `pushed_over` and `read_n`
+  (`sent` stays, see the write whose answer never came, above, and so does `wrote_ever`, the digests of the titles, descriptions and labels
+  we wrote or are about to write, noted before the write goes out, and those of a task made here: they only say whose a
+  text is, for `readWrote`, the `*_ever` lists and the cleaning of the history, and never send or drop a change of Jira's). One rule for the title, the description
+  and each label: what Jira ever said is Jira's (`from_jira` and its `*_ever` lists, a label it removed before the level too), and `wrote_ever` speaks only for a
+  text Jira never brought first, so a text a person typed back after Jira had said it goes with the level. A text sent again moves to the end of its list, which keeps 50. The restriction raises
+  `external.level_n`. Every scheduled push carries the number from the moment it is scheduled (the first push of an edit, a hand-off, a follow-up of the lease, a retry), as do a late stamp, a `lostStamp` queue and a
+  scheduled comment push, and `pushNow` compares it once, with the row it has just read, so a level and its lift between the groups of one push (`pushApart`) sends nothing either. One that finds
+  another number sends nothing, queues nothing and records nothing (a comment gets its mark): no time of Jira's is compared with ours for this. A job without a number runs at the
+  task's current number: none exists, the Jira sync is not shipped.
+  A push that was in flight may finish its request but records nothing, and a retry scheduled before the level that runs after its lift finds
+  another number, and an edit made after the lift goes by its own push. While the level is on, an edit schedules no push (`schedulePushTask`) and a comment is not asked
+  for. A person's edit is on the task and stays there, never sent, and no text of Jira's is. The read that lifts the level finds a task with no record, so it brings
+  Jira's value of every synced field (title, description, status, assignee, labels: priority is not synced), and sends nothing (a text we sent before the level
+  is Jira's value then too: `dropUnmoved` does not take it for an echo). A title, a description or
+  labels of a person's that this read replaces go to the history first (`keepReplaced`, a row `text_replaced_by_sync` with the old text and nothing of
+  Jira's, which the restriction leaves alone), and so does a status or assignee a person changed here and the read replaced, and what
+  waited when the level came (`external.dropped.fields`, kept to the lift, a deletion during the level included). That list is `external.unconfirmed`: the fields edited here that Jira has not confirmed. A field enters it when its push is scheduled (only a field Jira is sent: a priority never) and leaves it when a push of it is accepted and the task still holds what the push sent (an edit made while it ran, whose own push has not begun, stays), a read takes Jira's value over it or a read that is not older than our write shows our value, so a push that failed or was refused for good keeps it there, and the lift names it. A label change
+  that did not go, and a cleared description or assignee that waited, say so in words and never as a blank row. The assignee is read as a first read
+  too: a Jira assignee with no account here clears ours (an agent's seat stays) and the label shows Jira's name. The history is read in pages that stop
+  at a row and byte budget (`editedSince`): past it every field counts as edited, a row too many rather than a person's edit that is nowhere. After that the task is as Jira
+  shows it. A label a person put on while the task was restricted, and a label taken off, are in that case no edit of Jira's: they are replaced like the rest.
+- A comment is decided when it is written. `schedulePushComment` (`lib/issueRestricted.ts`) asks for its push only if, in the transaction that wrote it, the
+  task is not restricted and is filed in the workspace of its source (`commentMayGo`), and a comment whose push finds the task restricted,
+  away or at another `level_n` is not sent then or later. The Jira adapter reads `security` before it posts, and a level it finds takes the task out. A comment whose post may have landed (a timeout, a 5xx, a lost connection: the mark then says `answer_lost`) and that Jira then delivers is the same comment: it takes the mark off and is not a second one. It is found by the time Jira says the comment was made, within 5 minutes of ours, so the reconcile that brings it 15 minutes later finds it too. An unmarked comment of ours with the same words is looked for first, and a comment that was refused, or never sent under a level, is never linked to one of Jira's. A comment that was never sent and will not be tried again, after the last attempt at "restricted, no news" or a failure with none left, carries the same mark. Such a Jira comment carries the one mark `external: { provider, ours, not_sent }` (no id), written in the
+  transaction that wrote it or by `issuePush.markNotSent`, and the lift never clears it: the web comment stream and the phone's task screen
+  say "Not sent to Jira", and a restricted task says "Edits stay in Codecast" beside its title on both. A note codecast writes for itself is never
+  asked for and gets no mark. Every person's comment (web, phone, CLI, agents) is written by `insertTaskComment` and decided by `schedulePushComment`.
+  Linear, GitHub and Kaneo decide at the push as before.
+- A level is news only to a read not older than the newest read that showed the issue
+  without one (`external.clear_at`, Jira's own clock, moved by a read of the issue only, never by a deletion or a task marked gone, whose
+  time is our own clock): an older restricted read that lands late takes nothing out of a task that never was lifted. Equal times take
+  it out. A pull's answer that an issue left the project, and a push that found a level (`issuePush.levelFound`), are judged by the same
+  rule (`levelIsNews`). A push that finds a level that is no news takes nothing out, and its fields (or its comment) go again through the ordinary retry, a bounded number of times, carrying the number of the push.
+  An issue that left the project and came back is open again as on Kaneo, but only when the read that marked it gone dropped it
+  (`external.gone_dropped`): a drop a person made before it left stays.
+- A push that finds the level before any read does (the issue has a level, the task does not know yet) takes the task out at once
+  and drops the fields it was sending, with the time Jira gives the issue's last change as `restricted_at`: a read fetched before it
+  is skipped, and the read that lifts the level is later than it.
+- The read that found the level keeps its time (`external.restricted_at`). A read fetched before it, or at the same time, is skipped while the
+  task is restricted, so a read that began before the level was set cannot put the content back. The read that lifts the level keeps its time too
+  (`external.lifted_at`), and a restricted read of the same time or before is skipped: it cannot take the lift back. A deletion of a restricted
+  issue leaves the task restricted. An issue that moved to another project and also got a level has its content taken out before the task is
+  marked gone, also when it was already marked.
+- A task is found by the workspace of the source, and, when none is there, by the source that linked it (`external.source_id`): a
+  task whose workspace changed since is still read, and taken out, and not imported a second time as a team task. A task of another
+  workspace or another source is never taken.
+- A page fetched before the level was set can import an issue that is not held. The next read that finds the level takes the task out:
+  a pull asks for the issues changed since the one before, and the issue changed when the level was set.
+- The cleaning of the copies is read in pages. The transaction of the restriction marks the task, redacts it and its sessions, and
+  nothing else. The comments, the history, the activity rows and the notifications are cleaned in scheduled steps
+  (`issuePush.sweepCopies`, the first one too), each safe to run again, which stop when the level has been lifted. A step reads at most
+  2,000 rows and 2 MiB (`SWEEP_BYTES`), whichever comes first, in pages of 8 rows. The bytes are counted as stored, in UTF-8 (a
+  Japanese description is three bytes a character, and a history row holds two of them), and a row may be 1 MiB, so a step ends having
+  read at most 2 MiB and one page, far below the 16 MiB a Convex transaction may read. A page that ends inside the rows of one time and reads
+  nothing newer is followed by one twice as long, so the rows of one time are not gone past (only a time held by more rows than a step
+  reads, or by more bytes than it may, is). The step past the comments of one time is taken only when a page deleted nothing: a page that deleted made room for the rest of the time. A step that fails ends the chain, and nothing but a later read starts it again: the next
+  read of the issue that is still restricted begins the cleaning over from the comments (every step is safe to run again). The notification
+  step goes through ten people at a time and carries the last person it did, not a place in the list: the list is made again at every step
+  from the team's members and the task's followers, so a member who joined or left meanwhile does not move the rest. A person who left the team
+  before their step is no longer in the list, and a notification of theirs that quoted the title stays. Until the last step has run, a row it
+  has not reached still holds what it held.
+- Not reached: a copy outside the database such as a backup or a push already delivered to a phone, and a row of the sync log that
+  sits in a scope the task has since left. The sync log's own rows for the task take the restriction like any save (the merged row
+  holds the placeholder once the outbox has written it, a few tens of milliseconds after the save), and the test that runs random
+  steps looks for every text of Jira's in every table. The records Convex keeps of the arguments of a job the sync scheduled (a feed event, a trigger) hold the title for as long
+  as Convex keeps them, and they are not ours to edit. What an agent or a person made from the text is the person's or the agent's
+  own: the transcript of a session started from the task and the brief queued for it, the brief sent to an agent, a message to a role, a summary, acceptance
+  criteria or a verification note an agent wrote, and a request already made to a model. A site that sends no `security` field
+  behaves as before.
+- Known limit: a level that the connected account is not a member of makes Jira answer 404 for the issue, which cannot be told from
+  a permission that was lost, so the task keeps its content and says Jira does not show the issue (the note of a 404). Content is
+  taken out only when Jira answers the issue with the level in it.
+
+**Comments.** A comment that only some people can see (a `visibility` role or group, or a service desk comment that is not
+public) is never imported, and one that becomes restricted is taken off the task and the task's `last_comment_at` moves, as
+for every deletion of a comment, so a replica reads the thread again. A comment posted from here is sent as an
+internal one (`sd.public.comment`, so a customer on a service desk project never reads it). Every provider's comment we post
+is stamped `ours`, and only Jira reads restricted flags, so for Jira our own comment that Jira reads back as restricted is not
+taken away. The same text in Jira's spelling is the same comment (`sameComment`):
+a list written as `* one` that comes back as `- one` is neither rewritten nor made twice.
+
+**Not run against a live site.** The whole adapter has been tested against fakes of Jira's REST answers, written from Atlassian's
+documentation, and not against a real site. A free Jira Cloud site is enough to check it: connect, import a project, edit both sides, make a task from codecast and set up one webhook.
+
+**Not checked against a live site.** The answer of `/myself` for a token Jira revoked, the 200 with an empty page for a
+search under a bad token, the `sd.public.comment` property, the `hierarchyLevel` of an issue type, the exact `X-Hub-Signature`
+format and the JQL for moved issues are taken from Atlassian's documentation and have not been run against a real site. The
+same holds for the gateway address of a scoped token (`api.atlassian.com/ex/jira/<cloudId>`), the `issueId` parameter of the
+assignable search and the 400 that a `id in` search answers when no id is visible. The `issuerestriction` field of a team-managed
+project (its name and the shape of its value) is taken from Atlassian's documentation and has not been seen on a real site.
+
+**Not in this change.** Jira Data Center and Server: REST v2 with wiki markup and a personal access token would fit the same
+seam (`ProviderConn.user`, `endpointRequest`, the mapping), but Atlassian's documentation shows no signature or secret for its
+webhooks, and an unsigned delivery is refused, so it is not shipped. Custom status maps, priority, sprints, custom fields and
+attachments' upload are not synced.
+
+Pages of Atlassian's public documentation this was written from: the Jira Cloud REST v3 OpenAPI description
+(`dac-static.atlassian.com/cloud/jira/platform/swagger-v3.v3.json`), the Cloud webhooks page
+(`developer.atlassian.com/cloud/jira/platform/webhooks/`, secret and `X-Hub-Signature`, retries, events, JQL filter), the
+manage webhooks page (`support.atlassian.com/jira-cloud-administration/docs/manage-webhooks/`) and, for the Data Center decision, the
+Data Center webhooks and personal access token pages (`developer.atlassian.com/server/jira/platform/`).

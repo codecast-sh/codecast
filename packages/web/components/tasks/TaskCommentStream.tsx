@@ -15,7 +15,7 @@ import { SessionTag } from "../identity/SessionTag";
 import { useWorkingOwner } from "../../lib/workUnit";
 import { ChatNewDivider } from "../chat/ChatMessage";
 import { Badge } from "../ui/badge";
-import { APP_LOOK, ISSUE_PROVIDER_NAME } from "../../lib/integrations";
+import { CommentProvenance } from "./IssueLink";
 
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { EarlierButton } from "../threads/readerFold";
@@ -80,30 +80,6 @@ export type TaskCommentRow = {
   delivered_to_info?: { _id: string; agent_type?: string; title?: string } & Record<string, any>;
   external?: TaskCommentExternal;
 };
-
-/** "from Linear" / "from GitHub": the comment was pulled from, or pushed to,
- *  the provider (issue-sync S1.2). Links to the provider comment when it has
- *  a url of its own. */
-function CommentProvenance({ external }: { external: TaskCommentExternal }) {
-  const look = APP_LOOK[external.provider];
-  const Icon = look.icon;
-  const label = `from ${ISSUE_PROVIDER_NAME[external.provider]}`;
-  const inner = (
-    <>
-      <Icon className="w-2.5 h-2.5 flex-shrink-0" style={{ color: look.accent }} />
-      {label}
-    </>
-  );
-  const cls = "inline-flex items-center gap-1 text-meta text-sol-text-dim flex-shrink-0";
-  const title = external.author ? `${label}, by ${external.author}` : label;
-  return external.url ? (
-    <a href={external.url} target="_blank" rel="noopener noreferrer" className={`${cls} hover:text-sol-text`} title={title} onClick={(e) => e.stopPropagation()}>
-      {inner}
-    </a>
-  ) : (
-    <span className={cls} title={title}>{inner}</span>
-  );
-}
 
 /** A tall block folded to a few lines under a fade until the reader asks for
  *  the rest. Measured, not guessed: a short block renders whole with no
