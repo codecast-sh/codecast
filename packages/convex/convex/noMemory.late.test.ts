@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { api, ANA_TOKEN, finishBackends } from "./originator.testkit";
-import { world } from "./noMemory.world.testkit";
+import { drain, world } from "./noMemory.world.testkit";
 import { NO_MEMORY_TARGET_REFUSAL } from "./lib/noMemory";
 import { makeSessionStartsDb } from "./lib/sessionStarts";
 
@@ -10,10 +10,6 @@ afterEach(finishBackends);
 // earlier is below a session without memory too. The gate counts any session above a target, and the link hands
 // the flag down to the rows the listings read.
 
-const drain = async (w: Awaited<ReturnType<typeof world>>) => {
-  // The follow-up is scheduled with no delay: let its timer fire, then wait for what it started.
-  for (let i = 0; i < 3; i++) { await new Promise((r) => setTimeout(r, 20)); await w.t.finishAllScheduledFunctions(() => {}); }
-};
 const link = (w: Awaited<ReturnType<typeof world>>, child: unknown, parent: unknown) =>
   w.t.mutation(api.conversations.setParentConversation, { conversation_id: child, parent_conversation_id: parent, api_token: ANA_TOKEN });
 

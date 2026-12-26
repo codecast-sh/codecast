@@ -18,3 +18,15 @@ export async function world() {
   };
   return { ...w, quiet, other, flag, call };
 }
+
+/** Waits until nothing is scheduled any more: a follow-up runs on a real timer, so a fixed wait is too short on a busy machine. Fails with what is left once `limitMs` has passed. */
+export async function drain(w: { t: any }, limitMs = 20000): Promise<void> {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    await w.t.finishAllScheduledFunctions(() => {});
+    const open = (await w.t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => f.state?.kind === "pending" || f.state?.kind === "inProgress");
+    if (!open.length) return;
+    if (Date.now() > deadline) throw new Error(`${open.length} scheduled function(s) still not finished after ${limitMs} ms: ${[...new Set(open.map((f: any) => String(f.name)))].join(", ")}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
