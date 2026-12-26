@@ -83,9 +83,9 @@ import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
-import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsNewerCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
+import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
-import { copyTranscript, forgetTranscriptCopies, newestTranscriptCopy, noteEveryTranscriptCopy, noteTranscriptCopies } from "./transcriptCopies.js";
+import { findClaudeTranscript, forgetTranscriptCopies, newestTranscriptCopy, noteTranscriptCopies, placeNewestTranscript } from "./transcriptCopies.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
@@ -3345,7 +3345,7 @@ export function herdTakeDeps(transcriptPath: (sessionId: string) => string | und
     prepareLaunch: async (sessionId) => {
       // Before the kill too, as a resume does: a profile that cannot launch leaves the tmux copy running.
       await refuseUnlaunchableProfile(syncServiceRef, readConversationCache()[sessionId]);
-      const sessionFile = findSessionFile(sessionId);
+      const sessionFile = newestSessionFile(sessionId) ?? findSessionFile(sessionId);
       if (!sessionFile) throw new Error("no transcript for the session on this machine");
       const jsonlContent = readFileHeadLines(sessionFile.path);
       const cwd = await resolveResumeCwdOrRefuse({ recordedCwd: extractCwd(jsonlContent) || undefined, conversationId: readConversationCache()[sessionId] });
@@ -3367,7 +3367,7 @@ export function herdTakeDeps(transcriptPath: (sessionId: string) => string | und
     // keychain item (errSecInteractionNotAllowed), so a pinned or fleet account would start "Not logged in".
     // The live gate already holds the keychain login for this copy (see kill), so nothing is re-marked here.
     buildLine: async (sessionId, cwd) => {
-      const sessionFile = findSessionFile(sessionId);
+      const sessionFile = newestSessionFile(sessionId) ?? findSessionFile(sessionId);
       if (!sessionFile) throw new Error("no transcript for the session on this machine");
       const jsonlContent = readFileHeadLines(sessionFile.path);
       const built = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath: sessionFile.path, jsonlContent, config: readConfig(), conversationId: readConversationCache()[sessionId], keychain: true });
@@ -6515,7 +6515,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
   const sessionId = claudeSdkBackend?.sessionFor(conversationId) ?? buildReverseConversationCache(readConversationCache())[conversationId] ?? sessionIdHint;
   if (!sessionId || !CLAUDE_UUID_RE.test(sessionId)) return { error: `No session for ${conversationId}` };
   if (target === "sdk" && !claudeSdkBackend) return { error: "This daemon has no direct backend; update codecast" };
-  const transcript = findSessionFile(sessionId, { staleOk: true });
+  const transcript = newestSessionFile(sessionId) ?? findSessionFile(sessionId, { staleOk: true });
   // Which agent runs the session: the host's spec when it runs direct, else its transcript.
   const agent: "claude" | "grok" = claudeSdkBackend?.specFor(conversationId)?.agent ?? (transcript?.agentType === "grok" ? "grok" : "claude");
   if (transcript && transcript.agentType !== "claude" && transcript.agentType !== "grok") return { error: `A ${transcript.agentType} session has no direct backend` };
@@ -20550,6 +20550,19 @@ export function findSessionFile(sessionId: string, opts?: { staleOk?: boolean })
   return null;
 }
 
+/** findSessionFile for a resume: a Claude session's newest transcript, asked of the disk. While the first walk after a
+ *  daemon start runs, the index may have met an old copy alone. Null for a session it holds as another agent's. */
+export function newestSessionFile(sessionId: string): SessionFileInfo | null {
+  if ((sessionFileIndex?.get(sessionId)?.agentType ?? "claude") !== "claude") return null;
+  const newest = findClaudeTranscript(claudeProjectsDirs(), sessionId);
+  if (!newest) return null;
+  learnSessionFile(sessionId, { path: newest, agentType: "claude" });
+  return { path: newest, agentType: "claude" };
+}
+/** placeNewestTranscript over this machine's project dirs. `into` is a profile's own, when the session runs under one. */
+export const placeTranscriptForResume = (sessionId: string, cwd: string, into = path.join(process.env.HOME || "", ".claude", "projects")) =>
+  placeNewestTranscript({ sessionId, cwd, into, projectsDirs: claudeProjectsDirs(), known: findSessionFile(sessionId, { staleOk: true })?.path, log });
+
 const resumeSessionCache = new Map<string, string>();
 // Sessions this daemon parked to stay under the fleet cap. They keep beating
 // (see runHibernationPass) but hold no pane, so the entry is what tells a live
@@ -26525,29 +26538,8 @@ export async function buildClaudeResumeCommand(a: {
   } catch (err) {
     log(`Failed to copy session for UUID resume: ${err instanceof Error ? err.message : String(err)}`);
   }
-  // Guarantee the session JSONL lives under the slug of the cwd we're about to
-  // resume in. findSessionFile() searches *every* project dir, so it can return
-  // a copy written under another machine's path (e.g. a fork whose origin was
-  // /Users/<other>/...). `claude --resume` only scans its own cwd's project dir,
-  // so relocate the file there or Claude reports "No conversation found with
-  // session ID" and crashes. This also self-heals stale wrong-dir JSONLs left by
-  // earlier runs.
-  const desiredPath = path.join(profile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd), `${resumeId}.jsonl`);
-  try {
-    await noteEveryTranscriptCopy(resumeId, claudeProjectsDirs());
-    const resumeFile = findSessionFile(resumeId);
-    if (resumeFile) {
-      if (keepsNewerCopy(desiredPath, resumeFile.path)) resumeJsonlPath = desiredPath;
-      else if (path.resolve(resumeFile.path) !== path.resolve(desiredPath)) {
-        copyTranscript(resumeFile.path, desiredPath);
-        resumeJsonlPath = desiredPath;
-        log(`Relocated session ${resumeId.slice(0, 8)} JSONL into resume cwd dir (${cwd})`);
-      }
-    }
-  } catch (err) {
-    log(`Failed to relocate session JSONL for ${resumeId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
-    if (fs.existsSync(desiredPath)) throw err; // Claude would resume the older copy there, and make it the newest
-  }
+  // findSessionFile() searches every project dir, so its copy can sit under another folder (a worktree, another machine's path).
+  resumeJsonlPath = placeTranscriptForResume(resumeId, cwd, profile?.projectsDir) ?? resumeJsonlPath;
   // A mode reported by the backend the session leaves wins over its transcript's latest.
   const jsonlMode = a.permissionMode ? undefined : latestJsonlPermissionModeFromFile(resumeJsonlPath);
   const jsonlBypass = jsonlMode === "bypassPermissions";
@@ -26709,8 +26701,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // minutes and answers null for a younger transcript on the first ask, so the
   // plain lookup made a restart of a young session overwrite its real
   // transcript and then refuse to resume it.
-  await noteEveryTranscriptCopy(forkFromSessionId ?? sessionId, claudeProjectsDirs()); // the folder below is read from the newest
-  let sessionFile = await awaitRecentSessionFile(forkFromSessionId ?? sessionId);
+  let sessionFile = (!agentTypeHint || agentTypeHint === "claude" ? newestSessionFile(forkFromSessionId ?? sessionId) : null) ?? await awaitRecentSessionFile(forkFromSessionId ?? sessionId);
   if (sessionFileStaleForAgent(sessionFile?.agentType, agentTypeHint)) {
     logDelivery(`Ignoring ${sessionFile!.agentType} transcript for ${sessionId.slice(0, 8)} — conversation is now ${agentTypeHint}`);
     sessionFile = null;
@@ -33376,7 +33367,8 @@ async function main(): Promise<void> {
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd, { stopped: true }) }; },
     transcriptExists: (sessionId, cwd, agent) => agent === "grok" ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
-      : !!claudeTranscriptFor(sessionId) || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(cwd), sessionId)),
+      : !!(newestSessionFile(sessionId) ?? claudeTranscriptFor(sessionId)) || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(cwd), sessionId)),
+    placeTranscript: async (convId, sessionId, cwd, profile) => { placeTranscriptForResume(sessionId, cwd, profile ? await claudeProfileProjectsDir(syncService, convId) : undefined); },
     // Grok records no delivery uuid, so a resend after a host death is decided by the host's own message-id dedupe alone.
     transcriptHas: async (sessionId, uuid) => {
       const file = claudeTranscriptFor(sessionId);
@@ -33401,7 +33393,7 @@ async function main(): Promise<void> {
       if (cwd) void bindSdkSession(convId, sessionId, cwd).catch((err) => log(`[claude-sdk] rebind after resume failed: ${err instanceof Error ? err.message : String(err)}`));
     },
     resumeModelEffort: (sessionId, cwd, profile) => {
-      const file = claudeTranscriptFor(sessionId) ?? claudeTranscriptAt(claudeProjectDirName(cwd), sessionId);
+      const file = newestSessionFile(sessionId)?.path ?? claudeTranscriptFor(sessionId) ?? claudeTranscriptAt(claudeProjectDirName(cwd), sessionId);
       const split = (flag: string) => flag.trim() ? flag.trim().split(/\s+/).slice(0, 2) : [];
       try {
         return { model: profile ? claudeProfileModelArgs(file, profile.model) : split(resumeModelFlagFromFile(file, "")), effort: split(resumeEffortFlagFromFile(file, "")) };

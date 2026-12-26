@@ -52,6 +52,7 @@ export function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) 
     resumeModelEffort: () => ({ model: [], effort: [] }),
     resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
+    placeTranscript: async () => {},
   };
   Object.assign(deps, over);
   const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true, startTimeoutMs: castArgvOverride ? 3_000 : 240_000, initTimeoutMs: world.dir.includes("hang") ? 5_000 : 240_000 });

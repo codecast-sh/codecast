@@ -219,16 +219,6 @@ export function claudeTranscriptAt(cwdSlug: string, sessionId: string): string {
   return paths.find((p) => fs.existsSync(p)) ?? paths[0];
 }
 
-/** Whether a resume should keep the transcript already in its folder: one as new as `source`, so an old copy in another
- *  folder never overwrites the session's own (transcriptCopies.ts). */
-export function keepsNewerCopy(copy: string, source: string): boolean {
-  try {
-    return fs.statSync(copy).mtimeMs >= fs.statSync(source).mtimeMs;
-  } catch {
-    return false;
-  }
-}
-
 /** The profile a start_session command names, if it names one. */
 export function requestedClaudeProfile(args: { claude_profile?: unknown; model?: unknown }): ClaudeProfileChoice | null {
   if (typeof args.claude_profile !== "string") return null;

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { claudeProjectDirName } from "./projectPathResolver.js";
 
 // A Claude session that moved folders has a transcript under each, all with its id. The session-file index holds one path
 // per id, whichever its walk met first, so a resume could start the agent on a copy days old and write that over the
@@ -33,21 +34,27 @@ export function newestTranscriptCopy(sessionId: string, file: string): string {
   return newest;
 }
 
-/**
- * Notes every copy of `sessionId`'s transcript on disk, asking each project folder for it. A lookup answers from the
- * copies the index has met, and while the first walk after a daemon start runs that may be the old one alone: a resume
- * calls this first, because the copy it starts the agent on becomes the newest.
- */
-export async function noteEveryTranscriptCopy(sessionId: string, projectsDirs: string[]): Promise<void> {
-  if (!sessionId || path.basename(sessionId) !== sessionId) return;
-  const found = await Promise.all(projectsDirs.map(async (root) => {
-    const folders = await fs.promises.readdir(root).catch(() => [] as string[]);
-    const files = folders.map((folder) => path.join(root, folder, `${sessionId}.jsonl`));
-    const there = await Promise.all(files.map((file) => fs.promises.access(file).then(() => true, () => false)));
-    return files.filter((_, i) => there[i]);
-  }));
-  const [first, ...rest] = found.flat();
-  for (const other of rest) noteTranscriptCopies(sessionId, first, other);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isSessionUuid(id: unknown): id is string {
+  return typeof id === "string" && UUID.test(id);
+}
+
+/** The copy of a session's transcript written last, asked of every project folder on disk rather than the index. */
+export function findClaudeTranscript(projectsDirs: string[], sessionId: string): string | null {
+  if (!isSessionUuid(sessionId)) return null;
+  let best: { jsonl: string; mtime: number } | null = null;
+  for (const projectsDir of projectsDirs) {
+    let dirs: fs.Dirent[];
+    try { dirs = fs.readdirSync(projectsDir, { withFileTypes: true }); } catch { continue; }
+    for (const d of dirs) {
+      if (!d.isDirectory() || d.name.startsWith(".")) continue;
+      const jsonl = path.join(projectsDir, d.name, `${sessionId}.jsonl`);
+      const st = fs.lstatSync(jsonl, { throwIfNoEntry: false });
+      if (st?.isFile() && (!best || st.mtimeMs > best.mtime)) best = { jsonl, mtime: st.mtimeMs };
+    }
+  }
+  return best?.jsonl ?? null;
 }
 
 /**
@@ -55,7 +62,7 @@ export async function noteEveryTranscriptCopy(sessionId: string, projectsDirs: s
  * newest one and replace the full transcript on a later resume. It keeps the time of the original, so an old transcript
  * never passes for a new one.
  */
-export function copyTranscript(from: string, to: string): void {
+function copyTranscript(from: string, to: string): void {
   fs.mkdirSync(path.dirname(to), { recursive: true });
   const tmp = `${to}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
@@ -66,6 +73,38 @@ export function copyTranscript(from: string, to: string): void {
   } catch (err) {
     fs.rmSync(tmp, { force: true });
     throw err;
+  }
+}
+
+/** Whether a resume should keep the transcript already in its folder: one as new as `source`. */
+function keepsNewerCopy(copy: string, source: string): boolean {
+  try {
+    return fs.statSync(copy).mtimeMs >= fs.statSync(source).mtimeMs;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Puts the newest of a session's transcripts where `claude --resume` in `cwd` reads it, and answers with the file Claude
+ * will resume. Every resume calls this before it launches, in a pane or in an SDK host: Claude takes the copy in its own
+ * folder's project dir however old it is, and looks elsewhere only when that dir has none. So a failed copy throws when
+ * an older transcript sits there, and otherwise leaves Claude to find the newest itself. `known` is a transcript the
+ * search cannot see.
+ */
+export function placeNewestTranscript(o: { sessionId: string; cwd: string; projectsDirs: string[]; into: string; known?: string; log: (line: string) => void }): string | null {
+  const source = findClaudeTranscript(o.projectsDirs, o.sessionId) ?? o.known;
+  if (!source) return null;
+  const desired = path.join(o.into, claudeProjectDirName(o.cwd), `${o.sessionId}.jsonl`);
+  if (path.resolve(source) === path.resolve(desired) || keepsNewerCopy(desired, source)) return desired;
+  try {
+    copyTranscript(source, desired);
+    o.log(`Relocated session ${o.sessionId.slice(0, 8)} JSONL into resume cwd dir (${o.cwd})`);
+    return desired;
+  } catch (err) {
+    o.log(`Failed to relocate session JSONL for ${o.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+    if (fs.existsSync(desired)) throw err;
+    return source;
   }
 }
 

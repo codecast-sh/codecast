@@ -2,9 +2,8 @@ import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { awaitRecentSessionFile, buildClaudeResumeCommand, findSessionFile, learnSessionFile, primeSessionFileIndexAtBoot, resetSessionFileIndexForTests } from "./daemon.js";
+import { awaitRecentSessionFile, buildClaudeResumeCommand, findSessionFile, learnSessionFile, newestSessionFile, placeTranscriptForResume, primeSessionFileIndexAtBoot, resetSessionFileIndexForTests } from "./daemon.js";
 import { claudeProjectDirName } from "./projectPathResolver.js";
-import { noteEveryTranscriptCopy } from "./transcriptCopies.js";
 
 // A session that moved folders has a transcript in each under one id, and the index holds whichever its walk met first.
 // Each case runs with every copy in turn as the one the index holds, so none depends on the order of a directory read.
@@ -136,15 +135,31 @@ test("while the first walk still runs, a resume knows every copy, and only the o
     expect((await awaitRecentSessionFile(SESSION))?.path).toBe(transcript(B));
     expect(finished).toBe(false);
     // What autoResumeSessionInner asks before it reads the folder from the transcript.
-    await noteEveryTranscriptCopy(SESSION, [path.join(home, ".claude", "projects")]);
+    expect(newestSessionFile(SESSION)?.path).toBe(transcript(A));
     expect((await awaitRecentSessionFile(SESSION))?.path).toBe(transcript(A));
   } finally { await warm; }
 });
 
-test("a resume asks for every copy before it reads the folder", () => {
+test("every resume path asks the disk before the index", () => {
   const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
-  const inner = src.slice(src.indexOf("async function autoResumeSessionInner("));
-  const asks = inner.indexOf("await noteEveryTranscriptCopy(");
-  expect(asks).toBeGreaterThan(0);
-  expect(asks).toBeLessThan(inner.indexOf("awaitRecentSessionFile("));
+  for (const at of ["async function autoResumeSessionInner(", "async function switchConversationBackend(", "    prepareLaunch: async (sessionId) =>", "    buildLine: async (sessionId, cwd) =>", "    transcriptExists: (sessionId, cwd, agent) =>"]) {
+    const body = src.slice(src.indexOf(at));
+    expect(body.indexOf("newestSessionFile(")).toBeGreaterThan(0);
+    expect(body.indexOf("newestSessionFile(")).toBeLessThan(body.search(/awaitRecentSessionFile\(|[^t]findSessionFile\(sessionId\)|claudeTranscriptFor\(/));
+  }
+});
+
+test("a session another agent runs is not answered with a Claude transcript of the same id", () => {
+  write(A, "auto", "from before the switch", now);
+  expect(findSessionFile(SESSION)).not.toBeNull();
+  learnSessionFile(SESSION, { path: path.join(home, "grok.jsonl"), agentType: "grok" });
+  expect(newestSessionFile(SESSION)).toBeNull();
+});
+
+test("a profile's session gets the newest copy in the profile's own project dir", () => {
+  write(A, "auto", "three days on", now);
+  const into = path.join(home, "profile", "projects");
+  const placed = path.join(into, claudeProjectDirName(A), `${SESSION}.jsonl`);
+  expect(placeTranscriptForResume(SESSION, A, into)).toBe(placed);
+  expect(fs.readFileSync(placed, "utf8")).toContain("three days on");
 });

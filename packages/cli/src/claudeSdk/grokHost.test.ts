@@ -166,6 +166,7 @@ describe("grok on the direct backend", () => {
       resumeModelEffort: () => ({ model: [], effort: [] }),
       resumeCwd: async (_c, _s, cwd) => ({ cwd }),
       transcriptExists: () => true,
+      placeTranscript: async () => {},
       sessionChanged: () => {},
       resumed: () => {},
     }, dir, { noLaunchd: true });
