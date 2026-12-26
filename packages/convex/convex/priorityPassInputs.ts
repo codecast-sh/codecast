@@ -11,7 +11,7 @@ import { internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessPullRequest } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
-import { prStatusFor } from "./lib/prStatusReaders";
+import { prStatusFor, readsPullRequestsOf } from "./lib/prStatusReaders";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { callSegments, passReadsCall } from "./priorityCallReads";
 import { isStandingSession } from "./lib/orgOwnership";
@@ -49,6 +49,8 @@ const PR_LINKS_PER_SESSION = 10;
 const RUNS_PER_SESSION = 10;
 /** Pull request rows one pass loads beyond what sessions fold: a row carries its files and can reach 1 MB. */
 const PR_ROWS_READ = 8;
+/** Repositories of its sessions' runs one pass asks about; it loads a pull request row or two for each. */
+const PR_REPOSITORIES_READ = 6;
 const PRIORITIES_READ = 200;
 /** The newest calls one pass looks through for the ones the person was in; the prompt keeps fewer (PRIORITY_PASS_CAPS.calls). */
 const CALLS_READ = 30;
@@ -287,20 +289,23 @@ async function taskStatusAsOf(ctx: { db: any }, task: Doc<"tasks">, at: number):
 
 /**
  * The pull requests a session links: the one it shepherds (folded on the row,
- * no read), then those of the workflow runs it started (on the run, no read;
+ * no read), then those of the workflow runs it started (on the run, one question for each repository;
  * merged once the run merged it), then its linked rows, its own commits
  * first, while the pass's row budget lasts. `asOf` keeps only the pull
  * requests opened and linked by then, merged only if they had merged by
  * then; the folded one is current, so a replay reads it through its link.
  * Only those `viewer`, whose pass it is, may read.
  */
-async function sessionPrs(ctx: { db: any }, viewer: Id<"users">, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, runs: Doc<"workflow_runs">[], asOf?: number) {
+async function sessionPrs(ctx: { db: any }, viewer: Id<"users">, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null>; repositories: Map<string, boolean> }, runs: Doc<"workflow_runs">[], asOf?: number) {
   const out = new Map<string, { ref: string; merged: boolean }>();
   const own = asOf === undefined ? await prStatusFor(ctx, viewer, conv) : null;
   if (own) out.set(String(own.pr_id), { ref: `${own.repository}#${own.number}`, merged: own.state === "merged" });
   for (const run of runs) {
     if (!run.pr || (asOf !== undefined && run.pr.at > asOf)) continue;
     const ref = `${run.pr.repository}#${run.pr.number}`;
+    const asked = `${run.pr.repository}|${run.user_id}`;
+    if (!budget.repositories.has(asked)) budget.repositories.set(asked, budget.repositories.size < PR_REPOSITORIES_READ && (await readsPullRequestsOf(ctx, viewer, run.pr.repository, run.user_id)));
+    if (!budget.repositories.get(asked)) continue;
     if (!out.get(`run:${ref}`)?.merged) out.set(`run:${ref}`, { ref, merged: !!run.merge && (asOf === undefined || run.merge.at <= asOf) });
   }
   const links = await ctx.db.query("pull_request_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id)).take(PR_LINKS_PER_SESSION);
@@ -635,7 +640,7 @@ export const passInputs = internalQuery({
 
     // Earliest first activity first, as they were read.
     const oldestFirst = [...touched.values()].sort((a, b) => firstAfter(a, cursor_at) - firstAfter(b, cursor_at));
-    const prBudget = { left: PR_ROWS_READ, seen: new Map<string, { ref: string; merged: boolean } | null>() };
+    const prBudget = { left: PR_ROWS_READ, seen: new Map<string, { ref: string; merged: boolean } | null>(), repositories: new Map<string, boolean>() };
     const shortId = shortIds(ctx);
     const rows = await livePriorities(ctx, args.user_id, args.workspace, now, PRIORITIES_READ);
     const names = sessionNames();
