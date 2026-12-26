@@ -473,11 +473,12 @@ export class TaskScheduler {
       return false;
     }
     const cwd = task.project_path || process.env.HOME || "/tmp";
-    const shortId = task._id.toString().slice(-6);
-    const tmuxSession = `ct-${agentType}-${shortId}`;
+    // The whole id: triggers made close together can share its end, and the second run would end the first one's window.
+    const taskId = task._id.toString();
+    const tmuxSession = `ct-${agentType}-${taskId}`;
 
     // Write prompt to temp file to avoid shell quoting issues with newlines
-    const promptFile = `/tmp/codecast-task-${shortId}.txt`;
+    const promptFile = `/tmp/codecast-task-${taskId}.txt`;
     fs.writeFileSync(promptFile, prompt);
 
     let definition: AgentDefinitionSpec | undefined;
@@ -487,7 +488,7 @@ export class TaskScheduler {
     }
     const { agentBin, extraAgentArgs, runSessionUuid } = buildRunLaunch(task, this.config, definition);
 
-    const scriptFile = `/tmp/codecast-task-${shortId}.sh`;
+    const scriptFile = `/tmp/codecast-task-${taskId}.sh`;
     const runAgent = agentType === "codex" ? "codex" : "claude";
     const scriptBody = buildRunScript({
       agentType: runAgent,
