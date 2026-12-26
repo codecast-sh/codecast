@@ -21,7 +21,9 @@
  *   special   a device or fifo
  *   never     a path the person's `never` patterns name
  *   credential  a file that stays on its own machine (remote/leaveBehind.ts);
- *             no `always` pattern lifts it, and one git tracks stops the read
+ *             no `always` pattern lifts it, and one git tracks stops the read.
+ *             A cloud start (`credentialNames`) also leaves untracked files
+ *             named like a credential, unless a pattern names the file itself
  *
  * Untracked agent config (.claude, .codex, … folders, CLAUDE.local.md and
  * the like, .mcp.json) is the home mirror's: it carries it with host paths
@@ -46,7 +48,7 @@ import { promisify } from "node:util";
 import { shq, sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
 import { describeSyncSkipped, type SyncSkipReason } from "@codecast/shared/contracts";
 import { leaveBehindNames } from "../remote/leaveBehind.js";
-import { AGENT_CONTEXT_ROOTS, INSTRUCTION_FILE_RE, MEDIA_FILE_RE, NATIVE_BINARY_MAGICS } from "./mirror/discovery.js";
+import { AGENT_CONTEXT_ROOTS, CREDENTIAL_FILE_NAMES, INSTRUCTION_FILE_RE, MEDIA_FILE_RE, NATIVE_BINARY_MAGICS } from "./mirror/discovery.js";
 
 /**
  * What every command the laptop runs on a host starts with: a non-interactive
@@ -100,8 +102,13 @@ export interface SnapshotResult {
   untrackedBytes?: number;
 }
 
+/**
+ * `credentialNames` (a cloud start): untracked files named like a credential
+ * stay too. Those under a `sentApart` path are not reported as left, since the
+ * caller sends them by a step of its own.
+ */
 export type SideRequest =
-  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean }
+  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean; credentialNames?: { sentApart: string[] } }
   | { op: "land"; cwd: string; scope?: SyncScope; sha: string; expectTree: string; moveHead?: string; backupPrefix?: string }
   | { op: "ls"; cwd: string; paths: string[] };
 
@@ -182,6 +189,15 @@ const credentialThrough = (rel) => {
   }
   return null;
 };
+// Untracked files named like a credential, when the caller leaves those too. An
+// always pattern lifts one only by naming the file, never by naming a folder around it.
+const nameList = req.credentialPatterns ? patterns(req.credentialPatterns).map((m) => new RegExp(m.re.source, "i")) : null;
+const sentApart = ((req.credentialNames || {}).sentApart || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, ""));
+const isSentApart = (rel) => sentApart.some((p) => rel === p || rel.startsWith(p + "/"));
+const namesFile = (scope.always || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter((p) => !/^\**$/.test(p.split("/").pop()))
+  .map((p) => ({ whole: globRe(p), last: globRe(p.split("/").pop()), base: !p.includes("/") }));
+const isNamed = (rel) => { const name = rel.split("/").pop(); return namesFile.some((m) => m.last.test(name) && (m.base || m.whole.test(rel))); };
+const isCredentialName = (rel) => !!nameList && rel.split("/").some((seg) => nameList.some((re) => re.test(seg))) && !isNamed(rel);
 // A dir some always pattern reaches into must be walked, not skipped whole.
 const alwaysInside = (rel) => (scope.always || []).some((p) => String(p).replace(/^\.\//, "").startsWith(rel + "/"));
 
@@ -214,6 +230,11 @@ async function snapshotOnce(commit, ref) {
       }
       const through = e.isSymbolicLink() && credentialThrough(r);
       if (through) throw new Error(through + " is reached through the link " + r + ", so a file that must stay on its own machine may also be here under another name; nothing was copied");
+      if (!indexed.has(r) && isCredentialName(r)) {
+        if (isSentApart(r)) silent.push(r);
+        else skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
+        continue;
+      }
       const lifted = matches(always, r);
       if (inRebuilt && !lifted && !alwaysInside(r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "rebuilt" }); continue; }
       if (!lifted && matches(never, r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "never" }); continue; }
@@ -288,6 +309,11 @@ async function snapshotOnce(commit, ref) {
     if (inside.length) {
       fs.writeFileSync(list, inside.join("\0"));
       await git(["add", "-u", "--pathspec-from-file=" + list, "--pathspec-file-nul"], { env });
+    }
+    // One written after the walk is taken out again: the names cannot be excludes, which would hold back an edit to one git tracks.
+    if (nameList) {
+      const late = (await git(["ls-files", "-z"], { env })).stdout.split("\0").filter((f) => f && !indexed.has(f) && isCredentialName(f));
+      if (late.length) await git(["update-index", "--force-remove", "-z", "--stdin"], { env, input: late.join("\0") });
     }
     const tree = await out(["write-tree"], { env });
     const res = { tree, head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length };
@@ -401,7 +427,7 @@ const localRequire = createRequire(import.meta.url);
 
 function withConstants(req: SideRequest): object {
   // Throws when this machine's own list cannot be read, so nothing is copied on a guess.
-  return { ...req, credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
+  return { ...req, ...(req.op === "snapshot" && req.credentialNames ? { credentialPatterns: CREDENTIAL_FILE_NAMES } : {}), credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
 }
 
 let compiled: ((...a: unknown[]) => Promise<unknown>) | null = null;
