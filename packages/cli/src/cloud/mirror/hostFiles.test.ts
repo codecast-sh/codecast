@@ -227,6 +227,24 @@ test("a key left out for a while and then listed gets the laptop's new version, 
   expect([[...conflict.host_edited].sort(), keys.map(read)]).toEqual([[...keys].sort(), keys.map(() => "host's\n")]);
 });
 
+test("a link to a key that was kept stays when the laptop no longer has the link, and a version listed after that arrives", async () => {
+  const links = [".claude/skills/l/ref.txt", "src/app/.claude/skills/l/ref.txt"];
+  const extra = { project_roots: ["src/app"], managed_roots: [".claude", "src/app"] };
+  fs.mkdirSync(path.join(home, "src/app"), { recursive: true });
+  const all = (text: string) => [file(SKILL, "s\n"), ...links.map((k) => file(k, text))];
+  await send(all("v1\n"), extra);
+  await send([file(SKILL, "s\n")], { ...extra, unmanaged_roots: links });
+  for (let i = 0; i < 2; i++) {
+    const r = await send([file(SKILL, "s\n")], extra);
+    expect([r.pruned, r.kept, r.errors, links.map(read)]).toEqual([[], undefined, [], ["v1\n", "v1\n"]]);
+  }
+  const back = await send(all("v2\n"), extra);
+  expect([back.host_edited, back.copied, links.map(read)]).toEqual([[], undefined, ["v2\n", "v2\n"]]);
+  // A hold for a folder that was away is still released: what the laptop then drops goes.
+  await send([file(SKILL, "s\n")], { ...extra, held_projects: ["src/app"] });
+  expect((await send([file(SKILL, "s\n")], extra)).pruned).toEqual([links[1]!]);
+});
+
 test("a key left out that the host's checkout has committed meanwhile is git's, and a listed version replaces it", async () => {
   const TOKEN = "src/app/conf/token";
   const extra = { project_roots: ["src/app"], managed_roots: [".claude", "src/app"] };
