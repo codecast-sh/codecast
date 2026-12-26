@@ -3,6 +3,7 @@
 import { type WorkState, deriveSessionActivity, HEARTBEAT_ALIVE_MS, trustedAgentStatus, childProducingNow, classifyWorkState, userRestOf, isSettleVerdictCurrent } from "../inboxFilters";
 import { openTasksVouchForWaiting } from "@codecast/shared/contracts";
 import { rowArmedHomes, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 
 // ── The single-row verdict ───────────────────────────────────────────────────
 //
@@ -57,6 +58,7 @@ export async function deriveConversationVerdict(
     daemonAlive,
     activity: conv.activity,
     agentType: conv.agent_type,
+    runsInParent: runsInParentProcess(conv),
     now,
   });
   let isIdle = activity.isIdle;
