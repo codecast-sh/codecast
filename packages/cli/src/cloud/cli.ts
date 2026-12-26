@@ -484,7 +484,7 @@ export function registerCloudCommand(program: Command): void {
         const name = target.worktree_name || freshWorktreeName();
         onStep("worktree");
         say(`acquiring worktree ${name} on the host (install runs there)`);
-        const ws = await acquireRemoteWorkspace(prepared.host, prepared.repoPath, name, prepared.seedCwd, seed, { onProgress: say });
+        const ws = await acquireRemoteWorkspace(prepared.host, prepared.repoPath, name, prepared.seedCwd, seed, { onProgress: say, moved: chosen.moved });
         onStep("start");
         const r = await client.mutation(api.cloud.placeConversation, {
           api_token: token,

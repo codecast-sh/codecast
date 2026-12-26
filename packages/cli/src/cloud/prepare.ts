@@ -837,6 +837,8 @@ export function armInterruptGuard(signals: NodeJS.Signals[] = ["SIGINT", "SIGTER
 }
 
 export interface AcquireRemoteOptions {
+  /** The start went to another machine than the one asked for: credential files the project only had guessed stay behind. */
+  moved?: boolean;
   onProgress?: Progress;
   /**
    * The registration barrier: awaited with the acquired target (the worktree
@@ -882,7 +884,7 @@ export async function acquireRemoteWorkspace(
   // A checkout seed's ref name and branch names are checked here, before
   // any ssh: a name git would refuse must not reserve anything on the host.
   const names = seed?.source === "checkout" ? (cloudSeedRef(name), seedBranchNames(seed.branch, name)) : null;
-  const inputRoot = stageCloudInputs(host, seedCwd, repoPath, name, { warn: opts.onProgress, seed });
+  const inputRoot = stageCloudInputs(host, seedCwd, repoPath, name, { warn: opts.onProgress, seed, moved: opts.moved });
   const sshRun = (command: string) => spawnSync("ssh", [...sshBase(host), sshDestination(host), command],
     { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 15 * 60_000, maxBuffer: 64 * 1024 * 1024 });
   const acquireArgs = `--input-root ${shq(inputRoot)} --skip-pool --json`;
