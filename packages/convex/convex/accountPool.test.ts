@@ -138,6 +138,19 @@ describe("sharing an account into the team's pool", () => {
     expect(await targetsOf(db)).toEqual(["ashot-host", "jason-laptop", "line-host"]);
   });
 
+  test("a contributor with no name is named to the machine's owner by the address only while they show it", async () => {
+    const db = fixture();
+    await share(db);
+    const shareId = db._tables.account_shares[0]._id;
+    await store(db, shareId, ["jason-laptop"]);
+    const ashot = db._tables.users.find((u: any) => u._id === ASHOT);
+    delete ashot.name;
+    ashot.email = "ashot@x.com";
+    expect((await poolFor(db, JASON, "jason-laptop")).copies[0].contributor_name).toBe("ashot@x.com");
+    ashot.hide_email = true;
+    expect((await poolFor(db, JASON, "jason-laptop")).copies[0].contributor_name).toBe("Teammate");
+  });
+
   test("an unknown pool label is refused", async () => {
     const db = fixture();
     await expect(share(db, [TEAM], "claude4@x.com", { [TEAM]: ["batch"] })).rejects.toThrow("Unknown pool batch");

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import type { TaskItem } from "../../store/inboxStore";
 import type { ItemRowState } from "../ListRowShell";
-import { IssueLink } from "./IssueLink";
+import { TaskIssueLink } from "./IssueLink";
 import { TaskRow, KanbanCard } from "./TaskRow";
 
 const noop = () => {};
@@ -43,6 +43,6 @@ for (const [name, draw] of [["TaskRow", row], ["KanbanCard", card]] as const) {
 
 test("IssueLink shows its glyph by default and the identifier alone without it", () => {
   const external = synced.external!;
-  expect(svgsIn(renderToStaticMarkup(<IssueLink external={external} />), "acme/api#9")).toBe(true);
-  expect(svgsIn(renderToStaticMarkup(<IssueLink external={external} icon={false} />), "acme/api#9")).toBe(false);
+  expect(svgsIn(renderToStaticMarkup(<TaskIssueLink external={external} />), "acme/api#9")).toBe(true);
+  expect(svgsIn(renderToStaticMarkup(<TaskIssueLink external={external} icon={false} />), "acme/api#9")).toBe(false);
 });

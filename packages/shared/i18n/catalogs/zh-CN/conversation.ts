@@ -109,6 +109,16 @@ export const conversationZhCN: Record<string, string> = {
   "Always": "始终",
   "From N new": "新消息达到 N 条时",
   "New messages": "新消息数",
+  // Model picker: star, hide and search the models
+  "Star": "星标",
+  "Unstar": "取消星标",
+  "Hide": "隐藏",
+  "Show": "显示",
+  "{count} hidden": "已隐藏 {count} 个",
+  "Search {count} models…": "搜索 {count} 个模型…",
+  "No models match \"{search}\"": "没有匹配“{search}”的模型",
+  "Can't hide the model in use": "无法隐藏正在使用的模型",
+  "Can't hide your default": "无法隐藏你的默认模型",
   // The bar under a message that names several open decisions.
   "{count, plural, =0 {No open decisions} one {# open decision} other {# open decisions}}": "{count, plural, =0 {没有待定决策} other {# 项待定决策}}",
   "{count} asked of you": "{count} 项由你决定",

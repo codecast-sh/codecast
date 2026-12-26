@@ -89,15 +89,11 @@ describe("mobile result-dependent create callers", () => {
   });
 
   test("label create exposes a retry instead of leaving a rejected promise", () => {
-    const picker = sourceBetween(
-      "const openLabelPicker",
-      "const handleSessionLongPress",
-      inboxSource,
-    );
-
+    expect(sourceBetween("const openLabelPicker", "const handleSessionLongPress", inboxSource)).toContain("promptNewLabel(session._id)");
+    const picker = readFileSync(`${import.meta.dir}/newLabelPrompt.ts`, "utf8");
     expect(picker).toContain("mobileCreateFailureDisposition");
     expect(picker).toContain('kind: "assignBucket"');
-    expect(picker).toContain("conversationIds: [session._id]");
+    expect(picker).toContain("conversationIds: [conversationId]");
     expect(picker).toContain("Couldn't create label");
     expect(picker).toContain("Retry");
     expect(picker).toMatch(/catch\s*\(/);
@@ -175,8 +171,11 @@ describe("mobile new-session launch options", () => {
   // record itself to featuredModelOptions throws at render (inventory.filter is
   // not a function) the moment OpenCode or pi is selected on a machine that has
   // reported one.
+  // modelInventoryIds (shared/contracts/modelRail) is the one reader that indexes
+  // the record by client.
   test("the dynamic rail indexes the inventory by client, never passes the record", () => {
-    expect(sheetSource).toContain("model_inventory?.clients?.[");
+    expect(sheetSource).toContain("modelInventoryIds(");
+    expect(sheetSource).not.toContain("model_inventory?.clients");
     expect(sheetSource).not.toMatch(/featuredModelOptions\(inventory\b/);
   });
 

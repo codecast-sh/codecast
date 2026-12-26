@@ -219,13 +219,13 @@ describe("typecheck", () => {
   const checkToml = Bun.TOML.parse(
     readFileSync(new URL("../../.codecast/check.toml", import.meta.url), "utf8"),
   ) as { projects: Record<string, string> };
-  // One set of groups for a push and a pull request alike.
-  const matrixSets: Array<Array<{ key: string; programs: string }>> = [jobs.typecheck.strategy.matrix.include];
+  // The pool's one group (CI_WIDE), then the groups GitHub runs, for a push and a pull request alike.
+  const matrixSets: Array<Array<{ key: string; programs: string }>> = [...String(jobs.typecheck.strategy.matrix.include).matchAll(/'(\[.*?\])'/g)].map((m) => JSON.parse(m[1]!));
   const run: string = jobs.typecheck.steps.find((step: any) => step.name === "Typecheck").run;
 
   test("covers every program in .codecast/check.toml exactly once, on a push and on a pull request", () => {
-    // Several jobs on a push too: one job checked every program in a row, 575-782s after any Convex change.
-    expect(matrixSets[0].length).toBeGreaterThan(1);
+    // Several jobs on GitHub, on a push too: one job checked every program in a row, 575-782s after any Convex change.
+    expect(matrixSets.map((groups) => groups.length)).toEqual([1, 3]);
     const expected = Object.keys(checkToml.projects).filter((p) => !NOT_IN_TYPECHECK_JOB.includes(p)).sort();
     for (const groups of matrixSets) {
       expect(groups.flatMap((g) => g.programs.split(" ")).sort()).toEqual(expected);
@@ -233,20 +233,14 @@ describe("typecheck", () => {
     }
   });
 
-  test("checks each program against the tsconfig check.toml names, incrementally", () => {
+  test("checks each program whole, against the tsconfig check.toml names, on the bun whose checker agrees with tsc", () => {
+    expect(run).toContain("printf '%s\\n' ${{ matrix.programs }} | xargs -n 1 -P 4 bash -c");
     expect(run).toContain("for program in ${{ matrix.programs }}");
     expect(run).toContain(".codecast/check.toml");
-    expect(run).toContain("--incremental --tsBuildInfoFile");
-    expect(run).toContain('|| status=1');
-  });
-
-  test("restores build info on every run and saves it only from a push, or a landing run on a pool that lets one", () => {
-    const restore = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
-    const save = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/save@"));
-    expect(restore.with["restore-keys"].trim().split("\n")).toEqual(["tsbuildinfo-${{ matrix.key }}-", "tsbuildinfo-all-"]);
-    // codecast's pool takes a passed landing run's verdict for main and runs no push CI there (.codecast/ci.toml).
-    expect(save.if).toBe("(github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()");
-    expect(save.with.key).toBe(restore.with.key);
+    expect(run).toContain('bun check -p "$tsconfig" --no-pretty --all --no-script');
+    expect(run).toContain("|| status=1");
+    const setup = jobs.typecheck.steps.find((step: any) => step.uses === SETUP_BUN);
+    expect(setup.with["bun-version"]).toBe("1.5.0");
   });
 });
 
@@ -255,7 +249,7 @@ describe("typecheck", () => {
 describe("test shards", () => {
   test("test-web and test-cli run the files test-shards.ts gives their shard", () => {
     const web = jobs["test-web"].steps.find((step: any) => step.name === "Unit tests (web package)").run;
-    expect(web).toContain("scripts/ci/test-shards.ts packages/web ${{ matrix.shard }})");
+    expect(web).toContain("scripts/ci/test-shards.ts packages/web ${{ matrix.shard }} \"$RUNNER_TEMP/timings.json\")");
     expect(web).toContain("$files");
     const cli = jobs["test-cli"].steps.find((step: any) => step.name === "Unit tests (cli package)").run;
     expect(cli).toContain("scripts/ci/test-shards.ts packages/cli ${{ matrix.part }}");
@@ -298,7 +292,7 @@ describe("gates", () => {
     expect(jobs["ci-contract"].if).toBeUndefined();
     expect(jobs["ci-contract"].needs).toBeUndefined();
     expect(
-      jobs["ci-contract"].steps.some((step: any) => step.run === "bun test scripts/ci/"),
+      jobs["ci-contract"].steps.some((step: any) => step.run === "bun test --parallel scripts/ci/"),
     ).toBe(true);
   });
 });

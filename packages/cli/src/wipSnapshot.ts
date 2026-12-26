@@ -38,6 +38,7 @@
  * needs nothing from the database.
  */
 
+import { PATCH_FLAGS } from "./gitPatch.js";
 import { GIT_PUSH } from "./gitPush.js";
 import { countingSemaphore } from "./semaphore.js";
 import { execFile } from "./proc.js";
@@ -634,10 +635,12 @@ export async function applySnapshotFastForward(
     }
     return differing;
   };
-  const patch = await gitTry(cwd, ["diff", "--binary", "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)]);
-  if (!patch) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
+  const patch = await execFileAsync("git", ["-C", cwd, "diff", ...PATCH_FLAGS, "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)], { encoding: "buffer", maxBuffer: 1024 * 1024 * 1024 })
+    .then((r) => r.stdout as Buffer, () => null);
+  if (!patch) return { ok: false, reason: "the host's changes could not be read; nothing was changed here" };
+  if (!patch.length) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
   const file = path.join(os.tmpdir(), `codecast-back-${process.pid}-${Date.now()}.patch`);
-  fs.writeFileSync(file, patch + "\n");
+  fs.writeFileSync(file, patch);
   try {
     if ((await gitTry(cwd, ["apply", "--whitespace=nowarn", file])) !== null) {
       return { ok: true, base: from, branch, appliedWork: true, conflicts: await mergeDiffering() };

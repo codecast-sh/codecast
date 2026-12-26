@@ -57,6 +57,10 @@ export type Area = (typeof AREAS)[number];
 // `typecheck` filters to cli + web (with the sim program) + convex + evals +
 // playground, and `build` builds web, cli, the extensions and playground.
 export const JOB_AREAS: Record<string, Area[]> = {
+  // About 750 of 1,220 web test files reach convex and 680 reach electron.
+  "test-web": ["web", "convex", "electron", "shared", "platform"],
+  // About 480 of 620 convex test files import web code through convex source.
+  "test-convex": ["convex", "web", "shared", "platform"],
   // The web bundle pulls in convex and electron source the same way its tests
   // do (see test-web).
   build: ["cli", "web", "convex", "shared", "electron", "extension", "playground", "platform"],
@@ -64,11 +68,6 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // generated api, so a convex change can break the cli typecheck too. The web
   // program reaches electron's window registry.
   typecheck: ["cli", "evals", "web", "convex", "shared", "electron", "playground", "platform"],
-  lint: ["web"],
-  // About 480 of 620 convex test files import web code through convex source.
-  "test-convex": ["convex", "web", "shared", "platform"],
-  // About 750 of 1,220 web test files reach convex and 680 reach electron.
-  "test-web": ["web", "convex", "electron", "shared", "platform"],
   // Also runs the eval home's unit tests. About 160 files import convex, and
   // about 60 reach a README under docs/ through decisionKit.ts. About 180
   // reach the browser extension, which the CLI carries for cloud hosts
@@ -78,18 +77,19 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // job lists "platform" too, because the mirror is a dependency of all of
   // them and is its own area, not part of "shared".
   "test-platform": ["platform"],
-  // The head of people prompt test reads its spec from docs/. The suite's
-  // tree-wide files (the doc references guard and the max lines ratchet) run
-  // in test-always on every change.
-  "test-shared": ["shared", "docs", "platform"],
-  // The mobile guards, which walk the native bundle's import graph with cli's
-  // bench walker, run in test-always on every change.
-  "test-mobile": ["mobile", "web", "convex", "electron", "shared", "platform"],
   // The shell requires @platform/desktop. The installed-apps tests read their
   // contracts from the other side: tiers.json is generated from
   // shared/contracts/pageApp.ts, and the sandboxed preload test runs convex's
   // castData client in a real Electron renderer, which test-always cannot host.
   "test-electron": ["electron", "convex", "shared", "platform"],
+  // The mobile guards, which walk the native bundle's import graph with cli's
+  // bench walker, run in test-always on every change.
+  "test-mobile": ["mobile", "web", "convex", "electron", "shared", "platform"],
+  // The head of people prompt test reads its spec from docs/. The suite's
+  // tree-wide files (the doc references guard and the max lines ratchet) run
+  // in test-always on every change.
+  "test-shared": ["shared", "docs", "platform"],
+  lint: ["web"],
 };
 
 export const GATED_JOBS = Object.keys(JOB_AREAS);

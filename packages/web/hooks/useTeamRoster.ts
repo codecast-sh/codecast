@@ -17,6 +17,8 @@ import { teamMembersOf } from "../lib/activeTeam";
 export type RosterIdentity = {
   _id: string;
   name?: string;
+  /** What to call a member with no name: their address while shown, else a neutral word (the server decides). */
+  display_name?: string;
   email?: string;
   image?: string;
   github_avatar_url?: string;
@@ -28,13 +30,14 @@ export type RosterIdentity = {
 };
 
 function identityLine(m: any): string {
-  return `${m._id}|${m.name ?? ""}|${m.email ?? ""}|${m.image ?? ""}|${m.github_avatar_url ?? ""}|${m.github_username ?? ""}|${m.is_bot ? 1 : 0}\n`;
+  return `${m._id}|${m.name ?? ""}|${m.display_name ?? ""}|${m.email ?? ""}|${m.image ?? ""}|${m.github_avatar_url ?? ""}|${m.github_username ?? ""}|${m.is_bot ? 1 : 0}\n`;
 }
 
 function toIdentity(m: any): RosterIdentity {
   return {
     _id: String(m._id),
     name: m.name ?? undefined,
+    display_name: m.display_name ?? undefined,
     email: m.email ?? undefined,
     image: m.image ?? undefined,
     github_avatar_url: m.github_avatar_url ?? undefined,

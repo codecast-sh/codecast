@@ -20,12 +20,13 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 }, 30_000);
 
-async function grokHost(opts: { permissionMode?: string; resume?: boolean } = {}) {
+async function grokHost(opts: { permissionMode?: string; resume?: boolean; stalePrefix?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grok-host-"));
   const log = path.join(dir, "fake.log");
   const bin = path.join(dir, "grok");
   fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${path.join(import.meta.dir, "testing", "fakeGrok.ts")}" "$@"\n`, { mode: 0o755 });
   const spec: SdkLaunchSpec = {
+    ...(opts.stalePrefix ? { spawnPrefix: [path.join(dir, "removed", "cast"), "_disclaimed", "--"] } : {}),
     agent: "grok",
     conversationId: "conv1",
     sessionId: SESSION,
@@ -37,7 +38,10 @@ async function grokHost(opts: { permissionMode?: string; resume?: boolean } = {}
   };
   const paths = sdkHostPaths(SESSION, dir);
   let exited = false;
-  const host = await runClaudeSdkHost({ spec, paths, env: { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_GROK_LOG: log }, log: () => {}, onExit: () => { exited = true; } });
+  const wrapper = path.join(dir, "cast");
+  const wrapperLog = path.join(dir, "wrapper.log");
+  fs.writeFileSync(wrapper, `#!/bin/sh\necho used > '${wrapperLog}'\nshift 2\nexec "$@"\n`, { mode: 0o755 });
+  const host = await runClaudeSdkHost({ spec, paths, ...(opts.stalePrefix ? { platform: "darwin" as const, castArgv: () => [wrapper] } : {}), env: { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_GROK_LOG: log }, log: () => {}, onExit: () => { exited = true; } });
   const client = new SdkHostClient(SESSION, dir);
   const activity: SdkActivity[] = [];
   const results: Array<{ subtype: string; isError: boolean; error: { kind: string } | null }> = [];
@@ -49,7 +53,7 @@ async function grokHost(opts: { permissionMode?: string; resume?: boolean } = {}
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
   cleanups.push(async () => { client.close(); await host.stop(); });
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf-8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-  return { host, client, activity, results, permissions, calls, exited: () => exited };
+  return { host, client, activity, results, permissions, calls, wrapperLog, exited: () => exited };
 }
 
 const T = 20_000;
@@ -171,3 +175,9 @@ describe("grok on the direct backend", () => {
     expect(activity.find((a) => a.sessionBoundary)).toMatchObject({ status: "idle", sessionBoundary: true });
   }, 60_000);
 });
+
+test("a saved Grok prefix heals through the current Mac wrapper", async () => {
+  const h = await grokHost({ stalePrefix: true });
+  await h.host.session.ready;
+  expect(fs.readFileSync(h.wrapperLog, "utf8").trim()).toBe("used");
+}, 30_000);

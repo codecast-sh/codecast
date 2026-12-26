@@ -22,6 +22,8 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["decisions", "by_user_id", "user_id"],
   ["patterns", "by_user_id", "user_id"],
   ["recovery_passes", "by_user_device", "user_id"],
+  // The logins of their machines' accounts, a teammate's pooled one included.
+  ["device_account_names", "by_user_device", "user_id"],
   ["sync_cursors", "by_user_id", "user_id"],
   ["rate_limits", "by_user_endpoint", "user_id"],
   ["pending_messages", "by_user_status", "from_user_id"],

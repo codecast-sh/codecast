@@ -377,7 +377,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     localFirst: true,
     // `parked_on` is painted from the picked row before the server checks it; the echo's object replaces it whole.
-    unprotectedFields: ["reask_at", "parked_on", "reexplain_req", "reexplain_off"],
+    unprotectedFields: ["reask_at", "parked_on", "reexplain_req", "reexplain_off", "answer_unconfirmed"],
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",

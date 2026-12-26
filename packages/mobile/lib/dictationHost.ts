@@ -10,6 +10,7 @@ import { micTapSupported, startAsrCapture } from './asrCapture';
 import { getCallSnapshot } from './calls/callManager';
 import { getRecorderSnapshot } from './recorder';
 import { optionalNative } from './optionalNative';
+import { stopReadAloud } from './readAloud/player';
 
 export const DICTATION_NEEDS_UPDATE = 'Dictation needs a newer app version';
 export const DICTATION_NEEDS_MIC = 'Codecast needs the microphone to dictate. Turn it on in Settings.';
@@ -51,6 +52,8 @@ function releaseAudioSession() {
 export function phoneDictationHost(convex: ConvexReactClient, languages: string[]): DictationHost {
   return {
     async open(events, signal) {
+      // The microphone is about to open: a reply being read aloud stops, so its voice is never heard as the person's.
+      stopReadAloud();
       if (!micTapSupported()) throw new Error(DICTATION_NEEDS_UPDATE);
       const busy = micBusy();
       if (busy) throw new Error(busy);

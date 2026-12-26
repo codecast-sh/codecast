@@ -62,6 +62,27 @@ describe("planCargoApply — the owner's claude profile", () => {
     expect(planCargoApply("sessions", { unset: ["claude_profile"] }, theirs, ME).refetch).toBe(false);
     expect(planCargoApply("sessions", { patch: { claude_profile: "go" } }, plain).refetch).toBe(false);
   });
+
+  // The account a session runs on is on a teammate's row too, while its person hides no email.
+  test("an account set, switched or cleared refetches the row for its owner and for a teammate alike, and never lands", () => {
+    for (const user_id of [ME, "u-owner"]) {
+      const none = { _id: "s1", user_id, title: "t", cc_account: null, codex_account: null };
+      const held = { ...none, cc_account: "work", codex_account: "codex@example.dev" };
+      for (const [cargo, row] of [
+        [{ patch: { cc_account: "work" } }, none],
+        [{ patch: { cc_account: "second", title: "t2" } }, held],
+        [{ patch: { codex_account: "other@example.dev" } }, held],
+        [{ unset: ["cc_account"] }, held],
+        [{ unset: ["codex_account"] }, held],
+      ] as const) {
+        const p = planCargoApply("sessions", cargo as any, row, ME);
+        expect({ user_id, cargo, refetch: p.refetch }).toEqual({ user_id, cargo, refetch: true });
+        expect("cc_account" in p.fields || "codex_account" in p.fields).toBe(false);
+      }
+      expect(planCargoApply("sessions", { patch: { cc_account: "work", codex_account: "codex@example.dev", title: "t2" } }, held, ME)).toMatchObject({ refetch: false, fields: { title: "t2" } });
+      expect(planCargoApply("sessions", { unset: ["cc_account"] }, none, ME).refetch).toBe(false);
+    }
+  });
 });
 
 describe("planCargoApply — tasks/docs/plans/projects", () => {

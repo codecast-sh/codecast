@@ -13,7 +13,7 @@
 //   • Every processor records its event through gitEvents.recordGitEvent with a
 //     dedupe key, so a redelivery costs nothing.
 //   • Every stored delivery ends up processed, whether or not anything handled
-//     it. An unhandled row left unprocessed sits in the by_processed index
+//     it. An unhandled row left unprocessed sits in the unprocessed queue
 //     forever and every catch-up sweep pays for it again.
 
 import { fitWebhookPayload } from "./lib/webhookPayload";
@@ -68,6 +68,9 @@ import { withPrParts } from "./lib/prParts";
 import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnded";
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
+import { mayWakeShepherd } from "./lib/prWakeAuthor";
+import { newestRows } from "./lib/prWakeContext";
+import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
 
@@ -85,10 +88,6 @@ const CHECK_MERGE_STATE_DELAY_MS = 10 * 1000;
 // How long a review's webhook wake waits for codecast's own delivery of the
 // same review to the owning session (reviews.deliverSubmittedReview).
 const DIRECT_DELIVERY_GRACE_MS = 20 * 1000;
-
-const isHumanReviewer = (user: { login?: string; type?: string } | undefined, pr: Doc<"pull_requests">) =>
-  !!user?.login && user.type !== "Bot" && !user.login.toLowerCase().endsWith("[bot]")
-  && user.login.toLowerCase() !== pr.author_github_username?.toLowerCase();
 
 // Event kinds some processor consumes. A delivery of any other kind is stored
 // for the record and marked processed on the spot.
@@ -912,7 +911,7 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!body?.trim());
-    if (worthWaking && changed && isHumanReviewer(review.user, pr) && event.action !== "dismissed") {
+    if (worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association)) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
       // A reviewer with a codecast account may have sent this review through
@@ -971,10 +970,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
   // A note codecast just submitted in a review may echo back before its GitHub
   // id was recorded here. The same words on the same line of the same pull
   // request from a row GitHub has no id for is that note: adopt it.
-  const twin = (await ctx.db
-    .query("review_comments")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect())
+  const twin = (await newestRows(ctx, "review_comments", pr._id)).rows
     .find((row: any) =>
       row.codecast_origin && !row.github_comment_id
       && row.file_path === comment.path && row.content === comment.body
@@ -1019,6 +1015,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     updated_at: new Date(comment.updated_at).getTime(),
     github_edited_at: new Date(comment.updated_at).getTime(),
     author_github_username: comment.user?.login,
+    author_github_id: githubIdOf(comment.user),
     author_association: comment.author_association ?? undefined,
     author_kind: "github" as const,
     author_avatar_url: comment.user?.avatar_url,
@@ -1052,7 +1049,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  if (isHumanReviewer(comment.user, pr) && comment.body?.trim()) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
   }
   return true;
@@ -2146,9 +2143,12 @@ export const processCommentWebhooks = internalMutation({
   },
   handler: async (ctx, args) => {
     const limit = args.limit ?? 10;
+    // Only deliveries no CI drain owns (they carry no ci_repository). CI is over 95% of what GitHub sends, about ten
+    // a second: with them in the range, each one stored threw this pass away, so passes ran up to three minutes apart,
+    // and a CI backlog filled the batch ahead of the comments (2026-12-25).
     const events = await ctx.db
       .query("github_webhook_events")
-      .withIndex("by_processed", (q) => q.eq("processed", false))
+      .withIndex("by_ci_pending", (q) => q.eq("ci_repository", undefined).eq("processed", false))
       .take(limit);
 
     const results = [];
@@ -2182,7 +2182,7 @@ export const processCommentWebhooks = internalMutation({
         // A comment delivery is done once handled, whether or not it changed a
         // row: an untracked pull request or our own echo stays that way on every
         // retry. Left unprocessed, such
-        // rows filled the head of by_processed (a bot editing its PR comments,
+        // rows filled the head of the queue (a bot editing its PR comments,
         // 2026-10-16) and this sweep never reached a comment behind them.
         const applied = await handler(ctx, payload);
         await ctx.db.patch(event._id, { processed: true });
@@ -2221,6 +2221,8 @@ async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
     content: comment.body,
     updated_at: editedAt,
     github_edited_at: editedAt,
+    // An edited ask is a new ask: the next wake lists it again, whoever spoke since.
+    ...(existing.content !== comment.body ? { shepherd_listed_at: undefined } : {}),
   });
 
   return true;
@@ -2274,25 +2276,20 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     return false;
   }
 
-  await ctx.db.insert("review_comments", {
-    pull_request_id: pr._id,
-    github_comment_id: comment.id,
-    content: comment.body,
-    resolved: false,
-    created_at: new Date(comment.created_at).getTime(),
-    updated_at: new Date(comment.updated_at).getTime(),
-    github_edited_at: new Date(comment.updated_at).getTime(),
-    author_github_username: comment.user.login,
-    author_association: comment.author_association ?? undefined,
-    codecast_origin: false,
-  });
+  if (!(await storePageComment(ctx, pr, comment))) return false;
+
+  // Stored for everyone, woken on only for a person with a role who is not the
+  // author or the session itself. A redelivery stops at the existing row above.
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
+    await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
+  }
 
   return true;
 }
 
 // Deliveries past any use. A stored delivery is read for two things only: the
 // duplicate check by delivery_id (GitHub retries within hours) and the
-// unprocessed queues (by_processed, by_ci_pending), which drain within
+// unprocessed queues (by_ci_pending), which drain within
 // minutes. Nothing pruned them, so every delivery stayed forever: 2.9M rows and
 // 63 GB of Postgres on 2026-10-22, about 160k more a day (ct-60898). A page
 // at a time, paced, so the backlog drains without crowding live writes.

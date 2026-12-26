@@ -110,3 +110,33 @@ test('a change card leads with its Revise note: Send answers Revise, never bare 
   TestRenderer.act(() => { send.props.onPress(); });
   expect(answers).toEqual([{ index: 2, text: 'Revise: Tighten the copy' }]);
 });
+
+const form = {
+  kind: 'form' as const,
+  options: [],
+  form: { fields: [
+    { key: 'region', label: 'Region', type: 'select', options: ['North', 'South'] },
+    { key: 'size', label: 'Size', type: 'select', options: ['Small', 'Large'] },
+    { key: 'tell', label: 'Send a notice', type: 'bool' },
+  ] },
+};
+
+test('a form starts with nothing chosen and is sent only once each menu and yes/no is answered', () => {
+  const { r, answers, option } = mount(true, form);
+  const chips = () => r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.props.accessibilityRole === 'radio');
+  const chip = (label: string) => chips().find((n) => n.findAll((c) => (c.type as unknown) === 'Text' && c.props.children === label).length > 0)!;
+  const red = () => r.root.findAll((n) => (n.type as unknown) === 'Text' && ([] as any[]).concat(n.props.style).some((s) => s?.color === look.danger)).map((n) => n.props.children);
+  const press = (label: string) => TestRenderer.act(() => { chip(label).props.onPress(); });
+  const send = () => option('Send this answer');
+  expect(chips().filter((c) => c.props.accessibilityState.selected)).toHaveLength(0);
+  expect(send().props.accessibilityState).toEqual({ disabled: true });
+  press('South');
+  TestRenderer.act(() => { send().props.onPress(); });
+  expect(answers).toEqual([]);
+  expect(red()).toEqual(['Size', 'Send a notice']);
+  press('Small');
+  press('No');
+  expect(red()).toEqual([]);
+  TestRenderer.act(() => { send().props.onPress(); });
+  expect(answers).toEqual([{ json: { region: 'South', size: 'Small', tell: false }, chosen: true }]);
+});

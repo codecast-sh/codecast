@@ -10,11 +10,12 @@
 // framework, no external script. Fonts come from the same Google Fonts source
 // the injected bar already uses.
 
-import { Marked, type Tokens } from "marked";
+import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import hljs from "highlight.js/lib/common";
 import { escHtml, escAttr } from "./htmlEscape";
 import { PAGE_WHEEL_JS, PAGE_WHEEL_MESSAGE } from "@codecast/shared/render";
 import { PAGE_HOSTED_JS } from "@codecast/shared/contracts";
+import { PAGE_PICTURE_SOURCE } from "@codecast/shared/contracts/pagePictures";
 
 // GitHub-style heading slugs: lowercase, strip punctuation, spaces to hyphens,
 // numeric suffix on repeats. One `seen` map per render keeps ids unique
@@ -41,10 +42,26 @@ function highlight(code: string, lang: string | undefined): { html: string; lang
   return { html: escHtml(code), lang: name || null };
 }
 
+// A bare or <bracketed> web address is a link in markdown. The page's own copy
+// of a picture stands where such an address was, so it is one too.
+const PICTURE_LINK = new RegExp(`<(${PAGE_PICTURE_SOURCE})>|${PAGE_PICTURE_SOURCE}`);
+const PICTURE_LINK_HERE = new RegExp(`^(?:${PICTURE_LINK.source})`);
+const pictureLink: TokenizerAndRendererExtension = {
+  name: "pictureLink",
+  level: "inline",
+  start: (src) => src.match(PICTURE_LINK)?.index,
+  tokenizer(src) {
+    const m = this.lexer.state.inLink ? null : src.match(PICTURE_LINK_HERE);
+    return m ? { type: "pictureLink", raw: m[0], href: m[1] ?? m[0] } : undefined;
+  },
+  renderer: ({ href }) => `<a href="${href}">${href}</a>`,
+};
+
 function createMarked(): Marked {
   const seen = new Map<string, number>();
   return new Marked({
     gfm: true,
+    extensions: [pictureLink],
     renderer: {
       heading({ tokens, depth }: Tokens.Heading) {
         const inner = this.parser.parseInline(tokens);

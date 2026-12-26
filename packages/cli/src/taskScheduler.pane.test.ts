@@ -6,6 +6,7 @@ import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
 import { paneChildren, runAgentMayLive, runPaneFinished, runningTriggerRuns } from "./triggerPane.js";
 import type { SyncService } from "./syncService.js";
 import { strictStub } from "./test-helpers/strictStub.js";
+import { makeScheduler } from "./test-helpers/taskSchedulerHarness.js";
 
 // Whether a trigger run's tmux pane still has a live agent in it. Split out of
 // taskScheduler.test.ts for its max-lines cap.
@@ -318,4 +319,39 @@ describe("a trigger run's session id learned after launch", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+// tr-15620 (2026-12-25): a run resumed a session last launched in cc-resume-…, its launch named no
+// session, and every status it posted was dropped as that older launch's: the session read idle all run.
+describe("a run that resumes a parked session", () => {
+  it("is that session's current launch, so its status posts are believed", async () => {
+    const tmux = await import("./tmux.js");
+    const spawner = await import("./delivery/spawnAgentTmux.js");
+    const { launchTokenLedger } = await import("./launchToken.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-token-"));
+    const savedDir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = dir;
+    const has = spyOn(tmux, "hasTmux").mockReturnValue(true);
+    let token = "";
+    const spawn = spyOn(spawner, "spawnAgentTmux").mockImplementation(async (o: any) => {
+      token = o.launchToken;
+      return { ok: true } as any;
+    });
+    const task = { _id: "task-parked-1", title: "sweep", prompt: "go", mode: "apply", project_path: dir, parked_run_session_uuid: "parked-uuid" };
+    const { scheduler } = makeScheduler([task], { claimResult: (t) => t, runsFile: path.join(dir, "trigger-runs.json") });
+    try {
+      const earlier = launchTokenLedger().issue("cc-resume-parked", "parked-uuid");
+      await scheduler.poll();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(launchTokenLedger().admit({ sessionId: "parked-uuid", token, newTurn: true })).toMatchObject({ decision: "accept" });
+      expect(launchTokenLedger().admit({ sessionId: "parked-uuid", token: earlier })).toMatchObject({ decision: "drop" });
+    } finally {
+      scheduler.stop?.();
+      spawn.mockRestore();
+      has.mockRestore();
+      if (savedDir === undefined) delete process.env.CODECAST_DIR;
+      else process.env.CODECAST_DIR = savedDir;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

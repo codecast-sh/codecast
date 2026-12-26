@@ -14,6 +14,7 @@
 // which does nothing once the card was answered, raised again, or the wait
 // moved on.
 
+import { personNameFor } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { askCore, peopleFor, withdrawCore, type AnsweredBy } from "../sessionDecisions";
 import { enqueuePendingMessage } from "../pendingMessages";
@@ -105,7 +106,7 @@ export async function withdrawPersonCards(ctx: Ctx, w: { decision_id?: Id<"sessi
 
 async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string> {
   const u = userId ? await ctx.db.get(userId) : null;
-  return u?.name || u?.email || "Your person";
+  return u ? personNameFor(u, null) : "Your person";
 }
 
 /** A person wait's card, or its escalation, was resolved (every path:

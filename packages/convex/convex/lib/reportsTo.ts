@@ -2,6 +2,7 @@
 // (sessionOwnership's reparent path): who made the change, what it did to the
 // owners, and where the session's questions go now.
 import type { Id } from "../_generated/dataModel";
+import type { Namer } from "./personNaming";
 import { personName, tellSession } from "./sessionTell";
 import { ownersNow, type OwnersSnapshot } from "./ownersAudit";
 
@@ -109,6 +110,11 @@ export async function reportsToOf(ctx: { db: any }, conversationId: Id<"conversa
   const primary = row?.owner_user_id;
   const user = primary ? await read(primary) : null;
   return user ? { kind: "user", user_id: user._id, name: personName(user) } : null;
+}
+
+/** `reportsToOf` as the reader of a screen sees it: a person is named the way the reader may read them. The line a session is told keeps the neutral name. */
+export async function reportsToFor(ctx: { db: any }, r: ReportsTo | null, namer: Namer): Promise<ReportsTo | null> {
+  return r?.kind === "user" ? { ...r, name: await namer.name(await ctx.db.get(r.user_id)) } : r;
 }
 
 export const reportsToKey = (r: ReportsTo | null): string => !r ? "" : r.kind === "role" ? `role:${r.role_id}` : r.kind === "session" ? `session:${r.conversation_id}` : `user:${r.user_id}`;

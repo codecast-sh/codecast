@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { closeReturnsOnDone, isClosedSession, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
@@ -204,7 +205,7 @@ export const notifyTeamSessionStart = internalMutation({
     );
     const teamMembers = memberUsers.filter((u: any): u is NonNullable<typeof u> => u !== null);
 
-    const actorName = user.name || user.email || "Someone";
+    const actorName = personNameFor(user, null);
     let body = conversation.title || conversation.project_path?.split("/").pop() || "New session";
     // The first prompt is content: it names an untitled session only for a
     // team the session's content is shared with.

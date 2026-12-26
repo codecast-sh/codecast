@@ -134,6 +134,9 @@ export interface WorkflowNode {
   // A subject station that waits on, rather than sends back to be checked, a change its turn left as it was and
   // disputed nothing of (subjectHold.ts).
   hold_unchanged?: boolean;
+  // A station of a segment composed with its `dry_run` param set (Union's change-proof): it lands nothing, so the run
+  // never says it landed a change, even one main already holds (runner.ts landingIds).
+  dry_run?: boolean;
   // A stop whose own words say all of how the change stands (it left the run, a fix the run cannot take): the run's
   // end message adds no "was not merged, run it again" to them (subjectStation.ts runEndMessage).
   whole_stop?: boolean;

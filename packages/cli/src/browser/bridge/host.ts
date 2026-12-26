@@ -54,6 +54,7 @@ import { spawnScoped } from "../../memoryScope.js";
 import { entryArgv } from "../../bunIsolation.js";
 import { launchdJobPlistXml, startLaunchdJob } from "../../launchdJob.js";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -495,7 +496,9 @@ export const bridgeHostPlistXml = launchdJobPlistXml;
 /**
  * Respawn ourselves as the host, detached, writing to bridgeHostLogPath().
  * Under bun/node the entry script must be repeated; in the compiled binary
- * process.execPath IS the cast binary.
+ * process.execPath IS the cast binary. It runs in the home directory: the host
+ * serves every session on the machine, and one left in the worktree of the
+ * session that started it keeps `cast ws destroy` from removing that tree.
  */
 const respawnDetached: BridgeHostStarter = (state) => {
   const base = path.basename(process.execPath).toLowerCase();
@@ -505,7 +508,7 @@ const respawnDetached: BridgeHostStarter = (state) => {
   if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [command!, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
   const log = fs.openSync(bridgeHostLogPath(), "a", 0o600);
   try {
-    const child = spawnScoped("shared", command!, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawnScoped("shared", command!, args, { detached: true, cwd: os.homedir(), stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);

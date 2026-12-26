@@ -28,6 +28,8 @@ export type SheetItem = {
   /** Renders a check beside the label: the current pick in a picker sheet. */
   selected?: boolean;
   destructive?: boolean;
+  /** This row stops the voice that is reading: a popup that holds it leaves the voice going. */
+  stopsReading?: boolean;
 };
 
 export type AlertButton = {
@@ -45,6 +47,9 @@ export type Popup =
       /** Set on a sheet that picks several: a tap runs at once, the sheet stays
        *  up and draws these rows again, and Done takes it down. */
       redraw?: () => SheetItem[];
+      /** Set with `redraw`: the sheet calls it while it is on screen, and the
+       *  `redraw` it hands over draws the rows again when what they show changed. */
+      subscribe?: (redraw: () => void) => () => void;
     }
   | { kind: 'alert'; title: string; message?: string; buttons: AlertButton[] }
   | {
@@ -60,6 +65,11 @@ export type Popup =
       onSubmit: (text: string) => void;
     }
   | { kind: 'date'; title: string; onPick: (until: number) => void };
+
+/** Whether a popup leaves the voice of a read-aloud going: only the menu that holds its Stop does. Any other popup takes every press, so the Stop pill under it is out of reach. */
+export function popupKeepsVoice(popup: Popup): boolean {
+  return popup.kind === 'sheet' && popup.items.some((i) => i.stopsReading);
+}
 
 type Shown = Popup & { id: number };
 
@@ -96,9 +106,11 @@ export function showActionSheet(title: string | undefined, items: SheetItem[], o
 }
 
 /** A menu that picks several. A tap acts at once and `items` is read again for
- *  the new checks; the sheet stays until Done, a tap outside or a drag down. */
-export function showPickSheet(title: string | undefined, items: () => SheetItem[]) {
-  push({ kind: 'sheet', title, items: items(), redraw: items });
+ *  the new checks; the sheet stays until Done, a tap outside or a drag down.
+ *  `subscribe`, when given, runs while the sheet is mounted (and is undone when
+ *  it goes), so rows that change under it are drawn again without a tap. */
+export function showPickSheet(title: string | undefined, items: () => SheetItem[], subscribe?: (redraw: () => void) => () => void) {
+  push({ kind: 'sheet', title, items: items(), redraw: items, subscribe });
 }
 
 /** A dialog. With no buttons it is a notice with one OK. */

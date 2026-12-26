@@ -10,13 +10,12 @@ import { enqueuePendingMessage } from "./pendingMessages";
  * So the move queues the continue itself. Call it after the conversation is
  * re-homed (delivery follows the new owner) and before the managed rows that
  * say a turn was running are released or dropped.
+ * `interrupted` is what the mover saw when it stopped the agent; without it
+ * (an older CLI, or a move no mover ran) those rows decide, and they can lag
+ * the agent: a finished session was told its turn was stopped (ct-117572).
  */
-export async function queueMoveContinueIfMidTurn(ctx: any, conversationId: Id<"conversations">, fromUserId: Id<"users">): Promise<void> {
-  const managed = await ctx.db
-    .query("managed_sessions")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
-  if (!managed.some((row: any) => MID_TURN_AGENT_STATUSES.has(row.agent_status ?? ""))) return;
+export async function queueMoveContinueIfMidTurn(ctx: any, conversationId: Id<"conversations">, fromUserId: Id<"users">, interrupted?: boolean): Promise<void> {
+  if (!(interrupted ?? (await readsMidTurn(ctx, conversationId)))) return;
   // A second move before the first resumed still reads the turn as running;
   // one continue, delivered wherever the session lands, is enough.
   for (const status of ["pending", "held"]) {
@@ -32,4 +31,12 @@ export async function queueMoveContinueIfMidTurn(ctx: any, conversationId: Id<"c
     content: MOVE_INTERRUPT_MESSAGE,
     client_id: moveContinueClientId(String(conversationId), Date.now()),
   });
+}
+
+async function readsMidTurn(ctx: any, conversationId: Id<"conversations">): Promise<boolean> {
+  const managed = await ctx.db
+    .query("managed_sessions")
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
+    .collect();
+  return managed.some((row: any) => MID_TURN_AGENT_STATUSES.has(row.agent_status ?? ""));
 }

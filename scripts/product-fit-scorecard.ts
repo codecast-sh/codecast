@@ -9,11 +9,11 @@
 // Reads PostHog project 354151 with the personal key in ~/.config/posthog/key
 // (query:read on that project). Prints aggregates only: no emails, no ids.
 //
-// Queries stay small on purpose (raw rows for the cohort, joined here): a
-// HogQL self-join over events hits PostHog's execution cap.
+// PostHog returns at most 50,000 rows whatever the limit says, so a query that
+// grows with traffic aggregates to one row per person there.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PROJECT = 354151;
@@ -26,6 +26,7 @@ const COHORTS_START = "2026-08-09T12:00:00Z";
 const KEPT_AFTER_DAYS = 10;
 const KEPT_MIN_DAYS = 3;
 const MATURE_DAYS = 14;
+const MAX_ROWS = 50_000;
 const INTERNAL = /@(almostcandid\.com|codecast\.sh|example\.com|test\.com)$/;
 
 const key = readFileSync(join(homedir(), ".config/posthog/key"), "utf8").trim();
@@ -38,6 +39,7 @@ async function hogql(query: string): Promise<any[][]> {
   });
   const body: any = await res.json();
   if (!body.results) throw new Error(`PostHog: ${JSON.stringify(body).slice(0, 300)}`);
+  if (body.results.length >= MAX_ROWS) throw new Error(`PostHog cut this query at ${MAX_ROWS} rows: ${query.slice(0, 120)}`);
   return body.results;
 }
 
@@ -63,7 +65,7 @@ const cohort = `(select person_id from events where event = 'first_session_synce
 const activeDays = new Map<string, Set<string>>();
 for (const [pid, day] of await hogql(
   `select person_id, toDate(timestamp) d from events where event = 'inbox_digest_heartbeat' and timestamp > '${COHORTS_START}'
-   and person_id in ${cohort} group by person_id, d limit 100000`,
+   and person_id in ${cohort} group by person_id, d limit ${MAX_ROWS}`,
 )) {
   if (!activeDays.has(pid)) activeDays.set(pid, new Set());
   activeDays.get(pid)!.add(day);
@@ -73,19 +75,16 @@ for (const [pid, day] of await hogql(
 // second person enter the picture (a team join or an invite link).
 const sawProduct = new Set<string>();
 const joinedTeam = new Set<string>();
-for (const [pid, t, path] of await hogql(
-  `select person_id, timestamp, properties.$pathname from events where event = '$pageview' and timestamp > '${COHORTS_START}'
-   and person_id in ${cohort}
-   and (properties.$pathname = '/inbox' or properties.$pathname like '/conversation/%' or properties.$pathname like '/join/%' or properties.$pathname = '/settings/team/join')
-   limit 100000`,
+const teamPath = `(e.properties.$pathname like '/join/%' or e.properties.$pathname = '/settings/team/join')`;
+const productPath = `(e.properties.$pathname = '/inbox' or e.properties.$pathname like '/conversation/%')`;
+for (const [pid, saw, joined] of await hogql(
+  `select e.person_id, countIf(${productPath} and e.timestamp <= f.t0 + interval 1 day), countIf(${teamPath} and e.timestamp <= f.t0 + interval 3 day)
+   from events e join (select person_id, min(timestamp) as t0 from events where event = 'first_session_synced' and timestamp > '${COHORTS_START}' group by person_id) f on f.person_id = e.person_id
+   where e.event = '$pageview' and e.timestamp > '${COHORTS_START}' and e.timestamp >= f.t0 - interval 5 minute and (${productPath} or ${teamPath})
+   group by e.person_id limit ${MAX_ROWS}`,
 )) {
-  const t0 = firstSync.get(pid);
-  if (t0 === undefined) continue;
-  const dt = Date.parse(t) - t0;
-  if (dt < -5 * 60_000) continue;
-  const isTeam = path.startsWith("/join/") || path === "/settings/team/join";
-  if (isTeam && dt <= 3 * DAY) joinedTeam.add(pid);
-  if (!isTeam && dt <= DAY) sawProduct.add(pid);
+  if (saw > 0) sawProduct.add(pid);
+  if (joined > 0) joinedTeam.add(pid);
 }
 
 type Row = { week: string; synced: number; saw_product_24h: number; joined_team_3d: number; mature: boolean; kept: number | null };
@@ -124,19 +123,28 @@ const loops = (
 // Teams (decision sd-432, teams first): read from prod Convex, since team
 // membership never reaches PostHog. A team counts as live when 2+ of its
 // people were active (app open, send or daemon) in the last 7 days.
+// run.sh reaches prod with the vault's key and logs the read. The convex CLI
+// exits before a pipe drains, which cuts piped output at 64 KB, so it writes to
+// a file only this account can read, removed once parsed.
 function convexRows(args: string[]): any[] {
-  const out = execFileSync("npx", ["convex", ...args], {
-    cwd: join(import.meta.dir, "../packages/convex"),
-    env: { ...process.env, CONVEX_DEPLOYMENT: "" },
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  const at = out.indexOf("[");
-  return JSON.parse(out.slice(at, out.lastIndexOf("]") + 1));
+  const dir = mkdtempSync(join(tmpdir(), "scorecard-"));
+  try {
+    const file = join(dir, "rows.json");
+    const fd = openSync(file, "wx", 0o600);
+    try {
+      execFileSync(join(import.meta.dir, "../packages/convex/run.sh"), args, { stdio: ["ignore", fd, "inherit"] });
+    } finally {
+      closeSync(fd);
+    }
+    const out = readFileSync(file, "utf8");
+    return JSON.parse(out.slice(out.indexOf("["), out.lastIndexOf("]") + 1));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 const teamRows = convexRows(["data", "teams", "--limit", "5000", "--format", "jsonArray"]);
 const memberRows = convexRows(["data", "team_memberships", "--limit", "20000", "--format", "jsonArray"]);
-const userRows = convexRows(["run", "users:listUsers", "{}"]);
+const userRows = convexRows(["users:listUsers", "{}"]);
 const userById = new Map(userRows.map((u) => [u._id, u]));
 const lastSeen = (u: any) => Math.max(u.last_heartbeat ?? 0, u.last_message_sent_at ?? 0, u.daemon_last_seen ?? 0);
 const teams = teamRows

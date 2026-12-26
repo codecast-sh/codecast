@@ -232,6 +232,18 @@ describe("where a deploy step runs", () => {
     expect(leftOver(checkout)).toEqual({ branches: "", worktrees: 2 });
   }, T);
 
+  test("a kept tree that lost its .git link is made again, and the checkout around it keeps its edits and its branch", async () => {
+    expect((await send(checkout, landed)).code).toBe(0);
+    fs.rmSync(path.join(kept(), ".git"));
+    const before = [git(checkout, "status", "--porcelain"), git(checkout, "symbolic-ref", "HEAD"), git(checkout, "rev-parse", "HEAD")];
+    expect((await send(checkout, landed)).code).toBe(0);
+    expect([git(checkout, "status", "--porcelain"), git(checkout, "symbolic-ref", "HEAD"), git(checkout, "rev-parse", "HEAD")]).toEqual(before);
+    expect(fs.readFileSync(path.join(checkout, "notes.md"), "utf8")).toBe("notes, edited by another session\n");
+    expect(fs.existsSync(path.join(checkout, "draft.txt"))).toBe(true);
+    expect(git(kept(), "rev-parse", "--show-toplevel")).toBe(kept());
+    expect(git(kept(), "rev-parse", "HEAD")).toBe(landed);
+  }, T);
+
   test("one step at a time holds the tree: another waits for it", async () => {
     const first = await stepCheckout(checkout, landed, "scripts/send.sh $sha", { target: "cli" });
     if ("error" in first) throw new Error(first.error);

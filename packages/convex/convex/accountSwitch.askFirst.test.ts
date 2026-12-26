@@ -218,6 +218,23 @@ describe("the ask reaches the person, once, and does not outlive its incident", 
     expect(notes()).toHaveLength(1);
   });
 
+  // #602: the ask names the machine's logins, which are addresses. Only the machine's owner gets them.
+  test("the machine's owner reads the accounts in the ask, the session's other party is told it waits for the owner", async () => {
+    const f = fixture();
+    f.tables.users.push({ _id: "users_mate", name: "Mate" });
+    f.tables.conversations[0].owner_user_id = "users_mate";
+    f.tables.session_owners = [];
+    await f.run();
+    const mine = f.tables.notifications.filter((n) => n.recipient_user_id === "users_owner");
+    const theirs = f.tables.notifications.filter((n) => n.recipient_user_id === "users_mate");
+    expect(mine).toHaveLength(1);
+    expect(mine[0].message).toStartWith("Switch to fresh? ");
+    expect(mine[0].message).toContain("spent@example.com");
+    expect(theirs).toHaveLength(1);
+    expect(theirs[0].message).toContain("waiting for the machine's owner to approve the switch");
+    expect(JSON.stringify(theirs)).not.toMatch(/@example\.com|fresh|spent/);
+  });
+
   test("once nothing is parked, the stale proposal is cleared", async () => {
     const f = fixture();
     await f.run();

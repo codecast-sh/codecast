@@ -127,7 +127,45 @@ test("the backend's own origin is its web host, its Convex cloud host, its Conve
   assert.equal(isBackendOrigin("https://pages.example.com", where), false, "a host of its own");
   assert.equal(isBackendOrigin("https://pages.example.com/pages", where), false);
   assert.equal(isBackendOrigin("https://codecast.example.com.evil.net", where), false);
-  assert.equal(isBackendOrigin("https://pages.example.com:8443", { server: "https://pages.example.com", convex: null }), false, "another port is another origin");
+  assert.equal(isBackendOrigin("https://pages.example.com/cli-tools", where), false, "a path that only starts with the same letters");
+  assert.equal(isBackendOrigin("https://www.codecast.example.com/pages/a", where), false, "only the web server's exact route");
+});
+
+// Addresses a server's redirect could name that reach the backend, though their origin string is another one.
+const AROUND = {
+  "the web host on another port": { location: `https://codecast.example.com:8443/${SLUG}`, code: "own-origin" },
+  "the Convex host on another port": { location: `https://backend.example.com:3210/${SLUG}`, code: "own-origin" },
+  "the Convex site twin on another port": { location: `https://backend.convex.site:8443/${SLUG}`, code: "own-origin", convex: "https://backend.convex.cloud" },
+  "the web host with a dot at the end": { location: `https://codecast.example.com./${SLUG}`, code: "own-origin" },
+  "the Convex host with a dot at the end, on another port": { location: `https://backend.example.com.:3210/${SLUG}`, code: "own-origin" },
+  "codecast.sh's page host with a dot at the end": { location: `https://a.codecast.sh./${SLUG}`, code: "codecast-edge" },
+  "codecast.sh's page host on another port": { location: `https://a.codecast.sh:8443/${SLUG}`, code: "codecast-edge" },
+  "the backend's routes under /http, on a host not saved": { location: `${CONVEX_SITE}/http/cli/a/${SLUG}`, code: "own-origin", convex: null },
+  "the web server's own route on its www name": { location: `https://www.codecast.example.com/a/${SLUG}`, code: "no-address" },
+};
+
+test("with headers saved, no address that reaches the backend installs, however it is written", async () => {
+  for (const [label, { location, code, convex = CONVEX_CLOUD }] of Object.entries(AROUND)) {
+    const asked = scripted([redirect(location)]);
+    assert.equal(await codeOf(planPage({ server: SERVER, slug: SLUG, access: { pairs: PAIRS, convex }, fetchImpl: asked.fetchImpl })), code, label);
+    assert.equal(asked.calls.length, 1, `${label}: nothing was sent there`);
+  }
+});
+
+test("a record that names such an address stops as well, and gets no headers", () => {
+  for (const [label, { location, convex = CONVEX_CLOUD }] of Object.entries(AROUND)) {
+    const page = { base: location.slice(0, -`/${SLUG}`.length), server: SERVER, own: false, proxy: true };
+    assert.deepEqual(accessOfPage(page, { pairs: PAIRS, convex }), { state: "own-origin", pairs: null }, label);
+  }
+});
+
+test("the server and Convex addresses are compared by host name too when they carry a port or a dot themselves", () => {
+  assert.equal(isBackendOrigin("https://codecast.example.com", { server: "https://codecast.example.com:8443", convex: null }), true);
+  assert.equal(isBackendOrigin("https://backend.convex.site", { server: SERVER, convex: "https://backend.convex.cloud.:3210" }), true);
+});
+
+test("without headers, the web server's own route on another name is still no page address", async () => {
+  assert.equal(await codeOf(planPage({ server: SERVER, slug: SLUG, access: { pairs: null, convex: null }, fetchImpl: scripted([redirect(`https://www.codecast.example.com/a/${SLUG}`)]).fetchImpl })), "no-address");
 });
 
 test("with headers saved, a page on the backend's own origin is refused for each of its three hosts, and with none it installs", async () => {

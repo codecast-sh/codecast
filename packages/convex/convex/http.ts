@@ -952,7 +952,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, session_id, message_index, name, note } = body;
+      const { api_token, session_id, message_index, name, note, share } = body;
 
       if (!api_token || !session_id || message_index === undefined) {
         return new Response(JSON.stringify({ error: "Missing api_token, session_id, or message_index" }), {
@@ -967,6 +967,7 @@ http.route({
         message_index,
         name,
         note,
+        share: share === true,
       });
 
       if (result.error) {
@@ -1331,6 +1332,7 @@ http.route({
                 stack: body.stack,
                 category: body.category,
                 card: body.card, ...decisionImpactOf(body),
+                ...(body.check === true ? { check: true } : {}),
                 ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}), // the presenter's answer to the last readers (cast decide edit --reply)
               });
       } else {

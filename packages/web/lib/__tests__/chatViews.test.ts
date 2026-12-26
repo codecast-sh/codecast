@@ -42,6 +42,13 @@ describe("memberHandles", () => {
     expect(memberHandles({ _id: "u6", github_username: "GH", email: "other@x.com" })).toEqual(["gh", "other"]);
   });
 
+  it("a person who hides their address answers to their name and the end of their id, the handle the server resolves", () => {
+    const mia = { _id: "j57abck7x2pq", name: "Mia Cole", email: "mia@x.com", hide_email: true };
+    expect(memberHandles(mia)).toEqual(["mia-cole-k7x2pq"]);
+    expect(memberHandles({ ...mia, email: undefined, name: undefined })).toEqual(["person-k7x2pq"]);
+    expect(memberHandles({ ...mia, github_username: "MiaGh" })).toEqual(["miagh"]);
+  });
+
   it("never gives a person a handle from their display name", () => {
     // chat.ts refuses to match humans on `name` — a self-editable field would
     // let anyone rename themselves to intercept a teammate's mentions.

@@ -91,12 +91,12 @@ export function TeamDomainAccess({ teamId }: { teamId: Id<"teams"> }) {
         </SettingsRow>
       )}
       {requests.map((r) => {
-        const who = r.name || r.email || "Someone";
+        const who = r.name || r.display_name || r.email || "Someone";
         return (
           <SettingsRow
             key={r._id}
             label={who}
-            description={`${r.email ?? ""} asked to join`}
+            description={r.email ? `${r.email} asked to join` : "asked to join"}
           >
             <div className="flex items-center gap-2">
               {r.image && <AvatarImg src={r.image} alt="" className="h-6 w-6 rounded-full" />}

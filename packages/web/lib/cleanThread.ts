@@ -4,8 +4,24 @@ import { sayTextOf } from "../components/castCommand";
 import { FOLD_KEPT_USER_KINDS, isCleanVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, ToolCall, UserMessageKind } from "../components/conversation/types";
 
-/** One agent row a clean thread draws: what it said, the cards that wait on the person, and whether its name heads it. */
-export type CleanRow = { text: string; tools: ToolCall[]; header: boolean };
+/**
+ * One agent row a clean thread draws: what it said, the cards that wait on the
+ * person, and whether its name heads it. `fromContent` is true when `text` is the
+ * message's own words (with the machine tags taken off for display) and false
+ * when it is what the agent said with `cast say`, which is not in the message.
+ */
+export type CleanRow = { text: string; tools: ToolCall[]; header: boolean; fromContent: boolean };
+
+/**
+ * What Read aloud is given for a row: the STORED words of the message, never
+ * the row's display text (stripSystemTags keeps the bodies of antml and command
+ * tags, which are reasoning and commands). False for a clean row that shows
+ * `cast say` words: the person sees other words than the stored message holds,
+ * so the action is absent there.
+ */
+export function readAloudSourceOf(msg: { content?: string }, row: CleanRow | undefined): string | undefined | false {
+  return row && !row.fromContent ? false : msg.content;
+}
 
 export type CleanThread = {
   rows: Map<string, CleanRow>;
@@ -63,10 +79,14 @@ export function buildCleanThread({ timeline, userKindOf, resultOf }: {
     let header = true;
     for (const { msg, says } of ex.members) {
       let text = says.join("\n\n");
-      if (!ex.said && ex.person && ex.lastText === msg._id) text = stripSystemTags(msg.content ?? "").trim();
+      let fromContent = false;
+      if (!ex.said && ex.person && ex.lastText === msg._id) {
+        text = stripSystemTags(msg.content ?? "").trim();
+        fromContent = true;
+      }
       const tools = (msg.tool_calls ?? []).filter((tc) => isCleanVisibleToolCall(tc, resultOf(tc.id)));
       if (!text.trim() && !tools.length) continue;
-      rows.set(msg._id, { text, tools, header });
+      rows.set(msg._id, { text, tools, header, fromContent });
       header = false;
     }
     awaitingReplyTo = ex.person && header ? ex.opener : null;

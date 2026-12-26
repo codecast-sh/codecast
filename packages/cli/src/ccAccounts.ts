@@ -88,6 +88,7 @@ export interface CcProfileMeta {
   // Pooled copy: ccPool.ts
   pool_share_id?: string;
   pool_contributor?: string;
+  pool_hidden?: boolean; pool_label?: string; // whether the sharer hides the login from this person, and the name the copy goes by then (poolDisplay.ts)
   active: boolean;
 }
 

@@ -1,8 +1,8 @@
 // The independent read of a card (lib/cardReaders READER_ANGLES): a card asked with readers waits in `checking`,
 // reaches nobody until both of its current version's readers pass it, and is read again whenever its words change.
 import { describe, expect, test } from "bun:test";
-import { answerCore, askCore, edit, guardClientResolution, listForSessionCore } from "./sessionDecisions";
-import { pagelessCardRefusal, readCheckApplies } from "./lib/cardReaders";
+import { answerCore, ask, askCore, edit, guardClientResolution, listForSessionCore } from "./sessionDecisions";
+import { pagelessCardRefusal, readCheckApplies, rereadOnEdit } from "./lib/cardReaders";
 import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { pendingQueueDecisions } from "./lib/decisionInbox";
 import { standingCard } from "./lib/gateChoices";
@@ -23,7 +23,7 @@ const readerConvs = [
   { _id: "conversations_record2", session_id: "sess-record2", user_id: HOST, message_count: 1, parent_conversation_id: "conversations_plain" },
 ];
 
-async function world(check = true, report_slug: string | undefined = "PageSlug01") {
+async function world(check = true, page: string | null = "PageSlug01") {
   const out = seed({ api_tokens: [{ _id: "api_tokens_1", user_id: HOST, token_hash: await hashToken(TOKEN) }] });
   for (const c of readerConvs) out.tables.conversations.push({ ...c });
   const asked = await askCore(out.ctx, { userId: HOST }, {
@@ -31,7 +31,7 @@ async function world(check = true, report_slug: string | undefined = "PageSlug01
     question: "Should a customer whose card is declined get one retry before we ask for another card?",
     options: twoOptions,
     context_md: "One real case.",
-    report_slug,
+    report_slug: page ?? undefined,
     check,
   });
   return { ...out, asked, row: () => out.tables.session_decisions.find((d: any) => d._id === asked.id) };
@@ -57,11 +57,11 @@ describe("a card asked with readers", () => {
     expect(shaped.read).toMatchObject({ version: 1, passed: 0, of: 2 });
   });
 
-  test("a card with no page, a --run or a form value ask is not held", () => {
+  test("a card with no page, a --run or a trial's card is not held; its kind never matters", () => {
     expect(readCheckApplies({ check: true, report_slug: "x" })).toBe(true);
     expect(readCheckApplies({ check: true })).toBe(false);
     expect(readCheckApplies({ check: true, report_slug: "x", run: true })).toBe(false);
-    expect(readCheckApplies({ check: true, report_slug: "x", kind: "form" })).toBe(false);
+    expect(readCheckApplies({ check: true, report_slug: "x", trial: true })).toBe(false);
     expect(readCheckApplies({ report_slug: "x" })).toBe(false);
   });
 
@@ -70,6 +70,87 @@ describe("a card asked with readers", () => {
     expect(row().status).toBe("pending");
     expect(asked.checking).toBeUndefined();
     expect(inboxOf(tables, asked.id).length).toBeGreaterThan(0);
+  });
+});
+
+describe("a form", () => {
+  const menus = { fields: [
+    { key: "scope", label: "Which orders get the refund?", type: "select" as const, options: ["All late orders", "Only the first"] },
+    { key: "when", label: "When does it start?", type: "select" as const, options: ["Now", "Next month"] },
+  ] };
+  const line = { fields: [{ key: "answer", label: "Billing email", type: "text" as const }] };
+  const QUESTION = "How should late orders be refunded?";
+  /** The ask as the CLI's route makes it. */
+  const post = (ctx: any, args: Record<string, unknown> = {}) =>
+    (ask as any)._handler(ctx, { api_token: TOKEN, session_id: "sess-plain", question: QUESTION, options: [], kind: "form", form: menus, context_md: "One real case.", report_slug: "PageSlug01", check: true, ...args });
+  async function formWorld(args: Record<string, unknown> = {}) {
+    const w = await world();
+    w.tables.session_decisions.splice(0);
+    const asked = await post(w.ctx, args);
+    return { ...w, asked, row: () => w.tables.session_decisions.find((d: any) => d._id === asked.id) };
+  }
+  const pass = async (ctx: any, id: string, version = 1, suffix = "") => {
+    await seat(ctx, id, version, `sess-cold${suffix}`, `sess-record${suffix}`);
+    await read(ctx, id, `sess-cold${suffix}`, "pass");
+    return read(ctx, id, `sess-record${suffix}`, "pass");
+  };
+  const editAs = (ctx: any, args: Record<string, unknown>) => (edit as any)._handler(ctx, { api_token: TOKEN, session_id: "sess-plain", ...args });
+
+  test("two menus and a page wait for both readers, and reach the person once both pass", async () => {
+    const { ctx, tables, asked, row } = await formWorld();
+    expect(asked.checking).toBe(true);
+    expect(row()).toMatchObject({ status: "checking", check_version: 1, kind: "form" });
+    expect(inboxOf(tables, asked.id)).toHaveLength(0);
+    expect(await pendingQueueDecisions(ctx, HOST)).toHaveLength(0);
+    expect((await pass(ctx, asked.id)).passed).toBe(true);
+    expect(row().status).toBe("pending");
+    expect((await pendingQueueDecisions(ctx, HOST)).map((d: any) => d._id)).toContain(asked.id);
+  });
+
+  test("one line of text is held with a page, and goes straight through without one", async () => {
+    expect((await formWorld({ form: line })).row().status).toBe("checking");
+    const { tables, asked, row } = await formWorld({ form: line, report_slug: undefined });
+    expect(row().status).toBe("pending");
+    expect(inboxOf(tables, asked.id).length).toBeGreaterThan(0);
+  });
+
+  test("from a cast that never says it starts readers it goes straight through, so nothing is held with nobody reading it", async () => {
+    const { asked, row } = await formWorld({ check: undefined });
+    expect(asked.checking).toBeUndefined();
+    expect(row().status).toBe("pending");
+    expect(row().check_version).toBeUndefined();
+  });
+
+  test("an edit to its fields is a new version, and leaves the person's queue until it passes", async () => {
+    const { ctx, asked, row } = await formWorld();
+    await pass(ctx, asked.id);
+    expect(await editAs(ctx, { decision_id: asked.id, form: menus })).toMatchObject({ status: "pending" });
+    const fields = [menus.fields[0], { ...menus.fields[1], options: ["Now", "Next year"] }];
+    const r = await editAs(ctx, { decision_id: asked.id, form: { fields } });
+    expect(r).toMatchObject({ status: "checking", reread: true, check_version: 2 });
+    expect(await pendingQueueDecisions(ctx, HOST)).toHaveLength(0);
+    expect((await pass(ctx, asked.id, 2, "2")).passed).toBe(true);
+    expect(row().status).toBe("pending");
+  });
+
+  // An older cast sends no `check` for a form; it still starts readers when the reply says the card is held.
+  test.each([true, undefined])("asked again after it passed (check %p), it is read again", async (check) => {
+    const { ctx, asked, row } = await formWorld();
+    await pass(ctx, asked.id);
+    const again = await post(ctx, { check, context_md: "Another case." });
+    expect(again).toMatchObject({ id: asked.id, updated: true, checking: true, check_version: 2 });
+    expect(row()).toMatchObject({ status: "checking", readers: [], checks: [] });
+  });
+
+  test("a passed card turned into a form keeps its readers, by an edit and by asking again", async () => {
+    const choice = { kind: "single", form: undefined, options: twoOptions };
+    const edited = await formWorld(choice);
+    await pass(edited.ctx, edited.asked.id);
+    expect(await editAs(edited.ctx, { decision_id: edited.asked.id, kind: "form", form: menus })).toMatchObject({ status: "checking", reread: true, check_version: 2 });
+    const again = await formWorld(choice);
+    await pass(again.ctx, again.asked.id);
+    expect(await post(again.ctx)).toMatchObject({ id: again.asked.id, checking: true, check_version: 2 });
+    expect(again.row().kind).toBe("form");
   });
 });
 
@@ -177,6 +258,43 @@ describe("an edit is a new version, read again", () => {
     expect(row().status).toBe("pending");
     expect((await pendingQueueDecisions(ctx, HOST)).map((d: any) => d._id)).toContain(asked.id);
     expect(inboxOf(tables, asked.id).length).toBeGreaterThan(0);
+  });
+
+  const pageless = async () => {
+    const w = await world(true, null);
+    expect(w.row()).toMatchObject({ status: "pending" });
+    expect(w.row().check_version).toBeUndefined();
+    return w;
+  };
+
+  test("a page given to a card already with its people starts its first read, whatever its kind", async () => {
+    const form = { fields: [{ key: "answer", label: "Billing email", type: "text" }] };
+    for (const shape of [{}, { kind: "multi" }, { kind: "rank" }, { kind: "form", form }]) {
+      const { ctx, tables, asked, row } = await pageless();
+      if ("kind" in shape) await editAs(ctx, { decision_id: asked.id, check: true, ...shape });
+      expect(row().status).toBe("pending");
+      const r = await editAs(ctx, { decision_id: asked.id, check: true, report_slug: "PageSlug01" });
+      expect(r).toMatchObject({ status: "checking", checking: true, reread: true, check_version: 1 });
+      expect(await pendingQueueDecisions(ctx, HOST)).toHaveLength(0);
+      await seat(ctx, asked.id);
+      await read(ctx, asked.id, "sess-cold", "pass");
+      await read(ctx, asked.id, "sess-record", "pass");
+      expect(row().status).toBe("pending");
+      expect((await pendingQueueDecisions(ctx, HOST)).map((d: any) => d._id)).toContain(asked.id);
+      expect(inboxOf(tables, asked.id)).toHaveLength(1);
+    }
+  });
+
+  test("a page given by a cast that never says it starts readers leaves the card with its people", async () => {
+    const { ctx, asked, row } = await pageless();
+    expect(await editAs(ctx, { decision_id: asked.id, report_slug: "PageSlug01" })).toMatchObject({ status: "pending" });
+    expect(row().status).toBe("pending");
+  });
+
+  test("an edit to a card with no page, or a trial's, starts no read", async () => {
+    const { ctx, asked, row } = await pageless();
+    expect(await editAs(ctx, { decision_id: asked.id, check: true, context_md: "Another case." })).toMatchObject({ status: "pending" });
+    expect(rereadOnEdit({ ...row(), trial: true }, { check: true, report_slug: "PageSlug01" }).reread).toBe(false);
   });
 
   test("an edit that changes nothing a person reads keeps the read", async () => {

@@ -9,7 +9,7 @@ import { LivePulseHalo } from "../LivenessDot";
 import { TaskSessionBadge } from "./TaskSessionBadge";
 import { TaskCallChip } from "./TaskCallChip";
 import { TaskBlockedMark } from "./TaskBlockedMark";
-import { IssueLink } from "./IssueLink";
+import { TaskIssueLink } from "./IssueLink";
 import { TrackerIcon } from "./TrackerIcon";
 import { CODECAST_TRACKER } from "../../lib/taskTracker";
 import { TaskLineChip } from "./StationStrip";
@@ -142,7 +142,7 @@ export function TaskRow({ task, state, onFilterLabel, triageMode, onTriage, inde
       </button>
       {<ShortId id={task.short_id} className="text-xs text-sol-text-dim w-16 cq-hide-compact" />}
       {task.external
-        ? <IssueLink external={task.external} icon={trackerIcon !== false} className="cq-hide-compact" />
+        ? <TaskIssueLink external={task.external} icon={trackerIcon !== false} className="cq-hide-compact" />
         : trackerIcon && <TrackerIcon id={CODECAST_TRACKER} titled className="w-3 h-3 cq-hide-compact" />}
       <TaskDecisionChip taskId={task._id} />
       {<TaskLineChip task={task as any} />}
@@ -376,7 +376,7 @@ export function KanbanCard({
         <span className="flex items-center gap-1.5 min-w-0 text-meta font-mono text-sol-text-dim leading-none mt-0.5">
           <ShortId id={task.short_id} />
           {task.external
-            ? <IssueLink external={task.external} icon={trackerIcon !== false} className="max-w-[9rem]" />
+            ? <TaskIssueLink external={task.external} icon={trackerIcon !== false} className="max-w-[9rem]" />
             : trackerIcon && <TrackerIcon id={CODECAST_TRACKER} titled />}
           {parentChip && (
             <span className="flex items-center gap-0.5 min-w-0 opacity-80">

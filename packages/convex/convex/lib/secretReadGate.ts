@@ -53,7 +53,7 @@ export async function readGate(
   if (kind === "revealed") {
     for (const row of rows) {
       const role = judge.roleOf(row);
-      if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use") };
+      if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use", userId) };
     }
     return null;
   }
@@ -61,7 +61,7 @@ export async function readGate(
   for (const row of rows) {
     if (isRestricted(row.access as any)) continue;
     const role = judge.roleOf(row);
-    if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use") };
+    if (!atLeast(role, "use")) return { error: await accessRefusal(ctx, row, role, "use", userId) };
   }
   const restricted = rows.filter((r) => isRestricted(r.access as any));
   // Only a restricted secret needs the session and where it came from: an open one reads as before.
@@ -71,7 +71,7 @@ export async function readGate(
   const given = new Set<string>();
   for (const row of restricted) {
     if (await givenFor(ctx, row, chain, userId, now)) given.add(String(row._id));
-    else if (!atLeast(judge.roleOf(row), "use")) return { error: await accessRefusal(ctx, row, judge.roleOf(row), "use") };
+    else if (!atLeast(judge.roleOf(row), "use")) return { error: await accessRefusal(ctx, row, judge.roleOf(row), "use", userId) };
   }
   // Teammates' input: a restricted secret someone in this session's context cannot use asks a person first.
   const outsideBy = new Map<string, Id<"users">[]>();

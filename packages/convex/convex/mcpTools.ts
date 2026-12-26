@@ -7,6 +7,7 @@ import { internalQuery } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { MCP_READ_SCOPE } from "@codecast/shared/contracts/agentAccess";
 import { scopedFetch } from "./data";
+import { beforeOrNamed, namerFor } from "./lib/personNaming";
 import { canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { accountAdmission, pagesVisibleTo } from "./artifacts";
 import { artifactUrl } from "./lib/artifactRules";
@@ -152,6 +153,13 @@ async function listTasks(ctx: Ctx, userId: Id<"users">, args: any) {
   return { tasks: out };
 }
 
+// A comment by a person is named from their account, as the web names it, so a person with no name reads as Teammate
+// and not as the "unknown" stored beside the comment. An agent's comment has no account and keeps its stored author.
+async function commentAuthor(ctx: Ctx, readerId: Id<"users">, c: any): Promise<string> {
+  const person = c.author_user_id ? await ctx.db.get(c.author_user_id) : null;
+  return person ? beforeOrNamed(namerFor(ctx, readerId), person, c.author) : c.author;
+}
+
 async function readTask(ctx: Ctx, userId: Id<"users">, args: any) {
   const task = await findByShortId(ctx, "tasks", args.id);
   if (!task || !(await canAccessTask(ctx, userId, task))) return { found: false };
@@ -162,7 +170,7 @@ async function readTask(ctx: Ctx, userId: Id<"users">, args: any) {
     description: task.description ?? "",
     plan: plan && (await canAccessPlan(ctx, userId, plan)) ? { id: plan.short_id, title: plan.title } : null,
     created_at: iso(task.created_at),
-    comments: comments.reverse().map((c: any) => ({ author: c.author, type: c.comment_type, text: c.text, at: iso(c.created_at) })),
+    comments: await Promise.all(comments.reverse().map(async (c: any) => ({ author: await commentAuthor(ctx, userId, c), type: c.comment_type, text: c.text, at: iso(c.created_at) }))),
   };
 }
 

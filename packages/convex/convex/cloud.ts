@@ -15,6 +15,7 @@ import { action, internalQuery, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
+import { poolMasks } from "./lib/poolLogins";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
@@ -161,7 +162,7 @@ export const placeConversation = mutation({
         sessionId: conv.session_id,
         model: args.model,
         effort: args.effort,
-        ccAccount: args.cc_account,
+        ccAccount: args.cc_account ? (await poolMasks(ctx, userId)).unAccount(args.cc_account, args.device_id) : args.cc_account,
         targetDeviceId: args.device_id,
       });
     }

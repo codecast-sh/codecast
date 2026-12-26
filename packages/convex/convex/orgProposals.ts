@@ -1,3 +1,4 @@
+import { namerFor } from "./lib/personNaming";
 import { openOrgBatch, orgBatchHead, takeOrgRows, type OrgBatchHead } from "./lib/orgChangeLog";
 import { releaseOf, visibleTemplate } from "./orgTemplates";
 import { missingRequired } from "@codecast/shared/contracts/orgTemplateManifest";
@@ -330,7 +331,7 @@ async function enrichSupersession(ctx: Ctx, row: ProposalRow): Promise<Record<st
  * role's name, handle, short id and avatar, a person's name. A row whose
  * subject is gone keeps the bare kind and id, so the pill still renders.
  */
-async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"]): Promise<Record<string, unknown>> {
+async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: Id<"users">): Promise<Record<string, unknown>> {
   try {
     if (author.kind === "session") {
       const conv: any = await ctx.db.get(author.id as Id<"conversations">);
@@ -341,7 +342,7 @@ async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"]): Promise<Re
       return role ? { ...author, name: role.name, handle: role.handle, short_id: role.short_id, avatar: role.avatar ?? undefined, icon: role.icon ?? undefined } : author;
     }
     const user: any = await ctx.db.get(author.id as Id<"users">);
-    return user ? { ...author, name: user.name ?? user.email ?? undefined } : author;
+    return user ? { ...author, name: await namerFor(ctx, readerId).name(user) } : author;
   } catch {
     return author;
   }
@@ -353,7 +354,7 @@ export async function readProposal(ctx: Ctx, userId: Id<"users">, ref: string): 
   const rows = await changesOf(ctx, proposal._id);
   const depends = orgChangeDependencies(rows.filter((c) => c.status !== "removed").map((c) => ({ seq: c.seq, change: c.change })));
   const changes = rows.map((c) => ({ ...c, line: describeOrgChange(c.change), depends: depends[c.seq] }));
-  return { ...proposal, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal)), author: await enrichAuthor(ctx, proposal.author), changes, asks: resolveOrgAsks(proposal.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
+  return { ...proposal, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal)), author: await enrichAuthor(ctx, proposal.author, userId), changes, asks: resolveOrgAsks(proposal.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
 }
 
 /** The conversation bound to a proposal (S18): the stored pointer, else,
@@ -395,7 +396,7 @@ const countsOf = (all: ChangeRow[]) => ({
 export async function readProposalOrigin(ctx: Ctx, userId: Id<"users">, ref: string): Promise<{ short_id: string; status: string; author: Record<string, unknown> } | null> {
   const proposal = await findProposal(ctx, ref);
   if (!proposal || !(await userCanAccessRole(ctx, userId, hostShape(proposal)))) return null;
-  return { short_id: proposal.short_id, status: proposal.status, author: await enrichAuthor(ctx, proposal.author) };
+  return { short_id: proposal.short_id, status: proposal.status, author: await enrichAuthor(ctx, proposal.author, userId) };
 }
 
 export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_id?: Id<"teams">; status?: string }): Promise<any[]> {
@@ -407,7 +408,7 @@ export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_
   const out = [];
   for (const p of kept) {
     const rows = await changesOf(ctx, p._id);
-    out.push({ ...p, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p)), author: await enrichAuthor(ctx, p.author), asks: resolveOrgAsks(p.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows) });
+    out.push({ ...p, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(p.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows) });
   }
   return out;
 }

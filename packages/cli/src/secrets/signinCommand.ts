@@ -235,7 +235,9 @@ export function saveSigninAction(deps: PublishDeps, writeWhere: (deps: PublishDe
   return async (site: string, o: { name?: string; fromChrome?: boolean; check?: boolean; team?: string; personal?: boolean; json?: boolean; vouch?: string; accessJson?: string }) => {
     if (o.fromChrome && !o.check && chromeReadIsAgents()) {
       const { askPersonToRun } = await import("../decideCommand.js");
-      const id = await askPersonToRun(deps, chromeSigninAsk(site, o));
+      // The person's Yes runs outside this session, so the card names the workspace now.
+      const { body } = await writeWhere(deps, o.personal ? "personal" : o.team);
+      const id = await askPersonToRun(deps, chromeSigninAsk(site, { name: o.name, ...("team_id" in body ? { team: o.team ?? body.team_id } : { personal: true }) }));
       if (id) {
         if (o.json) console.log(JSON.stringify({ ok: false, asked: id }));
         else console.log(`Asked your person in this conversation (${id}): Yes saves ${site} from their Chrome as theirs. Do not paste a command for them: end your turn dormant naming ${id}; the answer wakes you with the result.`);

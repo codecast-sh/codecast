@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "../schema";
-import { teamVisibleMedia } from "./changesAccess";
+import { teamVisibleMedia } from "./changesMedia";
 import { sessionArtifacts } from "./sessionMedia";
 
 const modules = {

@@ -11,6 +11,7 @@
 // line, and the role carries `failover`, which the role page draws with Move
 // back. With no host to move to, the owner gets the line once and nothing
 // moves.
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation } from "./functions";
@@ -134,7 +135,7 @@ const hostOf = (d: any) => ({ device_id: d.device_id as string, label: (d.label 
 
 async function tellOwner(ctx: any, role: any, anchor: any, ownerId: Id<"users">, f: RoleFailover): Promise<void> {
   const runner = f.to && f.to.user_id !== String(ownerId) ? await ctx.db.get(f.to.user_id as Id<"users">) : null;
-  const line = roleFailoverLine(role.handle, f, String(ownerId), () => runner?.name || runner?.email || "a teammate");
+  const line = roleFailoverLine(role.handle, f, String(ownerId), () => (runner ? personNameFor(runner, null) : "a teammate"));
   await emitNotification(ctx, {
     event_type: "role_moved",
     entity_type: "org_role",
@@ -302,7 +303,7 @@ export async function performMoveRoleBack(ctx: any, userId: Id<"users">, args: {
   const state = roleMoveBackState(asFailover(f), machines, Date.now());
   if (state !== "ok") {
     const runner = await ctx.db.get(f.from.user_id);
-    throw new Error(moveBackRefusal(asFailover(f), state, () => runner?.name || runner?.email || "its owner"));
+    throw new Error(moveBackRefusal(asFailover(f), state, () => (runner ? personNameFor(runner, null) : "its owner")));
   }
   return moveStandingSession(ctx, userId, role, f.from.device_id);
 }

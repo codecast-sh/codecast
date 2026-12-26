@@ -4,12 +4,14 @@
 // and wires them into the socket, fetch and image loads.
 //
 // The headers go only to the configured server's exact origin (scheme, host
-// and port). They are never sent to the web app's origin or anywhere else, and
-// a redirect never carries them: React Native's iOS networking rebuilds the
-// headers of every redirected request from cookies alone, and a socket does
-// not follow redirects. The proxy is the first gate; Convex auth stays the
-// second, which is why the names Convex, cookies and the socket handshake own
-// are refused.
+// and port). They are never sent to the web app's origin or anywhere else.
+// A redirect carries a request's headers on by itself: React Native's iOS
+// networking merges the cookies for the new URL into the next request and keeps
+// the rest. The native module takes the named headers off a request that leaves
+// the server's origin (lib/redirectGuard), so that needs an app build with it
+// and an older build sends them on. A socket does not follow redirects. The
+// proxy is the first gate; Convex auth stays the second, which is why the names
+// Convex, cookies and the socket handshake own are refused.
 
 import {
   type AccessHeader,
@@ -53,7 +55,7 @@ export function parseStoredAccessHeaders(raw: string | null | undefined, serverU
   }
 }
 
-function requestUrl(input: unknown): string {
+export function requestUrl(input: unknown): string {
   if (typeof input === 'string') return input;
   if (input && typeof input === 'object') {
     const anyInput = input as { url?: unknown; href?: unknown };
@@ -78,12 +80,24 @@ function headerRecord(init: unknown): Record<string, string> {
 
 /** A proxy turned the request away: a 401, 403 or 407 that is not Convex's
  *  own JSON answer (Access and Pangolin answer with HTML), or a page that
- *  landed on another origin (a login redirect) where the server was asked. */
-export function isProxyDenial(res: { status: number; contentType?: string | null; finalUrl?: string | null }, serverUrl: string): boolean {
+ *  landed on another origin (a login redirect) where the server was asked. A
+ *  fetch that does not follow such a redirect (the check of lib/clientCert)
+ *  hands back the redirect itself, whose `location` says the same. */
+export function isProxyDenial(res: { status: number; contentType?: string | null; finalUrl?: string | null; location?: string | null }, serverUrl: string): boolean {
+  if (res.status >= 300 && res.status < 400 && res.location) return leavesOrigin(res.location, serverUrl);
   const json = /\bjson\b/i.test(res.contentType ?? '');
   if ((res.status === 401 || res.status === 403 || res.status === 407) && !json) return true;
   const landed = res.finalUrl ? originOf(res.finalUrl) : null;
   return !!landed && landed !== originOf(serverUrl) && /\bhtml\b/i.test(res.contentType ?? '');
+}
+
+/** Whether a redirect from `serverUrl` to `location` (maybe relative) goes to another origin. */
+function leavesOrigin(location: string, serverUrl: string): boolean {
+  try {
+    return originOf(new URL(location, serverUrl).toString()) !== originOf(serverUrl);
+  } catch {
+    return false;
+  }
 }
 
 /** A socket handshake the proxy refused. iOS reports the status in the error
@@ -122,7 +136,7 @@ export function withAccessHeaders<F extends FetchLike>(
     let denied = false;
     try {
       const contentType = res.headers?.get?.('content-type') ?? null;
-      denied = isProxyDenial({ status: res.status, contentType, finalUrl: res.url || null }, opts.serverUrl);
+      denied = isProxyDenial({ status: res.status, contentType, finalUrl: res.url || null, location: res.headers?.get?.('location') ?? null }, opts.serverUrl);
     } catch {}
     if (denied) {
       try { opts.onDenied?.(res.status); } catch {}

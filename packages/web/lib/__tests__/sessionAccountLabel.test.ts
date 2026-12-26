@@ -20,6 +20,16 @@ describe("sessionAccountLabel", () => {
     expect(sessionAccountLine(account!)).toBe("Claude · grace@y.com");
   });
 
+  test("a pin the server sent as the label of a pooled copy finds the profile listed under that label", () => {
+    const account = sessionAccountLabel({
+      agentType: "claude_code",
+      ccAccount: "pool-teammate",
+      claude: { activeEmail: "ada@x.com", profiles: [{ name: "ada", email: "ada@x.com" }, { name: "pool-teammate", email: "Teammate" }] },
+    });
+    expect(account?.label).toBe("Teammate");
+    expect(account?.title).toBe("This session runs on the Claude account Teammate");
+  });
+
   test("a Claude session with no pin shows the machine's login", () => {
     const account = sessionAccountLabel({ agentType: "claude_code", ccAccount: null, claude });
     expect(account?.label).toBe("ada@x.com");

@@ -15,6 +15,7 @@ import { normalizeCastCategory } from "../../components/castCommand";
 import type { UserMessageKind } from "../../components/conversation/types";
 import { CLOUD_AGENT_ACTION_SUBTYPE } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE } from "@codecast/shared/contracts/deliveryFailed";
+import { ANSWER_TOO_LATE_SUBTYPE } from "@codecast/shared/contracts/lateAnswer";
 import { LINE_FENCE_LANG } from "@codecast/shared/contracts/lineChat";
 import { VIEW_FENCE_LANG } from "../productViewRefs";
 import { FLOW_FENCE_LANG, readFlowFence } from "../line/flowFence";
@@ -23,6 +24,7 @@ import { editFromOutput } from "../line/flowEditFence";
 import { pipelineCommandRepo } from "../line/flowCommandOutput";
 import { CONVERSATION_FENCE_LANG } from "../conversationFence";
 import { DIFF_FENCE } from "../castDiff";
+import { planPlace } from "../planReview";
 
 const ROOT = join(import.meta.dir, "../../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -55,6 +57,7 @@ const USER_ROW_KINDS: Record<UserMessageKind["kind"], true | string> = {
   continuation: true,
   poll_response: true,
   scheduled_task: true,
+  task_wait: true,
   goal_round: true,
   role_brief: true,
   machine_move: true,
@@ -73,6 +76,17 @@ const toolNames = new Set(rows.flatMap((r) => r.tool_calls?.map((c) => c.name) ?
 const casts = rows.flatMap((r) => r.tool_calls ?? []).map((c) => parseCastCommand(c as any)).filter((c) => !!c);
 
 describe("render gallery", () => {
+  test("the gallery ends on a plan that waits on the person, with its real text", () => {
+    const exits = rows.flatMap((r) => (r.tool_calls ?? []).filter((c) => c.name === "ExitPlanMode"));
+    const newest = exits.at(-1)!;
+    const results = new Set(rows.flatMap((r) => (r.tool_results ?? []).map((t) => t.tool_use_id)));
+    expect(results.has(newest.id)).toBe(false);
+    expect(planPlace(rows, newest.id)).toBe("current");
+    const plan = JSON.parse(newest.input).plan as string;
+    expect(plan).toContain("| Step | Owner | Done when |");
+    expect(plan.split("\n").length).toBeGreaterThan(8);
+  });
+
   test("ids are unique and prefixed, timestamps ascend", () => {
     expect(new Set(rows.map((r) => r._id)).size).toBe(rows.length);
     expect(rows.every((r) => r._id.startsWith("gallery-"))).toBe(true);
@@ -142,7 +156,7 @@ describe("render gallery", () => {
       ...[...web.matchAll(/subtype === "(\w+)"/g)].map((m) => m[1]),
       ...[...mobile.matchAll(/message\.subtype === '(\w+)'/g)].map((m) => m[1]),
     ]);
-    for (const [name, subtype] of Object.entries({ CLOUD_AGENT_ACTION_SUBTYPE, DELIVERY_FAILED_SUBTYPE })) {
+    for (const [name, subtype] of Object.entries({ ANSWER_TOO_LATE_SUBTYPE, CLOUD_AGENT_ACTION_SUBTYPE, DELIVERY_FAILED_SUBTYPE })) {
       if (new RegExp(`subtype === ${name}\\b`).test(web)) named.add(subtype);
     }
     expect([...named].filter((s) => !subtypes.has(s))).toEqual([]);

@@ -249,6 +249,57 @@ describe("cast repo lease", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  // Union's Merge stops the wait of a landing that a batch ahead already landed, and deletes its token first: that place
+  // held up the line until the server took it for gone (ct-118691).
+  test("--token-file: a stop, or a wait that runs out, once the file was deleted gives the place up, and a turn granted as the stop came goes to the line", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
+    const file = join(dir, "lease-token");
+    try {
+      for (const kept of [undefined, "kept-by-the-last-run"]) {
+        if (kept) writeFileSync(file, kept);
+        const s = server(Infinity);
+        const signals = new EventEmitter();
+        const said: string[] = [];
+        const running = runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), signals, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] });
+        await pollUntil(() => s.ops.length >= 2, "a wait in line");
+        rmSync(file);
+        signals.emit("SIGTERM");
+        expect(await running).toBe(143);
+        expect(s.ops.filter((op) => op !== "take")).toEqual(["release"]);
+        expect(said.filter((l) => l.startsWith("still in line"))).toEqual([]);
+        expect(existsSync(file)).toBe(false);
+      }
+
+      // The wait runs out between the caller deleting the file and its stop: no run is coming back for that place either.
+      const s = server(Infinity);
+      const said: string[] = [];
+      const waited = runUnderLease({ post: s.post, repository: "o/r", holder: "x", log: (l) => said.push(l), waitMs: 300, pollMs: 5, tokenFile: file, cmd: ["sh", "-c", "exit 0"] }).then(() => null, (e: Error) => e);
+      await pollUntil(() => s.ops.length >= 1, "a wait in line");
+      rmSync(file);
+      expect((await waited)?.message).toStartWith("still waiting for the lease after");
+      expect(s.ops.filter((op) => op !== "take")).toEqual(["release"]);
+      expect(said.filter((l) => l.startsWith("still in line"))).toEqual([]);
+
+      // The stop comes while the server grants the lease: with the file there the place is parked, without it released.
+      for (const deleted of [false, true]) {
+        const ops: string[] = [];
+        const signals = new EventEmitter();
+        const post = async (_p: string, body: Record<string, unknown>) => {
+          ops.push(String(body.op));
+          if (body.op === "park") return { parked: true, until: 0 };
+          if (body.op === "release") return { released: true };
+          if (deleted) rmSync(file);
+          signals.emit("SIGTERM");
+          return { held: true, expires_at: 0 };
+        };
+        expect(await runUnderLease({ post, repository: "o/r", holder: "x", log: () => {}, signals, tokenFile: file, cmd: ["sh", "-c", "exit 0"] })).toBe(143);
+        expect(ops).toEqual(["take", deleted ? "release" : "park"]);
+        expect(existsSync(file)).toBe(!deleted);
+        rmSync(file, { force: true });
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("--park-on: a command that exits with a listed code parks its place in the token file, and the next run asks again in it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "repo-lease-"));
     const file = join(dir, "lease-token");

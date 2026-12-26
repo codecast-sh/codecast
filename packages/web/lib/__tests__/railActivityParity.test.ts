@@ -120,6 +120,9 @@ const CASES: Array<[string, Facts, { state: string; words: string }]> = [
     triggers: [trigger("t_open", 4352, "union/mobile")],
     prs: [{ _id: "pr_4352", repository: "union/mobile", number: 4352, state: "open" }],
   }, { state: "sleeping", words: "waiting on #4352" }],
+  ["a plan waiting for approval that its role answers", {
+    row: { owners_model: true, org_role_id: "role_1", role: { _id: "role_1", handle: "release", name: "Release" }, agent_status: "permission_blocked" },
+  }, { state: "sleeping", words: "waiting on @release to answer" }],
 ];
 
 describe("cast sessions and the web rail split a row the same way", () => {

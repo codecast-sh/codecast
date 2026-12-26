@@ -15,6 +15,8 @@ import * as fs from "node:fs";
 import { execFileAsync, execFileSync } from "./proc.js";
 import { TTY_TOKEN, noTerminal } from "./psTerminal.js";
 import { agentBinaryFromPsRow, isRecognizedAgentComm } from "./sessionProcessMatcher.js";
+import { isTmuxServerProcess } from "./tmuxServerProcess.js";
+import { isSharedCodexServer } from "./codexSharedServer.js";
 import { tmuxRunAsync } from "./tmux.js";
 import { CLAUDE_VERSIONED_BINARY_RE } from "./stableClaudeBinary.js";
 
@@ -329,6 +331,10 @@ export interface ReapTargetOptions {
  *
  * This process, its ancestors and its descendants are never targets, whatever
  * the rules say, and neither is anything on a terminal one of them sits on.
+ * Codex's shared server and what runs under it are never targets either: other
+ * panes' sessions run through it (isSharedCodexServer). Nor is a tmux server,
+ * unless it is a root: an agent that ran the first tmux command on a socket is
+ * its parent for a moment, and everything on the socket lives in it.
  */
 export function reapTargets(procs: ProcRow[], roots: number[], opts: ReapTargetOptions = {}): { targets: ProcRow[]; tree: Map<number, ProcRow> } {
   const selfPid = opts.selfPid ?? process.pid;
@@ -362,9 +368,11 @@ export function reapTargets(procs: ProcRow[], roots: number[], opts: ReapTargetO
   }
   const tree = new Map<number, ProcRow>();
   const visited = new Set<number>(own);
+  const asked = new Set(roots);
   const add = (row: ProcRow) => {
     if (visited.has(row.pid) || row.pid === selfPid) return;
     visited.add(row.pid);
+    if (isSharedCodexServer(row.command) || (!asked.has(row.pid) && isTmuxServerProcess(row))) return;
     if (!self.has(row.pid)) tree.set(row.pid, row);
     for (const child of children.get(row.pid) ?? []) add(child);
   };

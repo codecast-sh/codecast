@@ -42,6 +42,37 @@ function setup(files: Record<string, string>) {
 const status = (dir: string) => execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf-8", env: ENV }).replace(/\n$/, "");
 
 describe("levelCheckout", () => {
+  test("two levels of the same checkout never undo the winner", async () => {
+    const { shared, upstream } = setup({ "base": "old\n", "local": "original\n" });
+    upstream({ base: "new\n", added: "present\n" });
+    write(shared, "local", "mine\n");
+    const target = sh(shared, "rev-parse", "origin/main");
+    const results = await Promise.all([levelCheckout(shared, target), levelCheckout(shared, target)]);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(target);
+    expect(sh(shared, "diff", "--cached", "--name-only")).toBe("");
+    expect(read(shared, "base")).toBe("new\n");
+    expect(read(shared, "added")).toBe("present\n");
+    expect(read(shared, "local")).toBe("mine\n");
+    expect(results.every(r => r.ok)).toBe(true);
+    expect(results.filter(r => r.from !== r.to)).toHaveLength(1);
+  });
+
+  test("a target built on a HEAD the checkout has since left is refused, and the commit made since stays", async () => {
+    const { shared, upstream } = setup({ "a.ts": "a\n", "b.ts": "b\n" });
+    const built = sh(shared, "rev-parse", "HEAD");
+    upstream({ "b.ts": "b2\n" });
+    write(shared, "a.ts", "committed since\n");
+    sh(shared, "commit", "-qam", "made since");
+    const since = sh(shared, "rev-parse", "HEAD");
+    const r = await levelCheckout(shared, "origin/main", { rewritten: true, from: built });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain("HEAD moved");
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(since);
+    expect(read(shared, "a.ts")).toBe("committed since\n");
+    expect(read(shared, "b.ts")).toBe("b\n");
+    expect((await levelCheckout(shared, "origin/main", { rewritten: true, from: since })).ok).toBe(true);
+  });
+
   test("moves a dirty checkout onto upstream and keeps every local edit", async () => {
     const { shared, upstream } = setup({ "a.ts": "a\n", "b.ts": "b\n", "c.ts": "c\n" });
     upstream({ "b.ts": "b2\n", "new.ts": "new\n" });

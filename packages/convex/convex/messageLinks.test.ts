@@ -83,6 +83,18 @@ describe("a session's message links", () => {
     });
   }
 
+  test("a link of an owner who hides their email never names them by it", async () => {
+    const s = await setup();
+    await addedOwner(s);
+    await s.t.run((ctx: any) => ctx.db.patch(s.other, { name: undefined, email: "other@example.com" }));
+    tick();
+    await s.as(s.other).mutation(api.messages.generateMessageShareLink, { message_id: s.m1 });
+    const by = async () => (await s.list(s.owner, s.shared)).map((r) => r.by);
+    expect(await by()).toEqual(["other@example.com"]);
+    await s.t.run((ctx: any) => ctx.db.patch(s.other, { hide_email: true }));
+    expect(await by()).toEqual(["Teammate"]);
+  });
+
   test("turning one off leaves the other; sharing again gives a new code and the old one stays closed", async () => {
     const s = await setup();
     const [a, b] = [await s.link(s.m1), await s.link(s.m2)];

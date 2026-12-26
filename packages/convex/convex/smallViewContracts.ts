@@ -63,6 +63,8 @@ const CURRENT_USER_METADATA_FIELDS = [
   "voice_id_enabled",
   // Dictation switch (dictation.ts): the mic reads it off currentUser.
   "dictation_enabled",
+  // Read aloud (dictation.ts): the reply action reads it off currentUser. Absent is off.
+  "read_aloud",
   // Clear-on-pr switches (Settings > Profile): absent is off, and a dropped field would read as off.
   "clear_sessions_on_pr",
   // Telemetry opt-out (Settings > Profile): absent is off, and a dropped field would read as off.

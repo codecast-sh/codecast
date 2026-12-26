@@ -99,10 +99,10 @@ export async function maintainPool(
   // checkout of the repo, and this is the one function that builds them, so
   // the ceiling belongs where nothing can route around it (ct-49540).
   const size = Math.max(0, Math.min(Math.trunc(requestedSize) || 0, POOL_MAX_SLOTS));
-  let state = readPoolState(repoRoot);
-  if (!state) {
-    state = initPool(0);
-  }
+  const state = readPoolState(repoRoot) ?? initPool(0);
+  // With no demand and no slots there is nothing to fingerprint or persist.
+  // A shrinking pool must still recycle any remaining worktrees.
+  if (size === 0 && state.size === 0 && state.slots.length === 0) return state;
   resizePool(state, size);
   writePoolState(repoRoot, state);
 

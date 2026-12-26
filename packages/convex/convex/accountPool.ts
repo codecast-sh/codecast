@@ -23,6 +23,7 @@
 // pool profile's meter goes through poolUsageOverlay, which keeps the newer
 // of the holder's heartbeat and the drawing machine's probe.
 
+import { loginFor, namerFor, personNamer } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -35,6 +36,7 @@ export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
+import { poolMasks } from "./lib/poolLogins";
 
 type Ctx = { db: any };
 
@@ -44,7 +46,6 @@ export const POOL_DEVICE_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 export const POOL_SPLIT_DAYS = 7;
 /** A holder unseen this long stops sealing; another of the owner's machines with the token takes over. */
 export const SEALER_STALE_MS = 3 * 24 * 60 * 60 * 1000;
-
 
 /** The profile name a pool copy takes on a teammate's machine. The daemon
  *  suffixes it when the name is already taken there. */
@@ -477,6 +478,7 @@ export const poolForDevice = query({
     // (ccPool.ts runPoolPass), with the cast already on the host.
     if (isCiReservation(self)) return { seal, copies: [] };
     const copies = [];
+    const masks = mine.length ? await poolMasks(ctx, userId) : null; // which logins this reader may not read, and the label that stands for each
     for (const copy of mine) {
       const share: Share | null = await ctx.db.get(copy.share_id);
       if (!share || !(await mayDraw(ctx, share, userId))) continue;
@@ -494,9 +496,10 @@ export const poolForDevice = query({
       const holder = holderProfile(ownShare ? sealerFor(share, devices, now) : await holderDevice(ctx, share, now), share.email);
       copies.push({
         share_id: share._id,
-        email: share.email,
-        name: poolProfileName(share.email),
-        contributor_name: contributor?.name ?? contributor?.email ?? "a teammate",
+        // The login stays for the daemon. A person who hides it is named by their name, and the machine shows the copy by `label`.
+        email: share.email, hidden: masks?.shareLabel(String(share._id)) !== undefined, label: masks?.profileLabel(String(share._id)),
+        name: poolProfileName(await loginFor(namerFor(ctx, userId), share.email, contributor)),
+        contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // never an address the device's owner may not read
         tier: holder?.tier,
         subscription: holder?.subscription,
         token_stored_at: copy.token_stored_at,
@@ -707,16 +710,18 @@ export const listPool = query({
     if (!userId) return [];
     const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     const cutoff = dayStartUtc(Date.now() - (POOL_SPLIT_DAYS - 1) * 24 * 3600_000);
+    const [namer, masks] = [personNamer(ctx, userId), await poolMasks(ctx, userId)];
     const names = new Map<string, string>();
     const nameOf = async (id: Id<"users">) => {
       const key = String(id);
       if (!names.has(key)) {
         const u = await ctx.db.get(id);
-        names.set(key, u?.name ?? u?.email ?? "Someone");
+        names.set(key, u ? await namer.name(u) : "Someone");
       }
       return names.get(key)!;
     };
     const rowFor = async (share: Share, memberIds: Set<string>) => {
+      const login = masks.shareLabel(share._id) ?? share.email; // a hider's own address is named by them, not shown
       const holder = holderProfile(await holderDevice(ctx, share), share.email);
       const copies = await ctx.db.query("account_pool_copies").withIndex("by_share", (q: any) => q.eq("share_id", share._id)).collect();
       const days = await ctx.db
@@ -734,17 +739,17 @@ export const listPool = query({
       return {
         _id: share._id,
         // The natural key the web's optimistic share stub carries (rowKey).
-        share_key: poolShareKey(share.email, share.team_id),
+        share_key: login === share.email ? poolShareKey(share.email, share.team_id) : `${share._id}|${share.team_id ?? "personal"}`,
         team_id: share.team_id ?? null,
         user_id: share.user_id,
         contributor_name: await nameOf(share.user_id),
         mine: share.user_id === userId,
-        email: share.email,
+        email: login,
         pools: share.pools ?? [],
         // Personal rows: the machines it is narrowed to, or null for all of them.
         device_ids: share.device_ids ?? null,
         holder_device_id: share.holder_device_id,
-        profile_name: holder?.name ?? null,
+        profile_name: holder?.name ? masks.profileLabel(String(share._id)) ?? holder.name : null, // a profile is named for a login the reader may not read, so it reads as its label
         tier: holder?.tier ?? null,
         subscription: holder?.subscription ?? null,
         usage: holder?.usage ?? null,

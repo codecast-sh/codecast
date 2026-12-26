@@ -13,6 +13,7 @@
 // point lookup of their own row (stampInboxViewerFields' owned_by_me). Who
 // hears a wait reads the full owner rows, off the hot path.
 import type { Id } from "../_generated/dataModel";
+import { withCtx, type MemoGet } from "./personNaming";
 import { ownersOf, waitAudience, type SessionOwnerFacts, type WaitAudience } from "@codecast/shared/contracts/sessionOwners";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
 import { checkConversationAccess } from "../privacy";
@@ -53,8 +54,8 @@ function memoOf(ctx: { db: any }): Memo {
 /** The memoized db.get the owners read uses for one call (one ctx): an
  *  inbox recompute reads its per-row references through it too, so a doc is
  *  read once whichever asked first. Queries only: it never sees a write. */
-export function inboxMemoGet(ctx: { db: any }): (id: any) => Promise<any> {
-  return memoOf(ctx).get;
+export function inboxMemoGet(ctx: { db: any }): MemoGet {
+  return withCtx(memoOf(ctx).get, ctx);
 }
 
 /** A user's team memberships, read once per call: the scan's team window

@@ -13,7 +13,9 @@
 // moment the command joins the line until its turn comes, so however the wait
 // ends (--wait ran out, a signal, a SIGKILL) the next run given the file asks
 // again in that place, if it asks while the server keeps it: fifteen minutes,
-// or four hours while the --run it names is live. The file goes as the turn
+// or four hours while the --run it names is live. A caller that has no more use
+// for the place deletes the file before it stops the wait, and however the
+// wait then ends the place is given up. The file goes as the turn
 // begins, before the command starts: a run killed under its command leaves
 // nothing a second one could start beside it with. One live run has the file
 // at a time (placeFile.ts).
@@ -84,8 +86,9 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   const stopped = () => 128 + SIGNALS[run.stoppedBy!];
   let unleased = false;
   let place: PlaceFile | null = null;
-  // Whether the token is in the file, so that ending now keeps the place for the next run.
+  // Whether the token was put in the file; ending now keeps the place for the next run while it is still there.
   let onDisk = false;
+  const stillKept = () => onDisk && !!place?.standing();
   const stillInLine = () => o.log(`still in line for the lease on ${o.repository}: the place is kept in ${o.tokenFile} for the next run, if it asks within ${PLACE_KEPT_FOR}`);
   const parkedLine = (until: number) => `the lease on ${o.repository} goes to the next in line, and this place is parked in ${o.tokenFile} until ${new Date(until).toISOString().slice(11, 16)} UTC for the next run`;
   try {
@@ -107,13 +110,13 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
         return false;
       }
     };
-    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, ...(o.note ? { note: o.note } : {}), log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(waitMs !== undefined ? { waitMs } : {}), ...(place ? { keepPlace: true, onDisk: keep } : {}), ...(kept ? { token: kept } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
+    const lease = await holdRepoLease(o.post, { repository: o.repository, holder: o.holder, ...(o.note ? { note: o.note } : {}), log: o.log, onLost, signal: waiting.signal, ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(waitMs !== undefined ? { waitMs } : {}), ...(place ? { keepPlace: true, onDisk: keep, stillKept: place.standing } : {}), ...(kept ? { token: kept } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}), ...(o.renewMs ? { renewMs: o.renewMs } : {}) })
       .catch((err) => {
         if (run.stoppedBy) {
-          if (onDisk) stillInLine();
+          if (stillKept()) stillInLine();
           return null;
         }
-        if (err instanceof LeaseLineWait) { if (onDisk) stillInLine(); }
+        if (err instanceof LeaseLineWait) { if (stillKept()) stillInLine(); }
         else place?.drop();
         // As the Merge station does: a workspace the server will not lease this repository to, or a server with no
         // lease, has no line to wait in, so the command runs without one (a caller that wraps every merge in it would
@@ -126,9 +129,9 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
     if (!lease) return stopped();
     try {
       // A signal that came while the lease was being granted stops the command before it starts. The turn goes to the
-      // next in line, and a place in the file is parked, so the next run still comes back to it.
+      // next in line, and a place still in the file is parked, so the next run still comes back to it.
       if (run.stoppedBy) {
-        const parked = onDisk && !unleased ? await lease.park() : null;
+        const parked = stillKept() && !unleased ? await lease.park() : null;
         if (parked) o.log(parkedLine(parked.until));
         else place?.drop();
         return stopped();
@@ -176,7 +179,7 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
     .option("--team <name|id>", "The team that takes it, when more than one of yours works on the repository")
     .option("--run <id>", "The flow run the command is a station of: its workspace takes the lease")
     .option("--wait <dur>", `How long to wait in line (90s, 20m, 1h30m): past it, leave the line and exit ${LEASE_REFUSED_EXIT} (default: as long as it takes)`)
-    .option("--token-file <path>", `Keep the place in line between runs: the token is here while the command waits, so when --wait runs out (exit ${LEASE_REFUSED_EXIT}) or the wait is stopped or killed, the next run given the file asks again in that place if it asks within ${PLACE_KEPT_FOR}. The file goes when the turn comes, and only --park-on leaves one after the command. One live run uses the file at a time: a second waits for the first, and runs nothing if the first got its turn`)
+    .option("--token-file <path>", `Keep the place in line between runs: the token is here while the command waits, so when --wait runs out (exit ${LEASE_REFUSED_EXIT}) or the wait is stopped or killed, the next run given the file asks again in that place if it asks within ${PLACE_KEPT_FOR}. Delete the file before stopping the wait to give the place up instead. The file goes when the turn comes, and only --park-on leaves one after the command. One live run uses the file at a time: a second waits for the first, and runs nothing if the first got its turn`)
     .option("--park-on <codes>", "Exit codes (3,4,9) after which the command runs again once it has fixed what its turn found (a conflict with main, a red check): the lease goes to the next in line, and the place this turn was granted from is parked in --token-file, held for hours while holding up nobody, for the next run to take back")
     .option("--note <text>", "A line left on this place in line, and on the lease once held, that `cast repo leases` shows (a landing's branch and commit)")
     .option("--strict", "End the command (SIGTERM) if the lease is lost while it runs")

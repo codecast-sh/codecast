@@ -99,9 +99,11 @@ async function writeRecord(repoRoot: string, name: string, tree: string, s: Surv
   const id = `${stamp}-${safe}-${sha256(tree).slice(0, 8)}`;
   const ref = `${KEPT_REF_PREFIX}${safe}/${stamp}`;
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "cast-keep-"));
+  let stored = false;
   try {
     await fsp.mkdir(keptStore(), { recursive: true, mode: 0o700 });
     await fsp.mkdir(keptStore(id), { mode: 0o700 });
+    stored = true;
     const store: StoredFile[] = [];
     for (const rel of s.toStore) {
       const f = s.files.get(rel)!;
@@ -139,7 +141,8 @@ async function writeRecord(repoRoot: string, name: string, tree: string, s: Surv
     await git(repoRoot, ["update-ref", ref, commit, ""]);
     return { ref, manifest };
   } catch (err) {
-    await dropRecordOf(repoRoot, ref, id);
+    // The ref is made last, so one that stands here is an earlier record's, as is a store this call could not make.
+    if (stored) await fsp.rm(keptStore(id), { recursive: true, force: true });
     throw err;
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });

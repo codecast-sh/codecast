@@ -10,6 +10,7 @@
 // card itself, when its session is private to its owner, when its session's
 // own person answers it (decisionRouting ownPersonAnswers), or when nobody
 // covers its project.
+import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -88,9 +89,10 @@ export async function shareOutPreviewCore(ctx: Ctx, userId: Id<"users">, teamId:
   const counts = new Map<string, number>();
   for (const m of moves) counts.set(m.to, (counts.get(m.to) ?? 0) + 1);
   const to = [];
+  const namer = personNamer(ctx, userId);
   for (const [user_id, count] of counts) {
     const u: Doc<"users"> | null = await ctx.db.get(user_id as Id<"users">);
-    to.push({ user_id, name: u?.name || u?.email || "a teammate", count });
+    to.push({ user_id, name: u ? await namer.name(u) : "a teammate", count });
   }
   to.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   return {

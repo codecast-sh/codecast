@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { makeQueueWaitDb } from "./lib/queueWait";
-import { enqueuePendingMessage } from "./pendingMessages";
+import { claimPendingMessageForDaemon, enqueuePendingMessage, markPendingDelivered, notifyStuckSend, patchPendingMessageStatus } from "./pendingMessages";
 
 setDefaultTimeout(30_000);
 
@@ -242,5 +242,60 @@ describe("when a session's queue started waiting", () => {
     await s.send(NOW, true);
     await s.write((db) => db.patch(s.conv, { title: "Renamed" }));
     expect(await s.waits()).toEqual([NOW, NOW]);
+  });
+});
+
+describe("a delayed send reaches its target before its warning reaches the sender", () => {
+  async function delayed() {
+    const s = await setup({ owner_device_id: "desk" });
+    const ids = await s.write(async (db) => {
+      const target = await db.insert("conversations", {
+        user_id: s.user, agent_type: "claude_code", started_at: NOW, updated_at: NOW, status: "active", message_count: 0,
+      });
+      const id = await db.insert("pending_messages", { ...s.row(NOW, false), conversation_id: target, from_conversation_id: s.conv });
+      await notifyStuckSend({ db }, await db.get(id), "offline", NOW + 60 * MIN);
+      return { id, notice: (await db.get(id)).sender_notice_id };
+    });
+    return { ...s, ...ids };
+  }
+
+  test("the transcript echo withdraws the queued notice and clears the sender's wait", async () => {
+    const s = await delayed();
+    await s.write(async (db) => {
+      expect((await db.get(s.notice)).status).toBe("pending");
+      await markPendingDelivered({ db }, await db.get(s.id));
+      expect((await db.get(s.notice)).status).toBe("cancelled");
+      expect((await db.get(s.conv)).has_pending_messages).toBe(false);
+    });
+    expect(await s.waits()).toEqual([null, null]);
+  });
+
+  test("a direct delivery ack leaves the next human message at the front", async () => {
+    const s = await delayed();
+    const next = await s.send(NOW + 90 * MIN, true);
+    await s.settle(s.id);
+    expect(await s.waits()).toEqual([NOW + 90 * MIN, NOW + 90 * MIN]);
+    await s.write(async (db) => {
+      expect((await db.get(next)).status).toBe("pending");
+      expect((await db.get(s.conv)).has_pending_messages).toBe(true);
+    });
+  });
+
+  test("a stalled resume cannot paste or retry the obsolete warning", async () => {
+    const s = await delayed();
+    await s.write(async (db) => {
+      expect(await claimPendingMessageForDaemon({ db }, s.notice, s.user, "desk")).not.toBeNull();
+      await db.patch(s.notice, { status: "injected" });
+      await db.patch(s.id, { status: "delivered" });
+      expect(await claimPendingMessageForDaemon({ db }, s.notice, s.user, "desk", s.conv, "paste")).toBeNull();
+      expect(await patchPendingMessageStatus({ db }, await db.get(s.notice), { status: "pending" })).toBe(false);
+    });
+  });
+
+  test("a notice already handed to the sender keeps its own acknowledgement", async () => {
+    const s = await delayed();
+    await s.write((db) => db.patch(s.notice, { status: "injected", paste_verified_at: NOW }));
+    await s.settle(s.id);
+    await s.write(async (db) => expect((await db.get(s.notice)).status).toBe("injected"));
   });
 });

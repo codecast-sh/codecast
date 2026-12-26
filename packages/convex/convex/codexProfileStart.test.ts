@@ -237,10 +237,10 @@ describe("a Codex profile is the owner's alone", () => {
   const PROFILE = { codex_profile: "work", codex_profile_model: "gpt-5.5-codex" };
 
   test("a teammate, a summary viewer and a share link never get it", () => {
-    const conversation = { _id: "c", title: "x", ...PROFILE };
-    expect(conversationForAccess(conversation, "owner")).toMatchObject(PROFILE);
+    const conversation = { _id: "c", title: "x", user_id: "u1", ...PROFILE };
+    expect(conversationForAccess(conversation, "owner", "u1")).toMatchObject(PROFILE);
     for (const access of ["team", "summary", "shared"] as const) {
-      const seen = conversationForAccess(conversation, access) as Record<string, unknown>;
+      const seen = conversationForAccess(conversation, access, "u1") as Record<string, unknown>;
       expect(seen).not.toHaveProperty("codex_profile");
       expect(seen).not.toHaveProperty("codex_profile_model");
       expect(seen.title).toBe("x");

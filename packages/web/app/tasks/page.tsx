@@ -35,7 +35,7 @@ import { taskStatusMarkId } from "../../lib/marks/work";
 import { buildTaskGroups, canSubGroup, parseTaskGroup, taskGroupDropUpdates, TASK_AXES, TASK_AXIS_KEYS } from "../../lib/taskGrouping";
 import { normalizeTaskSort, taskDefaultDir } from "./taskSort";
 import { boardOrderedStatuses, statusByKey, statusVisual, statusWriteFields, taskStatusKey, taskStatusOf, useTeamTaskStatusList } from "../../lib/taskStatuses";
-import { IssueLink } from "../../components/tasks/IssueLink";
+import { TaskIssueLink } from "../../components/tasks/IssueLink";
 import { useSyncRuns } from "../../hooks/useSyncRuns";
 import { toast } from "sonner";
 import { DEFAULT_LABELS } from "../../lib/labelColors";
@@ -114,7 +114,7 @@ function TaskMiniCard({ task }: { task: TaskItem }) {
     <div className="flex items-center gap-2 rounded-md border border-sol-border/40 bg-sol-bg-alt/40 px-2.5 py-1.5 min-w-0">
       <Mark id={statusMark}><StatusIcon className={`w-3.5 h-3.5 flex-shrink-0 ${status.color}`} /></Mark>
       <ShortId id={task.short_id} className="text-xs text-sol-text-dim" />
-      {task.external && <IssueLink external={task.external} />}
+      {task.external && <TaskIssueLink external={task.external} />}
       <span className="text-xs text-sol-text truncate">{task.title}</span>
     </div>
   );

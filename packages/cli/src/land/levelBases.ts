@@ -18,9 +18,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { gitTry } from "../wipSnapshot.js";
+import { git } from "../wipSnapshot.js";
 import { isAncestor } from "./replay.js";
-import { gitOverPaths, levelCheckout, worktreeBlobs, type LevelResult } from "./level.js";
+import { gitOverPaths, levelLocked, withLevelLock, worktreeBlobs, type LevelResult } from "./level.js";
 
 /** Per path: the blob it grew from (null: the freeze deleted it) and the commit that landed it. */
 export type LevelBases = Record<string, { base: string | null; landed: string }>;
@@ -51,8 +51,8 @@ function writeLevelBases(gitDir: string, bases: LevelBases): void {
  * holds the landing of is spent, whatever moved HEAD there, and is dropped first; of the rest, only a base whose landing
  * `target` holds applies, since before that main's version would drop the edit until the next level.
  */
-export async function recordedBases(root: string, gitDir: string, head: string, target: string): Promise<Map<string, string | null>> {
-  await pruneLevelBases(root, gitDir, head);
+async function recordedBases(root: string, gitDir: string, head: string, target: string): Promise<Map<string, string | null>> {
+  await dropSpent(root, gitDir, head);
   const out = new Map<string, string | null>();
   const known = new Map<string, boolean>();
   for (const [p, b] of Object.entries(readLevelBases(gitDir))) {
@@ -74,31 +74,43 @@ export async function recordLevelBases(root: string, gitDir: string, frozen: str
     const tab = line.indexOf("\t");
     atFreeze.set(line.slice(tab + 1), line.slice(0, tab).split(" ")[2]);
   }
-  const disk = await worktreeBlobs(root, paths);
-  const bases = readLevelBases(gitDir);
-  const recorded: string[] = [];
-  for (const p of paths) {
-    const base = atFreeze.get(p) ?? null;
-    if ((disk.get(p) ?? null) !== base) continue;
-    bases[p] = { base, landed };
-    recorded.push(p);
-  }
-  if (recorded.length) writeLevelBases(gitDir, bases);
-  return recorded;
+  return withLevelLock(root, async () => {
+    const disk = await worktreeBlobs(root, paths);
+    const bases = readLevelBases(gitDir);
+    const recorded: string[] = [];
+    for (const p of paths) {
+      const base = atFreeze.get(p) ?? null;
+      if ((disk.get(p) ?? null) !== base) continue;
+      bases[p] = { base, landed };
+      recorded.push(p);
+    }
+    if (recorded.length) writeLevelBases(gitDir, bases);
+    return recorded;
+  });
 }
 
-/** Level a shared checkout onto `target` with its record (recordedBases), spending it once level: the sweep and `cast land level` both level through this. */
-export async function levelWithRecord(root: string, target: string, opts: { rewritten?: boolean; dryRun?: boolean } = {}): Promise<LevelResult> {
-  const rev = async (...args: string[]) => (await gitTry(root, ["rev-parse", ...args])) ?? "";
-  const [gitDir, head, to] = await Promise.all([rev("--absolute-git-dir"), rev("HEAD"), rev(`${target}^{commit}`)]);
-  const worktreeBase = gitDir && head && to ? await recordedBases(root, gitDir, head, to) : undefined;
-  const result = await levelCheckout(root, target, { ...opts, ...(worktreeBase ? { worktreeBase } : {}) });
-  if (result.ok && !opts.dryRun && gitDir) await pruneLevelBases(root, gitDir, result.to);
-  return result;
+/**
+ * Level a shared checkout onto `target` with its record (recordedBases), spending it once level: the sweep and `cast
+ * land level` both level through this. HEAD and the record are read under the level's own lock, so a level that waited
+ * for another never merges from a base that one has spent.
+ */
+export async function levelWithRecord(cwd: string, target: string, opts: { dryRun?: boolean } = {}): Promise<LevelResult> {
+  return withLevelLock(cwd, async (root, gitDir) => {
+    const [head, to] = await Promise.all([git(root, ["rev-parse", "HEAD"]), git(root, ["rev-parse", `${target}^{commit}`])]);
+    const result = await levelLocked(root, target, { ...opts, worktreeBase: await recordedBases(root, gitDir, head, to) });
+    if (result.ok && !opts.dryRun) await dropSpent(root, gitDir, result.to);
+    return result;
+  });
 }
 
-/** After a level onto `to`: drop the bases whose change `to` holds. */
-export async function pruneLevelBases(root: string, gitDir: string, to: string): Promise<void> {
+/** Drop the bases whose change HEAD holds, for a checkout something else levelled. */
+export async function pruneLevelBases(cwd: string, gitDir: string): Promise<void> {
+  if (!Object.keys(readLevelBases(gitDir)).length) return;
+  await withLevelLock(cwd, async (root) => dropSpent(root, gitDir, await git(root, ["rev-parse", "HEAD"])));
+}
+
+/** Drop the bases whose change `to` holds. Inside withLevelLock, as every write of the record is. */
+async function dropSpent(root: string, gitDir: string, to: string): Promise<void> {
   const bases = readLevelBases(gitDir);
   const entries = Object.entries(bases);
   if (!entries.length) return;

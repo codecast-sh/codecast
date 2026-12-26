@@ -17,6 +17,7 @@
 // replies placed from the transcript: the thread's backfill brings them over,
 // and `discussion` serves bundles from before the thread.
 
+import { beforeOrNamed, personNamer } from "./lib/personNaming";
 import { query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -199,12 +200,13 @@ export const discussion = query({
     if (!row || !(await userMayRead(ctx, userId, row))) return null;
     const owner = await decisionOwner(ctx, row);
     const turns = await discussionTurns(ctx, row);
+    const namer = personNamer(ctx, userId);
     const people = new Map<string, string>();
     for (const t of turns) {
       const key = String(t.user_id);
       if (people.has(key)) continue;
       const u: any = await ctx.db.get(t.user_id);
-      people.set(key, u?.name || u?.email?.split("@")[0] || "Someone");
+      people.set(key, u ? await beforeOrNamed(namer, u, u.name || u.email?.split("@")[0] || "Someone") : "Someone");
     }
     return {
       _id: row._id,

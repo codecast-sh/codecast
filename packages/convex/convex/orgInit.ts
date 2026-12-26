@@ -1,3 +1,4 @@
+import { namerFor, personNamer } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { labelsOf, noteOrgChange, recordSubject, roleSubject, whereOfBoundary, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { performSetProfile } from "./orgPeople";
@@ -85,8 +86,7 @@ import { linkedTaskMoved, movesCriticalPath } from "./lib/priorityLinks";
 import { mintProjectShortId } from "./lib/projectShortId";
 
 // Org init and update (docs/architecture/org-init.md O1, O2): the evidence an
-// analyzer reads before proposing a chart, and the apply path that turns an
-// answered proposal into roles, scopes, charters and standing sessions.
+// analyzer reads before proposing a chart, and the apply path that turns an answered proposal into roles, scopes, charters and standing sessions.
 //
 // The analyzer never writes: it proposes as a decision stack, and nothing is
 // created until a person answers. `applyDecision` is the one writer; it is
@@ -246,7 +246,7 @@ export async function computeAnalysisOrg(ctx: Ctx, userId: Id<"users">, teamId: 
     const m = perMember.get(String(uid));
     members.push({
       user_id: String(uid),
-      name: user?.name ?? user?.email ?? "",
+      name: user ? await namerFor(ctx, userId).name(user) : "",
       is_me: String(uid) === String(userId),
       sessions_30d: m?.sessions ?? 0,
       by_project_path: m ? objOf(m.by_path) : {},
@@ -606,9 +606,10 @@ export async function computeAnalysisActivity(ctx: Ctx, userId: Id<"users">, tea
   ]);
   const tasks = work.tasks;
   const members = [];
+  const namer = personNamer(ctx, userId);
   for (const uid of scan.memberIds.slice(0, ANALYSIS_CAPS.members)) {
     const user = await ctx.db.get(uid);
-    members.push({ user_id: String(uid), name: user?.name ?? user?.email ?? "", email: user?.email ?? null });
+    members.push({ user_id: String(uid), name: user ? await namer.name(user) : "", email: user ? await namer.address(user) : null });
   }
   const commits = await readActivityCommits(ctx, reposFromScan(scan), now - ANALYSIS_WINDOW_MS, { teamId, userId, sessionIds: new Set(scan.sessions.keys()) });
   const activity = computeOrgActivity({

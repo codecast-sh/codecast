@@ -144,6 +144,7 @@ import { useSyncMods } from "../lib/mods/useMods";
 import { CommentsToggle } from "./CommentsToggle";
 import { lazyNamed } from "../lib/lazyNamed";
 import { InstalledAppsFacts } from "./installedApps/InstalledAppsFacts";
+import { ReadAloudRuntime } from "./readAloud/ReadAloudRuntime";
 
 const SettingsModal = lazyNamed(() => import("./settings/SettingsModal"), "SettingsModal");
 const CallSyncEffects = lazyNamed(() => import("./calls/CallSyncEffects"), "CallSyncEffects");
@@ -561,6 +562,8 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
         A component boundary rather than a conditional hook: PANE_EMBED cannot
         change while the document lives, but the rule stays visible. */}
     {windowEffects ? <WindowOnlyEffects /> : null}
+    {/* Per document, framed ones too: a pane's page draws the speaker button, and its voice plays in there. */}
+    <ReadAloudRuntime />
     <SessionCommandResultsFeeder />
     <LandedReachFeeder />
     <VisibleOwnersFeeder />

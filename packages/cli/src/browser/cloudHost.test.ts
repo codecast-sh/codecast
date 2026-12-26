@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { credentialPushHosts, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
+import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
 
 let dir: string, prev: string | undefined;
 const base: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", forwardAgent: true, idleStopMinutes: 20 };
@@ -146,6 +146,99 @@ describe("resolveCloudHost — the default skips a host reserved for one job", (
     patchHost("i-2", { reservedFor: "evals" });
     expect(() => resolveCloudHost()).toThrow("every registered cloud host is reserved for one job (i-1: Acme line, i-2: evals)");
   });
+});
+
+describe("hostsOpenToRuns: a run cast places by itself", () => {
+  const open = async (rows: Parameters<typeof hostsOpenToRuns>[0]) => (await hostsOpenToRuns(rows)).map((h) => h.id);
+  const row = (id: string, instance?: string, reserved_for?: string) => ({ device_id: id, reserved_for, ...(instance ? { cloud_host: { instance_id: instance } } : {}) });
+
+  test("an entry that never learned its device id is matched by its instance, and its reservation is recorded", async () => {
+    expect(await open(async () => [row("d1", "i-1", "Backup of the holds"), row("d2", "i-2")])).toEqual(["i-2"]);
+    expect(readHosts()[0]!.reservedFor).toBe("Backup of the holds");
+    // Lifted on the server, open here again.
+    expect(await open(async () => [row("d1", "i-1"), row("d2", "i-2")])).toEqual(["i-1", "i-2"]);
+    expect(readHosts()[0]!.reservedFor).toBeUndefined();
+  });
+
+  test("a device id the host has left does not hide the reservation on its new row", async () => {
+    patchHost("i-1", { deviceId: "left" });
+    expect(await open(async () => [row("left"), row("moved-to", "i-1", "evals"), row("d2", "i-2")])).toEqual(["i-2"]);
+    expect(readHosts()[0]!.reservedFor).toBe("evals");
+  });
+
+  test("a host no device row speaks for takes no run, though a session may still be placed on it", async () => {
+    patchHost("i-2", { deviceId: "d2" });
+    expect(await open(async () => [row("d2")])).toEqual(["i-2"]);
+    expect((await hostReservations(async () => [row("d2")])).map((r) => [r.host.id, r.told, r.host.reservedFor])).toEqual([["i-1", false, undefined], ["i-2", true, undefined]]);
+  });
+
+  test("with the server out of reach the last answer stands for ten minutes, then no host is open", async () => {
+    const offline = async () => { throw new Error("offline"); };
+    expect(await open(offline)).toEqual([]);
+    await open(async () => [row("d1", "i-1"), row("d2", "i-2", "evals")]);
+    expect(await open(offline)).toEqual(["i-1"]);
+    expect((await hostReservations(offline, Date.now() + 11 * 60_000)).map((r) => r.told)).toEqual([false, true]);
+  });
+});
+
+describe("cast run and a reserved host", () => {
+  const cast = async (...args: string[]) => {
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "..", "index.ts"), "run", ...args], {
+      cwd: path.join(import.meta.dir, "..", ".."), env: { ...process.env, CODECAST_DIR: dir, CODECAST_NO_AUTOSTART: "1" }, stdout: "pipe", stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return out + err;
+  };
+
+  // Nothing listens for the ssh each command tries: what it says about the reservation comes before or beside that.
+  const at = (id: string): CloudHost => ({ ...base, id, address: "127.0.0.1", keyPath: path.join(dir, "no-key"), forwardAgent: false, provider: "scaleway-mac" });
+  /** A server that says i-1 is reserved and i-2 is not, while `during` runs. */
+  const withServer = async (during: () => Promise<void>) => {
+    const value = [{ device_id: "d1", reserved_for: "Backup of the holds", cloud_host: { instance_id: "i-1" } }, { device_id: "d2", cloud_host: { instance_id: "i-2" } }];
+    const server = Bun.serve({ port: 0, fetch: (req) => new URL(req.url).pathname === "/api/query" ? Response.json({ status: "success", value, logLines: [] }) : Response.json({}, { status: 404 }) });
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ auth_token: "test-token", convex_url: `http://127.0.0.1:${server.port}` }));
+    try { await during(); } finally { server.stop(true); }
+  };
+
+  test("naming a host asks the server: a reservation this machine never read is said, and one since lifted is not", () => withServer(async () => {
+    writeHosts([at("i-1"), { ...at("i-2"), reservedFor: "lifted since" }]);
+    // Apart, so neither can learn it from what the other recorded.
+    expect(await cast("--host", "i-1", "--", "true")).toContain("i-1 is reserved for one job (Backup of the holds)");
+    expect(await cast("--host", "i-2", "--", "true")).not.toContain("reserved for one job");
+    const list = await cast("hosts");
+    expect(list).toMatch(/i-1 .*RESERVED, not for other work: Backup of the holds/);
+    expect(list).not.toMatch(/i-2 .*(RESERVED|reservation unknown)/);
+  }), 60_000);
+
+  test("with the registry locked, what the server said still decides: a named run goes on, and the default host is never the reserved one", () => withServer(async () => {
+    writeHosts([{ ...at("i-1"), reservedFor: undefined }, at("i-2")]);
+    const held = setInterval(() => fs.writeFileSync(registryLockPath(), "999999"), 200);
+    fs.writeFileSync(registryLockPath(), "999999");
+    try {
+      const [named, ours] = await Promise.all([cast("--host", "i-2", "--", "true"), hostReservations()]);
+      expect(named).not.toContain("host registry is locked");
+      expect(ours.map((r) => [r.host.id, r.host.reservedFor, r.told])).toEqual([["i-1", "Backup of the holds", true], ["i-2", undefined, true]]);
+      expect((await defaultCloudHost()).id).toBe("i-2");
+      expect(readHosts()[0]!.reservedFor).toBeUndefined();
+    } finally { clearInterval(held); fs.rmSync(registryLockPath(), { force: true }); }
+  }), 60_000);
+
+  test("a host saved for checks alone and reserved since is said in the list and when named", () => withServer(async () => {
+    writeHosts([]);
+    fs.writeFileSync(path.join(dir, "browser", "check-hosts.json"), JSON.stringify({ hosts: [at("i-1"), at("i-2")], removed: [] }));
+    const [list, named] = await Promise.all([cast("hosts"), cast("--host", "i-1", "--", "true")]);
+    expect(list).toMatch(/i-1 .*RESERVED, not for other work: Backup of the holds/);
+    expect(list).not.toMatch(/i-2 .*(RESERVED|reservation unknown)/);
+    expect(named).toContain("i-1 is reserved for one job (Backup of the holds)");
+  }), 60_000);
+
+  test("with no server to ask, the list and a named run say the reservation is unknown, and a run with no host named goes nowhere", async () => {
+    writeHosts([at("i-1")]);
+    const [list, named, picked] = await Promise.all([cast("hosts"), cast("--host", "i-1", "--", "true"), cast("--", "true")]);
+    expect(list).toMatch(/i-1 .*reservation unknown/);
+    expect(named).toContain("i-1 may be reserved for one job: its reservation could not be read");
+    expect(picked).toContain("no registered host is known to be free for any work");
+  }, 60_000);
 });
 
 describe("credential pushes skip CI machines", () => {

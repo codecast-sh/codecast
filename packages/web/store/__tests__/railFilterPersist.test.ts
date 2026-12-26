@@ -45,7 +45,7 @@ describe("the rail's filter survives a reload", () => {
     expect(storage.m.has(RAIL_FILTER_KEY)).toBe(false);
   });
 
-  it("without localStorage (the phone) nothing is restored or written", () => {
+  it("without device storage nothing is restored or written", () => {
     const store = create<RailFilterState>(() => ({ activeBucketFilter: null }));
     const saved = memoryStorage();
     saved.setItem(RAIL_FILTER_KEY, JSON.stringify({ labels: [{ id: "b9", exclude: false }], projects: [], favorites: true }));

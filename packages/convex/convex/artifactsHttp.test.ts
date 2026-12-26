@@ -372,7 +372,7 @@ describe("email wall and ?meta=1", () => {
 
 // The editor document holds the owner/edit key in its fragment, so its
 // markdown preview must never turn an editor's source into a script link.
-import { editorPage } from "./artifactPages";
+import { editorPage } from "./artifactEditorPage";
 
 describe("editor markdown preview links", () => {
   const html = editorPage({ slug: "s", title: "t", kind: "markdown", source: "x", version: 1, apiBase: "https://a", shareUrl: "https://s" } as any);

@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { deliverSessionNotification } from "./lib/sessionNotify";
 import { listSessionPartyIds } from "./sessionOwners";
 import { sessionLabel } from "./lib/sessionLabel";
@@ -14,7 +15,7 @@ export async function notifySessionAssigned(
   if (!conversation) return 0;
 
   const actor = await ctx.db.get(actorUserId);
-  const actorName = actor?.name || actor?.email || "A teammate";
+  const actorName = personNameFor(actor, null); // stored for the people told: no address, ever
   const label = sessionLabel(conversation, "a session");
 
   let delivered = 0;
@@ -43,12 +44,12 @@ export async function notifySessionOwnershipChanged(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return 0;
   const actor = await ctx.db.get(actorUserId);
-  const actorName = actor?.name || actor?.email || "A teammate";
+  const actorName = personNameFor(actor, null); // stored for the people told: no address, ever
   const label = sessionLabel(conversation, "this session");
   const added = new Set(change.added.map(String));
   const removed = new Set(change.removed.map(String));
-  const names = change.owners.map((owner) => owner.name || owner.email || "a teammate");
-  const addedNames = change.owners.filter((owner) => added.has(owner.user_id)).map((owner) => owner.name || owner.email || "a teammate");
+  const names = await Promise.all(change.owners.map(async (owner) => personNameFor(await ctx.db.get(owner.user_id), null)));
+  const addedNames = names.filter((_, i) => added.has(change.owners[i].user_id));
   const action = added.has(String(actorUserId)) && added.size === 1
     ? `${actorName} took ownership of "${label}".`
     : addedNames.length > 0
@@ -79,7 +80,7 @@ export async function notifySessionExecutionTaken(
 ): Promise<number> {
   if (String(conversation.user_id) === String(actorUserId)) return 0;
   const actor = await ctx.db.get(actorUserId);
-  const actorName = actor?.name || actor?.email || "A teammate";
+  const actorName = personNameFor(actor, null); // stored for the people told: no address, ever
   const label = sessionLabel(conversation, "this session");
   const owners = await listSessionPartyIds(ctx, conversation._id);
   const recipients = new Set([conversation.user_id, conversation.owner_user_id, ...owners].filter(Boolean).map(String));

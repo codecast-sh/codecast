@@ -93,6 +93,9 @@ function spellings(p: string): string[] {
   }
 }
 
+/** `p` with the symlinks of whatever part of it exists resolved, so two ways to write one path compare equal. */
+export const realSpelling = (p: string): string => spellings(p).at(-1)!;
+
 /**
  * Why nothing may touch `target`, a tree or folder, or null when the never-touch list does not cover it. `ownFiles`: the
  * caller writes only files of `target` itself, so a held tree standing inside it does not count.

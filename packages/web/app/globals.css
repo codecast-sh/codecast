@@ -339,6 +339,28 @@
   [data-dictate-recording] { padding-left: 0; }
 }
 
+/* Message actions on touch (hooks/useTapMessageActions). With no hover, a tap
+   on a message sets data-cc-tap-open on it and only that message's row shows;
+   focus inside the row still shows it, so a keyboard or a screen reader reaches
+   it as before. Hidden, a row takes no taps. !important because a tap leaves
+   :hover stuck on the message, and group-hover and the simple view's .group:hover
+   rule (opacity .7) would otherwise win. A mouse (hover: hover) never gets
+   these rules. */
+@media (hover: none) {
+  [data-cc-message]:not([data-cc-tap-open]) > [data-cc-tap-actions]:not(:focus-within) { opacity: 0 !important; pointer-events: none !important; }
+  [data-cc-message][data-cc-tap-open] > [data-cc-tap-actions] { opacity: 1 !important; pointer-events: auto !important; }
+}
+/* Thumb-size buttons, wrapped to the row's width (seven fit one line from about
+   360px), and a row that hung above a headerless reply hangs above it still:
+   anchored by its bottom edge, so a taller row never covers a card's own corner. */
+@media (hover: none) and (pointer: coarse) {
+  [data-cc-message] > [data-cc-tap-actions]:not([data-cc-message-action]) { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  [data-cc-message] > [data-cc-tap-actions]:not([data-cc-message-action]) > button { display: inline-flex; align-items: center; justify-content: center; min-width: 44px !important; min-height: 44px !important; width: auto !important; height: auto !important; }
+  [data-cc-message] > [data-cc-message-action] { min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; }
+  [data-cc-message] > [data-cc-message-action] > span { width: 44px !important; height: 44px !important; display: inline-flex; align-items: center; justify-content: center; }
+  [data-cc-message] > [data-cc-toolbar-above] { top: auto !important; bottom: 100%; }
+}
+
 /* Status tabs swap a multi-pill segmented control for a single compact dropdown
    once the header is too tight to show every pill on one row alongside the
    toolbar. Measured for the Tasks header (the widest consumer: ~52 title + ~452

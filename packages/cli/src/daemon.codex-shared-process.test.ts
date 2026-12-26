@@ -334,7 +334,7 @@ describe("the guards are actually wired into the kill sites", () => {
       const cacheVar = binding![1];
 
       const lines = body.split("\n");
-      const killPattern = new RegExp(`killTmuxSessionAndTree\\(\\s*${cacheVar}\\s*\\)`);
+      const killPattern = new RegExp(`killTmuxSessionAndTree\\(\\s*${cacheVar}\\s*,`);
       let checked = 0;
       for (let i = 0; i < lines.length; i++) {
         if (!killPattern.test(lines[i])) continue;

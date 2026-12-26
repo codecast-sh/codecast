@@ -101,6 +101,16 @@ test("switched on, held, swept, listed and brought back, then acquired again wit
   expect((await sweep()).released).toEqual([]);
 });
 
+test("unhold lets a piece of kept trash go, and leaves the list as it is", () => {
+  const kept = path.join(repo, ".codecast", "worktrees", "_trash-kept-x");
+  fs.mkdirSync(kept, { recursive: true });
+  const held = path.join(repo, "held");
+  cast(repo, "hold", held);
+  expect(cast(repo, "unhold", kept)).toMatchObject({ out: expect.stringContaining("no longer kept") });
+  expect(fs.readdirSync(path.dirname(kept)).filter((n) => n.startsWith("_trash-"))).toEqual([expect.stringMatching(/^_trash-[^@]+@let-go$/)]);
+  expect(cast(repo, "hold").out).toContain(held);
+});
+
 test("no command writes over a list it cannot read", () => {
   fs.mkdirSync(path.dirname(treePolicyFile()), { recursive: true });
   fs.writeFileSync(treePolicyFile(), "{ broken");

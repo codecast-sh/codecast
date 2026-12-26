@@ -172,7 +172,8 @@ export async function paginateTeamFeed(opts: {
 // pages: newest first, no row skipped or repeated. Each sharing member is a
 // stream on its own index, resumed below the cursor. A page reads one head per
 // sharing member, then repeatedly takes the newest head and reads the next row
-// of that member only, up to `limit` accepted rows or `budget` rows taken. The
+// of that member only, up to `limit` accepted rows or a `budget` spent on the
+// rows taken: one each, or what `cost` says (sessionThreads counts bytes). The
 // cursor is the last row taken, as (updated_at, _creationTime), so rows that
 // share a millisecond stay apart and every stream resumes below it.
 
@@ -188,6 +189,8 @@ export async function pageNewestFirst<R extends StreamRow>(opts: {
   streams: AsyncIterable<R>[];
   limit: number;
   budget: number;
+  /** What taking a row spends of the budget, asked once per row before `accept`. Absent = 1. */
+  cost?: (row: R) => number;
   accept: (row: R) => boolean;
 }): Promise<{ rows: R[]; next: StreamPosition | null }> {
   const streams = opts.streams.map((s) => s[Symbol.asyncIterator]());
@@ -198,15 +201,16 @@ export async function pageNewestFirst<R extends StreamRow>(opts: {
   const heads: (R | undefined)[] = await Promise.all(streams.map((_, i) => pull(i)));
   const rows: R[] = [];
   let next: StreamPosition | null = null;
-  for (let taken = 0; ; taken++) {
+  for (let spent = 0; ; ) {
     let i = -1;
     heads.forEach((h, j) => {
       if (h && (i < 0 || isAfter(heads[i]!, { t: h.updated_at, c: h._creationTime }))) i = j;
     });
     if (i < 0) return { rows, next: null };
-    if (rows.length === opts.limit || taken === opts.budget) return { rows, next };
+    if (rows.length === opts.limit || spent >= opts.budget) return { rows, next };
     const row = heads[i]!;
     next = { t: row.updated_at, c: row._creationTime };
+    spent += opts.cost?.(row) ?? 1;
     if (opts.accept(row)) rows.push(row);
     heads[i] = await pull(i);
   }

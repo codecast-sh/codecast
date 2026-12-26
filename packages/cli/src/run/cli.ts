@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { commandGroup } from "../commandGroupLookup.js";
-import { dialsWithoutWakingNow, ensureUp, openCloudHosts, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { defaultHostOf, dialsWithoutWakingNow, ensureUp, hostReservations, hostsOpenToRuns, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { currentCheckHosts, readCheckHosts } from "../hosts/adopt.js";
 import { isMacHost } from "../hosts/providers/registry.js";
 import { remoteRepoPath } from "../remote/session-move.js";
@@ -169,8 +169,8 @@ const dialable = async (hosts: CloudHost[]) => {
   return hosts.filter((_, i) => ok[i]);
 };
 
-/** The hosts cast picks among on its own: Linux (the default a cloud session gets; a Mac host is used when named), not reserved for one job. */
-const pickableHosts = async () => (await openCloudHosts()).filter((h) => h.address && !isMacHost(h));
+/** The hosts cast picks among on its own: Linux (the default a cloud session gets; a Mac host is used when named), known to be reserved for no job. */
+const pickable = (open: CloudHost[]) => open.filter((h) => h.address && !isMacHost(h));
 
 export type HostRoom = { id: string; info?: HostInfoWire; error?: string; stopped?: boolean };
 
@@ -185,7 +185,7 @@ export async function runHostRoom(timeoutMs = 5000): Promise<HostRoom[]> {
     const d = await probeHostDetail(transportFor({ id: "local", address: "localhost", user: "", keyPath: "", local }), timeoutMs);
     return [{ id: "local", ...(d.info ? { info: d.info } : { error: d.error }) }];
   }
-  const all = await pickableHosts();
+  const all = pickable(await hostsOpenToRuns());
   const up = new Set((await dialable(all)).map((h) => h.id));
   return Promise.all(all.map(async (h): Promise<HostRoom> => {
     if (!up.has(h.id)) return { id: h.id, stopped: true };
@@ -219,15 +219,21 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
   if (typeof flag === "string") {
     // A check host is used where it stands, never woken.
     const check = readHosts().some((h) => h.id === flag) ? undefined : readCheckHosts().find((h) => h.id === flag);
-    if (check) return { host: hostRecord(check) };
     try {
-      return await up(resolveCloudHost(flag));
+      const named = check ?? resolveCloudHost(flag);
+      // Asked now: the id may come from a brief or an old listing, and nothing here has read the reservation since.
+      const [now] = await hostReservations(undefined, undefined, [named]);
+      if (now!.host.reservedFor) log(`${flag} is reserved for one job (${now!.host.reservedFor}); unless this run is part of it, cancel it and leave --host out`);
+      else if (!now!.told) log(`${flag} may be reserved for one job: its reservation could not be read`);
+      return check ? { host: hostRecord(check) } : await up(named);
     } catch (e) {
       throw new InfraError((e as Error).message, "cast remote hosts lists the registered hosts; the command did not start");
     }
   }
   // A host reserved for one job (devices.reserved_for) takes runs only when named with --host.
-  const cands = await dialable(await pickableHosts());
+  const open = await hostsOpenToRuns();
+  if (!open.length && readHosts().length) throw new InfraError("no registered host is known to be free for any work: each is reserved for one job, or its reservation could not be read", "cast run hosts says which; the command did not start");
+  const cands = await dialable(pickable(open));
   const last = listRecords().find((r) => r.seedCwd === seedCwd && !r.host.local);
   // A host this checkout used in the last half hour without a tool failure holds its warm dependencies and slots:
   // go there without probing (the host's own queue handles a full host), so a loaded laptop's slow ssh cannot move the run.
@@ -266,7 +272,7 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
   if (best) return best;
   if (answered.length) return answered.sort((a, b) => b.info.memAvailGb - a.info.memAvailGb)[0]!;
   // Nothing answered: wake the host that holds this checkout's warm dependencies, else the default one.
-  const fallback = (last && cands.find((h) => h.id === last.host.id)) || resolveCloudHost();
+  const fallback = (last && cands.find((h) => h.id === last.host.id)) || defaultHostOf(open);
   if (!wake) return { ...(await up(fallback)), wouldWake: true };
   log(`no host answered; waking ${fallback.id}`);
   try {
@@ -481,14 +487,18 @@ async function subAction(verb: string, args: string[]): Promise<number> {
     return 0;
   }
   if (verb === "hosts") {
-    const check = readHosts().length ? [] : readCheckHosts().filter((h) => h.address);
-    const hosts = [...await dialable(readHosts().filter((h) => h.address)), ...check];
+    const checksOnly = !readHosts().length;
+    const reservations = await hostReservations(undefined, undefined, checksOnly ? readCheckHosts() : undefined);
+    const known = reservations.map((r) => r.host).filter((h) => h.address);
+    const hosts = checksOnly ? known : await dialable(known);
+    // Said beside the free memory: a reserved host with room reads as the one to name otherwise.
+    const kept = (h: CloudHost) => h.reservedFor ? `  RESERVED, not for other work: ${h.reservedFor}` : reservations.some((r) => r.host === h && !r.told) ? "  reservation unknown: takes no run by itself" : "";
     const infos = await Promise.all(hosts.map(async (h) => ({ h, r: await probeHostDetail(transportFor(hostRecord(h)), 10_000) })));
     for (const { h, r } of infos) {
       const info = r.info;
       process.stdout.write(info
-        ? `${h.id}  ${String(info.memAvailGb).padStart(5)} of ${info.memTotalGb} GB free  load ${info.load1.toFixed(1).padStart(5)} on ${info.cpus} cores  ${info.active} running  ${info.queued} queued  ${info.slots} slots${info.diskFreeGb !== undefined ? `  ${info.diskFreeGb} GB disk` : ""}${check.includes(h) ? "  typechecks only" : ""}\n`
-        : `${h.id}  ${r.reached ? "answers, but the runner failed" : "not answering"}: ${r.error}\n`);
+        ? `${h.id}  ${String(info.memAvailGb).padStart(5)} of ${info.memTotalGb} GB free  load ${info.load1.toFixed(1).padStart(5)} on ${info.cpus} cores  ${info.active} running  ${info.queued} queued  ${info.slots} slots${info.diskFreeGb !== undefined ? `  ${info.diskFreeGb} GB disk` : ""}${checksOnly ? "  typechecks only" : ""}${kept(h)}\n`
+        : `${h.id}  ${r.reached ? "answers, but the runner failed" : "not answering"}: ${r.error}${kept(h)}\n`);
     }
     return 0;
   }

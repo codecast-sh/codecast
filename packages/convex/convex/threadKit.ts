@@ -1,6 +1,7 @@
 // The kit every Threads kind resolver shares (threads.ts, threadPageCodeKinds.ts):
 // the per-request page cache, the resolver contract, and the Threads badge rule.
 
+import { namerFor } from "./lib/personNaming";
 import type { ListMinePayload, ThreadInboxEntry, ThreadLastReply, ThreadRead } from "./threadsTypes";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -57,8 +58,9 @@ export async function userFor(ctx: ReadCtx, cache: PageCache, userId: Id<"users"
   return await memo(cache.users, String(userId), () => ctx.db.get(userId));
 }
 
-export function displayName(user: Doc<"users"> | null): string | undefined {
-  return user?.name || user?.github_username || user?.email || undefined;
+/** A person as the reader names them: the namer proves whether the two share a team, so an address is never shown to a stranger. */
+export async function displayName(ctx: ReadCtx, viewerId: Id<"users">, user: Doc<"users"> | null): Promise<string | undefined> {
+  return user ? namerFor(ctx, viewerId).name(user) : undefined;
 }
 
 /** How many comment rows one thread ships per page: the newest, so a long

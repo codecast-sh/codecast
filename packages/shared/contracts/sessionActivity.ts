@@ -15,6 +15,7 @@
 // waits. Pure and isomorphic: the
 // web rail, the phone and the server's `cast sessions` all call it.
 import { ACTIVE_AGENT_STATUSES } from "./agentStatus";
+import { agentAnswersRow, type OwnersModelRow } from "./inboxMembership";
 import { rowHeartbeatAliveAt, trustedStatusAt } from "./inboxProjection";
 import type { WaitingOn } from "./waitingOn";
 import { openTasksVouchForWaiting } from "./openTasks";
@@ -48,7 +49,11 @@ export interface ShipInput {
   words?: string | null;
 }
 
-export interface SessionActivityRow extends DormantWakeSession {
+export interface SessionActivityRow extends DormantWakeSession, Omit<OwnersModelRow, "user_rest"> {
+  /** A question of its own is open. */
+  awaiting_input?: boolean | null;
+  /** The role that owns it, by handle. */
+  role?: { handle?: string } | null;
   hibernated_at?: number | null;
   waiting_on?: WaitingOn | null;
   /** The pull request this session shepherds, folded onto the row by the server. */
@@ -88,6 +93,8 @@ export type ShippingActivity = { state: "shipping"; stage: ShipStage; failed: bo
 export type SleepingActivity<T extends DormantTriggerRow = DormantTriggerRow> =
   /** `on` is null for a task blocker or wait whose task the caller could not name; `wake` then carries it. */
   | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" | "arriving" | "undelivered" }> | null; hibernated: boolean }
+  /** A question, plan or permission is open, and an agent answers it: `by` is its role's @handle, null when a session owns the row. */
+  | { state: "sleeping"; flavor: "asking"; by: string | null; wake: null; hibernated: boolean }
   /** An armed trigger, or (`background`) a command that only waits out a clock. */
   | { state: "sleeping"; flavor: "scheduled"; wake: Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "background" }>; hibernated: boolean }
   /** Nothing visible will wake it; it returns to the person at `wake.back`. */
@@ -412,6 +419,10 @@ function personFiledOf<T extends DormantTriggerRow>(row: SessionActivityRow, now
 function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>, commands: DormantWatch[]): SleepingActivity<T> {
   const { row, now } = input;
   const hibernated = hibernatedOf(row);
+  // An open prompt stops the agent whatever else could wake it.
+  if ((row.awaiting_input || row.agent_status === "permission_blocked") && agentAnswersRow(row)) {
+    return { state: "sleeping", flavor: "asking", by: row.role?.handle ? `@${row.role.handle}` : null, wake: null, hibernated };
+  }
   if (row.waiting_on) {
     const { kind, ref, label, at } = row.waiting_on;
     return { state: "sleeping", flavor: "waiting", on: { kind, ref, ...(label ? { label } : {}) }, since: at ?? null, wake: null, hibernated };

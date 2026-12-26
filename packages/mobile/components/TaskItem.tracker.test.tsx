@@ -66,7 +66,7 @@ describe('a task row', () => {
   });
 
   test('a provider this build has not met gets a mark named by its id', () => {
-    expect(marks({ external: { provider: 'jira' }, trackerMark: true }).map((n) => n.props.accessibilityLabel)).toEqual(['jira']);
+    expect(marks({ external: { provider: 'mystery' }, trackerMark: true }).map((n) => n.props.accessibilityLabel)).toEqual(['mystery']);
   });
 });
 

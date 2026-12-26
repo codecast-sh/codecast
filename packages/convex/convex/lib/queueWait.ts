@@ -89,11 +89,30 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     return db.patch(id, { ...fields, ...opened, ...(await waitsOf(rawDb, { ...conv, ...opened })) });
   };
 
+  // A delay notice is itself queued and can wait longer than the send.
+  // Retire it in the delivery transaction, whichever path confirmed arrival.
+  // A resume marks the notice injected before it starts the process. Cancel
+  // future attempts until paste is verified, leaving binding-owned rows alone.
+  const withdrawNotice = async (send: any) => {
+    const notice = await rawDb.get(send.sender_notice_id);
+    if (!notice || !["pending", "injected", "failed"].includes(notice.status)) return;
+    if (notice.paste_verified_at !== undefined || notice.delivery_protocol_version !== undefined) return;
+    if (notice.human || notice.conversation_id !== send.from_conversation_id) return;
+    await db.patch(notice._id, { status: "cancelled" });
+    const sender = await rawDb.get(notice.conversation_id);
+    if (!sender) return;
+    const waits = await waitsOf(rawDb, sender);
+    await db.patch(sender._id, { ...waits, has_pending_messages: waits.pending_since !== undefined });
+  };
+
   const patchMessage = async (id: any, fields: any) => {
     const before = await rawDb.get(id);
     const moved = !!before && fields.conversation_id !== undefined && fields.conversation_id !== before.conversation_id;
     const joins = !!before && (moved || (fields.status === "pending" && wasParked(before)));
     const res = await db.patch(id, joins ? { ...fields, deliverable_at: Date.now() } : fields);
+    if (fields.status === "delivered" && before?.sender_notice_id && before.status !== "delivered") {
+      await withdrawNotice(before);
+    }
     if (moved) await left(before);
     const row = await rawDb.get(id);
     if (row?.status === "pending" && (moved || fields.status === "pending")) await personJoined(row);

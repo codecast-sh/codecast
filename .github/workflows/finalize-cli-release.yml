@@ -357,8 +357,8 @@ jobs:
                 aws s3 cp "s3://$R2_BUCKET/cli/staging/v$RELEASE_VERSION/$artifact.zst" "$RUNNER_TEMP/cli-release/$artifact.zst" \
                   --endpoint-url "$R2_ENDPOINT" \
                   --no-progress
-                ZST_IN="$RUNNER_TEMP/cli-release/$artifact.zst" ZST_OUT="$RUNNER_TEMP/cli-release/$artifact" \
-                  bun -e 'await Bun.write(process.env.ZST_OUT, Bun.zstdDecompressSync(await Bun.file(process.env.ZST_IN).bytes()))'
+                bun "$GITHUB_WORKSPACE/packages/cli/scripts/staging-delta.ts" unpack \
+                  "$RUNNER_TEMP/cli-release/$artifact.zst" "$RUNNER_TEMP/cli-release/$artifact"
                 rm "$RUNNER_TEMP/cli-release/$artifact.zst"
                 ;;
               *)

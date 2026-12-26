@@ -76,6 +76,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   private _state: SdkHostState | null = null;
   private closed = false;
   private goneReported = false;
+  goneReason: string | null = null;
 
   constructor(sessionId: string, dir?: string) {
     super();
@@ -137,6 +138,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
       case "state":
         this._state = frame.state;
         this.emit("state", frame.state);
+        if (frame.state.exitReason) this.reportGone(frame.state.exitReason);
         return;
       case "reply": {
         const w = this.waiters.get(frame.id);
@@ -204,6 +206,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   private reportGone(reason: string): void {
     if (this.goneReported) return;
     this.goneReported = true;
+    this.goneReason = reason;
     if (this._state) this._state = { ...this._state, status: "stopped", pending: [] };
     this.emit("gone", reason);
   }

@@ -79,7 +79,7 @@ import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
 import { isCloudBrowserHost } from "./hostScreen.js";
-import { recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
+import { linkedLoopbackNote, recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
 import { deviceId, isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
@@ -968,6 +968,8 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
     if (res.status !== 0) {
+      const note = linkedLoopbackNote(call.args, res.stderr + res.stdout);
+      if (note) console.error(`  ${note}`);
       const msg = engineFailureMessage(res.stderr, res.stdout);
       await emitFailureBlock(engineSource(o), msg, { disabled: !capture });
       return res.status;
@@ -2093,6 +2095,7 @@ sessions' tabs).`,
   targetFlags(br.command("viewport [size] [height]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the default size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .addHelpText(
       "after",
       `

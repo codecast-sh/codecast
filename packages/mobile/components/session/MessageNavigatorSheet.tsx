@@ -6,7 +6,6 @@ import {
   FlatList,
   KeyboardAvoidingView,
   LayoutAnimation,
-  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -14,6 +13,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { Text, TextInput } from '@/components/Themed';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
@@ -224,7 +224,7 @@ export function MessageNavigatorSheet({
   ), [attributed, authors, currentMessageId, expandedIds, search, select, toggleExpanded]);
 
   return (
-    <Modal
+    <CoverModal
       visible={mounted}
       transparent
       animationType="none"
@@ -357,7 +357,7 @@ export function MessageNavigatorSheet({
           </AnimatedPressable>
         </Pressable>
       </KeyboardAvoidingView>
-    </Modal>
+    </CoverModal>
   );
 }
 

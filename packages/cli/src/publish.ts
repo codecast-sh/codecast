@@ -35,8 +35,9 @@ import {
   type ArtifactLsRow,
 } from "./publishCommand.js";
 import { apiPost, isOlderBackendRefusal, type PublishDeps } from "./castApi.js";
-import { uploadLargeFiles, uploadMedia } from "./publishUpload.js";
-export { INLINE_BUDGET_BYTES, pathsToUpload, uploadLargeFiles, uploadMedia, uploadMediaFile } from "./publishUpload.js";
+import { sendFiles } from "./publishUpload.js";
+export { INLINE_BUDGET_BYTES, pathsToUpload } from "./publishBudget.js";
+export { sendFiles, uploadLargeFiles, uploadMedia, uploadMediaFile } from "./publishUpload.js";
 import { CAST_PLAYER_GUIDE, describePageAnchor, pageEmbedUrl, pageIsMotion, pageUsesPlayer, parsePageAnchor } from "@codecast/shared/contracts";
 import { commandGroup } from "./commandGroupLookup.js";
 import { addVerbHelp, type VerbHelpSpec } from "./verbHelp.js";
@@ -74,7 +75,8 @@ export interface PublishPayload {
   source_path: string;
   kind?: "markdown" | "bundle";
   content?: string;
-  files?: Array<{ path: string; content_b64?: string; upload_id?: string; media_url?: string; size?: number }>;
+  /** A bundle's files, or the pictures of a single page (publishPictures.ts), whose `from` lists the addresses each replaces. */
+  files?: Array<{ path: string; content_b64?: string; upload_id?: string; media_url?: string; size?: number; from?: string[] }>;
   /** Video and audio files, uploaded to media hosting before the publish. */
   media?: Array<{ path: string; abs: string; size: number }>;
   /** Local path of the html document a thumbnail should render. */
@@ -624,8 +626,7 @@ export async function publishOnce(
   const payload = buildPublishPayload(absPath, options.title);
   const iconProblem = await localAppIconProblem(payload);
   if (iconProblem) throw new Error(iconProblem);
-  await uploadMedia(deps, payload);
-  await uploadLargeFiles(deps, payload);
+  await sendFiles(deps, payload);
   let thumbB64: string | undefined;
   if (extra.withThumb && options.thumb !== false && payload.entryHtmlPath) {
     thumbB64 = (payload.motion ? await captureMotionThumb(payload.entryHtmlPath) : await captureThumb(payload.entryHtmlPath)) ?? undefined;

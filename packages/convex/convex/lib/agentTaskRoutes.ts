@@ -462,6 +462,7 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
         const result = await ctx.runQuery(api.agentTasks.listRevisions, {
           api_token: body.api_token,
           task_id: body.task_id,
+          before: body.before,
         });
         return new Response(JSON.stringify(result), {
           status: 200,

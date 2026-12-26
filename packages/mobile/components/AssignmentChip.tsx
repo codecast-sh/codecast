@@ -4,7 +4,6 @@ import {
   useState } from 'react';
 import { Image,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,6 +11,7 @@ import { Image,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { Text, TextInput } from '@/components/Themed';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
@@ -21,6 +21,7 @@ import { useStoreOwnersEnv, useSessionRoleFacts } from '@codecast/web/hooks/useO
 import { useSyncOrgTreeFeeder } from '@codecast/web/hooks/useSyncOrgTree';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { requestSessionMove } from '@codecast/web/lib/sessionCommands';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { Theme, Spacing, chipText, CHROME_FONT_CAP, CHIP_HEIGHT, themedStyles, useTheme } from '@/constants/Theme';
 import {
   useDevices,
@@ -148,7 +149,7 @@ export function AssignmentChip({
       const name = deviceDisplayName(target);
       showToast(target.is_remote ? `Moving to ${name} — transferring the worktree…` : `Moving to ${name}…`);
       requestSessionMove(conversationId, { device_id: target.device_id, is_remote: target.is_remote, label: name })
-        .catch((e: unknown) => showToast(e instanceof Error ? e.message : String(e)));
+        .catch((e: unknown) => { if (!wasDispatchFailureReported(e)) showToast(e instanceof Error ? e.message : String(e)); });
     },
     [conversationId, showToast],
   );
@@ -205,7 +206,7 @@ export function AssignmentChip({
         </View>
       </Pressable>
 
-      <Modal
+      <CoverModal
         visible={sheetVisible}
         transparent
         animationType="slide"
@@ -279,7 +280,7 @@ export function AssignmentChip({
           </Pressable>
         </Pressable>
         </KeyboardAvoidingView>
-      </Modal>
+      </CoverModal>
     </>
   );
 }
@@ -386,9 +387,9 @@ function OwnerSheetRows({
               if (!checked) setNote('');
             }}
           >
-            <OwnerAvatar name={m.name || m.email || '?'} image={m.image || m.github_avatar_url} />
+            <OwnerAvatar name={m.name || m.display_name || m.email || '?'} image={m.image || m.github_avatar_url} />
             <Text style={[styles.rowLabel, { flex: 1 }, checked && { color: Theme.cyan }]} numberOfLines={1}>
-              {m.name || m.email?.split('@')[0]}
+              {m.name || m.email?.split('@')[0] || m.display_name}
               {isYou ? ' (you)' : ''}
             </Text>
             {checked && <FontAwesome name="check" size={13} color={Theme.cyan} />}

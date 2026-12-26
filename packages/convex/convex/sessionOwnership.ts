@@ -27,7 +27,7 @@ import {
 } from "./sessionOwners";
 import { mayEditOwners, ownersOf } from "@codecast/shared/contracts/sessionOwners";
 import { changeSeatManagers, mayChangeSeatOwners } from "./lib/seatOwnersChange";
-import { assertHumanOwner, assertRoleMayOwn, ownerCandidatesFor, ownersChangeFor, resolveOwnerRef, writeOwnersChange, type OwnerCandidate } from "./lib/ownersChange";
+import { assertHumanOwner, assertRoleMayOwn, ownerCandidatesFor, ownersChangeFor, namedForTerminal, resolveOwnerRef, toOwnerInfo, writeOwnersChange, type OwnerCandidate } from "./lib/ownersChange";
 import { originRead } from "./lib/ownersOrigin";
 export { OWNER_CANDIDATE_CAP, type OwnerCandidate } from "./lib/ownersChange";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
@@ -39,17 +39,17 @@ import { resolveActor } from "./lib/actor";
 import { reroutePendingDecisionsForConversation } from "./sessionDecisions";
 import { movedFields } from "@codecast/shared/contracts/orgChange";
 import { findOwnableConversation, personName, roleMayHoldSession } from "./lib/sessionTell";
-import { reportsToLine, reportsToOf, tellOwnersMove, type ReportsTo } from "./lib/reportsTo";
+import { reportsToFor, reportsToLine, reportsToOf, tellOwnersMove, type ReportsTo } from "./lib/reportsTo";
 import { beginOwnersAudit, doorArgs, ownersAuditScope } from "./lib/ownersAudit";
 import { prepareReparentBatch, type ReparentBatch } from "./lib/reparentBatch";
 export { prepareReparentBatch, type ReparentBatch };
 import { notPriorityCard } from "./lib/priorityCardAccess";
 import { tellParentIfReleased } from "./lib/inProcessTakeover";
+import { personNamer, type Namer } from "./lib/personNaming";
 export { reportsToLine, type ReportsTo, personName, roleMayHoldSession };
 import { labelsOf, noteOrgChange, rememberOrgRecord, roleSubject, sessionParent, sessionSubject, whereOfRole, whereOfSession, withOrgChange } from "./lib/orgChangeLog";
 
-// Session OWNERS — the humans whose inboxes a session appears in and who may
-// reply into it from the web composer. This is ONE of a session's three
+// Session OWNERS — the humans whose inboxes a session appears in and who may reply into it from the web composer. This is ONE of a session's three
 // independent ownership axes; the other two are user_id (the account that RUNS +
 // bills it) and owner_device_id (the DEVICE its daemon runs on). Reassigning
 // owners never moves the device, and reparenting the device never changes the
@@ -86,12 +86,6 @@ type OwnerInfo = {
 };
 
 const avatarOf = (u: any): string | null => u?.image ?? u?.github_avatar_url ?? null;
-
-const toOwnerInfo = (u: any): OwnerInfo => ({
-  user_id: u._id.toString(),
-  name: u.name ?? null,
-  email: u.email ?? null,
-});
 
 export type OwnerMutationResult = {
   ok: true;
@@ -140,7 +134,7 @@ async function resolveOwnableConversation(
 
 async function listOwnerInfos(
   ctx: { db: any },
-  conversationId: Id<"conversations">,
+  conversationId: Id<"conversations">, namer: Namer,
 ): Promise<OwnerInfo[]> {
   const rows = await ctx.db
     .query("session_owners")
@@ -153,9 +147,9 @@ async function listOwnerInfos(
     if (!doc) continue;
     const byDoc = row.added_by ? await ctx.db.get(row.added_by) : null;
     infos.push({
-      ...toOwnerInfo(doc),
+      ...(await toOwnerInfo(doc, namer)),
       added_by: row.added_by?.toString(),
-      added_by_name: byDoc?.name ?? byDoc?.email ?? null,
+      added_by_name: byDoc ? await namer.name(byDoc) : null,
       added_at: row.added_at,
       note: row.note ?? null,
       seen_at: row.seen_at ?? null,
@@ -255,6 +249,7 @@ async function reparentSessionCore(
   args: ReparentSessionArgs,
   known?: { batch: ReparentBatch; row: any },
 ): Promise<ReparentSessionResult> {
+  const namer = personNamer(ctx, authUserId);
   const note = args.note?.trim() || undefined;
   const handoff = args.handoff?.trim() || undefined;
   const targetRole = args.target.kind === "role" ? known?.batch.role ?? await requireRole(ctx, authUserId, args.target.role_id, "access") : null;
@@ -283,7 +278,7 @@ async function reparentSessionCore(
   // added or removed there is one of the role's managers (lib/seatOwnersChange).
   if ((args.target.kind === "user" || args.target.kind === "owners") && conversation.standing_role_id) {
     const { added, removed, row } = await changeSeatManagers(ctx, authUserId, conversation, args.target, note);
-    return { ok: true, short_id: conversation.short_id ?? conversation._id.toString().slice(0, 7), conversation_id: conversation._id, owners: await listOwnerInfos(ctx, conversation._id), added, removed, team: null, shared_with: [], org_role_id: row?.org_role_id ?? null, reports_to: await reportsToOf(ctx, conversation._id, row?.org_role_id, { row }), told: { sessions: 0, roles: 0 } };
+    return { ok: true, short_id: conversation.short_id ?? conversation._id.toString().slice(0, 7), conversation_id: conversation._id, owners: await listOwnerInfos(ctx, conversation._id, namer), added, removed, team: null, shared_with: [], org_role_id: row?.org_role_id ?? null, reports_to: await reportsToFor(ctx, await reportsToOf(ctx, conversation._id, row?.org_role_id, { row }), namer), told: { sessions: 0, roles: 0 } };
   }
   // A session of another team keeps the older refusal below; this one is for a
   // session routed to the role's team that the team cannot see.
@@ -334,7 +329,7 @@ async function reparentSessionCore(
     roleId = res.roleId;
     await tellParentIfReleased(ctx, authUserId, conversation, change);
     if (added.length > 0 && !args.keep_triage) await unhide(ctx, conversation);
-    owners = await listOwnerInfos(ctx, conversation._id);
+    owners = await listOwnerInfos(ctx, conversation._id, namer);
   } else if (args.target.kind === "user") {
     // A bare `user_id` is the chart's drop on a person: it ADDS that person
     // and re-homes the session under them (S11), so a session two people own
@@ -437,10 +432,9 @@ async function reparentSessionCore(
     // untouched row takes no write. A kill is left alone: that row is retired,
     // and `cast restore` is the gesture that brings it back.
     if ((added.length > 0 || sharedWith.length > 0) && !args.keep_triage) await unhide(ctx, conversation);
-    // The session reports to the person this act named: `add` hands it to the
-    // added person (a handoff, the chart follows), `set` to the LAST listed —
-    // callers put the person the act names at the end of `owners`. A remove
-    // leaves the line to whoever remains, oldest first.
+    // The session reports to the person this act named: `add` hands it to the added person (a handoff, the
+    // chart follows), `set` to the LAST listed (callers put the person the act names at the end of `owners`).
+    // A remove leaves the line to whoever remains, oldest first.
     const preferred = mode === "remove" ? undefined : desired[desired.length - 1]?._id;
     // Also the conversation write that re-stamps its access grants, so a team
     // owner added or removed reaches the team's sync scope.
@@ -451,12 +445,12 @@ async function reparentSessionCore(
       await ctx.db.patch(conversation._id, { org_role_id: undefined, org_role_hold: undefined });
       roleId = undefined;
     }
-    owners = mode === "set" ? desired.map(toOwnerInfo) : await listOwnerInfos(ctx, conversation._id);
+    owners = mode === "set" ? await Promise.all(desired.map((u) => toOwnerInfo(u, namer))) : await listOwnerInfos(ctx, conversation._id, namer);
   } else if (args.target.kind === "role") {
     assertRoleMayOwn(conversation, targetRole);
     await ctx.db.patch(conversation._id, { org_role_id: targetRole._id, org_role_hold: args.target.hold ?? "filed" });
     roleId = targetRole._id;
-    owners = await listOwnerInfos(ctx, conversation._id);
+    owners = await listOwnerInfos(ctx, conversation._id, namer);
   } else {
     // An owners change is the owner model's alone.
     throw new Error(teamFeatureOffMessage("session_owners"));
@@ -499,7 +493,7 @@ async function reparentSessionCore(
     team: await teamOwnerInfo(ctx, conversation._id),
     shared_with: sharedWith,
     org_role_id: roleId ?? null,
-    reports_to: after,
+    reports_to: await reportsToFor(ctx, after, namer),
     told,
   };
 }
@@ -892,12 +886,12 @@ export type OwnersModelRead = {
   owners_changed_at: number | null;
 };
 
-function starterInfo(conversation: any, starter: any): OwnerInfo {
+async function starterInfo(conversation: any, starter: any, namer: Namer): Promise<OwnerInfo> {
   const startedAt = conversation.started_at ?? conversation._creationTime ?? Date.now();
   return {
-    ...toOwnerInfo(starter),
+    ...(await toOwnerInfo(starter, namer)),
     added_by: starter._id.toString(),
-    added_by_name: starter.name ?? starter.email ?? null,
+    added_by_name: await namer.name(starter),
     added_at: startedAt,
     seen_at: startedAt,
     image: avatarOf(starter),
@@ -919,23 +913,24 @@ export async function performListOwners(
   const conversation = await findOwnableConversation(ctx, authUserId, sessionId);
   if (!conversation) return null;
   const short_id = conversation.short_id ?? conversation._id.toString().slice(0, 7);
-  const owners = await listOwnerInfos(ctx, conversation._id);
+  const namer = personNamer(ctx, authUserId);
+  const owners = await listOwnerInfos(ctx, conversation._id, namer);
   const team = await teamOwnerInfo(ctx, conversation._id);
   if (await ownersModelOn(ctx, conversation)) {
-    return { short_id, conversation_id: conversation._id, team, ...(await ownersModelRead(ctx, authUserId, conversation, owners, !!opts.origin)) };
+    return { short_id, conversation_id: conversation._id, team, ...(await ownersModelRead(ctx, authUserId, conversation, owners, !!opts.origin, namer)) };
   }
   if (owners.length === 0 && !team) {
     const starter = await humanStarterUser(ctx, conversation);
-    if (starter) owners.push(starterInfo(conversation, starter));
+    if (starter) owners.push(await starterInfo(conversation, starter, namer));
   }
   return { short_id, conversation_id: conversation._id, owners, team };
 }
 
-async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conversation: any, people: OwnerInfo[], origin: boolean): Promise<OwnersModelRead & { owners: OwnerInfo[] }> {
+async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conversation: any, people: OwnerInfo[], origin: boolean, namer: Namer): Promise<OwnersModelRead & { owners: OwnerInfo[] }> {
   const facts = await sessionOwnerFactsOf(ctx, conversation);
   const o = ownersOf(facts);
   const starter = o.implicitStarter ? await ctx.db.get(o.implicitStarter) : null;
-  const implicit_starter = starter ? { ...starterInfo(conversation, starter), implicit: true as const } : null;
+  const implicit_starter = starter ? { ...(await starterInfo(conversation, starter, namer)), implicit: true as const } : null;
   const roleDoc = o.role ? await ctx.db.get(o.role) : null;
   const parent = o.parentSession ? await ctx.db.get(o.parentSession) : null;
   // A session the viewer cannot read is named by its id alone.
@@ -972,7 +967,8 @@ export const listOwners = query({
       if (args.api_token) throw new Error("Authentication failed: invalid token or session");
       return null;
     }
-    return performListOwners(ctx, authUserId, args.session_id, { origin: true });
+    const read = await performListOwners(ctx, authUserId, args.session_id, { origin: true });
+    return args.api_token ? namedForTerminal(read) : read; // an older `cast owners` prints `name` and no `display_name`
   },
 });
 

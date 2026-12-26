@@ -2,7 +2,8 @@
  * What `cast ws destroy` checks before a tree goes, and checks again just before its trash is deleted (ct-116878).
  *
  * A tree is refused while it holds work only it has: uncommitted or untracked files, commits on no remote, a worktree
- * nested inside it, or a process with its working directory or an open file in it. Until this, destroy refused only
+ * nested inside it, or a process with its working directory or an open file in it (a search passing through does not
+ * count: readTreeProcesses). Until this, destroy refused only
  * while a live run used the tree, and deleted it five minutes later whatever it held; on one Union line host 74 idle
  * trees held commits on no origin branch (pl1327-b, Dec 22). `--force` removes it anyway and says what is lost.
  *
@@ -36,8 +37,9 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
+import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { procReading } from "../processCwds.js";
-import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -78,6 +80,9 @@ export type JudgeOptions = {
 };
 
 const SHOWN = 3;
+
+/** How long one remote may take to answer. One that does not refuses the destroy. */
+const FETCH_LIMIT_MS = 120_000;
 
 /** Where a tree keeps other checkouts: codecast's worktrees, Claude Code's and Conductor's. Each folder there is one. */
 export const NESTED_TREE_ROOTS: readonly string[] = [WORKTREES_DIR, ".claude/worktrees", ".conductor"];
@@ -124,11 +129,9 @@ export async function fetchRemotes(repoRoot: string): Promise<string | null> {
     const configured = (await git(repoRoot, ["config", "--get-all", `remote.${remote}.fetch`]).catch(() => "")).split("\n").map((s) => s.trim()).filter(Boolean);
     // Refspecs named on the command line replace the configured ones, so those are named too.
     const specs = configured.length ? configured : [`+refs/heads/*:refs/remotes/${remote}/*`];
-    try {
-      await git(repoRoot, ["fetch", "--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], 120_000);
-    } catch (err) {
-      failed.push(`${remote} (${why(err)})`);
-    }
+    // The wait past the limit is for a fetch that first follows another one of this repository.
+    const res = await waitAtMost(fetchRemote(repoRoot, ["--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs: FETCH_LIMIT_MS, fresh: true }), FETCH_LIMIT_MS + 30_000);
+    if (!res?.ok) failed.push(`${remote} (${!res || res.timedOut ? "timed out" : why(res)})`);
   }
   return failed.length ? `could not fetch ${failed.join(", ")}` : null;
 }
@@ -169,64 +172,111 @@ async function contentOnDefault(tree: string): Promise<string | null> {
 
 const under = (p: string, roots: readonly string[]) => roots.some((r) => p === r || p.startsWith(`${r}/`));
 
-/** Linux: every process's working directory and open files, from /proc. Only its short name is read, never its arguments. */
-function procProcesses(roots: readonly string[]): TreeProcess[] | null {
+/**
+ * What one reading found of a process: `reading` is null when it works in the tree (its working directory, the program
+ * it runs, a file open for writing; with lsof a loaded library too), else the files it only has open for reading. An open
+ * directory is left out: a search from the main checkout (`find .`) holds the directories it is inside, in every worktree on its
+ * way, and nine finished trees were refused for two such searches in half an hour (Dec 25).
+ */
+type Seen = TreeProcess & { reading: Set<string> | null };
+
+/** How long a file open only for reading has to stay open to count: a search is through a file well within it, while a
+ *  script running from the tree or a log being followed keeps its file. */
+const READER_RECHECK_MS = 1_000;
+
+/** Linux: every process's working directory, program and open files, from /proc. Only its short name is read, never its arguments. */
+function procProcesses(roots: readonly string[]): Seen[] | null {
   let pids: string[];
   try {
     pids = fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d));
   } catch {
     return null;
   }
-  const found: TreeProcess[] = [];
+  const found: Seen[] = [];
   for (const d of pids) {
     const pid = Number(d);
     if (pid === process.pid) continue;
-    let hit = false;
-    try { hit = under(fs.readlinkSync(`/proc/${d}/cwd`), roots); } catch { /* gone, or another user's */ }
-    if (!hit) {
+    let works = false;
+    const reading = new Set<string>();
+    for (const link of ["cwd", "exe"]) {
+      try { works ||= under(fs.readlinkSync(`/proc/${d}/${link}`), roots); } catch { /* gone, or another user's */ }
+    }
+    if (!works) {
       let fds: string[] = [];
       try { fds = fs.readdirSync(`/proc/${d}/fd`); } catch { /* gone, or another user's */ }
       for (const fd of fds) {
         try {
-          if (under(fs.readlinkSync(`/proc/${d}/fd/${fd}`), roots)) { hit = true; break; }
+          const file = fs.readlinkSync(`/proc/${d}/fd/${fd}`);
+          if (!under(file, roots) || fs.statSync(`/proc/${d}/fd/${fd}`).isDirectory()) continue;
+          // The open flags, in octal; the low two bits are the access mode, 0 for reading only.
+          const flags = /^flags:\s*([0-7]+)/m.exec(fs.readFileSync(`/proc/${d}/fdinfo/${fd}`, "utf-8"))?.[1];
+          if (flags === undefined || (parseInt(flags, 8) & 3) !== 0) { works = true; break; }
+          reading.add(file);
         } catch { /* closed meanwhile */ }
       }
     }
-    if (!hit) continue;
+    if (!works && !reading.size) continue;
     let command = "?";
     try { command = fs.readFileSync(`/proc/${d}/comm`, "utf-8").trim() || "?"; } catch { /* gone meanwhile */ }
-    found.push({ pid, command });
+    found.push({ pid, command, reading: works ? null : reading });
   }
   return found;
 }
 
 /**
- * Elsewhere: lsof's process id, short command name and file names (-Fpcn), never the arguments. -nP: it lists sockets
- * too, and without it looks up a host name for each connection (5 to 9 s on a Mac where -nP takes 0.1 s).
+ * Elsewhere: lsof's process id, short command name, and each open file's descriptor, access mode, type and name
+ * (-Fpcfatn), never the arguments. -nP: it lists sockets too, and without it looks up a host name for each connection
+ * (5 to 9 s on a Mac where -nP takes 0.1 s).
  */
-async function lsofProcesses(roots: readonly string[]): Promise<TreeProcess[] | null> {
+async function lsofProcesses(roots: readonly string[]): Promise<Seen[] | null> {
   let out: string;
   try {
-    out = String((await execFileAsync("lsof", ["-nP", "-w", "-Fpcn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
+    out = String((await execFileAsync("lsof", ["-nP", "-w", "-Fpcfatn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
   } catch (err: any) {
     // lsof exits 1 when some processes cannot be read, with the rest on stdout. Killed, it printed only a part.
     if (err?.killed || err?.signal || err?.code === "ENOENT") return null;
     out = String(err?.stdout ?? "");
   }
   if (!out.trim()) return null;
-  const found = new Map<number, TreeProcess>();
+  const found = new Map<number, Seen>();
   let pid = 0;
   let command = "?";
+  let file = { fd: "", access: "", type: "" };
   for (const line of out.split("\n")) {
-    if (line.startsWith("p")) { pid = Number(line.slice(1)); command = "?"; }
-    else if (line.startsWith("c")) command = line.slice(1);
-    else if (line.startsWith("n") && pid && pid !== process.pid && under(line.slice(1), roots)) found.set(pid, { pid, command });
+    const value = line.slice(1);
+    if (line.startsWith("p")) { pid = Number(value); command = "?"; }
+    else if (line.startsWith("c")) command = value;
+    else if (line.startsWith("f")) file = { fd: value, access: "", type: "" };
+    else if (line.startsWith("a")) file.access = value;
+    else if (line.startsWith("t")) file.type = value;
+    else if (line.startsWith("n") && pid && pid !== process.pid && under(value, roots)) {
+      // Descriptors are numbers; anything else (cwd, txt, mem) is where the process runs or what it runs.
+      const opened = /^\d+$/.test(file.fd);
+      if (opened && file.type === "DIR") continue;
+      const seen = found.get(pid) ?? { pid, command, reading: new Set<string>() };
+      if (opened && file.access === "r") seen.reading?.add(value);
+      else seen.reading = null;
+      found.set(pid, seen);
+    }
   }
   return [...found.values()];
 }
 
-export const readTreeProcesses: ReadProcesses = async (roots) =>
-  procReading.available() && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots);
+export const readTreeProcesses: ReadProcesses = async (roots) => {
+  const read = async () => (procReading.available() && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots));
+  const first = await read();
+  if (!first) return null;
+  const holding = new Map(first.filter((p) => !p.reading).map((p) => [p.pid, p]));
+  if (holding.size < first.length) {
+    await new Promise((r) => setTimeout(r, READER_RECHECK_MS));
+    const again = await read();
+    if (!again) return null;
+    const before = new Map(first.map((p) => [p.pid, p.reading]));
+    // Whoever works in the tree by now counts, seen the first time or not, and so does a reader still on the same file.
+    for (const p of again) if (!p.reading || [...p.reading].some((f) => before.get(p.pid)?.has(f))) holding.set(p.pid, p);
+  }
+  return [...holding.values()].map(({ pid, command }) => ({ pid, command }));
+};
 
 // ---------------------------------------------------------------------------
 // the judgment
@@ -614,10 +664,11 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
 
 /** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
 async function deleteChecked(trash: string): Promise<ReapResult> {
+  if (trashHeld(trash)) return { deleted: false, deferred: ["it is on this host's never-touch list"] }; // held since the sweep claimed it
   return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: ["another delete is running on this disk"] };
 }
 
-function restoreTrash(trash: string, mark: DestroyMark): string {
+export function restoreTrash(trash: string, mark: DestroyMark): string {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
   const parent = path.dirname(mark.formerPath);
   // Where it stood, unless that is taken, or its parent tree went meanwhile: then beside the trash.

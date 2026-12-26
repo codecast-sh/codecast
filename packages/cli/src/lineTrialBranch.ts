@@ -13,6 +13,7 @@ import { spawnSync } from "./proc.js";
 import { procCwds } from "./processCwds.js";
 import { stopWatchersIn } from "./check.js";
 import { lineRunDir, runSlug } from "./workflow/runner.js";
+import { requireOwnCheckout } from "./worktreeLegacy.js";
 import type { WorkflowGraph } from "./workflow/types.js";
 
 export type FreshBranch = { slug: string; branch: string; base: string; set_aside: string | null };
@@ -167,6 +168,7 @@ export async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000)
 export async function freeBranch(repo: string, slug: string, branch: string, task: string, hands?: RunHands): Promise<{ committed: boolean } | null> {
   const tree = worktreeOf(repo, branch);
   if (!tree) return null;
+  requireOwnCheckout(tree, slug);
   await clearTree(tree, hands);
   const committed = !!git(tree, ["status", "--porcelain"]).out;
   if (committed) {

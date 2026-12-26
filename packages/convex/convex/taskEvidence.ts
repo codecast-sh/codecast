@@ -13,7 +13,7 @@ import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { linkedSessionsFor } from "./tasks";
-import { sessionImages, storageUrl, type SessionImage } from "./lib/sessionMedia";
+import { pagePictureUrl, sessionImages, type SessionImage } from "./lib/sessionMedia";
 import type { ChangeGuide } from "@codecast/shared/contracts/changeGuide";
 
 
@@ -166,7 +166,7 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
       version: a.version,
       kind: a.kind ?? "html",
       station: a.station ?? null,
-      thumbnail_url: (a.kind === "image" ? await storageUrl(ctx, a.storage_id) : await storageUrl(ctx, a.thumb_storage_id)) ?? null,
+      thumbnail_url: (await pagePictureUrl(ctx, a)) ?? null,
       href: `/a/${a.slug}`,
       updated_at: a.updated_at,
     });

@@ -24,6 +24,8 @@ describe("cast vault on the wire", () => {
   let configDir = "";
   beforeEach(() => {
     clearWorkspaceCache();
+    // Where a session's write lands is writeWorkspace.test.ts's; these name the workspace as a person's shell does.
+    h.callingSession = undefined;
     stdout = "";
     process.stdout.write = ((s: string) => ((stdout += s), true)) as typeof process.stdout.write;
     configDir = fs.mkdtempSync(path.join(os.tmpdir(), "vault-cli-"));

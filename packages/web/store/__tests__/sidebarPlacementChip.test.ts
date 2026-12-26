@@ -159,6 +159,54 @@ describe("sidebarStatusOf: the chip follows the section the sidebar drew", () =>
     // The dormant pin disagrees with where the row is drawn, so the chip names Working.
     expect(threadStateView(parked, 8, NOW, sidebarStatusOf(split, parked, NOW))!.status).toBeNull();
   });
+
+  it("a lagging coarse clock never rewinds lastPlacedInbox or flickers Needs you back to In progress across the idle grace", async () => {
+    const settledAt = NOW - 46_000; // past AGENT_IDLE_GRACE_MS (45s) at NOW, still inside it 16s earlier
+    const pinned = session(ASKER, {
+      user_id: ME, is_pinned: true, inbox_pinned_at: settledAt - 60_000,
+      agent_status: "idle", agent_status_updated_at: settledAt, updated_at: settledAt,
+      last_heartbeat: NOW - 5_000, daemon_alive_until: NOW + 60_000,
+      thread_state_status: "blocked", thread_state_at: settledAt - 6_000,
+    });
+    const s = state({ [ASKER]: pinned }, "mine");
+
+    // Sidebar places at Date.now() (past the 45s grace): Needs you.
+    const fresh = placeInboxRows(s, { now: NOW });
+    expect(fresh.placements.get(ASKER)?.work_state).toBe("needs_input");
+    expect(sidebarStatusOf(s, pinned, NOW)).toBe("blocked");
+    await Promise.resolve();
+
+    let heard = 0;
+    const off = subscribePlacedInbox(() => { heard++; });
+    const versionBefore = placedInboxVersion();
+
+    // A lagging caller places at a 16s-old coarse tick (30s after idle, still inside the 45s grace).
+    const staleNow = NOW - 16_000;
+    const lagging = placeInboxRows(s, { now: staleNow });
+    expect(lagging.placements.get(ASKER)?.work_state).toBe("working");
+    // The memo and its subscribers stay at the newer placement — no Needs you ↔ In progress flicker.
+    await Promise.resolve();
+    expect(heard).toBe(0);
+    expect(placedInboxVersion()).toBe(versionBefore);
+    expect(lastPlacedInbox(s)?.placements.get(ASKER)?.work_state).toBe("needs_input");
+    expect(sidebarStatusOf(s, pinned, staleNow)).toBe("blocked");
+    expect(sidebarStatusOf(s, pinned, NOW)).toBe("blocked");
+
+    // Engaging livenessHeldAt explicitly holds time back and DOES update the memo.
+    const heldState = { ...s, livenessHeldAt: staleNow } as PlaceInboxState;
+    expect(placeInboxRows(heldState, { now: NOW }).placements.get(ASKER)?.work_state).toBe("working");
+    expect(lastPlacedInbox(heldState)?.placements.get(ASKER)?.work_state).toBe("working");
+
+    // A real store-state change (dataKey moves) still updates the memo even at an earlier `now`.
+    placeInboxRows(s, { now: NOW });
+    const workingAgain = {
+      ...s,
+      sessions: { [ASKER]: { ...pinned, agent_status: "working" as const } },
+    } as PlaceInboxState;
+    expect(placeInboxRows(workingAgain, { now: staleNow }).placements.get(ASKER)?.work_state).toBe("working");
+    expect(lastPlacedInbox(workingAgain)?.placements.get(ASKER)?.work_state).toBe("working");
+    off();
+  });
 });
 
 describe("a placement made inside an action outlives its draft", () => {
