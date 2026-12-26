@@ -12,7 +12,7 @@ let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let DocPreview: typeof import("./DocPreview").DocPreview;
 let dom: import("jsdom").JSDOM;
-let data: DocPreviewData = { blocks: [], notes: [], images: [], cut: false };
+let data: DocPreviewData = { blocks: [], notes: [], images: [], cut: false, left: [] };
 /** How many times each piece's list of groups was walked to draw it: once for each render of that piece. */
 const drawn = new Map<unknown[], number>();
 

@@ -106,7 +106,8 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
   // A workbook or delimited file reads as a grid, built on this device by a chunk that loads on open.
   const asSheet = isSheetPreviewable(file.name, file.media_type, file.size);
   // A Word document reads as a page, built on this device the same way.
-  const asDoc = isDocPreviewable(file.name, file.media_type);
+  // A file sent as plain text or markdown shows its text, as it always did, whatever its name ends in.
+  const asDoc = kind !== "text" && isDocPreviewable(file.name, file.media_type);
   const previewable = (isPreviewableKind(kind) || asSheet || asDoc) && !!url;
   const isMarkdown = file.media_type === "text/markdown";
 

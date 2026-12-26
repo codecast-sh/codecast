@@ -14,7 +14,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { solVar, tint } from "../sheets/cellPaint";
 import { FILL_PCT, useReadsOnFill, type ReadsOn } from "../sheetPreview/readableInk";
 import { FIXED_TABLE_WEIGHT, PIECE, cellWeight, columnsOf, groupBlocks, groupWeight, itemWeight, listWeight, paraStyle, piecesOf, rowWeight, splitEnds, startsFor, tableWeight, weightOf, type Start, type Group, type ListGroup, type ListItem } from "./layout";
-import type { Block, DocImage, Inline, Para, Placeholder } from "./model";
+import type { Block, DocImage, DocPreviewData, Inline, Para, Placeholder } from "./model";
 import { createOverflowWatch, type OverflowWatch } from "./overflowWatch";
 import { FRAME_UNITS, createSettle, paced, type Settle } from "./pace";
 
@@ -101,6 +101,8 @@ const PLACEHOLDER_TEXT: Record<Placeholder, string> = {
   tooLarge: "Image too large to show",
   linked: "Linked image",
   nested: "Content nested too deeply to show",
+  embedded: "Embedded document",
+  ink: "Handwriting",
 };
 
 function PlaceholderText({ what, alt, block }: { what: Placeholder; alt?: string; block?: boolean }) {
@@ -113,12 +115,15 @@ function PlaceholderText({ what, alt, block }: { what: Placeholder; alt?: string
 /** An image drawn from its object URL: one for each image, however many places the document uses it in. */
 function Picture({ at, alt, w, h }: { at: number; alt: string; w?: number; h?: number }) {
   const { images, urls } = useContext(LookContext)!;
+  // A picture the browser cannot draw (its bytes are not what its header said) is the placeholder, as any picture we cannot show is.
+  const [broken, setBroken] = useState(false);
   const image = images[at];
   if (!image) return null;
+  if (broken) return <PlaceholderText what="image" alt={alt || undefined} />;
   const width = w ?? image.w;
   const height = h ?? image.h;
   // The size the document gave it, never wider than the card; the ratio is the image's own, so the page does not jump when it loads.
-  return <img className="dp-img" src={urls[at]} alt={alt} width={width} height={height} style={{ aspectRatio: `${image.w} / ${image.h}`, maxWidth: "100%", height: "auto" }} loading="lazy" decoding="async" />;
+  return <img className="dp-img" src={urls[at]} alt={alt} width={width} height={height} style={{ aspectRatio: `${image.w} / ${image.h}`, maxWidth: "100%", height: "auto" }} loading="lazy" decoding="async" onError={() => setBroken(true)} />;
 }
 
 function Text({ run }: { run: Inline & { k: "t" } }) {
@@ -154,14 +159,14 @@ function jump(id: string) {
   };
 }
 
-function NoteMark({ n, first }: { n: number; first?: boolean }) {
+function NoteMark({ n, label, first }: { n: number; label: string; first?: boolean }) {
   const t = useT();
   const { base } = useContext(LookContext)!;
   const note = `${base}-note-${n}`;
   return (
     // The id is on the link, which takes focus (a `sup` does not), so that the note's way back lands somewhere a keyboard can be.
     <sup className="dp-fn">
-      <a id={first ? `${base}-ref-${n}` : undefined} href={`#${note}`} onClick={jump(note)} title={t("Note {n}", { n: String(n) })}>{n}</a>
+      <a id={first ? `${base}-ref-${n}` : undefined} href={`#${note}`} onClick={jump(note)} title={t("Note {n}", { n: label })}>{label}</a>
     </sup>
   );
 }
@@ -174,7 +179,7 @@ function Runs({ runs }: { runs: Inline[] }) {
           case "t": return <Text key={i} run={run} />;
           case "img": return <Picture key={i} at={run.at} alt={run.alt} w={run.w} h={run.h} />;
           case "ph": return <PlaceholderText key={i} what={run.what} alt={run.alt} />;
-          case "fn": return <NoteMark key={i} n={run.n} first={run.first} />;
+          case "fn": return <NoteMark key={i} n={run.n} label={run.label} first={run.first} />;
         }
       })}
     </>
@@ -340,23 +345,23 @@ function Blocks({ blocks }: { blocks: Block[] }) {
 }
 
 /** One note: a finished note is drawn once, however many arrive after it. */
-const NoteItem = memo(function NoteItem({ note }: { note: { n: number; blocks: Block[] } }) {
+const NoteItem = memo(function NoteItem({ note }: { note: { n: number; label: string; blocks: Block[] } }) {
   const t = useT();
   const { base } = useContext(LookContext)!;
   return (
     <li id={`${base}-note-${note.n}`} tabIndex={-1}>
       <span className="dp-marker">
-        <a href={`#${base}-ref-${note.n}`} onClick={jump(`${base}-ref-${note.n}`)} aria-label={t("Back to note {n} in the text", { n: String(note.n) })}>{note.n}</a>
+        <a href={`#${base}-ref-${note.n}`} onClick={jump(`${base}-ref-${note.n}`)} aria-label={t("Back to note {n} in the text", { n: note.label })}>{note.label}</a>
       </span>
       <div className="dp-item-body"><Unit weight={noteWeight(note)}><Blocks blocks={note.blocks} /></Unit></div>
     </li>
   );
 });
 
-const noteWeight = (note: { n: number; blocks: Block[] }) => 1 + note.blocks.reduce((n, b) => n + weightOf(b), 0);
+const noteWeight = (note: { n: number; label: string; blocks: Block[] }) => 1 + note.blocks.reduce((n, b) => n + weightOf(b), 0);
 
 /** The notes at the end of a document, numbered as the text marks them, drawn a piece of notes at a time; each number takes the reader back to the first mark. */
-function Notes({ notes }: { notes: Array<{ n: number; blocks: Block[] }> }) {
+function Notes({ notes }: { notes: DocPreviewData["notes"] }) {
   const t = useT();
   const { shown, inside } = usePieces(notes, noteWeight, useContext(StartContext));
   const visible = shown.flat();
@@ -377,7 +382,7 @@ const Piece = memo(function Piece({ groups }: { groups: Group[] }) {
 });
 
 /** A whole document, drawn piece by piece: the first at once, the rest one piece per turn of the event loop, and its notes after the last. */
-export function DocBody({ blocks, notes, images }: { blocks: Block[]; notes: Array<{ n: number; blocks: Block[] }>; images: DocImage[] }) {
+export function DocBody({ blocks, notes, images }: { blocks: Block[]; notes: DocPreviewData["notes"]; images: DocImage[] }) {
   const readsOn = useReadsOnFill();
   const base = useId();
   const overflow = useMemo(createOverflowWatch, []);

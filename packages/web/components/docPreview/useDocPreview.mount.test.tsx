@@ -73,7 +73,7 @@ test("with a Worker, the document's own worker is the one spawned and its answer
     onmessage: ((e: unknown) => void) | null = null;
     onerror: (() => void) | null = null;
     constructor(url: URL) { spawned.push(String(url)); }
-    postMessage() { queueMicrotask(() => this.onmessage?.({ data: { ok: true, data: { blocks: [], notes: [], images: [], cut: false } } })); }
+    postMessage() { queueMicrotask(() => this.onmessage?.({ data: { ok: true, data: { blocks: [], notes: [], images: [], cut: false, left: [] } } })); }
     terminate() {}
   };
   globalThis.fetch = (async () => new Response(new Uint8Array(10) as any)) as unknown as typeof fetch;

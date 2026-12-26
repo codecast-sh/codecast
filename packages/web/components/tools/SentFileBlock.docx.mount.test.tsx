@@ -129,3 +129,14 @@ test("a file that is no document offers no Retry, and an old .doc under a .docx 
   expect(button("Retry")).toBeUndefined();
   act(() => again.unmount());
 });
+
+test("a .docx sent as plain text or markdown shows its text, as it always did, and not the document reader's failure", async () => {
+  for (const media_type of ["text/plain", "text/markdown"]) {
+    const root = await show([file({ name: "notes.docx", media_type })], () => new Response("just some words, not a zip"));
+    await until(() => document.body.textContent?.includes("just some words"));
+    expect(document.body.textContent).toContain("just some words");
+    expect(document.body.textContent).not.toContain("Can't read this file");
+    expect(document.querySelector("[data-doc-preview]")).toBeNull();
+    act(() => root.unmount());
+  }
+});

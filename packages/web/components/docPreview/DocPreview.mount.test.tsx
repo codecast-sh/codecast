@@ -16,7 +16,7 @@ let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let DocPreview: typeof import("./DocPreview").DocPreview;
 let dom: import("jsdom").JSDOM;
-let data: DocPreviewData = { blocks: [], notes: [], images: [], cut: false };
+let data: DocPreviewData = { blocks: [], notes: [], images: [], cut: false, left: [] };
 /** When set, the hook answers with this instead of a ready file. */
 let failed: PreviewFailure | null = null;
 let loading = false;
@@ -279,7 +279,7 @@ test("a list is a list to a screen reader: a bullet is decoration and a number i
 test("a long document is drawn a piece at a time, and the notes come after the last piece", async () => {
   const { longDocx } = await import("./__tests__/sampleDoc");
   data = await parseDocPreview(longDocx(60), "long.docx");
-  data = { ...data, notes: [{ n: 1, blocks: [{ k: "p", runs: [{ k: "t", text: "the note" }] }] }] };
+  data = { ...data, notes: [{ n: 1, label: "1", blocks: [{ k: "p", runs: [{ k: "t", text: "the note" }] }] }] };
   mount(card());
   const first = drawn().querySelectorAll("p").length;
   expect(first).toBeLessThan(data.blocks.length / 2);
@@ -346,18 +346,77 @@ test("a caller can draw a failure in its own style", () => {
 });
 
 test("a document that was cut says so and offers Download beside it", async () => {
-  data = { ...(await parseDocPreview(docxOf(p(r("some text"))), "a.docx")), cut: true };
+  data = { ...(await parseDocPreview(docxOf(p(r("some text"))), "a.docx")), cut: true, left: [] };
   mount(card({ actions: <button>Download</button> }));
   await settle();
   expect(drawn().textContent).toContain("Showing the first part of this document");
   expect([...drawn().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Download"]);
-  data = { ...data, cut: false };
+  data = { ...data, cut: false, left: [] };
   mount(card({ actions: <button>Download</button> }));
   expect(drawn().textContent).not.toContain("Showing the first part");
 });
 
+test("what the file holds that is not shown is named in one quiet line with Download beside it, and only then", async () => {
+  data = { ...(await parseDocPreview(docxOf(p(r("some text"))), "a.docx")), left: ["headers", "comments"] };
+  mount(card({ actions: <button>Download</button> }));
+  await settle();
+  const line = drawn().querySelector("[data-doc-left]")!;
+  expect(line.textContent).toBe("Headers and comments aren't shown");
+  expect(drawn().textContent).not.toContain("Showing the first part");
+  expect([...drawn().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Download"]);
+  data = { ...data, left: ["other"] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().querySelector("[data-doc-left]")!.textContent).toBe("Some content isn't shown");
+  data = { ...data, left: ["footers", "shapes", "other"] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().querySelector("[data-doc-left]")!.textContent).toBe("Footers, shapes, and other content aren't shown");
+  data = { ...data, left: [] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().querySelector("[data-doc-left]")).toBeNull();
+  expect([...drawn().querySelectorAll("button")]).toHaveLength(0);
+});
+
+test("a cut document that also leaves things out says both in the one line", async () => {
+  data = { ...(await parseDocPreview(docxOf(p(r("some text"))), "a.docx")), cut: true, left: ["images"] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().textContent).toContain("Showing the first part of this document Images aren't shown");
+  expect([...drawn().querySelectorAll("button")]).toHaveLength(1);
+});
+
+test("a document with nothing drawn that left something out is not called empty", () => {
+  data = { blocks: [], notes: [], images: [], cut: false, left: ["headers"] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(document.body.textContent).not.toContain("Empty document");
+  expect(drawn().textContent).toContain("Headers aren't shown");
+});
+
+test("a note is marked and numbered in the format its series counts in", async () => {
+  const mark = (n: number, label: string, first = true) => ({ k: "fn" as const, n, label, ...(first ? { first: true as const } : {}) });
+  data = {
+    blocks: [{ k: "p", runs: [{ k: "t", text: "text" }, mark(1, "1"), mark(2, "i")] }],
+    notes: [{ n: 1, label: "1", blocks: [{ k: "p", runs: [{ k: "t", text: "a foot" }] }] }, { n: 2, label: "i", blocks: [{ k: "p", runs: [{ k: "t", text: "an end" }] }] }],
+    images: [],
+    cut: false,
+    left: [],
+  };
+  mount(card());
+  await settle();
+  expect([...drawn().querySelectorAll("sup.dp-fn a")].map((a) => a.textContent)).toEqual(["1", "i"]);
+  expect([...drawn().querySelectorAll(".dp-notes .dp-marker a")].map((a) => a.textContent)).toEqual(["1", "i"]);
+});
+
+test("a picture the browser cannot draw becomes the placeholder, as any picture we cannot show is", async () => {
+  await rich();
+  mount(card());
+  await settle();
+  const img = drawn().querySelector("img.dp-img")!;
+  act(() => void img.dispatchEvent(new window.Event("error")));
+  expect(drawn().querySelector("img.dp-img")).toBeNull();
+  expect(drawn().querySelector(".dp-ph")).not.toBeNull();
+});
+
 test("a document cut before its first whole block is not called empty", () => {
-  data = { blocks: [], notes: [], images: [], cut: true };
+  data = { blocks: [], notes: [], images: [], cut: true, left: [] };
   mount(card({ actions: <button>Download</button> }));
   expect(drawn().textContent).toContain("Showing the first part of this document");
   expect(document.body.textContent).not.toContain("Empty document");
@@ -366,7 +425,7 @@ test("a document cut before its first whole block is not called empty", () => {
 
 test("a document the page cannot draw takes down only its own card", async () => {
   // A block of a kind the page has never heard of: the draw throws.
-  data = { blocks: [{ k: "p", runs: [{ k: "t", text: "ok" }] }, { k: "table", rows: [{ cells: [{ blocks: [null as never] }] }] }], notes: [], images: [], cut: false };
+  data = { blocks: [{ k: "p", runs: [{ k: "t", text: "ok" }] }, { k: "table", rows: [{ cells: [{ blocks: [null as never] }] }] }], notes: [], images: [], cut: false, left: [] };
   const errors = console.error;
   console.error = () => {};
   try {

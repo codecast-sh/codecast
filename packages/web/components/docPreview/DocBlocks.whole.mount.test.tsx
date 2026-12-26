@@ -11,7 +11,7 @@ let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let DocPreview: typeof import("./DocPreview").DocPreview;
 let dom: import("jsdom").JSDOM;
-let data: DocPreviewData = { blocks: [], notes: [], images: [], cut: false };
+let data: DocPreviewData = { blocks: [], notes: [], images: [], cut: false, left: [] };
 
 const analytics = await import("../../lib/analytics");
 mock.module("../../lib/analytics", () => ({ ...analytics, captureError: () => {} }));
@@ -89,7 +89,7 @@ for (const strict of [false, true]) {
       units = 0;
       const blocks = many(0, int(1, 25));
       const notes = s % 2 ? [] : Array.from({ length: int(1, 6) }, (_, i) => ({ n: i + 1, blocks: many(2, 2) }));
-      data = { blocks, notes, images: [], cut: false };
+      data = { blocks, notes, images: [], cut: false, left: [] };
       if (units > 2_000) heavy++;
       document.body.innerHTML = "<div id='root'></div>";
       root = createRoot(document.getElementById("root")!);

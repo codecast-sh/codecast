@@ -4,11 +4,12 @@
 // their own chunks and the main bundle carries none of them.
 import "./docPreview.css";
 import { useState, type ReactNode } from "react";
-import { useT } from "../../hooks/useI18n";
+import { useLocale, useT } from "../../hooks/useI18n";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { PreviewFailed, PreviewLoading } from "../filePreview/PreviewStates";
 import type { PreviewFailure } from "../filePreview/failure";
 import { DocBody } from "./DocBlocks";
+import { leftText } from "./leftText";
 import { useDocPreview } from "./useDocPreview";
 
 export type DocPreviewProps = {
@@ -28,15 +29,16 @@ export type DocPreviewProps = {
 export function DocPreview({ url, name, size, height = 448, actions, failure }: DocPreviewProps) {
   const t = useT();
   const [attempt, setAttempt] = useState(0);
+  const locale = useLocale();
   const state = useDocPreview(url, name, size, attempt);
   if (state.status === "loading") return <PreviewLoading />;
   /** A failed read, in the caller's own style or as one line with the ways past it. */
   const failed = (f: PreviewFailure) => <PreviewFailed failure={f} noun="document" actions={actions} custom={failure} onRetry={() => setAttempt((n) => n + 1)} />;
   if (state.status === "failed") return failed(state.failure);
 
-  const { blocks, notes, images, cut } = state.data;
+  const { blocks, notes, images, cut, left } = state.data;
   // A document cut before its first whole block is not an empty one: it says it was cut, with Download beside it.
-  if (!blocks.length && !notes.length && !cut) return <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty document")}</div>;
+  if (!blocks.length && !notes.length && !cut && !left.length) return <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty document")}</div>;
   return (
     <div className="doc-preview flex min-h-0 flex-col" data-doc-preview>
       {/* A file the page cannot draw (whatever it holds) takes down this card and nothing around it. */}
@@ -48,9 +50,14 @@ export function DocPreview({ url, name, size, height = 448, actions, failure }: 
           </article>
         </div>
       </ErrorBoundary>
-      {cut && (
+      {/* What is left out is said once, beside Download; a document that was cut says so first, and the one line carries both when both are true. */}
+      {(cut || left.length > 0) && (
         <div className="flex items-center gap-3 border-t border-sol-border px-3 py-1.5 text-meta text-sol-text-dim">
-          <span className="min-w-0 flex-1">{t("Showing the first part of this document")}</span>
+          <span className="min-w-0 flex-1">
+            {cut && <span data-doc-cut>{t("Showing the first part of this document")}</span>}
+            {cut && left.length > 0 && " "}
+            {left.length > 0 && <span data-doc-left>{leftText(left, t, locale)}</span>}
+          </span>
           {actions}
         </div>
       )}
