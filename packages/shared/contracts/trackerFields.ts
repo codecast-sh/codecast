@@ -13,6 +13,8 @@
 // server that adds a field or a type is therefore skipped by an older client,
 // never drawn wrong.
 
+import { clipWellFormed } from "./mcpServers";
+
 export const TRACKER_FIELD_TYPES = ["text", "number", "date", "choice", "link"] as const;
 export type TrackerFieldType = (typeof TRACKER_FIELD_TYPES)[number];
 
@@ -82,10 +84,11 @@ export function safeTrackerUrl(raw: unknown): string | undefined {
 /** Control characters (a name could recolor or retitle the terminal `cast task show` prints it to) and the marks that turn the text after them around. */
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
+/** One line, capped. The cut never leaves half an emoji: Convex refuses such a string as an argument, and the source's whole read would stop on it. */
 const cut = (raw: unknown): string | undefined => {
   if (typeof raw !== "string") return undefined;
   const text = raw.replace(/\s+/g, " ").replace(UNPRINTABLE, "").trim();
-  return text ? text.slice(0, TRACKER_FIELD_LIMITS.text) : undefined;
+  return text ? clipWellFormed(text, TRACKER_FIELD_LIMITS.text) : undefined;
 };
 
 /**

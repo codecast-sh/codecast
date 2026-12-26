@@ -34,6 +34,11 @@ describe("a value", () => {
     expect(trackerFieldValue(link, { text: "   " })).toBeNull();
     expect(trackerFieldValue(link, { text: 7 as any })).toBeNull();
   });
+  test("a cut never leaves half an emoji", () => {
+    const text = trackerFieldValue(link, { text: `${"a".repeat(TRACKER_FIELD_LIMITS.text - 1)}\u{1f680} and more` })?.text;
+    expect(text).toBe("a".repeat(TRACKER_FIELD_LIMITS.text - 1));
+    expect(trackerFieldValue(link, { text: `${"a".repeat(TRACKER_FIELD_LIMITS.text - 2)}\u{1f680} and more` })?.text?.endsWith("\u{1f680}")).toBe(true);
+  });
   test("a number must be finite and a date must be one", () => {
     const [, estimate, , , due] = LINEAR_FIELDS as any;
     expect(trackerFieldValue(estimate, { number: 3 })?.number).toBe(3);

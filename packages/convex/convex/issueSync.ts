@@ -1204,13 +1204,13 @@ export const reconcileSources = internalAction({
 
 /** The one read of a source for the tracker fields of tasks synced before them (S14.5, lib/trackerFields). */
 export const startFieldsRead = internalMutation({
-  args: { source_id: v.id("issue_sync_sources"), release: v.optional(v.boolean()) },
-  handler: async (ctx, args) => await claimFieldsRead(ctx, args.source_id, args.release),
+  args: { source_id: v.id("issue_sync_sources"), step: v.optional(v.union(v.literal("alive"), v.literal("done"), v.literal("release"))) },
+  handler: async (ctx, args) => await claimFieldsRead(ctx, args.source_id, args.step),
 });
 
 export const applyFieldsRead = internalMutation({
-  args: { provider: issueProviderValidator, issues: v.array(v.object({ id: v.string(), remote_updated_at: v.number(), fields: normalizedFieldsValidator })) },
-  handler: async (ctx, args) => await writeFieldsRead(ctx, args.provider, args.issues),
+  args: { source_id: v.id("issue_sync_sources"), provider: issueProviderValidator, issues: v.array(v.object({ id: v.string(), remote_updated_at: v.number(), fields: normalizedFieldsValidator })) },
+  handler: async (ctx, args) => await writeFieldsRead(ctx, args.source_id, args.provider, args.issues),
 });
 
 export const readTrackerFields = internalAction({

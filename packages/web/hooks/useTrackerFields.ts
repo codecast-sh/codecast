@@ -21,7 +21,8 @@ export function trackerFieldsFeed(id: string) {
       const held = useInboxStore.getState().trackerFields?.[id] as TrackerFieldsRow | undefined;
       return data ? [{ _id: id, fields: data.fields, _cachedAt: cachedAt(held, Date.now()) }] : [];
     },
-    dropAbsent: (row: { _id: string }) => row._id === id,
+    // The answer is the whole of this task's scope: a held row it lacks leaves the store and the disk, and a later answer that carries it brings it back.
+    syncOpts: { pruneAbsentScope: (row: { _id: string }) => row._id === id },
   };
 }
 

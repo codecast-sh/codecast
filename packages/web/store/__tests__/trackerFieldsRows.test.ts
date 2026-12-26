@@ -5,6 +5,7 @@ import { REPLICATION_CLASSIFICATION } from "../clientSyncRegistry";
 import { DATA_SCOPE } from "../clientSyncRegistry.scope";
 import { applyCollectionFeed } from "../../hooks/useSyncCollection";
 import { trackerFieldsFeed } from "../../hooks/useTrackerFields";
+import { deleteAllowed } from "../idbCollectionDiff";
 import { DETAIL_ROW_CAPS, pinDetailRows, resetDetailPins } from "../../lib/detailRows";
 
 // trackerFields holds the fields a synced task's tracker has that a task does not (hooks/useTrackerFields), keyed by
@@ -15,7 +16,7 @@ const id = (n: number) => `task${n}`;
 const fields = [{ key: "cycle", type: "choice", text: "#12" }];
 const feed = (n: number, answer: unknown) => {
   const opts = trackerFieldsFeed(id(n));
-  applyCollectionFeed("trackerFields", answer, opts.select as any, undefined, opts.dropAbsent);
+  applyCollectionFeed("trackerFields", answer, opts.select as any, opts.syncOpts);
 };
 
 beforeEach(() => {
@@ -39,6 +40,19 @@ describe("a taskMining.webTrackerFields answer lands one row under the task's id
     feed(1, null);
     expect(state().trackerFields[id(1)]).toBeUndefined();
     expect(state().trackerFields[id(2)]).toBeDefined();
+  });
+  it("and the drop reaches the disk, for a row keyed by the server's id too, until an answer carries the row again", () => {
+    const real = "k57abcdefghijklmnopqrstuvwxyz012";
+    const opts = trackerFieldsFeed(real);
+    const answer = (data: unknown) => applyCollectionFeed("trackerFields", data, opts.select as any, opts.syncOpts);
+    answer({ _id: real, fields });
+    expect(deleteAllowed("trackerFields", real, state().pending)).toBe(false);
+    answer(null);
+    expect(state().trackerFields[real]).toBeUndefined();
+    expect(deleteAllowed("trackerFields", real, state().pending)).toBe(true);
+    answer({ _id: real, fields });
+    expect(state().trackerFields[real].fields).toEqual(fields);
+    expect(deleteAllowed("trackerFields", real, state().pending)).toBe(false);
   });
   it("an unchanged answer keeps the row's stamp, so a push does not rewrite it", () => {
     feed(1, { _id: id(1), fields });

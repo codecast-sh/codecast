@@ -893,7 +893,8 @@ description and its adapter, and no screen.
 a value, `null` (the tracker says it is empty) or no key (the read does not carry
 it). Merging into the held row: a value replaces, `null` clears, no key keeps. A value
 this build cannot read (an unparseable date, an empty name) says nothing, so it
-neither sets nor clears. Text is capped at 200 characters, links at 500 and
+neither sets nor clears. Text is capped at 200 characters (never in the
+middle of an emoji, which Convex would refuse), links at 500 and
 http(s) only, at most 16 fields. Sources of the shapes: GitHub's REST description
 (`issue.milestone`, `issue.type`, the same keys in the `issues` webhook), Linear's
 GraphQL schema (`Issue.cycle`, `estimate`, `project`, `projectMilestone`, `dueDate`; the
@@ -908,7 +909,7 @@ webhook that sends only an id, with no object, says nothing. One that sends
 own access rule (`taskMining.webTrackerFields` for the apps, `tasks.get` for the CLI,
 both `canAccessTask`), and deleted with the task: `adminDeleteTask` and the team
 deletion plan. Account deletion never deletes tasks. A row is written only when a
-value changed, so a reconcile that finds the same issue again writes nothing. Stored
+value changed or its time moved (S14.4), so a reconcile that finds the same issue again writes nothing. Stored
 values carry their own type, and a client draws one only when its key and type are in
 its own copy of the description (`shownTrackerFields`), so an older client skips a field
 a newer server sends.
@@ -916,7 +917,9 @@ a newer server sends.
 **S14.4 Order.** The row's `remote_updated_at` is the newest event applied (S3): an
 older event never overwrites a newer value. A newer read of the same values moves
 the row's time only on a provider clock (`fieldClock: "provider"`, GitHub and Linear),
-where an older replay that differs must then lose. Kaneo's `remote_updated_at` is the
+where an older replay that differs must then lose. For the same reason a clear that
+finds no row leaves an empty one there: without it the clear's time is lost, and an
+older event writes the value back. Kaneo's `remote_updated_at` is the
 read time (`fieldClock: "read"`), so a read of an unchanged task writes nothing at all.
 The price: a replayed older Kaneo event that differs, after a quiet newer read of the
 same values, is not caught. The 15 minute reconcile corrects it. A comment-only
@@ -927,9 +930,12 @@ backfill. After a source's normal reconcile, `reconcileSources` starts one read 
 whole source for its fields alone when `fields_read` is older than `FIELDS_VERSION`
 (`readTrackerFields`, lib/trackerFields). The read never goes through `applyRemote`, so
 it starts no agent, writes no feed row, fires no trigger and changes nothing else of a
-task, and it asks for no comments. It stamps the version as it starts, so two never run
-at once. A run that fails tries its own pages again, later each time. After eight
-failures, or when the source is paused, it gives the stamp back and a later reconcile
+task, and it asks for no comments. It writes only tasks this source holds
+(`external.source_id`). It holds a lease (`fields_reading_at`), taken as it starts and
+renewed by each run, so two never run at once, and stamps the version when it ends. A
+read killed on its way renews nothing, and a reconcile starts it again after three
+hours. A run that fails tries its own pages again, later each time. After eight
+failures, or when the source is paused, it gives the lease back and a later reconcile
 starts over. It is bounded by the usual hop limit, and tasks past that fill in when they
 next change. An import fills the fields on its way and stamps too. Bump
 `FIELDS_VERSION` when an adapter learns a field.

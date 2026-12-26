@@ -7,7 +7,7 @@ import { makeFakeDb } from "./testDb";
 import { normalizeGithubIssue, normalizeLinearIssue } from "./lib/issueMapping";
 import { normalizeKaneoTask } from "./lib/issueProviders/kaneoMapping";
 import { COLUMNS, task as kaneoTask } from "./lib/issueProviders/kaneo.testkit";
-import { FIELDS_VERSION, mergeTrackerFields, missesFields, writeTrackerFields } from "./lib/trackerFields";
+import { FIELDS_VERSION, READ_LEASE_MS, mergeTrackerFields, missesFields, writeTrackerFields } from "./lib/trackerFields";
 import { webTrackerFields } from "./taskMining";
 import { getFunctionName } from "convex/server";
 import { applyFieldsRead, applyRemote, finishPull, markSourceSynced, readTrackerFields, reconcileSources, startFieldsRead } from "./issueSync";
@@ -141,6 +141,22 @@ describe("what the engine writes", () => {
     expect(heldOf(w).find((f: any) => f[0] === "estimate")?.[1]).toBe(8);
     expect(heldOf(w).some((f: any) => f[0] === "due_date")).toBe(true);
   });
+  test("a clear that comes first is remembered: the older value after it never lands", async () => {
+    const w = world();
+    await apply(w.ctx, { source_id: "src_1", issue: normalizeLinearIssue({ ...LINEAR_ISSUE_CREATE.data, updatedAt: "2026-09-05T00:00:00.000Z", estimate: null }) });
+    expect(w.tables.task_tracker_fields).toMatchObject([{ task_id: "task_1", fields: [], remote_updated_at: Date.parse("2026-09-05T00:00:00.000Z") }]);
+    await apply(w.ctx, { source_id: "src_1", issue: normalizeLinearIssue({ ...LINEAR_ISSUE_CREATE.data, updatedAt: "2026-09-02T00:00:00.000Z", estimate: 5 }) });
+    expect(heldOf(w)).toEqual([]);
+    await apply(w.ctx, { source_id: "src_1", issue: normalizeLinearIssue({ ...LINEAR_ISSUE_CREATE.data, updatedAt: "2026-09-06T00:00:00.000Z", estimate: 8 }) });
+    expect(heldOf(w).map((f: any) => [f[0], f[1]])).toEqual([["estimate", 8]]);
+  });
+  test("a clear of a task with no row writes nothing when its time is the moment of the read", async () => {
+    const w = engineCtx({ task_tracker_fields: [] });
+    expect(await writeTrackerFields(w.ctx, "task_1", "kaneo", { due_date: null }, 1_000, "read")).toBe("same");
+    expect(w.tables.task_tracker_fields).toEqual([]);
+    expect(await writeTrackerFields(w.ctx, "task_1", "linear", { due_date: null }, 1_000, "provider")).toBe("same");
+    expect(w.tables.task_tracker_fields).toHaveLength(1);
+  });
   test("a stand-in for a comment or a deletion says nothing about the fields", async () => {
     const w = world();
     await apply(w.ctx, { source_id: "src_1", issue: linearIssue() });
@@ -270,6 +286,12 @@ describe("the one read of a source for the fields of tasks synced before them", 
   const row = (n: number, over: Record<string, any> = {}) => ({ id: n, node_id: `I_${n}`, number: n, title: `Issue ${n}`, body: "", state: "closed", comments: 3, labels: [{ name: "agent" }], assignees: [], html_url: `https://github.com/acme/w/issues/${n}`, milestone: { title: "v2", html_url: "https://github.com/acme/w/milestone/1" }, updated_at: "2026-09-01T00:00:00Z", ...over });
   const task = (n: number, over: Record<string, any> = {}) => ({ ...structuredClone(TASK), _id: `task_${n}`, short_id: `ct-${n}`, status: "done", external: { provider: "github", id: `I_${n}`, identifier: `acme/w#${n}`, url: "", number: n, repo: "acme/w", source_id: "src_1", remote_updated_at: Date.parse("2026-09-01T00:00:00Z"), synced_at: 1, ...over } });
 
+  /** What a real Convex does to a mutation argument: a string with half of a surrogate pair is refused. */
+  const refuseHalves = (args: unknown) => JSON.stringify(args, (_k, v) => {
+    if (typeof v === "string" && /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(v)) throw new Error("Received invalid json: unexpected end of hex escape");
+    return v;
+  });
+
   /** The engine over a fake GitHub of `pages`; `run` plays what was scheduled until nothing is left or `max` runs went by. */
   function github(pages: any[][], tasks: any[], over: Record<string, any> = {}) {
     const asked: string[] = [];
@@ -295,7 +317,8 @@ describe("the one read of a source for the fields of tasks synced before them", 
       },
       runMutation: async (ref: any, args: any) => {
         const name = getFunctionName(ref).split(":")[1]!;
-        called.push(name);
+        if (name !== "startFieldsRead") called.push(name);
+        refuseHalves(args);
         return await NAMES[name]._handler(db, args);
       },
     };
@@ -307,7 +330,8 @@ describe("the one read of a source for the fields of tasks synced before them", 
         await (readTrackerFields as any)._handler(ctx, next.args);
       }
     };
-    return { w, ctx, asked, waits, called, reads, run, fail: (n: number) => { failures = n; }, stamp: () => w.tables.issue_sync_sources[0].fields_read };
+    const source = () => w.tables.issue_sync_sources[0];
+    return { w, ctx, asked, waits, called, reads, run, fail: (n: number) => { failures = n; }, stamp: () => source().fields_read, lease: () => source().fields_reading_at, source };
   }
 
   test("old closed issues with the delegate label get their fields, and no agent, feed row, trigger or comment request comes of it", async () => {
@@ -327,7 +351,67 @@ describe("the one read of a source for the fields of tasks synced before them", 
     for (let i = 0; i < 3; i++) await (reconcileSources as any)._handler(g.ctx, {});
     expect(g.asked.every((u) => u.includes("since="))).toBe(true);
     expect(g.reads()).toHaveLength(1);
+    expect(g.stamp()).toBeUndefined();
+    await g.run();
     expect(g.stamp()).toBe(FIELDS_VERSION);
+    expect(g.lease()).toBeUndefined();
+    await (reconcileSources as any)._handler(g.ctx, {});
+    expect(g.reads()).toEqual([]);
+  });
+
+  test("a read killed on its way is started again once its lease ran out, and not before", async () => {
+    const g = github([[row(1)]], [task(1)]);
+    await (reconcileSources as any)._handler(g.ctx, {});
+    // the run that was scheduled dies: no retry, no word that it ended
+    g.w.scheduled.length = 0;
+    await (reconcileSources as any)._handler(g.ctx, {});
+    expect(g.reads()).toEqual([]);
+    g.source().fields_reading_at = Date.now() - READ_LEASE_MS;
+    await (reconcileSources as any)._handler(g.ctx, {});
+    expect(g.reads()).toHaveLength(1);
+    await g.run();
+    expect(g.w.tables.task_tracker_fields).toHaveLength(1);
+    expect(g.stamp()).toBe(FIELDS_VERSION);
+  });
+
+  test("each run of a read renews its lease, and the lease outlasts every wait between two runs", async () => {
+    console.error = () => {};
+    const g = github([[row(1)]], [task(1)]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    g.source().fields_reading_at = 5;
+    g.fail(1000);
+    await g.run(1);
+    expect(g.lease()).toBeGreaterThan(5);
+    await g.run();
+    expect(Math.max(...g.waits)).toBeLessThan(READ_LEASE_MS);
+  });
+
+  test("a long milestone with an emoji at the cut stops neither the read nor a reconcile", async () => {
+    const long = { title: `${"a".repeat(199)}\u{1f680} and more`, html_url: "https://github.com/acme/w/milestone/1" };
+    const g = github([[row(1, { milestone: long, labels: [] }), row(2, { labels: [] })]], [task(1), task(2)]);
+    const before = g.source().last_synced_at = Date.now() - 60_000;
+    await (reconcileSources as any)._handler(g.ctx, {});
+    expect(g.source().last_synced_at).toBeGreaterThan(before);
+    expect(g.source().last_error).toBeUndefined();
+    await g.run();
+    // no run had to try again
+    expect(Math.max(...g.waits)).toBeLessThan(15 * 60_000);
+    expect(g.w.tables.task_tracker_fields.map((r: any) => r.fields[0].text)).toEqual(["a".repeat(199), "v2"]);
+  });
+
+  test("a page older than a clear that landed does not bring the value back", async () => {
+    const g = github([[row(1)]], [task(1)]);
+    await writeTrackerFields(g.w.ctx, "task_1", "github", { milestone: null }, Date.parse("2026-09-02T00:00:00Z"), "provider");
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    await g.run();
+    expect(g.w.tables.task_tracker_fields).toMatchObject([{ fields: [] }]);
+  });
+
+  test("a task another source holds, or none, is left alone", async () => {
+    const g = github([[row(1), row(2), row(3)]], [task(1, { source_id: "src_2" }), task(2, { source_id: undefined }), task(3)]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    await g.run();
+    expect(g.w.tables.task_tracker_fields.map((r: any) => r.task_id)).toEqual(["task_3"]);
   });
 
   test("two reconciles that both saw the old stamp start one read", async () => {
@@ -351,7 +435,7 @@ describe("the one read of a source for the fields of tasks synced before them", 
     expect(g.stamp()).toBe(FIELDS_VERSION);
   });
 
-  test("a read that keeps failing gives the stamp back after eight tries, so a later reconcile takes it again", async () => {
+  test("a read that keeps failing gives its lease back after eight tries, so a later reconcile takes it again", async () => {
     console.error = () => {};
     const g = github([[row(1)]], [task(1)]);
     await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
@@ -360,6 +444,7 @@ describe("the one read of a source for the fields of tasks synced before them", 
     expect(g.asked).toHaveLength(8);
     expect(g.reads()).toEqual([]);
     expect(g.stamp()).toBeUndefined();
+    expect(g.lease()).toBeUndefined();
   });
 
   test("a source paused meanwhile is not read, and is read after it is resumed", async () => {
@@ -369,6 +454,7 @@ describe("the one read of a source for the fields of tasks synced before them", 
     await g.run();
     expect(g.asked).toEqual([]);
     expect(g.stamp()).toBeUndefined();
+    expect(g.lease()).toBeUndefined();
   });
 
   test("a page read before the task heard something newer writes nothing", async () => {
