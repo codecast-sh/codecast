@@ -17,6 +17,12 @@
 //                          uninstallApp(slug), signedIn(), onStatus(slug),
 //                          openInCodecast(slug)}
 //   pageOrigin          https://a.codecast.sh (a from-source run may point elsewhere)
+//   serverPages         serverPages.createServerPages(...): with a self-hosted server
+//                       chosen, where its pages open from (asked of that server,
+//                       kept in the record's `page`) and the headers saved for it;
+//                       absent: every page opens from pageOrigin
+//   openAccessHeaders(slug)  Codecast > Access Headers for the app's server (a
+//                       refusal cover's control)
 //   appsDir             <userData>/apps: per-app icons
 //   imaging             icons.nativeImaging(nativeImage)
 //   shell               electron.shell (cast.app.shell.open)
@@ -41,7 +47,9 @@
 //   shell.open, app.openInCodecast), which run here for both. Optional:
 //   resealAll(), serve() (the mac host's shim socket,
 //   <userData>/apps.sock, mode 0600), stop(), reregisterShortcuts(),
-//   setSignedIn(on) (Codecast's sign-in changed), status(slug) -> {running,
+//   accessChanged() (saved access headers or servers changed: surfaces of apps
+//   from a server cover or load their page), setSignedIn(on) (Codecast's
+//   sign-in changed), status(slug) -> {running,
 //   notifications, notificationSettingsUrl, ...} (what Settings shows).
 const fs = require("node:fs");
 const path = require("node:path");
@@ -50,6 +58,7 @@ const { AppError } = require("./protocol");
 const { isSlug } = require("./registry");
 const { resolvePath } = require("./fullAccess");
 const { fetchPng, writeIconSet } = require("./icons");
+const { PageError, SERVER_WORDS, pageAddressOf } = require("./serverPages");
 
 const APP_ARG = "--codecast-app=";
 const POLL_MS = 60_000;
@@ -155,6 +164,59 @@ const gateQuery = (gate, keys) => keys.filter((k) => gate[k]).map((k) => `&${k}=
 
 function createAppsHost(deps) {
   const { registry, consent, ipc, broadcast, pageOrigin, appsDir, fetchImpl = fetch, shellAlive = () => true } = deps;
+  const servers = deps.serverPages || null;
+  // Where an app's page opens from: the address its install was made with
+  // (a record from a self-hosted server holds it), else codecast.sh's.
+  const pageBaseOf = (slug) => {
+    const record = registry.get(slug);
+    return (record && record.page && record.page.base) || pageOrigin;
+  };
+  // fetch for an app's page: a record from a server gets the one that sends its
+  // headers to the page origin only (serverPages createPageFetch).
+  const pageGet = (slug) => (servers && servers.fetchFor(registry.get(slug))) || fetchImpl;
+  // What an app from a server may do now; codecast.sh's apps are always ok.
+  const pageAccess = (slug) => {
+    const record = registry.get(slug);
+    return servers && record && record.page ? servers.accessOf(record.page) : { state: "ok", pairs: null };
+  };
+  // The server a record's page belongs to (null: codecast.sh) against the one the
+  // shell's web app is signed in to (servers.server, null: codecast.sh). An app of
+  // another server gets nothing from the shell: its gate keys, facts and the
+  // calls that act on the chosen server are not its own.
+  const chosenServer = () => (servers ? servers.server : null);
+  const serverOf = (record) => (record && record.page ? record.page.server : null);
+  const elsewhere = (slug) => {
+    const record = registry.get(slug);
+    return !!record && serverOf(record) !== chosenServer();
+  };
+  // The gate keys that may ride an icon URL into a window: the sheets and Settings are the
+  // chosen server's web app, so an app of another server shows its icon without keys there.
+  const shownGate = (slug) => (elsewhere(slug) ? {} : registry.gateOf(slug));
+  // Words for a call that would act on the chosen server in the name of an app of another self-hosted one.
+  const elsewhereWords = (slug) => {
+    const record = registry.get(slug);
+    return `${record.name} belongs to ${new URL(record.page.server).host}. Switch to that server to use this.`;
+  };
+  const refuseElsewhere = (slug) => {
+    const record = registry.get(slug);
+    if (record && record.page && elsewhere(slug)) throw new AppError("failed", elsewhereWords(slug));
+  };
+  // Whether the page answered 401 or 403 as Codecast's own locked page (a team gate)
+  // and not as the proxy: its ?app=1 answer is then Codecast's {"error":"Locked"},
+  // which serverPages hands back as a response. Anything else is the proxy's.
+  const pageLocked = async (slug) => {
+    try {
+      const gate = registry.gateOf(slug);
+      const res = await pageGet(slug)(`${pageBaseOf(slug)}/${slug}?app=1${gateQuery(gate, ["k", "e", "m"])}`, { cache: "no-store" });
+      return res.status === 403;
+    } catch {
+      return false;
+    }
+  };
+  const addressOf = (slug) => {
+    const record = registry.get(slug);
+    return record && record.page ? pageAddressOf(record.page.base, slug) : undefined;
+  };
   const log = deps.log || ((...a) => console.warn("[apps]", ...a));
   const reviewAsked = new Map(); // slug -> version a review was opened for
   let engine = null;
@@ -174,17 +236,19 @@ function createAppsHost(deps) {
   })();
 
   const pageUrl = (slug, surface = "window") =>
-    `${pageOrigin}/${slug}?host=app&surface=${surface}${gateQuery(registry.gateOf(slug), ["k", "e", "m"])}`;
+    `${pageBaseOf(slug)}/${slug}?host=app&surface=${surface}${gateQuery(registry.gateOf(slug), ["k", "e", "m"])}`;
 
   // ── the engine's view of an app ──
   const adapter = {
     consent: (req) => askConsent(req),
     emit: (slug, event, data) => platform.emit(slug, event, data),
     "agent.ask": async (ctx, prompt) => {
+      refuseElsewhere(ctx.slug);
       if (!deps.askAgent) throw new AppError("failed", "asking your agent is not available in this version of Codecast");
       return deps.askAgent(ctx.slug, prompt, { name: ctx.record.name });
     },
-    "app.openInCodecast": async (_ctx, route) => {
+    "app.openInCodecast": async (ctx, route) => {
+      refuseElsewhere(ctx.slug);
       if (typeof deps.openRoute !== "function") throw new AppError("failed", "opening codecast pages is not available in this version of Codecast");
       await deps.openRoute(route);
     },
@@ -201,11 +265,12 @@ function createAppsHost(deps) {
     const answer = await consent.ask(
       {
         kind: "request",
-        info: { ...withIconKeys(record.facts, registry.gateOf(slug)), version },
+        info: { ...withIconKeys(record.facts, shownGate(slug)), version },
         asked: requested,
         current: granted,
         added: requested.filter((p) => !granted.includes(p)),
         fullAccessOffered,
+        ...(addressOf(slug) ? { pageAddress: addressOf(slug) } : {}),
       },
       platform.anchor(slug),
     );
@@ -226,6 +291,8 @@ function createAppsHost(deps) {
     if (!isSlug(slug) || !info || info.slug !== slug || appInfoProblem(info)) return false;
     const record = registry.get(slug);
     if (!record) return false;
+    // The shell answers for the server it is signed in to, and for no other.
+    if (!fallback && elsewhere(slug)) return false;
     const { changed, prevVersion } = registry.setFacts(slug, fallback ? heldToStored(info, record.facts) : info);
     if (!changed) return false;
     const version = Number(info.version) || 0;
@@ -240,7 +307,7 @@ function createAppsHost(deps) {
   async function fetchFacts(slug) {
     const gate = registry.gateOf(slug);
     try {
-      const res = await fetchImpl(`${pageOrigin}/${slug}?app=1${gateQuery(gate, ["k", "e", "m", "i"])}`, { cache: "no-store" });
+      const res = await pageGet(slug)(`${pageBaseOf(slug)}/${slug}?app=1${gateQuery(gate, ["k", "e", "m", "i"])}`, { cache: "no-store" });
       if (!res.ok) return;
       takeFacts(slug, await res.json(), { fallback: true });
     } catch (err) {
@@ -260,10 +327,11 @@ function createAppsHost(deps) {
     const answer = await consent.ask(
       {
         kind: "review",
-        info: withIconKeys(record.facts, registry.gateOf(slug)),
+        info: withIconKeys(record.facts, shownGate(slug)),
         asked: [...new Set([...held, ...requested])],
         current: held,
         added: requested.filter((p) => !held.includes(p)),
+        ...(addressOf(slug) ? { pageAddress: addressOf(slug) } : {}),
       },
       platform.anchor(slug),
     );
@@ -287,7 +355,7 @@ function createAppsHost(deps) {
       const facts = record.facts || {};
       const version = Number(facts.version) || 0;
       const grants = Array.isArray(record.grants) ? record.grants : [];
-      const icons = withIconKeys(facts, registry.gateOf(record.slug)).icons || {};
+      const icons = withIconKeys(facts, shownGate(record.slug)).icons || {};
       return {
         slug: record.slug,
         name: record.name,
@@ -298,8 +366,10 @@ function createAppsHost(deps) {
         requested: engineFacts(facts).requested,
         needsReview: grants.length > 0 && (Number(record.grantedVersion) || 0) < version,
         platform: process.platform,
+        ...(addressOf(record.slug) ? { pageAddress: addressOf(record.slug) } : {}),
         // The page's gate keys, so the shell's facts feed can read a gated page.
-        gate: pickGate(registry.gateOf(record.slug)),
+        // An app of another server has none to hand: main asks its page itself.
+        ...(elsewhere(record.slug) ? { elsewhere: true } : { gate: pickGate(registry.gateOf(record.slug)) }),
         ...statusOf(record.slug),
       };
     });
@@ -318,24 +388,39 @@ function createAppsHost(deps) {
 
   // ── install, open, uninstall ──
   async function makeIcons(slug, info) {
-    const url = info.icons && (info.icons["1024"] || info.icons["512"]);
-    if (!url || !appsDir || !deps.imaging) return null;
-    const png = await fetchPng(url, fetchImpl);
+    const named = info.icons && (info.icons["1024"] || info.icons["512"]);
+    if (!named || !appsDir || !deps.imaging) return null;
+    const gate = registry.gateOf(slug);
+    // An app from a server fetches its icon from its own page address, never from
+    // the address the shell's answer names: the headers go to that origin only.
+    const base = pageBaseOf(slug);
+    const url = registry.get(slug)?.page ? `${base}/${slug}?icon=${info.icons["1024"] ? 1024 : 512}${gateQuery(gate, ["k", "e", "m"])}` : named;
+    const get = pageGet(slug);
+    const png = await fetchPng(url, get);
     let trayPng = null;
     const trayIcon = info.app.tray && info.app.tray.icon;
     if (trayIcon) {
       // The bundle file at its page path, behind the same gates.
-      trayPng = await fetchPng(`${pageOrigin}/${slug}/${trayIcon}?${gateQuery(registry.gateOf(slug), ["k", "e", "m"]).slice(1)}`, fetchImpl).catch(() => null);
+      trayPng = await fetchPng(`${base}/${slug}/${trayIcon}?${gateQuery(gate, ["k", "e", "m"]).slice(1)}`, get).catch(() => null);
     }
     return writeIconSet({ dir: path.join(appsDir, slug), png, trayPng, imaging: deps.imaging });
   }
+
+  /** An install that is turned down for a reason the person can act on: words for the shell to show. */
+  const refused = (code) => ({ installed: false, refused: SERVER_WORDS[code] });
 
   async function install(info) {
     const problem = appInfoProblem(info);
     if (problem) throw new Error(problem);
     if (info.policy && info.policy.install === false) throw new Error("your team does not allow installing apps");
     const slug = info.slug;
-    if (registry.get(slug)) {
+    const chosen = servers ? servers.server : null;
+    const held = registry.get(slug);
+    // One install per slug per computer: another server's page of the same name is not this one.
+    if (held && serverOf(held) !== chosen) return refused("other-server");
+    // A Mac's installed apps are native shims, which open from codecast.sh only (part 2 of the own-server work).
+    if (chosen && platform.name === "mac") return refused("mac-server");
+    if (held) {
       // The new answer may carry rotated gate keys and newer facts.
       if (info.gate && typeof info.gate === "object" && Object.keys(info.gate).length) {
         registry.update(slug, { gate: { ...registry.gateOf(slug), ...info.gate } });
@@ -344,10 +429,19 @@ function createAppsHost(deps) {
       await open(slug);
       return { installed: true, already: true };
     }
+    // With a server chosen, where this page opens from is asked of that server
+    // now and kept with the install. A refusal says what to fix.
+    let page = null;
+    try {
+      page = servers ? await servers.plan(slug) : null;
+    } catch (err) {
+      if (err instanceof PageError) return { installed: false, refused: err.message };
+      throw err;
+    }
     const requested = engineFacts(info).requested;
-    const answer = await consent.ask({ kind: "install", info, asked: requested, current: [], added: requested }, null);
+    const answer = await consent.ask({ kind: "install", info, asked: requested, current: [], added: requested, ...(page ? { pageAddress: pageAddressOf(page.base, slug) } : {}) }, null);
     if (!answer) return { installed: false };
-    const record = registry.add({ slug, name: info.app.name, gate: info.gate || {}, facts: info });
+    const record = registry.add({ slug, name: info.app.name, gate: info.gate || {}, facts: info, page });
     try {
       const icons = await makeIcons(slug, info).catch((err) => (log(`icons for ${slug}: ${err.message}`), null));
       const patch = (await platform.install({ record: registry.get(slug), info, icons })) || {};
@@ -385,6 +479,15 @@ function createAppsHost(deps) {
     if (!record || !record.facts) throw new Error(`${slug} is not installed`);
     if (!Array.isArray(grants)) throw new Error("grants must be a list");
     return engine.grant(slug, grants, Number(record.facts.version) || 0, engineFacts(record.facts));
+  }
+
+  /**
+   * The headers saved for a server, or the servers themselves, changed (Access
+   * Headers saved or removed, a server forgotten): open apps of a server are
+   * checked again, and cover or load their page when their state changed.
+   */
+  function accessChanged() {
+    if (platform && typeof platform.accessChanged === "function") platform.accessChanged();
   }
 
   /** The web app reported Codecast's sign-in. Open apps cover or uncover their page. */
@@ -439,16 +542,21 @@ function createAppsHost(deps) {
       registry,
       pageOrigin,
       pageUrl,
+      pageBaseOf,
+      pageAccess,
+      pageLocked,
+      openAccessHeaders: (slug) => (typeof deps.openAccessHeaders === "function" ? deps.openAccessHeaders(slug) : undefined),
       uninstallApp: (slug) => uninstall(slug),
       signedIn: () => signedIn,
       onStatus: () => queueChange(),
       openInCodecast: (slug) => {
+        refuseElsewhere(slug);
         if (typeof deps.openInCodecast !== "function") throw new Error("Codecast cannot open pages yet");
         return deps.openInCodecast(slug);
       },
       call: (slug, frame, msg) => engine.handle(slug, frame, msg),
       onFocus: (slug) => {
-        if (!shellAlive()) fetchFacts(slug);
+        if (!shellAlive() || elsewhere(slug)) fetchFacts(slug);
       },
       onClosed: (slug) => {
         if (!platform.isOpen(slug)) engine.release(slug);
@@ -471,8 +579,9 @@ function createAppsHost(deps) {
     }
     // Without a shell window to feed facts, an open app asks the server itself.
     const timer = setInterval(() => {
-      if (shellAlive()) return;
-      for (const record of registry.list()) if (platform.isOpen(record.slug)) fetchFacts(record.slug);
+      for (const record of registry.list()) {
+        if ((!shellAlive() || elsewhere(record.slug)) && platform.isOpen(record.slug)) fetchFacts(record.slug);
+      }
     }, POLL_MS);
     if (timer.unref) timer.unref();
     if (platform.serve) platform.serve().catch((err) => log(`shim socket: ${err.message}`));
@@ -538,6 +647,7 @@ function createAppsHost(deps) {
     handleArgv,
     handleUrl,
     setSignedIn,
+    accessChanged,
     get signedIn() {
       return signedIn;
     },

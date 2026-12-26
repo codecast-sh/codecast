@@ -15,6 +15,8 @@ import { nsOf, scopedKey } from './serverList';
 import { sameServer } from './serverUrl';
 import { setServerSourceHeaders } from './serverSources';
 import { withBootCertRefusal, withBootCertSocket } from './clientCertConfig';
+import { optionalNative } from './optionalNative';
+import { type RedirectGuardNative, createRedirectGuard } from './redirectGuard';
 import {
   type AccessHeader,
   headerWebSocket,
@@ -29,6 +31,15 @@ const WRITE = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_O
 // Android's OkHttp keeps custom headers on cross-host redirects and strips
 // only Authorization, so injecting access headers there could disclose them.
 const INJECT_ACCESS_HEADERS = Platform.OS === 'ios';
+
+// React Native's iOS networking carries every header of a request on to the
+// target of a redirect. The native module takes the named access headers off a
+// request that leaves the server's exact origin (lib/redirectGuard), which
+// needs an app build that has it: an older build sends them on. Android sends no
+// access headers at all (above). JS names headers to it, never values.
+const redirectGuard = createRedirectGuard(() =>
+  optionalNative('CodecastClientCert', () => require('../modules/codecast-client-cert').clientCertNative as RedirectGuardNative | null),
+);
 
 // Each server's headers live under its own key (lib/serverList scopedKey), so
 // a header stored for one server is never read, let alone sent, for another.
@@ -50,6 +61,8 @@ function readHeaders(serverUrl: string): AccessHeader[] {
 /** The headers stored for this JS run's boot server. Changing them reloads the app. */
 export const BOOT_ACCESS_HEADERS: readonly AccessHeader[] = BOOT_SERVER.custom ? readHeaders(BOOT_SERVER.convexUrl) : [];
 setServerSourceHeaders(BOOT_SERVER.convexUrl, INJECT_ACCESS_HEADERS ? BOOT_ACCESS_HEADERS : []);
+// Before the first request: the boot server's headers stay on its origin.
+if (INJECT_ACCESS_HEADERS) redirectGuard.keep(BOOT_SERVER.convexUrl, BOOT_ACCESS_HEADERS);
 
 /** The headers stored for `serverUrl` now (for the sign-in form). */
 export function storedAccessHeaders(serverUrl: string): AccessHeader[] {
@@ -116,7 +129,8 @@ export function fetchWithHeaders(
   onDenied: (status: number) => void,
   inner: (base: typeof fetch) => typeof fetch = (base) => base,
 ): typeof fetch {
-  return withAccessHeaders(inner(baseFetch), { serverUrl, headers: INJECT_ACCESS_HEADERS ? headers : [], onDenied });
+  const sent = INJECT_ACCESS_HEADERS ? headers : [];
+  return redirectGuard.around(withAccessHeaders(inner(baseFetch), { serverUrl, headers: sent, onDenied }), serverUrl, sent);
 }
 
 /**

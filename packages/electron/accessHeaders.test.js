@@ -2,7 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  headerNameError, validateAccessHeaders, originOf, pairsFor, senderMayCarry, createVault, resolveAccess, savedNames, sealAccess, urlPatterns, installInjection,
+  headerNameError, validateAccessHeaders, originOf, pairsFor, senderMayCarry, createVault, resolveAccess, resolveAccessFor, savedNames, sealAccess, urlPatterns, installInjection,
 } = require("./accessHeaders");
 
 // Fake values, built at run time: no real token shape lives in the source.
@@ -186,4 +186,19 @@ test("in a browser pane only a page at one of the origins, or a navigation to on
   assert.equal(await ask({ frame: undefined, webContents: undefined, resourceType: "xhr" }), false);
   // Another site opened in the pane gets nothing, whoever asks.
   assert.equal(await ask({ url: "https://evil.example.net/x", resourceType: "mainFrame", frame: { url: "" } }), false);
+});
+
+test("the headers saved for a server are found whether it is chosen or parked in the book, and only for that server", () => {
+  const vault = createVault(fakeSafeStorage());
+  const other = [{ name: "X-Other", value: "other-value" }];
+  const second = "https://second.example.com";
+  const chosen = { customServer: second, customServerAccess: sealAccess({ origin: second, headers: other, vault }), servers: { [SERVER]: { access: sealAccess({ origin: SERVER, convex: CONVEX, headers: PAIRS, vault }) } } };
+  assert.deepEqual(resolveAccessFor({ settings: chosen, server: SERVER, vault }), { pairs: PAIRS, convex: CONVEX }, "parked when another server is chosen");
+  assert.deepEqual(resolveAccessFor({ settings: chosen, server: second, vault }).pairs, other, "the chosen server's own");
+  assert.equal(resolveAccessFor({ settings: chosen, server: "https://third.example.com", vault }).pairs, null);
+  // A record that names another origin is no record for this one.
+  const mixed = { servers: { [SERVER]: { access: sealAccess({ origin: second, headers: other, vault }) } } };
+  assert.equal(resolveAccessFor({ settings: mixed, server: SERVER, vault }).pairs, null);
+  assert.equal(resolveAccessFor({ settings: {}, server: SERVER, vault }).pairs, null);
+  assert.equal(resolveAccessFor({ settings: chosen, server: SERVER, vault: { open: () => { throw new Error("key changed"); } } }).pairs, null);
 });

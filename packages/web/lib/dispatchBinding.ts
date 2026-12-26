@@ -175,11 +175,17 @@ const CHAT_OFF = featureOffMessage(TEAM_FEATURE_CATALOG, "chat");
 // has already told the person about. The engine hands the caller the same
 // error object it reported, so a caller's own catch can stay quiet instead of
 // toasting the raw server text a second time.
-const reportedFailures = new WeakSet<object>();
+const reportedFailures = new WeakMap<object, DispatchFailureRecord>();
+
+type DispatchFailureRecord = { action: string; args: any; message: string; at: number };
+
+/** The store's record of this dispatch error (`lastDispatchFailure`), when the failure toast was told of it. */
+export const reportedDispatchFailure = (error: unknown): DispatchFailureRecord | undefined =>
+  typeof error === "object" && error !== null ? reportedFailures.get(error) : undefined;
 
 /** Whether the person already heard about this dispatch error from the failure toast. */
 export function wasDispatchFailureReported(error: unknown): boolean {
-  return typeof error === "object" && error !== null && reportedFailures.has(error);
+  return reportedDispatchFailure(error) !== undefined;
 }
 
 import { dispatchRefusalReason } from "./dispatchRefusal";
@@ -276,10 +282,9 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
     if (SESSION_COMMAND_ACTIONS.has(action) && Array.isArray(args) && typeof args[0] === "string") {
       recordSessionCommandDispatchError(args[0], error);
     }
-    if (typeof error === "object" && error !== null) reportedFailures.add(error);
-    useInboxStore.setState({
-      lastDispatchFailure: { action, args, message: String((error as Error)?.message ?? error), at: Date.now() },
-    });
+    const failure = { action, args, message: String((error as Error)?.message ?? error), at: Date.now() };
+    if (typeof error === "object" && error !== null) reportedFailures.set(error, failure);
+    useInboxStore.setState({ lastDispatchFailure: failure });
   }
   if (action === "sendMessage" && Array.isArray(args)) {
     // Args mirror dispatch.sendMessage: [conversation_id, content, image_ids, client_id].

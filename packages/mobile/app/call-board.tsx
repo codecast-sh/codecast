@@ -18,6 +18,7 @@ import { Text } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { ArtifactView } from '@/components/artifacts/ArtifactView';
 import { BoardColumn } from '@/components/calls/BoardColumn';
+import { callerTells } from '@/lib/dispatchFailureNotice';
 import { appAlert } from '@/lib/popups';
 
 export default function CallBoardScreen() {
@@ -45,7 +46,12 @@ export default function CallBoardScreen() {
       .then((r) => {
         if (r?.doc_id && !gone) setDocId(r.doc_id);
       })
-      .catch((e: any) => !gone && setError(typeof e?.data === 'string' ? e.data : e?.message ?? 'Could not open the board'));
+      .catch((e: any) => {
+        if (gone) return;
+        // The page has nothing else to show, so it speaks and the root line does not.
+        callerTells(e);
+        setError(typeof e?.data === 'string' ? e.data : e?.message ?? 'Could not open the board');
+      });
     return () => {
       gone = true;
     };

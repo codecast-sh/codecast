@@ -154,4 +154,15 @@ describe("a fork made in a focused session pane opens in that pane", () => {
       expect(drawn("other")).toBe(X);
     });
   }
+
+  // A surface that reports a fork's failure in its own words (the phone's alert) asks the error whether the
+  // dispatch failure line already said it, so onError gets the error itself beside its message.
+  it("hands the failed fork's error to onError", async () => {
+    const boom = new Error("boom");
+    useInboxStore.setState({ convCommand: (() => Promise.reject(boom)) as any } as any);
+    const seen: Array<[string, unknown]> = [];
+    await beginLocalFork(parent, "u2", { currentUser: state().currentUser, hasMoreAbove: false, onError: (m, e) => seen.push([m, e]) })!.ready.catch(() => {});
+    await settle();
+    expect(seen).toEqual([["boom", boom]]);
+  });
 });

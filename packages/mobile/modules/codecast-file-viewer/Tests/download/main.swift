@@ -2,9 +2,16 @@
 // left behind when it goes wrong, and that the size is capped as the bytes come.
 // The point of the data task: the partial file lives in the open's own folder, never in the system's tmp, so a kill
 // leaves it where the next launch's sweep reaches it. Run by swift.test.ts.
+//
+// The system's tmp is shared with every other program, so the test never lists it. It asks this program's own open
+// files instead (what a download task would have open there, a CFNetworkDownload_*.tmp), and for a file it saw open
+// it checks afterwards that the file is gone.
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
+#endif
+#if canImport(Darwin)
+import Darwin
 #endif
 
 var failures = 0
@@ -68,27 +75,60 @@ let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
 // The folders of these opens live in a root of the test's own (the app's are under Caches/CodecastFileViewer).
 let testRoot = tmp.appendingPathComponent("fileviewer-download-\(UUID().uuidString)", isDirectory: true)
 try? FileManager.default.createDirectory(at: testRoot, withIntermediateDirectories: true)
+/// The path as the kernel reports an open file's (/private/var for /var), which resolvingSymlinksInPath does not give.
+func realPath(_ url: URL) -> String {
+    var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    return realpath(url.path, &buffer) != nil ? String(cString: buffer) : url.path
+}
+let tmpPath = realPath(tmp)
+let rootPath = realPath(testRoot)
+
+/// The paths of the files this program has open: its own descriptors, so no other program's file can be in it.
+func openFiles() -> Set<String> {
+    var paths = Set<String>()
+    #if canImport(Darwin)
+    let bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, nil, 0)
+    guard bytes > 0 else { return paths }
+    var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / MemoryLayout<proc_fdinfo>.stride)
+    let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, &fds, bytes)
+    for fd in fds.prefix(Int(max(got, 0)) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+        var info = vnode_fdinfowithpath()
+        let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        guard proc_pidfdinfo(getpid(), fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { continue }
+        paths.insert(withUnsafePointer(to: &info.pvip.vip_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        })
+    }
+    #else
+    for fd in (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd")) ?? [] {
+        if let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(fd)") { paths.insert(path) }
+    }
+    #endif
+    return paths
+}
+/// What this program has open in the system's tmp, leaving out the root its opens' folders live in.
+func openInTmp() -> Set<String> {
+    openFiles().filter { $0.hasPrefix(tmpPath + "/") && !$0.hasPrefix(rootPath + "/") }
+}
+/// Files seen open in the tmp during a download: afterwards none of them may be left.
+var seenInTmp = Set<String>()
 func newFolder(_ name: String) -> (URL, URL) {
     let folder = testRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     return (folder, folder.appendingPathComponent(name))
 }
 func removeFolder(_ folder: URL) { try? FileManager.default.removeItem(at: folder) }
-/// What is in the system's tmp, leaving out the test's own root.
-func systemTmp() -> Set<String> { names(tmp).subtracting([testRoot.lastPathComponent]) }
-let tmpAtStart = systemTmp()
 
 struct Outcome { var result: Result<URL, FileViewerFailure>?; var folder: URL; var target: URL }
 
 /// Runs one download; `during` is called while it is held open (when the script holds).
 func run(_ label: String, _ script: Script, maxBytes: Int64 = 1_000_000, expected: Int64? = nil, name: String = "doc.pdf",
-         url: String = "https://files.example.test/doc", during: ((FileViewerDownload, URL, Set<String>) -> Void)? = nil) -> Outcome {
+         url: String = "https://files.example.test/doc", during: ((FileViewerDownload, URL) -> Void)? = nil) -> Outcome {
     Stub.script = script
     Stub.lock.lock(); Stub.sent = 0; Stub.lock.unlock()
     Stub.reachedHold = DispatchSemaphore(value: 0)
     Stub.release = DispatchSemaphore(value: 0)
     let (folder, target) = newFolder(name)
-    let tmpBefore = systemTmp()
     let done = DispatchSemaphore(value: 0)
     var result: Result<URL, FileViewerFailure>?
     let request = FileViewerRequest(url: URL(string: url)!, headers: [:], maxBytes: maxBytes, expectedSize: expected, timeout: 5)
@@ -96,7 +136,7 @@ func run(_ label: String, _ script: Script, maxBytes: Int64 = 1_000_000, expecte
     download.start()
     if script.holdAfter != nil {
         if Stub.reachedHold.wait(timeout: .now() + 10) == .timedOut { yes("\(label): the stand-in network held the answer", false) }
-        during?(download, folder, tmpBefore)
+        during?(download, folder)
         Stub.release.signal()
     }
     if done.wait(timeout: .now() + 15) == .timedOut { yes("\(label): the download ended", false); exit(1) }
@@ -111,21 +151,22 @@ func fails(_ o: Outcome, _ want: FileViewerFailure) -> Bool {
 let body = Data(repeating: 0x25, count: 600)
 let chunks = [body, body, body]   // 1800 bytes
 
-// 1. While it arrives, the partial file is in the open's own folder and nothing new is in the system's tmp.
+// 1. While it arrives, the partial file is in the open's own folder and this program has no file open in the system's tmp.
 var script = Script(chunks: chunks, holdAfter: 2)
-let ok = run("success", script, expected: 1800, during: { _, folder, tmpBefore in
+let ok = run("success", script, expected: 1800, during: { _, folder in
     let inFolder = names(folder)
     yes("partial: exactly one file in the open's folder while it arrives", inFolder.count == 1, "\(inFolder)")
     yes("partial: it is a partial file, not the final name", inFolder.allSatisfy { $0.hasPrefix(".part-") }, "\(inFolder)")
-    let added = systemTmp().subtracting(tmpBefore)
-    yes("partial: nothing new in the system's tmp while it arrives", added.isEmpty, "\(added)")
+    let open = openInTmp()
+    seenInTmp.formUnion(open)
+    yes("partial: no file of ours is open in the system's tmp while it arrives", open.isEmpty, "\(open)")
 })
 if case .success(let url)? = ok.result {
     yes("success: the file is at its place", url == ok.target)
     yes("success: the bytes are all there", (try? Data(contentsOf: url))?.count == 1800)
     yes("success: the folder holds only the file", names(ok.folder) == [ok.target.lastPathComponent], "\(names(ok.folder))")
 } else { yes("success: it succeeds", false, "\(String(describing: ok.result))") }
-yes("success: tmp is as it was before the test", systemTmp().subtracting(tmpAtStart).isEmpty, "\(systemTmp().subtracting(tmpAtStart))")
+yes("success: no file of ours is open in the system's tmp", openInTmp().isEmpty, "\(openInTmp())")
 removeFolder(ok.folder)
 
 // 2. The cap holds as the bytes come: the answer is stopped long before its end, and nothing is left.
@@ -163,7 +204,7 @@ yes("http url: insecure, nothing sent", fails(plain, .insecure))
 removeFolder(plain.folder)
 
 // 4. A cancel while it arrives: cancelled, and the partial file is gone with it.
-let cancelled = run("cancel", Script(chunks: chunks + chunks, holdAfter: 2), during: { download, folder, _ in
+let cancelled = run("cancel", Script(chunks: chunks + chunks, holdAfter: 2), during: { download, folder in
     yes("cancel: the partial file exists while it arrives", names(folder).count == 1, "\(names(folder))")
     download.cancel()
 })
@@ -171,6 +212,8 @@ yes("cancel: cancelled", fails(cancelled, .cancelled), "\(String(describing: can
 yes("cancel: nothing left in the folder", names(cancelled.folder).isEmpty, "\(names(cancelled.folder))")
 removeFolder(cancelled.folder)
 
+yes("end: nothing seen open in the system's tmp is left there", seenInTmp.allSatisfy { !FileManager.default.fileExists(atPath: $0) }, "\(seenInTmp)")
+yes("end: no file of ours is open in the system's tmp", openInTmp().isEmpty, "\(openInTmp())")
 removeFolder(testRoot)
 if failures > 0 { print("FAIL download: \(failures) of \(checks)"); exit(1) }
 print("ok download: \(checks) cases")

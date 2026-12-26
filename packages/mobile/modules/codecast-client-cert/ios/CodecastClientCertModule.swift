@@ -32,7 +32,7 @@ public class CodecastClientCertModule: Module {
         /// What is installed now (a diagnostic).
         Function("hooksInstalled") { () -> [String: Bool] in
             let found = ClientCertHooks.installed()
-            return ["fetch": found.fetch, "socket": found.socket]
+            return ["fetch": found.fetch, "socket": found.socket, "redirect": AccessHeaderGuard.installed()]
         }
 
         /// Opens the .p12 at `uri` with `passphrase`; the file is read, not moved.
@@ -151,6 +151,21 @@ public class CodecastClientCertModule: Module {
         Function("takeRefusal") { (origin: String, since: Double) -> String? in
             guard let normalized = ClientCertOrigin.normalized(origin) else { return nil }
             return ClientCertState.shared.takeRefusal(origin: normalized, since: since)
+        }
+
+        /// The names (never the values) of the access headers set for `origin`: a
+        /// redirect that leaves it, or comes back to it from elsewhere, is handed
+        /// on without them. An empty list removes the entry. The redirect hook goes
+        /// in with the first name; the result is whether it is in place.
+        Function("guardHeaders") { (origin: String, names: [String]) -> Bool in
+            guard let normalized = AccessHeaderGuard.normalized(origin) else { return false }
+            if names.isEmpty {
+                AccessHeaderGuard.set(origin: normalized, names: [])
+                return AccessHeaderGuard.installed()
+            }
+            let placed = AccessHeaderGuard.install()
+            AccessHeaderGuard.set(origin: normalized, names: names)
+            return placed
         }
     }
 

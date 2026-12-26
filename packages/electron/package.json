@@ -94,6 +94,10 @@
       "installedApps/appPreload.js",
       "installedApps/agentAsk.js",
       "installedApps/sourceOverrides.js",
+      "installedApps/serverPages.js",
+      "installedApps/appAccess.js",
+      "installedApps/covers.js",
+      "installedApps/accessHeadersLink.js",
       "appshim/install.js"
     ],
     "asarUnpack": [
