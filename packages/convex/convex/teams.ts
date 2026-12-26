@@ -1,4 +1,4 @@
-import { getUserOrToken } from "./lib/auth";
+import { getUserOrToken, requireUserOrToken } from "./lib/auth";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { mutation, query, action, internalMutation, internalQuery } from "./functions";
 import { ConvexError, v } from "convex/values";
@@ -1173,6 +1173,67 @@ export const removeFromTeam = mutation({
       title: `${memberName} left ${team?.name || "the team"}`,
       description: authUserId === args.user_id ? "Left team" : "Removed by admin",
     });
+  },
+});
+
+// Why this member can't leave on their own, or null when they can. Role bots
+// and other synthetic members (is_bot with a bot_kind) hold membership rows
+// too; they don't count as people left behind.
+export function leaveRefusal(
+  userId: string,
+  memberships: { user_id: unknown; role?: string }[],
+  people: ({ is_bot?: boolean; bot_kind?: string } | null | undefined)[],
+): string | null {
+  const mine = memberships.find((m) => String(m.user_id) === userId);
+  if (!mine) return "You're not a member of this team";
+  const others = memberships.filter((m, i) => String(m.user_id) !== userId && !(people[i]?.is_bot && people[i]?.bot_kind));
+  if (others.length === 0) return "You're the only member of this team. Delete the team instead of leaving it.";
+  if (mine.role === "admin" && !others.some((m) => m.role === "admin")) {
+    return "You're this team's only admin. Make someone else an admin before you leave.";
+  }
+  return null;
+}
+
+// A member leaving a team on their own (Settings > Team "Leave team", `cast
+// teams leave`). removeMember and removeFromTeam take an admin, so until now a
+// member could only get out by asking one. The last admin can't leave a team
+// that still has people (they make someone else an admin first), and the last
+// person can't either: deleting the team is that choice, and it has its own
+// review. Everything else is endMembership, the same as an admin's removal.
+export const leaveTeam = mutation({
+  args: {
+    team_id: v.id("teams"),
+    api_token: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserOrToken(ctx, args.api_token);
+    const membership = await ctx.db
+      .query("team_memberships")
+      .withIndex("by_user_team", (q) => q.eq("user_id", userId).eq("team_id", args.team_id))
+      .unique();
+    if (!membership) {
+      throw new Error("You're not a member of this team");
+    }
+    const team = await ctx.db.get(args.team_id);
+    const memberships = await ctx.db
+      .query("team_memberships")
+      .withIndex("by_team_id", (q) => q.eq("team_id", args.team_id))
+      .collect();
+    const people = await Promise.all(memberships.map((m) => ctx.db.get(m.user_id)));
+    const refusal = leaveRefusal(String(userId), memberships, people);
+    if (refusal) throw new Error(refusal);
+    await endMembership(ctx, userId, args.team_id, userId);
+    const user = await ctx.db.get(userId);
+    const name = user?.name || user?.email || "A member";
+    await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
+      team_id: args.team_id,
+      actor_user_id: userId,
+      event_type: "member_left" as const,
+      title: `${name} left ${team?.name || "the team"}`,
+      description: "Left team",
+    });
+    const after = await ctx.db.get(userId);
+    return { left: team?.name ?? null, active_team_id: after?.active_team_id ?? null };
   },
 });
 

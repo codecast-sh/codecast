@@ -7669,6 +7669,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   deleteTeam: (teamId: string, confirmName: string, opts?: { permanent?: boolean }) => Promise<void>;
   dispatchDeleteTeam: (teamId: string, confirmName: string, fallbackTeamId: string | undefined, permanent?: boolean) => Promise<unknown>;
   restoreTeamRow: (team: any, previousActiveTeamId: string | undefined) => void;
+  leaveTeam: (teamId: string) => Promise<void>;
+  dispatchLeaveTeam: (teamId: string, fallbackTeamId: string | undefined) => Promise<unknown>;
   /** Team settings and membership, painted on the teams / teamMembers rows at
    *  once; each resolves (or rejects) with the server's answer. */
   renameTeam: (teamId: string, name: string) => Promise<unknown>;
@@ -15509,6 +15511,28 @@ const inboxStoreConfig = (set: any, get: any) => ({
   removeTeamMember: asyncAction(function (this: Draft, teamId: string, userId: string) {
     if (this.clientState.ui?.active_team_id !== teamId) return;
     this.teamMembers = (this.teamMembers ?? []).filter((m: any) => String(m?._id) !== userId);
+  }),
+
+  // Leaving moves the workspace the way a delete does (same fallback rule) and
+  // drops the team from the switcher at once; a refused leave (the last admin,
+  // the last person) puts both back and the caller says why.
+  leaveTeam: async (teamId: string) => {
+    const team = (get().teams ?? []).find((t: any) => t?._id === teamId);
+    if (!team) throw new Error("Team not found");
+    const previousActiveTeamId = get().clientState.ui?.active_team_id;
+    const fallback = teamDeleteFallback(get().teams as any[], teamId);
+    try {
+      await get().dispatchLeaveTeam(teamId, fallback?._id);
+    } catch (error) {
+      if (!isParkedDispatchError(error)) get().restoreTeamRow(team, previousActiveTeamId);
+      throw error;
+    }
+  },
+
+  dispatchLeaveTeam: asyncAction(function (this: Draft, teamId: string, fallbackTeamId: string | undefined) {
+    this.teams = (this.teams ?? []).filter((t: any) => t?._id !== teamId);
+    if (!this.clientState.ui) this.clientState.ui = {} as ClientUI;
+    if (this.clientState.ui.active_team_id === teamId) this.clientState.ui.active_team_id = fallbackTeamId;
   }),
 
   restoreTeamRow: sync(function (this: Draft, team: any, previousActiveTeamId: string | undefined) {

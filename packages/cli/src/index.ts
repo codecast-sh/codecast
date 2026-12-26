@@ -6755,29 +6755,31 @@ program
     "  cast teams map <path> <team>    # Share a directory with a team (asks about past sessions)\n" +
     "  cast teams map <path> <team> --new-only   # Share sessions from today on\n" +
     "  cast teams lock <path>          # Never share: no rule can share the folder\n" +
-    "  cast teams unmap <path>         # Remove a directory mapping or a lock"
+    "  cast teams unmap <path>         # Remove a directory mapping or a lock\n" +
+    "  cast teams leave <team>         # Leave a team (asks first; --yes skips the question)"
   )
-  .argument("[action]", "members, focus, mappings, map, lock or unmap; omit to list your teams")
-  .argument("[path]", "Directory path (for map/lock/unmap), the team (for members), or who covers what (for focus)")
+  .argument("[action]", "members, focus, mappings, map, lock, unmap or leave; omit to list your teams")
+  .argument("[path]", "Directory path (for map/lock/unmap), the team (for members and leave), or who covers what (for focus)")
   .argument("[team]", "Team ID or name (for map and focus)")
   .option("--include-past", "Share every session already in the directory (no prompt)")
   .option("--new-only", "Share only sessions started from now on (no prompt)").option("--dry-run", "focus: show the map the words make, change nothing")
   .option("--days <who=days>", "focus: the weekdays a member works, e.g. \"Jason=mon,tue\" or \"Jo=every day\" (repeatable)", (v: string, all: string[] = []) => [...all, v])
-  .option("--team <name|id>", "The team, as a flag the way other commands take it (members, focus, map)")
+  .option("--team <name|id>", "The team, as a flag the way other commands take it (members, focus, map, leave)")
+  .option("--yes", "leave: don't ask before leaving")
   .option("--json", "Bare: [{id, name, role, active}]. members: {team: {id, name}, people: [{handle, name, role, is_you, ...}]}. mappings: {mappings: [{path, team_name, private}]}")
-  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string; days?: string[] }) => {
+  .action(async (action, pathArg, teamArg, options: { includePast?: boolean; newOnly?: boolean; dryRun?: boolean; json?: boolean; team?: string; days?: string[]; yes?: boolean }) => {
     if (options.json && action && !["members", "people", "mappings"].includes(action)) {
       console.error(`cast teams ${action} has no --json output; it prints what it changed. --json reads: cast teams, cast teams members, cast teams mappings`);
       process.exit(1);
     }
     // --team stands in for the positional team, so `teams members --team X` works like the other team reads.
     if (options.team) {
-      if (action === "members" || action === "people") pathArg ??= options.team;
+      if (action === "members" || action === "people" || action === "leave") pathArg ??= options.team;
       else if (action === "focus" || action === "map") teamArg ??= options.team;
     }
-    const TEAM_ACTIONS = ["members", "people", "focus", "mappings", "map", "lock", "unmap"];
+    const TEAM_ACTIONS = ["members", "people", "focus", "mappings", "map", "lock", "unmap", "leave"];
     const unknownAction = unknownActionError("teams", action, TEAM_ACTIONS, {
-      shown: ["members", "focus", "mappings", "map", "lock", "unmap"],
+      shown: ["members", "focus", "mappings", "map", "lock", "unmap", "leave"],
       bare: "omit it to list your teams; cast sharing is the fuller sharing view",
     });
     if (unknownAction) {
@@ -6843,6 +6845,32 @@ program
         console.log(`  ${fmt.value(handle.padEnd(20))} ${p.name.padEnd(24)} ${role}${p.is_you ? fmt.muted("  you") : ""}`);
       }
       console.log(`\n${fmt.muted("Message someone:")} cast chat dm @handle "<text>"`);
+      return;
+    }
+
+    if (action === "leave") {
+      // The team is named, never taken from the active workspace: leaving the
+      // wrong team by default would be the one mistake this can't undo.
+      if (!pathArg) {
+        console.error(`Name the team to leave: cast teams leave <team> (${teams.map((t) => t.name).join(", ")})`);
+        process.exit(1);
+      }
+      const ws = await readWorkspace(pathArg);
+      if (ws.kind !== "team") {
+        console.error(`Not one of your teams: ${pathArg} (${teams.map((t) => t.name).join(", ")})`);
+        process.exit(1);
+      }
+      const label = workspaceLabel(ws);
+      if (!options.yes) {
+        if (!process.stdin.isTTY) {
+          console.error(`cast teams leave ${pathArg} asks before it leaves; pass --yes to leave without asking`);
+          process.exit(1);
+        }
+        const { askYesNo } = await import("./terminalAsk.js");
+        if (!(await askYesNo(`Leave ${label}? Teammates and their agents stop reaching you there, and you need a new invite to come back. [y/N] `))) { console.log("Aborted"); return; }
+      }
+      const result = await cliPost("/cli/teams/leave", { team_id: ws.teamId });
+      console.log(`${fmt.success(icons.check)} You left ${fmt.accent(result?.left ?? label)}`);
       return;
     }
 

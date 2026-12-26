@@ -83,6 +83,8 @@ export default function TeamPage() {
   const [isSavingIcon, setIsSavingIcon] = useState(false);
   const [memberToRemove, setMemberToRemove] = useState<Id<"users"> | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [isLeaving, setIsLeaving] = useState(false);
   const teams = useInboxStore((s) => s.teams);
   const [deleteOpen, setDeleteOpen] = useState(false);
   // The team this panel just deleted, held so the panel says so instead of
@@ -162,6 +164,24 @@ export default function TeamPage() {
       setMemberToRemove(null);
     } finally {
       setIsRemoving(false);
+    }
+  };
+
+  // Leaving is the member's own choice, so it needs no admin. The server
+  // refuses the last admin and the last person, and the toast says why; the
+  // store has already put the team back by then.
+  const handleLeaveTeam = async () => {
+    if (!effectiveTeamId || !team) return;
+    const name = team.name;
+    setIsLeaving(true);
+    try {
+      await useInboxStore.getState().leaveTeam(String(effectiveTeamId));
+      setLeaveOpen(false);
+      toast.success(`You left ${name}`);
+    } catch (error: any) {
+      toast.error(error?.message?.replace(/^.*Uncaught (Convex)?Error: /, "") || "Could not leave the team");
+    } finally {
+      setIsLeaving(false);
     }
   };
 
@@ -400,6 +420,17 @@ export default function TeamPage() {
             </Button>
           </SettingsRow>
         )}
+        <SettingsRow label="Leave team">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLeaveOpen(true)}
+            className="border-sol-red/60 text-sol-red hover:bg-sol-red/10 hover:text-sol-red"
+            data-leave-team
+          >
+            Leave…
+          </Button>
+        </SettingsRow>
       </SettingsSection>
 
       {isAdmin && user.github_username && (
@@ -614,6 +645,27 @@ export default function TeamPage() {
               variant="red"
             >
               {isRemoving ? "Removing..." : "Remove member"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={leaveOpen} onOpenChange={() => !isLeaving && setLeaveOpen(false)}>
+        <DialogContent className="bg-sol-bg border-sol-border">
+          <DialogHeader>
+            <DialogTitle className="text-sol-text">Leave {team?.name ?? "this team"}?</DialogTitle>
+            <DialogDescription className="text-sol-text-muted">
+              Teammates and their agents stop reaching you here. Your folders stop sharing with the team,
+              you leave its chat, and your logins on its machines are locked. Your own sessions stay yours.
+              To come back, you need a new invite.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLeaveOpen(false)} disabled={isLeaving}>
+              Cancel
+            </Button>
+            <Button onClick={handleLeaveTeam} disabled={isLeaving} variant="red">
+              {isLeaving ? "Leaving..." : "Leave team"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -640,6 +640,7 @@ export const UNORDERED_DELETES: Readonly<Record<string, string>> = {
   assignTaskToAgent: "owner rows of the task's bound session on a spawn or reparent",
   addIssueSyncSource: "an import that delegates a task reparents its session, as assignTaskToAgent",
   removeTeamMember: "the member's owner rows in the team, besides the membership by (team, user)",
+  dispatchLeaveTeam: "as removeTeamMember, for the viewer's own membership and owner rows",
   createOrgRole: "owner rows when the standing session's seat is stamped",
   provisionOrgRole: "as createOrgRole",
   hireExecutiveAssistant: "as createOrgRole",

@@ -2618,6 +2618,16 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   setTeamMemberWorkingDays: async (ctx, _userId, [teamId, userId, days]: [string, string, number[] | null]) => {
     return await ctx.runMutation!((api as any).decisionAreas.setWorkingDays, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, days });
   },
+  // Local-first leave (inboxStore.leaveTeam): the viewer ends their own
+  // membership. Like dispatchDeleteTeam, endMembership repoints the canonical
+  // active team when it named this one, so the ui mirror takes the server's answer.
+  dispatchLeaveTeam: async (ctx, userId, [teamId]: [string, string | undefined]) => {
+    const result = await ctx.runMutation!((api as any).teams.leaveTeam, { team_id: teamId as Id<"teams"> });
+    await applyPatches(ctx, userId, {
+      client_state: { _: { ui: { active_team_id: result?.active_team_id ?? undefined } } },
+    });
+    return result;
+  },
   removeTeamMember: async (ctx, _userId, [teamId, userId]: [string, string]) => {
     return await ctx.runMutation!((api as any).teams.removeMember, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users"> });
   },

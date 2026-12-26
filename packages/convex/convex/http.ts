@@ -3133,6 +3133,10 @@ cliRoute("/cli/chat/open-dm", async (ctx, body) => {
 cliRoute("/cli/chat/people", async (ctx, body) => {
   return await ctx.runQuery(api.chat.listPeople, body);
 });
+// Leave a team you belong to (`cast teams leave`). body: { api_token, team_id }.
+cliRoute("/cli/teams/leave", async (ctx, body) => {
+  return await ctx.runMutation(api.teams.leaveTeam, { api_token: body.api_token, team_id: body.team_id });
+});
 cliRoute("/cli/chat/mark-read", async (ctx, body) => {
   return await ctx.runMutation(api.chat.markRead, body);
 });
