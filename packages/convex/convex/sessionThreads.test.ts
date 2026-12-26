@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { formatSessionMessage } from "@codecast/shared/contracts";
+import { api } from "./_generated/api";
+import schema from "./schema";
 import { pickSendingMessage } from "./sessionThreads";
+import { allModules } from "./testModules.testkit";
 
 // The body a worker received, verbatim, as it appears inside the lead's
 // SendMessage tool call.
@@ -86,4 +91,47 @@ describe("pickSendingMessage", () => {
   test("no turn before delivery and no match yields nothing", () => {
     expect(pickSendingMessage([{ _id: "after", timestamp: 1100, content: "c" }], 1000, "")).toBeNull();
   });
+});
+
+describe("listSessionThreads", () => {
+  // The ledger keeps every delivered row, so a person's history only grows. Prod read all of it, bodies included, to
+  // show the newest 600, and ran out of its 64 MB (eg-6814). convex-test has no memory cap; it refuses the same read
+  // at Convex's 16 MiB per transaction.
+  test("a history larger than one query may read still shows its newest messages, whole and without gaps", async () => {
+    const t = convexTest({ schema, modules: allModules, transactionLimits: true });
+    const { me, from, to } = await t.run(async (ctx) => {
+      const me = await ctx.db.insert("users", { name: "Busy" } as any);
+      const session = (short_id: string) => ctx.db.insert("conversations", {
+        user_id: me, agent_type: "claude_code", session_id: short_id, short_id, started_at: 1, updated_at: 1,
+        message_count: 0, is_private: true, status: "active",
+      } as any);
+      return { me, from: await session("jxsendr"), to: await session("jxrecvr") };
+    });
+    const body = (n: number) => `message ${n} ${"x".repeat(20_000)}`;
+    let sent = 0;
+    // In batches, so the seeding stays inside the write limits of one transaction.
+    const sendUntil = async (total: number) => {
+      while (sent < total) {
+        await t.run(async (ctx) => {
+          for (const end = Math.min(sent + 200, total); sent < end; sent++) {
+            await ctx.db.insert("pending_messages", {
+              conversation_id: to, from_conversation_id: from, from_user_id: me, owner_user_id: me,
+              content: formatSessionMessage("jxsendr", body(sent)), status: "delivered", created_at: 1000 + sent, retry_count: 0,
+            });
+          }
+        });
+      }
+    };
+    const shown = async () =>
+      (await t.withIdentity({ subject: `${me}|session` }).query(api.sessionThreads.listSessionThreads, {})).links.map((l) => l.body);
+    const newest = (count: number) => Array.from({ length: count }, (_, i) => body(sent - 1 - i));
+
+    await sendUntil(100);
+    expect(await shown()).toEqual(newest(100));
+
+    await sendUntil(4000); // 80 MB
+    const links = await shown();
+    expect(links.length).toBeGreaterThanOrEqual(100);
+    expect(links).toEqual(newest(links.length));
+  }, 120_000);
 });
