@@ -14,7 +14,7 @@
 
 import { useState } from "react";
 import { Check, Cloud, Loader2, X } from "lucide-react";
-import { CLOUD_PLACEMENT_OCCASIONAL_STEPS, CLOUD_PLACEMENT_STEP_LABEL, CLOUD_PLACEMENT_STEPS, type CloudPlacementProgress, type CloudPlacementStep } from "@codecast/shared/contracts";
+import { CLOUD_PLACEMENT_OCCASIONAL_STEPS, CLOUD_PLACEMENT_STEP_LABEL, CLOUD_PLACEMENT_STEPS, machinesWithRoom, runsOnOtherHost, type CloudPlacementProgress, type CloudPlacementStep } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useHostLoads } from "../hooks/useHostLoads";
@@ -62,8 +62,7 @@ export function CloudPlacementStrip({ sessionId, onPickMachine }: { sessionId?: 
   const { byId } = useDevices();
   const loads = useHostLoads();
   const [open, setOpen] = useState(false);
-  // Moved again since: where it was once placed says nothing about where it runs.
-  const placedElsewhere = !pending && !!p?.placed_at && !!p.moved_from && p.host_device_id === row?.owner_device_id;
+  const placedElsewhere = runsOnOtherHost(row);
   if (!p || (!pending && !p.failed_at && !placedElsewhere)) return null;
 
   const hostName = (deviceId?: string, hostId?: string) => {
@@ -84,7 +83,7 @@ export function CloudPlacementStrip({ sessionId, onPickMachine }: { sessionId?: 
       </div>
     );
   }
-  const rooms = p.failed_at && onPickMachine ? (p.no_room?.rooms ?? []).filter((r) => r.host_device_id) : [];
+  const rooms = onPickMachine ? machinesWithRoom(p) : [];
   const load = p.host_device_id ? loads.get(p.host_device_id) : undefined;
   const steps = placementSteps(p, now);
   const total = (p.failed_at ?? now) - p.started_at;
@@ -121,7 +120,7 @@ export function CloudPlacementStrip({ sessionId, onPickMachine }: { sessionId?: 
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="machines-with-room">
           <span className="text-meta text-sol-text-muted">Start on</span>
           {rooms.map((r) => (
-            <button key={r.host_id} type="button" onClick={() => onPickMachine!(r.host_device_id!)} className="inline-flex items-center gap-1.5 rounded border border-sol-border bg-sol-card px-2 py-0.5 text-sol-text hover:border-sol-violet/60">
+            <button key={r.host_id} type="button" onClick={() => onPickMachine!(r.host_device_id)} className="inline-flex items-center gap-1.5 rounded border border-sol-border bg-sol-card px-2 py-0.5 text-sol-text hover:border-sol-violet/60">
               <span className="modern:font-mono">{hostName(r.host_device_id, r.host_id)}</span>
               {r.free_gb !== undefined && <span className="font-mono text-meta text-sol-text-dim">{r.free_gb} GB free</span>}
             </button>
