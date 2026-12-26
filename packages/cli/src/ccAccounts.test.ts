@@ -638,8 +638,16 @@ describe("refreshActiveCredential (sandboxed $HOME, injected fetch)", () => {
   });
 });
 
+/** Naming the active login asks Anthropic who a token belongs to, and a slow network held that past a test's limit. */
+function offlineFetch() {
+  const realFetch = globalThis.fetch;
+  beforeEach(() => { globalThis.fetch = (async () => { throw new Error("offline"); }) as unknown as typeof fetch; });
+  afterEach(() => { globalThis.fetch = realFetch; });
+}
+
 describe("resnapshotIfActiveFresher (sandboxed $HOME)", () => {
   let home: string;
+  offlineFetch();
   const savedEnv: Record<string, string | undefined> = {};
   const credPath = () => path.join(home, ".claude", ".credentials.json");
   const writeActive = (expiresAt: number, extra: Record<string, any> = {}) =>
@@ -717,6 +725,7 @@ describe("resnapshotIfActiveFresher (sandboxed $HOME)", () => {
 // credential rather than from a label is what keeps one login from being saved
 // under several names (ct-49526).
 describe("identity matched read back", () => {
+  offlineFetch();
   let home: string;
   let isolated: IsolatedCodecastDir;
   const savedEnv: Record<string, string | undefined> = {};
