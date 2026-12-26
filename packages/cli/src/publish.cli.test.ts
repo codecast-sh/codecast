@@ -148,13 +148,13 @@ test("set --team closes one page; --dry-run is passed on and says nothing was ch
   const one = await castPublish(["set", "warm11", "--team"], "");
   expect([one.code, sent()]).toEqual([0, [["warm11", "team", false]]]);
   expect(one.out).toContain("closed");
-  expect(one.err).toContain("Opened in the last 6 minutes");
+  expect(one.err).toContain("Not looked for");
   asked = [];
   const dry = await castPublish(["set", "https://codecast.sh/a/plain1", "--team", "--dry-run"], "");
   expect([dry.code, sent()]).toEqual([0, [["plain1", "team", true]]]);
-  expect(dry.out).toContain("nothing was changed");
+  expect(dry.err).toContain("nothing was changed");
   asked = [];
-  for (const flags of [["--team", "--public"], ["--team", "--no-password"], ["--team", "--title", "New"]]) expect((await castPublish(["set", "plain1", ...flags], "")).code).toBe(1);
+  for (const flags of [["--team", "--public"], ["--team", "--no-password"], ["--team", "--title", "New"], ["plain2", "--team"], ["--team", "--task", "ct-1"], ["--team", "--new"]]) expect((await castPublish(["set", "plain1", ...flags], "")).code).toBe(1);
   managed = [];
   for (const args of [["set", "plain1", "--public", "--dry-run"], ["set", "plain1", "--dry-run", "--no-comments"], [__filename, "--team"], [__filename, "--dry-run"]]) {
     const { code, err } = await castPublish(args, "");
@@ -163,21 +163,26 @@ test("set --team closes one page; --dry-run is passed on and says nothing was ch
   expect([asked, managed]).toEqual([[], []]);
 }, 60_000);
 
-test("set - takes a list; one failure stops nothing and fails the run; its --json undoes only what it closed", async () => {
+const rows = (out: string) => out.trim().split("\n").map((l) => JSON.parse(l)).sort((a, b) => a.slug.localeCompare(b.slug));
+
+test("set - takes a list; one failure stops nothing and fails the run; its --json undoes what it closed and names what it can't tell", async () => {
   asked = [];
   const run = await castPublish(["set", "-", "--team", "--json"], "plain1\n\nhttps://codecast.sh/a/plain2\nlocked1\nbroken\nplain1\n");
   expect(run.code).toBe(1);
-  const { pages } = JSON.parse(run.out);
-  expect(pages.map((p: any) => [p.slug, p.result])).toEqual([["plain1", "closed"], ["plain2", "closed"], ["locked1", "own_lock"], ["broken", "failed"]]);
-  expect(pages[3].error).toContain("the server gave up");
+  const got = rows(run.out);
+  expect(got.map((p: any) => [p.slug, p.result])).toEqual([["broken", "failed"], ["locked1", "own_lock"], ["plain1", "closed"], ["plain2", "closed"]]);
+  expect(got[0].error).toContain("the server gave up");
   asked = [];
-  expect((await castPublish(["set", "-", "--public"], run.out)).code).toBe(0);
+  const undo = await castPublish(["set", "-", "--public"], run.out);
   expect(sent()).toEqual([["plain1", "public", false], ["plain2", "public", false]]);
+  expect([undo.code, /Not opened.*broken/.test(undo.err)]).toEqual([1, true]);
 }, 60_000);
 
-test("a dry run is no run to undo", async () => {
+test("each row is out before the run ends, and the dry run before it undoes a run that was cut off", async () => {
   asked = [];
-  const dry = await castPublish(["set", "-", "--team", "--dry-run", "--json"], "plain1\n");
-  expect((await castPublish(["set", "-", "--public"], dry.out)).code).toBe(1);
-  expect(asked.length).toBe(1);
+  const dry = await castPublish(["set", "-", "--team", "--dry-run", "--json"], "plain1\nlocked1\n");
+  expect(rows(dry.out).map((r: any) => r.result)).toEqual(["own_lock", "would_close"]);
+  asked = [];
+  expect((await castPublish(["set", "-", "--public"], dry.out)).code).toBe(0);
+  expect(sent()).toEqual([["plain1", "public", false]]);
 }, 60_000);

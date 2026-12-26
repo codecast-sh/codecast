@@ -98,8 +98,6 @@ test("what stays as it is: a page with its own lock, one no decision was asked w
     if (before) expect(await w.page(slug)).toEqual(before);
   }
   expect((await set(w, foreign)).title).toBeUndefined();
-  const { _id } = await w.page(plain);
-  await expect(w.t.mutation(internal.artifacts.applyManage, { artifact_id: _id, set: { close_to_cards: true } })).rejects.toThrow("No decision was asked with this page");
 });
 
 test("an older command line does not open it again, by publishing the file or asking with it, from its session or another", async () => {
@@ -124,12 +122,45 @@ test("a decision's publish still leaves an open page open, unchanged or not", as
   expect((await w.serve(slug)).status).toBe(200);
 });
 
-test("a page keeps the newest twenty of its decisions", async () => {
+test("a page keeps the newest twenty of its decisions, and says how many it left out", async () => {
   const w = await world();
   const { slug, conv, card } = await old(w);
   let last: { id: Id<"session_decisions"> } = card;
   for (let i = 0; i < 21; i++) last = await w.ask(conv, { report_slug: slug, question: `Round ${i}?` });
-  await set(w, slug);
+  expect(await set(w, slug)).toMatchObject({ result: "closed", older_decisions: 2 });
   const { card_gate } = await w.page(slug);
   expect([card_gate.length, card_gate.at(-1), card_gate.includes(card.id)]).toEqual([20, last.id, false]);
+});
+
+test("a file another session published since still belongs to the decision of the session before", async () => {
+  const w = await world();
+  const [first, second] = [await w.session("team"), await w.session("team")];
+  for (const [id, short_id] of [[first, "jxfirst"], [second, "jxsecnd"]] as const) await w.t.run((ctx: any) => ctx.db.patch(id, { short_id }));
+  const { slug } = await w.publish(first, { access: undefined });
+  const card = await w.ask(first, { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
+  await w.publish(second, { access: undefined, content: `${BODY}<p>v2</p>` });
+  expect((await w.page(slug)).session_conversation_id).toBe(second);
+  expect(await set(w, slug)).toMatchObject({ result: "closed", decisions: [card.short_id], older_decisions: 0 });
+});
+
+test("a page whose team became regulated after it was published is left alone and says why, dry run and run alike", async () => {
+  const w = await world();
+  const { slug } = await old(w);
+  await w.t.run((ctx: any) => ctx.db.patch(w.team, { policy: { regulated_data: true } }));
+  const before = await w.page(slug);
+  for (const extra of [{ dry_run: true }, {}]) expect(await set(w, slug, "team", extra)).toMatchObject({ result: "regulated_later" });
+  expect(await w.page(slug)).toEqual(before);
+});
+
+test("the write judges the page as it stands then: a lock put on since is kept, and a page closed since is not called closed by this", async () => {
+  const w = await world();
+  const { slug } = await old(w);
+  const { _id } = await w.page(slug);
+  const write = async () => (await w.t.mutation(internal.artifacts.applyManage, { artifact_id: _id, audience: "team" })).page;
+  await w.t.run((ctx: any) => ctx.db.patch(_id, { password_hash: "h" }));
+  expect(await write()).toMatchObject({ skip: "own_lock", done: false });
+  expect((await w.page(slug)).card_gate).toBeUndefined();
+  await w.t.run((ctx: any) => ctx.db.patch(_id, { password_hash: undefined }));
+  expect(await write()).toMatchObject({ skip: null, done: true });
+  expect(await write()).toMatchObject({ skip: "already_closed", done: false });
 });

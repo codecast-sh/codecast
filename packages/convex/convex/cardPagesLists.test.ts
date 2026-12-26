@@ -123,6 +123,8 @@ test("an expired page that was closed or had a password is not named; an ordinar
       const res = await w.serve(slug, query);
       expect([slug, query, res.status, res.text.includes(TITLE)]).toEqual([slug, query, 410, named]);
     }
+    const read = await w.t.query(internal.mcpTools.pageForRead, { user_id: w.outsider, page: slug });
+    expect(JSON.stringify(read).includes(TITLE)).toBe(named);
   }
 });
 

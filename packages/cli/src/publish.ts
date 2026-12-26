@@ -933,9 +933,13 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
           return runComments(deps, sub, { resolveId: o.resolve, resolveAll: !!o.resolveAll, json });
         }
         if (settingAudience) {
-          const others = [options.title, options.password, options.passwordStdin, options.emailGate, options.expires, options.editMode, options.session, options.comments];
+          const others = [options.title, options.password, options.passwordStdin, options.emailGate, options.expires, options.editMode, options.session, options.comments, options.new, options.task, options.plan];
+          if (args.length > 1) {
+            console.error(fmt.error("One page at a time, or a list on stdin: cast publish set - --team. Nothing was changed."));
+            process.exit(1);
+          }
           if (others.some((x) => x !== undefined)) {
-            console.error(fmt.error(`${options.team ? "--team" : "set - --public"} changes who a page opens for and nothing else. Set the other flags in a call of their own.`));
+            console.error(fmt.error(`${options.team ? "--team" : "set - --public"} changes who a page opens for and nothing else. Set the other flags in a call of their own. Nothing was changed.`));
             process.exit(1);
           }
           return runSetAudience(deps, sub, async (page) => (await resolveAppTarget(deps, page)).slug, { ...options, json });

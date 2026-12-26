@@ -49,6 +49,11 @@ export async function eTokenFor(owner_key: string, slug: string): Promise<string
   return (await sha256Hex(`${owner_key}:emailgate:${slug}`)).slice(0, 24);
 }
 
+/** What a page shut to everyone is called to a stranger: nothing, when it was closed or had a password. */
+export function nameWhenShut(a: { title: string; password_hash?: string | null; team_gate?: string | null; card_gate?: readonly unknown[] | null }): string | null {
+  return isMemberGated(a) || a.password_hash ? null : a.title;
+}
+
 /** Whether the page opens only for named accounts, each by their own member token: a regulated team's page, or a
  * decision card's (closed even before its card is posted, when the list is empty). */
 export function isMemberGated(a: { team_gate?: string | null; card_gate?: readonly unknown[] | null }): boolean {

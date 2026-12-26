@@ -41,7 +41,7 @@ import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
 import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
-import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor } from "./lib/artifactGates";
+import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
 import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
 
 // ---------------------------------------------------------------------------
@@ -814,13 +814,12 @@ export const setAudience = action({
   handler: async (ctx, args): Promise<any> => {
     const who = await ctx.runQuery(internal.artifacts.verify, { api_token: args.api_token });
     if (!who) throw new Error("Unauthorized");
-    const found = await ctx.runQuery(internal.artifacts.audienceOf, { user_id: who.user_id, slug: args.slug, audience: args.audience });
-    if (!found) return { slug: args.slug, result: "not_found" };
-    const { artifact_id, skip, ...page } = found;
-    if (skip) return { ...page, result: skip };
-    if (args.dry_run) return { ...page, result: args.audience === "team" ? "would_close" : "would_open" };
-    await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, set: args.audience === "team" ? { close_to_cards: true } : { card_only: false } });
-    return { ...page, result: args.audience === "team" ? "closed" : "opened" };
+    const artifact_id = await ctx.runQuery(internal.artifacts.ownPage, { user_id: who.user_id, slug: args.slug });
+    if (!artifact_id) return { slug: args.slug, result: "not_found" };
+    const { page } = await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, audience: args.audience, dry_run: args.dry_run });
+    const { skip, done, ...row } = page!;
+    const word = args.audience === "team" ? (done ? "closed" : "would_close") : done ? "opened" : "would_open";
+    return { ...row, result: skip ?? word };
   },
 });
 
@@ -1244,7 +1243,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
 
   // --- Gates (order: expiry → team → password → email wall) ---
   if (artifact.expires_at && Date.now() > artifact.expires_at) {
-    return htmlResponse(expiredPage({ title: isMemberGated(artifact) || artifact.password_hash ? null : artifact.title }), 410, CACHE_PROTECTED);
+    return htmlResponse(expiredPage({ title: nameWhenShut(artifact) }), 410, CACHE_PROTECTED);
   }
   // A member gate (a regulated team's page, a decision card's page) is access
   // control, not a shared secret: whoever it admits opens the

@@ -2,17 +2,16 @@
 // the same for a list of pages on stdin (`set -`). `set - --public` opens a list again, which is how a run is undone:
 // it takes that run's own --json and opens only the pages the run closed.
 import { apiPost, type PublishDeps } from "./castApi.js";
-import { fmt, icons } from "./colors.js";
+import { fmt } from "./colors.js";
 import { readStdinBody } from "./sendBody.js";
 import { parsePageTarget } from "./publishApps.js";
 
 export const SET_AUDIENCE_NOTE =
   "--team closes a decision's page to you, its decision's team and whoever may read the decision; every version closes with it, and --public opens it again. " +
-  "With - as the page it reads a list from stdin, one page per line, or the --json of an earlier run. Try --dry-run first and keep its --json: it holds how each page stood. " +
-  "A page with a password or email gate, and one no decision was asked with, stays as it is. To undo a run: cast publish set - --public < run.json opens the pages it closed.";
+  "With - as the page it reads a list from stdin: one page per line, or the --json of an earlier run, which is a line per page, written as each is done. " +
+  "Run --dry-run first. A page with a password or email gate, and one no decision was asked with, stays as it is. " +
+  "To undo a run: cast publish set - --public < run.json opens the pages it closed. If the run was cut off, give it the --json of the dry run before it.";
 
-/** How long the edge may still answer from a copy of a page that was open. */
-const HELD_MS = 6 * 60_000;
 const AT_ONCE = 4;
 
 export type AudienceRow = {
@@ -23,6 +22,8 @@ export type AudienceRow = {
   owner?: string;
   teams?: string[];
   decisions?: string[];
+  /** Decisions older than the newest twenty, which a page keeps no more than. */
+  older_decisions?: number;
   views?: number;
   last_viewed_at?: number | null;
   error?: string;
@@ -36,25 +37,30 @@ const SAYS: Record<string, string> = {
   already_closed: "closed already",
   already_open: "open already",
   regulated: "stays: a regulated team's page",
+  regulated_later: "stays: its team's data is regulated now, so any change here shuts it to that team for good",
   own_lock: "stays: has a lock of its own",
-  no_decision: "stays: no decision was asked with it",
+  no_decision: "stays: found no decision asked with it",
   not_found: "no page of yours",
   failed: "FAILED",
 };
 
-/** The pages a list on stdin names: slugs or page URLs, one a line, or an earlier run's --json. Opening takes only the
- *  pages that run closed, so a page that was closed before it stays closed. */
-export function pagesFrom(text: string, audience: "team" | "public"): string[] {
-  const body = text.trim();
-  let names: string[];
-  if (body.startsWith("{")) {
-    const rows: AudienceRow[] = JSON.parse(body).pages;
-    if (!Array.isArray(rows)) throw new Error("That JSON is not a run of cast publish set --team (it has no pages)");
-    names = rows.filter((r) => audience === "team" || r.result === "closed").map((r) => r.slug);
-  } else {
-    names = body.split("\n").map((line) => line.trim()).filter(Boolean);
+/** The pages a list on stdin names: slugs or page URLs, one a line, or an earlier run's --json. To open, only the ones that
+ *  run closed, or its dry run would have: both were open before it. `unsure` are pages whose answer never came back, so
+ *  nobody can say from this list whether the run closed them. */
+export function pagesFrom(text: string, audience: "team" | "public"): { slugs: string[]; unsure: string[] } {
+  const slugs = new Set<string>();
+  const unsure = new Set<string>();
+  for (const raw of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    if (!raw.startsWith("{")) {
+      slugs.add(parsePageTarget(raw)?.slug ?? raw);
+      continue;
+    }
+    const row: AudienceRow = JSON.parse(raw);
+    if (!row.slug || !row.result) throw new Error("That JSON is not a run of cast publish set --team");
+    if (audience === "team" || row.result === "closed" || row.result === "would_close") slugs.add(row.slug);
+    else if (row.result === "failed") unsure.add(row.slug);
   }
-  return [...new Set(names.map((name) => parsePageTarget(name)?.slug ?? name))];
+  return { slugs: [...slugs], unsure: [...unsure].filter((s) => !slugs.has(s)) };
 }
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
@@ -63,6 +69,7 @@ function line(r: AudienceRow): string {
   const bits = [
     r.title ? r.title.slice(0, 60) : "",
     /close/.test(r.result) && r.teams ? `team: ${r.teams.join(", ") || "none, only you and whoever may read the decision"}` : "",
+    r.older_decisions ? `left out: ${r.older_decisions} decision${r.older_decisions === 1 ? "" : "s"} before the newest ${r.decisions?.length}` : "",
     r.last_viewed_at ? `last opened ${day(r.last_viewed_at)}` : "",
     r.error ?? "",
   ].filter(Boolean);
@@ -82,35 +89,43 @@ export async function runSetAudience(
   if (options.team && options.public) stop("Pass --team or --public, not both.");
   const audience = options.team ? "team" : "public";
   let slugs: string[] = [];
+  let unsure: string[] = [];
   try {
-    slugs = target === "-" ? pagesFrom(readStdinBody(), audience) : [await slugOf(target)];
+    if (target === "-") ({ slugs, unsure } = pagesFrom(readStdinBody(), audience));
+    else slugs = [await slugOf(target)];
   } catch (err) {
     stop(err instanceof Error ? err.message : String(err));
   }
+  if (unsure.length) {
+    console.error(fmt.error(`Not opened, because that run never learned whether it closed them: ${unsure.join(", ")}. The --json of its dry run says which were open before.`));
+    process.exitCode = 1;
+  }
   if (!slugs.length) stop("No pages to change.");
 
-  const rows: AudienceRow[] = new Array(slugs.length);
+  // Each row is written as its page is done: a run that is cut off has said what it changed.
+  const counts = new Map<string, number>();
+  const say = (row: AudienceRow) => {
+    counts.set(row.result, (counts.get(row.result) ?? 0) + 1);
+    console.log(options.json ? JSON.stringify(row) : line(row));
+  };
   let next = 0;
   const work = async () => {
     for (let i = next++; i < slugs.length; i = next++) {
-      try {
-        rows[i] = await apiPost(deps, "/cli/artifacts/audience", { slug: slugs[i], audience, ...(options.dryRun ? { dry_run: true } : {}) }, { exitOnError: false });
-      } catch (err) {
-        rows[i] = { slug: slugs[i], result: "failed", error: err instanceof Error ? err.message : String(err) };
-      }
+      const slug = slugs[i];
+      say(
+        await apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(options.dryRun ? { dry_run: true } : {}) }, { exitOnError: false }).catch(
+          (err: unknown): AudienceRow => ({ slug, result: "failed", error: `${err instanceof Error ? err.message : String(err)} It may or may not have been changed; look with --dry-run.` }),
+        ),
+      );
     }
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, work));
 
-  if (options.json) console.log(JSON.stringify({ audience, dry_run: !!options.dryRun, at: Date.now(), pages: rows }, null, 2));
-  else {
-    for (const r of rows) console.log(line(r));
-    const counts = new Map<string, number>();
-    for (const r of rows) counts.set(r.result, (counts.get(r.result) ?? 0) + 1);
-    if (rows.length > 1) console.log(`${icons.check} ${[...counts].map(([k, n]) => `${n} ${SAYS[k] ?? k}`).join(" · ")}`);
-    if (options.dryRun) console.log(fmt.muted("  Dry run: nothing was changed."));
-  }
-  const warm = rows.filter((r) => r.result === "closed" && r.last_viewed_at && Date.now() - r.last_viewed_at < HELD_MS);
-  if (warm.length) console.error(fmt.muted(`  Opened in the last 6 minutes, so a copy may answer for up to 6 more: ${warm.map((r) => r.slug).join(", ")}`));
-  if (rows.some((r) => r.result === "failed" || r.result === "not_found")) process.exitCode = 1;
+  // Beside the rows, never among them: --json on stdout stays one row a line.
+  const aside = (text: string) => console.error(fmt.muted(`  ${text}`));
+  if (slugs.length > 1) aside([...counts].map(([k, n]) => `${n} ${SAYS[k] ?? k}`).join(" · "));
+  if (options.dryRun) aside("Dry run: nothing was changed.");
+  if (audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. Someone it asks from outside the team can't open a closed page.");
+  if (counts.get("closed")) aside("Copies kept on the way to a reader can take up to 6 minutes to go.");
+  if (counts.get("failed") || counts.get("not_found")) process.exitCode = 1;
 }

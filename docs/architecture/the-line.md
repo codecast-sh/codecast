@@ -162,7 +162,7 @@ the open decisions by `by_task`.
   or the page's own sharing panel opens it to anyone with the link. A page
   that existed before the card keeps the access it had, until
   `cast publish set <page> --team` closes it to the same people
-  (`closeToCards`; `set -` takes a list, `--dry-run` changes nothing).
+  (`audienceChange`; `set -` takes a list, `--dry-run` changes nothing).
   A file published again updates its closed page only from the session that
   filed it; another session's card gets a page of its own
   (`pageToUpdate`). Lists, the Threads inbox and tools name a closed page only
