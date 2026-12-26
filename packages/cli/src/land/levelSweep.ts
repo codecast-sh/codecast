@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gitTry } from "../wipSnapshot.js";
+import { heldReason } from "../workspace/treePolicy.js";
 import { unshippedPaths, type LevelResult } from "./level.js";
 import { levelWithRecord, pruneLevelBases, recordLevelBases } from "./levelBases.js";
 import type { FrozenChange } from "../workflow/flowChangeFile.js";
@@ -43,6 +44,8 @@ export type LevelSweepOutcome =
  */
 export async function levelOne(root: string, now = Date.now(), opts: { dryRun?: boolean } = {}): Promise<LevelSweepOutcome> {
   if (!shipSpec(root).level) return { root, skipped: "level not enabled" };
+  const held = heldReason(root, true);
+  if (held) return { root, skipped: held };
   const gitDir = await gitTry(root, ["rev-parse", "--absolute-git-dir"]);
   if (!gitDir) return { root, skipped: "not a git checkout" };
   // A linked worktree's git dir lives under the main one's worktrees/.
@@ -63,21 +66,16 @@ export async function levelOne(root: string, now = Date.now(), opts: { dryRun?: 
   const head = await gitTry(root, ["rev-parse", "HEAD"]);
   const up = await gitTry(root, ["rev-parse", upstream]);
   if (head && head === up) {
-    if (!opts.dryRun) await pruneLevelBases(root, gitDir, head);
+    if (!opts.dryRun) await pruneLevelBases(root, gitDir);
     return { root, gitDir, skipped: "level" };
   }
   if (!head || !up) return { root, skipped: TRANSIENT_SKIPS.unread };
+  // Commits upstream already holds under other shas (pushed from a worktree, a cherry-pick, a squash-merged pull
+  // request) leave the checkout diverged but holding nothing upstream lacks. Those level like any other; the level
+  // asks this again of the HEAD it moves, so a commit made since is never levelled past.
+  if (!(await isAncestor(root, head, up)) && (await unshippedPaths(root, head, up)).length) return { root, skipped: "holds commits upstream lacks" };
   // A file a change froze here and landed elsewhere levels from the frozen blob (levelBases.ts).
-  let result: LevelResult;
-  if (!(await isAncestor(root, head, up))) {
-    // Commits upstream already holds under other shas (pushed from a worktree, a cherry-pick, a squash-merged pull
-    // request) leave the checkout diverged but holding nothing upstream lacks. Those level like any other.
-    if ((await unshippedPaths(root, head, up)).length) return { root, skipped: "holds commits upstream lacks" };
-    result = await levelWithRecord(root, upstream, { rewritten: true, dryRun: opts.dryRun });
-  } else {
-    result = await levelWithRecord(root, upstream, { dryRun: opts.dryRun });
-  }
-  return { root, gitDir, result };
+  return { root, gitDir, result: await levelWithRecord(root, upstream, { dryRun: opts.dryRun }) };
 }
 
 /**

@@ -43,6 +43,7 @@ type ProfileRow = {
   login_expired_at?: number;
   setup_token?: { stored_at: number; expires_at: number };
   reserved_for?: string;
+  pool_share_id?: string;
 };
 
 function ClaudeSwitchControl({

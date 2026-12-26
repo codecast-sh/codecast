@@ -14,9 +14,9 @@ import { AssistantIntro } from "../AssistantIntro";
 import { LANE_COPY } from "../simple/lane";
 import { useReviewComposer } from "../reviewContext";
 import { useRef, useState, useMemo, useCallback, Fragment } from "react";
-import { useMountEffect } from "../../hooks/useMountEffect";
+import { useNewSessionChords } from "../../hooks/useNewSessionChords";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { isMac, hasOpenModal, altChordDirection } from "../../shortcuts";
+import { isMac } from "../../shortcuts";
 import { useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from "../../hooks/usePinnedAgents";
 import { agentAccent } from "../../lib/agentColors";
 import { useNewSessionProjects } from "../../hooks/useNewSessionProjects";
@@ -1342,14 +1342,8 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
     onSelectWorkflow: setLocalWorkflowId,
     workflows: undefined,
   };
-  // Spatial ⌥-chords for the whole new-session surface, capture-phase on
-  // window so they work no matter what holds focus (textarea, toggle, body):
-  // ⌥↑ climbs to the project picker; ⌥↓ drops to the agent row,
-  // committing the picker's highlighted project on the way through. Enter
-  // inside either picker returns focus to the input. Self-gating: the listener
-  // exists only while this null-state surface is mounted. Chord resolution
-  // (including releasing ⌥←/⌥→ word jump to a text caret) lives in
-  // altChordDirection.
+  // The spatial ⌥-chords for the whole surface (useNewSessionChords). Enter
+  // inside either picker returns focus to the input.
   const projectsRef = useRef<PickerHandle | null>(null);
   const agentsRef = useRef<PickerHandle | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -1363,35 +1357,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
   const [machineSlot, setMachineSlot] = useState<HTMLElement | null>(null);
   // Sub-slots inside the host's slots, so the pieces land in a fixed order.
   const [modeSlot, setModeSlot] = useState<HTMLElement | null>(null);
-  useMountEffect(() => {
-    const onChord = (e: KeyboardEvent) => {
-      // altChordDirection also releases ⌥←/⌥→ from a text caret (word jump).
-      const dir = altChordDirection(e);
-      if (!dir) return;
-      // The compose dialog hosts this surface inside an aria-modal container —
-      // a modal that CONTAINS us doesn't block the chords, only one stacked
-      // above (draft confirm, settings) does.
-      if (hasOpenModal(rootRef.current)) return;
-      // Docked composers are non-modal and several mount at once, each with
-      // this listener: only the one holding focus answers.
-      const dock = rootRef.current?.closest('[role="dialog"]:not([aria-modal="true"])');
-      if (dock && !dock.contains(document.activeElement)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (dir === "left" || dir === "right") {
-        const delta: -1 | 1 = dir === "left" ? -1 : 1;
-        if (projectsRef.current?.isOpen()) projectsRef.current.move?.(delta);
-        else agentsRef.current?.move?.(delta);
-      } else if (dir === "up") {
-        if (!projectsRef.current?.isOpen()) projectsRef.current?.focus();
-      } else {
-        if (projectsRef.current?.isOpen()) projectsRef.current.commitAndClose?.();
-        if (!agentsRef.current?.isOpen()) agentsRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onChord, true);
-    return () => window.removeEventListener("keydown", onChord, true);
-  });
+  useNewSessionChords(rootRef, projectsRef, agentsRef);
 
   // The hosted assistant runs in codecast's backend: no folder, machine,
   // cloud placement or stable context to pick, so only the agent row shows.

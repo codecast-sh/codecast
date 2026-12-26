@@ -5,7 +5,7 @@
 // can name (a column range, a frozen pane, a sheet count) is clamped before it
 // is used, the workbook as a whole has a budget of cells and characters, and
 // only links to http(s) and mailto addresses are kept.
-import { formatSystemShortDate, formatValue, formatWithCode, parseRectA1, readerLocale, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
+import { formatDate, formatDateCopy, formatSystemShortDate, formatValue, formatWithCode, parseRectA1, readerLocale, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
 import { safeLink } from "../filePreview/safeLink";
 import { attr, cellsOf, LIMIT, openWorkbook, readFrozen, readWidths, textOf, unescape, unescapeUpTo, type CellKind, type Styles, type ZipLimits } from "./importFile";
 
@@ -40,8 +40,8 @@ export type PreviewTable = {
   looks?: CellStyle[];
   lookRows?: Array<Uint16Array | null>;
   links?: Array<{ col: number; row: number; href: string }>;
-  /** The day (a serial) of each cell drawn as the reader's own short date, by row and then column: a copy writes that day, not the locale's text. */
-  days?: Map<number, Map<number, number>>;
+  /** What a copy writes for a date cell whose drawn text a sheet would misread, by row and then column: the day as 2024-01-06, with the time when the cell shows one. */
+  copies?: Map<number, Map<number, string>>;
   /** Formulas the file holds no result for, which draw as blank cells; absent when there are none. */
   uncalculated?: number;
 };
@@ -70,6 +70,17 @@ function shortDateOf(type: string | undefined, v: string | undefined, kinds: Sty
   if ((type && type !== "n") || !v || !kinds.systemDates?.has(style)) return undefined;
   const serial = calendarSerial(Number(v), date1904);
   return serial >= 0 && serial < DAYS_END ? serial : undefined;
+}
+
+/** What a copy of a date cell writes in place of its drawn text, for a cell drawn as the reader's own short date or under a code whose text is no safe one to paste (see formatDateCopy); undefined for any other cell. */
+function copyOf(type: string | undefined, v: string | undefined, kinds: Styles, style: number, date1904: boolean): string | undefined {
+  const short = shortDateOf(type, v, kinds, style, date1904);
+  if (short !== undefined) return formatDate(short);
+  const code = kinds.dateCodes?.get(style);
+  const kind = kinds.get(style);
+  if ((type && type !== "n") || !v || !code || (kind !== "date" && kind !== "datetime")) return undefined;
+  const serial = calendarSerial(Number(v), date1904);
+  return serial >= 0 && serial < DAYS_END ? formatDateCopy(serial, code) : undefined;
 }
 
 /** One cell's display text from what the file stored: its cached value, formatted by its cell style. */
@@ -197,7 +208,7 @@ type Budget = { cells: number; chars: number; slots: number; links: number };
 function readSheet(name: string, xml: string, relsXml: string | undefined, wb: { shared: string[]; kinds: Styles; date1904: boolean }, limits: PreviewLimits, used: Budget, locale: string): PreviewTable {
   const grid: string[][] = [];
   const lookRows: Array<Uint16Array | null> = [];
-  const days: NonNullable<PreviewTable["days"]> = new Map();
+  const copies: NonNullable<PreviewTable["copies"]> = new Map();
   const table = lookTable(wb.kinds.looks);
   const looks = table.looks;
   let rows = 0;
@@ -234,8 +245,8 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
       const line = grid[row - 1];
       while (line.length < col) line.push("");
       line[col - 1] = text;
-      const day = shortDateOf(type, v, wb.kinds, style, wb.date1904);
-      if (day !== undefined) days.set(row, (days.get(row) ?? new Map<number, number>()).set(col, day));
+      const copy = copyOf(type, v, wb.kinds, style, wb.date1904);
+      if (copy !== undefined) copies.set(row, (copies.get(row) ?? new Map<number, string>()).set(col, copy));
     }
     const k = table.indexOf(style);
     if (k) {
@@ -258,7 +269,7 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
   const widths = readWidths(xml, limits.cols);
   const links = linksOf(xml, relsXml, limits, used);
   used.links += links.length;
-  return { name, grid, rows, cols, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(looks.length ? { looks, lookRows } : {}), ...(links.length ? { links } : {}), ...(days.size ? { days } : {}), ...(uncalculated ? { uncalculated } : {}) };
+  return { name, grid, rows, cols, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(looks.length ? { looks, lookRows } : {}), ...(links.length ? { links } : {}), ...(copies.size ? { copies } : {}), ...(uncalculated ? { uncalculated } : {}) };
 }
 
 /**

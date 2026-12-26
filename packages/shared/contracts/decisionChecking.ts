@@ -5,6 +5,11 @@
 // point, whatever its readers said or whether they finished. Everyone else waits
 // until it passes. One set of words for web and the phone.
 
+/** Whether a card waits for its readers before a person sees it: every card with a page does, whatever its kind. A card
+ *  with no page, a `--run` permission and a trial's card go straight through. The one rule for the CLI, which starts the
+ *  readers, and the server, which holds the card for them (convex readCheckApplies). */
+export const cardNeedsReaders = (c: { report_slug?: string; run?: boolean; trial?: boolean }): boolean => !!c.report_slug && !c.run && !c.trial;
+
 /** The state's name wherever a decision's status shows. */
 export const CHECKING_LABEL = "With its readers";
 

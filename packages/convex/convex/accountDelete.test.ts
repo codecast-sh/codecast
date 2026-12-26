@@ -19,6 +19,7 @@ describe("purgeAccountPass", () => {
         { _id: "rp2", user_id: ME, device_id: "host", started_at: 1 },
         { _id: "rp3", user_id: MATE, started_at: 1 },
       ],
+      device_account_names: [{ _id: "dan1", user_id: ME, device_id: "mac", profiles: [{ name: "work", email: "me@x.org" }] }, { _id: "dan2", user_id: MATE, device_id: "mac", profiles: [] }],
       notifications: [{ _id: "n1", recipient_user_id: ME }],
       team_memberships: [{ _id: "tm1", user_id: ME }],
       // My side answers on a teammate's session go with my account; theirs stay.
@@ -44,6 +45,7 @@ describe("purgeAccountPass", () => {
     expect(purged.length).toBe(250);
     expect(rows("conversations").map((r: any) => r._id)).toEqual(["mateconv"]);
     expect(rows("recovery_passes").map((r: any) => r._id)).toEqual(["rp3"]);
+    expect(rows("device_account_names").map((r: any) => r._id)).toEqual(["dan2"]);
     expect(rows("notifications")).toEqual([]);
     expect(rows("team_memberships")).toEqual([]);
     expect(rows("side_answers").map((r: any) => r._id)).toEqual(["sa2"]);

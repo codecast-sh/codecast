@@ -311,7 +311,7 @@ export const liveStatus = query({
  */
 export const storyEvidence = query({
   args: { story_id: v.id("change_stories"), api_token: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<Doc<"commits">[] | null> => {
+  handler: async (ctx, args): Promise<Omit<Doc<"commits">, "author_email">[] | null> => {
     const story = await ctx.db.get(args.story_id);
     if (!story) return null;
     const userId = await changesReader(ctx, story.team_id, args.api_token);

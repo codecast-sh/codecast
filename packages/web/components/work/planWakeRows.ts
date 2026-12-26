@@ -7,7 +7,7 @@ import { useInboxStore } from "../../store/inboxStore";
 // but both store maps are replaced on writes anywhere (any task's edit, every
 // session push). These subscribe to a wake signature of the rows the plan
 // draws and hand back the current map, so the rest of the store's churn does
-// not repaint the plan (AGENTS.md "Reading state in components").
+// not repaint the plan (store/AGENTS.md "Reading state in components").
 
 /** The store's tasks map, woken only by a change to one of `taskIds`. */
 export function usePlanStoreTasks(taskIds: readonly string[]): Record<string, any> {

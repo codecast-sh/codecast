@@ -452,7 +452,7 @@ export async function applyAutoDefaultsCore(ctx: Ctx, now: number): Promise<{ an
     const ms = stack.policy.auto_default_after_ms;
     if (!ms) continue;
     for (const m of members) {
-      if (m.status !== "pending" || m.blocking || m.default_option === undefined) continue;
+      if (m.status !== "pending" || m.blocking || m.default_option === undefined || m.kind === "form") continue; // no one option fills a form
       // The deadline counts from when the decision joined the stack, not from
       // the ask: an old advisory added to a fresh stack still gets its window.
       const since = Math.max(m.created_at, (m as any).stack_joined_at ?? 0);

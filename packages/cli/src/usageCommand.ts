@@ -26,6 +26,7 @@ import {
 } from "@codecast/shared/contracts";
 import { Command } from "commander";
 import { accountTokenInfo, activeAccountSummary, launchProfileName, listProfiles, readActiveCredential, readUsageCache } from "./ccAccounts.js";
+import { poolShown } from "./poolDisplay.js";
 import type { UsageRetryState } from "./usageRetry.js";
 
 export interface UsageProfile {
@@ -45,6 +46,10 @@ export interface UsageProfile {
   reserved_for?: string;
   // A copy of a teammate's account from the pool: its meter is the server's (withServerPoolMeters).
   pool_share_id?: string;
+  // Who shared it, as the server named them to this machine.
+  pool_contributor?: string;
+  pool_hidden?: boolean;
+  pool_label?: string;
   // Why the server's pool meter could not be read for this copy.
   pool_unread?: string;
 }
@@ -127,7 +132,7 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
     access_refused_at: p.access_refused_at,
     setup_token: accountTokenInfo(p.name),
     reserved_for: p.reserved_for,
-    ...(p.pool_share_id ? { pool_share_id: p.pool_share_id } : {}),
+    ...(p.pool_share_id ? { pool_share_id: p.pool_share_id, pool_contributor: p.pool_contributor, pool_hidden: p.pool_hidden, pool_label: p.pool_label } : {}),
   }));
   const active = activeAccountSummary(credential);
   const activeKey = active?.uuid || active?.email;
@@ -210,7 +215,7 @@ export function buildUsageReport(
     now,
     active: active
       ? {
-        name: active.name, email: active.email, fetched_at: usage?.fetched_at,
+        ...poolShown(active), fetched_at: usage?.fetched_at,
         reading: read!.reason ? "unknown" : "known",
         ...(read!.reason ? { reason: read!.reason } : {}),
         windows, extra: extraNote, retry: active.retry,
@@ -222,7 +227,7 @@ export function buildUsageReport(
     next_reset,
     fallbacks: fallbackProfiles(profiles, active?.email, now).map((p) => {
       const reading = claudeReading(p, now);
-      return { name: p.name, email: p.email, worst: reading.worst, reading: reading.reason ? "unknown" : "known" };
+      return { ...poolShown(p), worst: reading.worst, reading: reading.reason ? "unknown" : "known" };
     }),
     recovery,
   };
@@ -434,8 +439,7 @@ export function buildAccountUsage(profiles: UsageProfile[], now: number): Accoun
                 : "headroom";
     return {
       provider: "claude",
-      name: p.name,
-      email: p.email,
+      ...poolShown(p),
       active: !!p.active,
       status,
       switch_target: rank.has(p.name),

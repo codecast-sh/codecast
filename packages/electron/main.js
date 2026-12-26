@@ -4366,7 +4366,8 @@ app.on("web-contents-created", (_event, contents) => {
 
 serverStorageReady.then(() => {
   // Before any window loads the server, so its first request carries them.
-  accessHeaders.installInjection(session.defaultSession, accessHeaders.resolveAccess({ settings: loadFullSettings(), customServer: CUSTOM_SERVER, vault: headerVault }));
+  const serverAccess = accessHeaders.resolveAccess({ settings: loadFullSettings(), customServer: CUSTOM_SERVER, vault: headerVault });
+  accessHeaders.installInjection(session.defaultSession, serverAccess);
 
   // Electron's notification presenter makes itself the notification center's
   // delegate the moment it is created, which happens lazily: the first web
@@ -4431,6 +4432,8 @@ serverStorageReady.then(() => {
   createBrowserPanes({
     WebContentsView, session, ipcMain: shellIpc, BrowserWindow, isTrusted: isTrustedOrigin,
     cdpPort: CDP_PORT, registryPath: defaultPaneRegistryPath(),
+    // A page of the person's own server opens in a pane as it does in a window. Any other site gets nothing.
+    prepareSession: (ses) => accessHeaders.installInjection(ses, serverAccess, { pagesOnly: true }),
   }).install();
 
   // The web layer extends host policy: {permissions?: string[]}.
