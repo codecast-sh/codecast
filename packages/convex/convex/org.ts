@@ -30,6 +30,7 @@ import { computeReportingPeople, type BriefPerson } from "./orgGoals";
 import { roleProjectNumbers, roleServedInitiatives, servedMetricLines } from "./lib/roleInitiatives";
 import { type IntentSource } from "@codecast/shared/contracts/initiative";
 import { parseCallRef } from "@codecast/shared/entities";
+import { hiddenSessions, leavesNoMemory, sessionLeftOut } from "./lib/searchSelf";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { findInitiative } from "./lib/initiativeRef";
 import { canReadCall } from "./lib/callReadAccess";
@@ -95,6 +96,8 @@ export async function collectOrgSessions(
   userId: Id<"users">,
   teamId: Id<"teams"> | undefined,
   now: number,
+  /** An agent is reading: a session started without memory is left out (lib/noMemory.ts). */
+  leaveOutNoMemory?: boolean,
 ): Promise<{
   memberIds: Id<"users">[];
   memberships: any[];
@@ -144,7 +147,7 @@ export async function collectOrgSessions(
   const rows: any[] = [];
   const accept = (got: any[]) => {
     for (const c of got) {
-      if (c.inbox_killed_at || c.inbox_dismissed_at) continue;
+      if (c.inbox_killed_at || c.inbox_dismissed_at || (leaveOutNoMemory && leavesNoMemory(c))) continue;
       // A teammate's private row is theirs alone; the caller's own rows are
       // always theirs to see.
       if (teamFilter && c.user_id.toString() !== userId.toString() && !teamFilter.isVisible(c)) continue;
@@ -385,8 +388,8 @@ function orgWorkspaceOf(userId: Id<"users">, teamId: Id<"teams"> | undefined, te
     : { kind: "user" as const, id: userId.toString(), name: caller?.name ?? "" };
 }
 
-export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number) {
-  const scan = await collectOrgSessions(ctx, userId, teamId, now);
+export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, leaveOutNoMemory?: boolean) {
+  const scan = await collectOrgSessions(ctx, userId, teamId, now, leaveOutNoMemory);
   const team = teamId ? await ctx.db.get(teamId) : null;
   const caller = await ctx.db.get(userId);
   const namer = personNamer(ctx, userId);
@@ -448,11 +451,11 @@ export async function requireWorkspaceCaller(ctx: any, apiToken: string | undefi
 }
 
 export const tree = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    return computeOrgTree(ctx, userId, args.team_id, Date.now());
+    return computeOrgTree(ctx, userId, args.team_id, Date.now(), args.agent_read);
   },
 });
 
@@ -516,11 +519,12 @@ export const sessionsUnder = query({
     team_id: v.optional(v.id("teams")),
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return { sessions: [], next_cursor: undefined };
-    const scan = await collectOrgSessions(ctx, userId, args.team_id, Date.now());
+    const scan = await collectOrgSessions(ctx, userId, args.team_id, Date.now(), args.agent_read);
     const all = scan.byParent.get(parentKeyOf(args.parent)) ?? [];
     const offset = Math.max(0, Number(args.cursor ?? 0) || 0);
     const limit = Math.min(Math.max(1, args.limit ?? PAGE_DEFAULT), 200);
@@ -765,9 +769,9 @@ export async function resolveScope(
 // or plan in scope, or filed under the role. A scope project's folder puts
 // nothing in scope: folders decide nothing.
 export type OrgScan = Awaited<ReturnType<typeof collectOrgSessions>>;
-export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: number, scanIn?: OrgScan): Promise<Array<{ session: OrgSession; raw: any }>> {
+export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: number, scanIn?: OrgScan, leaveOutNoMemory?: boolean): Promise<Array<{ session: OrgSession; raw: any }>> {
   if (isScopeless(resolved.scope) && !resolved.role) return [];
-  const scan = scanIn ?? await collectOrgSessions(ctx, resolved.userId, resolved.teamId, now);
+  const scan = scanIn ?? await collectOrgSessions(ctx, resolved.userId, resolved.teamId, now, leaveOutNoMemory);
   const taskIds = new Set([...resolved.tasks.map((t) => t._id.toString()), ...(resolved.ephemeral_task_ids ?? [])]);
   const planIds = new Set(resolved.plans.map((p) => p._id.toString()));
   const roleId = resolved.role?._id?.toString();
@@ -895,7 +899,7 @@ export async function computeScopeFeed(
   resolved: ResolvedScope,
   /** `scan`: the caller's org scan, when it holds one, so a caller looping
    *  over roles reads the sessions once rather than once per role. */
-  opts: { cursor?: string; limit?: number; kinds?: FeedKind[]; now: number; scan?: OrgScan },
+  opts: { cursor?: string; limit?: number; kinds?: FeedKind[]; now: number; scan?: OrgScan; leaveOutNoMemory?: boolean },
 ): Promise<{ rows: FeedRow[]; next_cursor?: string }> {
   const { now } = opts;
   const limit = Math.min(Math.max(1, opts.limit ?? FEED_LIMIT_DEFAULT), FEED_LIMIT_MAX);
@@ -904,7 +908,7 @@ export async function computeScopeFeed(
   const actor = actorCache(ctx, resolved.userId);
   const want = (k: FeedKind) => kinds.has(k);
 
-  const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan) : [];
+  const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan, opts.leaveOutNoMemory) : [];
   const sessionIds = new Set(sessions.map((s) => s.session._id.toString()));
   const sessionRawById = new Map(sessions.map((s) => [s.session._id.toString(), s.raw]));
 
@@ -1287,6 +1291,7 @@ export const scopeFeed = query({
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
     kinds: v.optional(v.array(v.string())),
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -1294,7 +1299,7 @@ export const scopeFeed = query({
     const resolved = await resolveScope(ctx, userId, args);
     if (!resolved) return { rows: [], next_cursor: undefined };
     const kinds = (args.kinds ?? []).filter((k): k is FeedKind => (FEED_KINDS as string[]).includes(k));
-    return computeScopeFeed(ctx, resolved, { cursor: args.cursor, limit: args.limit, kinds, now: Date.now() });
+    return computeScopeFeed(ctx, resolved, { cursor: args.cursor, limit: args.limit, kinds, now: Date.now(), leaveOutNoMemory: args.agent_read });
   },
 });
 
@@ -1320,7 +1325,7 @@ export type ScopeSummary = {
   generated_at: number;
 };
 
-export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now: number, scan?: OrgScan): Promise<ScopeSummary> {
+export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now: number, scan?: OrgScan, leaveOutNoMemory?: boolean): Promise<ScopeSummary> {
   const by_status: Record<string, number> = { backlog: 0, open: 0, in_progress: 0, in_review: 0, done: 0, dropped: 0 };
   const by_priority: Record<string, number> = { urgent: 0, high: 0, medium: 0, low: 0, none: 0 };
   let open = 0;
@@ -1343,7 +1348,7 @@ export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now
     return { id: p._id.toString(), short_id: p.short_id, title: p.title, status: p.status, updated_at: p.updated_at, progress };
   }).sort((a, b) => b.updated_at - a.updated_at);
 
-  const sessions = await sessionsInScope(ctx, resolved, now, scan);
+  const sessions = await sessionsInScope(ctx, resolved, now, scan, leaveOutNoMemory);
   const counts = tallyOf(sessions.map((s) => s.session));
 
   // One definition of "open": decisions on the scope's tasks, plus (for a
@@ -1384,13 +1389,13 @@ export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now
 }
 
 export const scopeSummary = query({
-  args: scopeArgs,
+  args: { ...scopeArgs, agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const resolved = await resolveScope(ctx, userId, args);
     if (!resolved) return null;
-    return computeScopeSummary(ctx, resolved, Date.now());
+    return computeScopeSummary(ctx, resolved, Date.now(), undefined, args.agent_read);
   },
 });
 
@@ -1487,7 +1492,8 @@ async function wholeWorkspaceItems(ctx: Ctx, role: any): Promise<{ projects: any
 // `viewerId` is whose grants the facts are read with: the caller of
 // org.brief, or the role's host for the wake frame (the host runs the
 // session, so the frame carries what the host may see and nothing more).
-export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: any, now: number): Promise<BriefFacts> {
+// `leftOut`: the sessions an agent is not told of (sessionLeftOut): they are no hand of the brief, and the standing session's state line is not read for one.
+export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: any, now: number, leftOut?: (conv: any) => boolean): Promise<BriefFacts> {
   let resolved = await resolveScope(ctx, viewerId, { role_id: String(role._id) });
   const whole = isWholeWorkspaceRole(role);
   if (!resolved) {
@@ -1507,7 +1513,7 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
   const hands: BriefHand[] = [];
   for (const session of scan.byParent.get(`role:${role._id.toString()}`) ?? []) {
     const c = scan.sessions.get(session._id.toString())?.raw;
-    if (!c) continue;
+    if (!c || leftOut?.(c)) continue;
     const task = c.active_task_id ? await ctx.db.get(c.active_task_id) : null;
     hands.push({
       _id: c._id,
@@ -1555,7 +1561,7 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
   // The numbers of the projects it looks after, read the same way.
   const project_numbers = (await roleProjectNumbers(ctx, role)).map((p) => ({ short_id: p.short_id, title: p.title, metrics: servedMetricLines(p, now) }));
   const standingEntry = standing ? scan.sessions.get(String(standing._id))?.session : undefined;
-  const standingFacts: BriefStanding | null = standing ? { short_id: standing.short_id ?? null, state: standingEntry?.state ?? null, ...stateOf(standing) } : null;
+  const standingFacts: BriefStanding | null = standing ? { short_id: standing.short_id ?? null, state: standingEntry?.state ?? null, ...(leftOut?.(standing) ? stateOf(null) : stateOf(standing)) } : null;
 
   // The people who report to the role, read with the same grants and the same
   // scan as the hands; "changed" is since the role last read its brief.
@@ -1632,14 +1638,14 @@ export const roleCard = query({
 });
 
 export const brief = query({
-  args: { api_token: v.optional(v.string()), role_id: v.string() },
+  args: { api_token: v.optional(v.string()), role_id: v.string(), ...hiddenSessions },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const role = await resolveRoleRef(ctx, args.role_id);
     if (!role || !(await userCanAccessRole(ctx, userId, role))) return null;
     const now = Date.now();
-    const facts = await computeBriefFacts(ctx, userId, role, now);
+    const facts = await computeBriefFacts(ctx, userId, role, now, sessionLeftOut(args));
     // `role` is untyped (resolveRoleRef), so the ids below resolve to the
     // union of every table; the rows are read as plain objects.
     const briefDoc: any = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;

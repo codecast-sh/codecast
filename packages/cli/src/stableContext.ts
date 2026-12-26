@@ -10,6 +10,8 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { writeFileAtomicAsync } from "./fsAtomic.js";
+import { callerHeaders } from "@codecast/shared/contracts/memoryCaller";
+import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { keyedSerial } from "./invalidateSync.js";
 import {
   isExcludedStableItem,
@@ -229,9 +231,12 @@ async function liveStableReads(
   const feed = (async () => {
     const response = await fetch(`${siteUrl}/cli/feed`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      // The recent sessions list is an agent read: the server leaves out a session started without memory.
+      headers: { "Content-Type": "application/json", ...callerHeaders({ session: sessionIdFromEnv(), conversation: opts.session ?? process.env.CODECAST_CONVERSATION_ID }) },
       body: JSON.stringify({
         api_token: config.auth_token,
+        // The list is for an agent whether or not a session is named (the warmer names none, and the next session starts from what it cached): the server leaves a session started without memory out.
+        agent_read: true,
         // Over-fetch by the exclusion count so excluding cards doesn't shrink
         // the injected feed below its normal size.
         limit: Math.min(limit + (opts.exclude?.length ?? 0), 30),

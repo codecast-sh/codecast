@@ -92,7 +92,9 @@ export const HISTORY_REACH_READS = 1_200;
 /** Without --all or a status, a list leaves out what finished or went quiet longer ago than this. */
 const FINISHED_WINDOW_DAYS = 60;
 
-export type Ctx = { db: any };
+export type Ctx = { db: any; /** The sessions an agent is not told of (sessionLeftOut): the answer of a write names none of them. */ leftOut?: (c: Doc<"conversations">) => boolean };
+/** The sessions a read leaves out for an agent (`sessionLeftOut`, lib/searchSelf). */
+export type SessionHider = (c: Doc<"conversations">) => boolean;
 export type Priority = Doc<"priorities">;
 export type Result<T> = T | { error: string };
 
@@ -459,7 +461,7 @@ export async function refReach(reads: LinkReads, p: Pick<Priority, "workspace">,
 /** One priority's row as a write echoes it: its mapped sessions as its items, none of its links read (a list or `show` reads them). */
 export async function echo(ctx: Ctx, viewer: Id<"users">, id: Id<"priorities">): Promise<PriorityRow> {
   const p: Priority = await ctx.db.get(id);
-  const r = await readerFor(ctx, viewer);
+  const r = await readerFor(ctx, viewer, { leftOut: ctx.leftOut });
   const mapped = await mappedSessions(r, p, listRead(viewer, p));
   const items = await itemsFor(r, linkReads(ctx, r), p, null, listRead(viewer, p), Date.now());
   return { ...rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, await correctionPending(ctx, viewer, p), await sessionRun(ctx, p), LIST_SESSIONS, current(await readProgress(ctx, p, 1))), items_partial: true };
@@ -548,8 +550,8 @@ export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string |
  * The viewer's own first, then each teammate's; within a person, active
  * before done, quiet and set aside, each in rank order.
  */
-export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?: string; status?: PriorityStatus; statuses?: PriorityStatus[]; all?: boolean }): Promise<PriorityList> {
-  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
+export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?: string; status?: PriorityStatus; statuses?: PriorityStatus[]; all?: boolean; leftOut?: SessionHider }): Promise<PriorityList> {
+  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET, leftOut: args.leftOut });
   const { rows, own_truncated, teammates_truncated } = await visiblePriorities(ctx, r, args.workspace, args.statuses ?? (args.status ? [args.status] : undefined), !!args.all);
   const people = await owners(ctx, rows);
   // The viewer's own positions come from their whole group, as positionOf, the pin line and a move read them. A teammate's are numbered 1..n in the owner's order over the rows this list judged readable for that owner and workspace, so numbering reads nothing more (positionOf says when a page's number differs).
@@ -618,8 +620,8 @@ export async function readable(ctx: Ctx, r: Reader, shortId: string): Promise<Re
   return p;
 }
 
-export async function showFor(ctx: Ctx, viewer: Id<"users">, shortId: string): Promise<Result<PriorityDetail>> {
-  const r = await readerFor(ctx, viewer);
+export async function showFor(ctx: Ctx, viewer: Id<"users">, shortId: string, leftOut?: SessionHider): Promise<Result<PriorityDetail>> {
+  const r = await readerFor(ctx, viewer, { leftOut });
   const p = await readable(ctx, r, shortId);
   if ("error" in p) return p;
   const mapped = await mappedSessions(r, p, SHOW_SESSIONS);

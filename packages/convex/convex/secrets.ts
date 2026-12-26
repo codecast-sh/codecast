@@ -77,6 +77,7 @@ import { captureAccessFor, runVouchFor, scopedBy, vouchFor } from "./lib/secretC
 import { approvedForUser, feedRow, hasValue, liveVersions, reachedUser, valueRefOf, valueVersion, type FeedRow, type ValueRef } from "./lib/secretFeed";
 import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
 import { atLeast, isExposed, isRestricted, type VaultRole } from "@codecast/shared/contracts/secretAccess";
+import { hiddenSessions, sessionLeftOut, wordOf } from "./lib/searchSelf";
 
 type SecretRow = Doc<"secrets">;
 
@@ -430,7 +431,7 @@ export const show = query({
  * the workspaces the viewer holds.
  */
 export const events = query({
-  args: { api_token: v.optional(v.string()), ref: v.string() },
+  args: { api_token: v.optional(v.string()), ref: v.string(), ...hiddenSessions },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
     const judge = await vaultAccessFor(ctx, userId);
@@ -457,10 +458,12 @@ export const events = query({
       decisions.set(id, ((await ctx.db.get(id as Id<"session_decisions">)) as any)?.short_id);
     }
     const convs = new Map<string, any>();
+    const leftOut = sessionLeftOut(args);
     for (const id of new Set(evs.map((e) => e.conversation_id).filter(Boolean).map(String))) {
       const c: any = await ctx.db.get(id as Id<"conversations">);
       // A session the viewer cannot open is named as a session, never by its title.
-      if (c) convs.set(id, (await canAccessConversation(ctx, userId, c)) ? { short_id: c.short_id, title: c.title } : { short_id: c.short_id });
+      // Nor by the title of one an agent is not told of (hiddenSessions).
+      if (c) convs.set(id, (await canAccessConversation(ctx, userId, c)) ? { short_id: c.short_id, title: wordOf(c, "title", leftOut) } : { short_id: c.short_id });
     }
     return evs.map((e) => ({
       _id: String(e._id),

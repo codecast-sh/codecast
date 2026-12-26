@@ -1250,6 +1250,8 @@ export default defineSchema({
     stop_record: v.optional(stopRecordValidator), // who ended the session, and when its machine said the process was gone (lib/seatKill.ts)
     // Set when a temporary session expired (lib/temporarySessions): access checks, isRunLog and the inbox projection hide the row until Keep clears it. A list that reads this table directly must test isExpiredTemporary itself.
     temporary_expired_at: v.optional(v.number()),
+    // Started without memory (lib/noMemory.ts): set once at creation, inherited by every child, never changed. It reads no other session and no agent finds it; who can see the session is untouched.
+    no_memory: v.optional(v.boolean()),
     named_outside: v.optional(v.string()), // what a doc, plan or task row wrote this session's id into: "doc", "plan" or "task" (nameOutside, lib/accessKeys)
     // A Close (web/phone): equal to the inbox_dismissed_at it stamped while the
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears

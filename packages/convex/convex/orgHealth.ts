@@ -414,11 +414,11 @@ export async function readHealthDecisions(ctx: Ctx, teamId: Id<"teams"> | undefi
 
 export type OrgHealth = Awaited<ReturnType<typeof computeOrgHealth>>;
 
-export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | UnplacedUnread | null }) {
+export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | UnplacedUnread | null; leaveOutNoMemory?: boolean }) {
   const unplacedRead = opts?.unplaced ?? null;
   const unplaced = unplacedRead && !("unread" in unplacedRead) ? unplacedRead : null;
   const cut7 = now - HEALTH_WINDOW_7D_MS;
-  const scan: OrgScan = await collectOrgSessions(ctx, userId, teamId, now);
+  const scan: OrgScan = await collectOrgSessions(ctx, userId, teamId, now, opts?.leaveOutNoMemory);
   const roles: any[] = scan.roles;
   const roleById = new Map<string, any>(roles.map((r) => [String(r._id), r]));
   const fixLoop = await readFixLoopCounts(ctx, userId, teamId, now, roles.map((r) => r._id));
@@ -953,17 +953,17 @@ export const healthWorkPart = query({
 });
 
 export const healthCorePart = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), now: v.optional(v.number()), decisions: v.optional(v.any()), work: v.optional(v.any()), unplaced: v.optional(v.any()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), now: v.optional(v.number()), decisions: v.optional(v.any()), work: v.optional(v.any()), unplaced: v.optional(v.any()), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<any> => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    return computeOrgHealth(ctx, userId, args.team_id, args.now ?? Date.now(), { decisions: args.decisions as HealthDecisions | undefined, work: args.work as WorkTasks | undefined, unplaced: args.unplaced as OrgUnplaced | UnplacedUnread | undefined });
+    return computeOrgHealth(ctx, userId, args.team_id, args.now ?? Date.now(), { decisions: args.decisions as HealthDecisions | undefined, work: args.work as WorkTasks | undefined, unplaced: args.unplaced as OrgUnplaced | UnplacedUnread | undefined, leaveOutNoMemory: args.agent_read });
   },
 });
 
 export const healthReport = action({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
-  handler: async (ctx, args): Promise<any> => {
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), agent_read: v.optional(v.boolean()) },
+  handler: async (ctx, { agent_read, ...args }): Promise<any> => {
     const now = Date.now();
     const [decisions, work, unplaced] = await Promise.all([
       ctx.runQuery((api as any).orgHealth.healthDecisionsPart, { ...args, now }),
@@ -972,7 +972,7 @@ export const healthReport = action({
       unplacedOrUnread(ctx.runQuery((api as any).orgUnplaced.part, { ...args, now })),
     ]);
     if (decisions === null || work === null) return null;
-    return ctx.runQuery((api as any).orgHealth.healthCorePart, { ...args, now, decisions, work, unplaced });
+    return ctx.runQuery((api as any).orgHealth.healthCorePart, { ...args, now, decisions, work, unplaced, agent_read });
   },
 });
 

@@ -1,4 +1,5 @@
 import { makePermanent } from "./lib/accessKeys";
+import { withoutNoMemorySources } from "./lib/searchSelf";
 import { mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
@@ -236,17 +237,21 @@ export const list = mutation({
     search: v.optional(v.string()),
     limit: v.optional(v.number()),
     offset: v.optional(v.number()),
+    // An agent is asking (the request names its session): a decision a session without memory made is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
     if (!result) {
       return { error: "Unauthorized" };
     }
+    const open = async <T extends { conversation_id?: Id<"conversations"> | null }>(rows: T[]): Promise<T[]> => (args.agent_read ? withoutNoMemorySources(ctx, rows, (d) => d.conversation_id) : rows);
 
     if (args.id) {
       const named = await findReadableDecision(ctx, result.userId, args.id);
       if ("error" in named) return { error: named.error };
-      return { decisions: [formatDecision(named.found)], count: 1 };
+      const [found] = await open([named.found]);
+      return found ? { decisions: [formatDecision(found)], count: 1 } : { error: "Decision not found" };
     }
 
     const limit = args.limit ?? 20;
@@ -258,10 +263,12 @@ export const list = mutation({
         files: normalizeDecisionFiles(args.touching.files),
         conversationIds: new Set(args.touching.conversation_ids),
       };
-      const hits = (await allReadableDecisions(ctx, result.userId)).flatMap((d) => {
+      // Only the decisions that touch the change are checked for a source without memory: the rest are never read.
+      const touched = (await allReadableDecisions(ctx, result.userId)).flatMap((d) => {
         const touch = decisionTouches(d, change);
-        return touch ? [{ touch, row: formatDecision(d, touch) }] : [];
+        return touch ? [{ d, touch }] : [];
       });
+      const hits = (args.agent_read ? await withoutNoMemorySources(ctx, touched, (h) => h.d.conversation_id) : touched).map(({ d, touch }) => ({ touch, row: formatDecision(d, touch) }));
       // Every decision governing a changed path, then up to `limit` of the
       // ones matched only by the session that wrote the changed lines.
       const governing = hits.filter((h) => h.touch.files.length).map((h) => h.row);
@@ -269,12 +276,12 @@ export const list = mutation({
       return { decisions: [...governing, ...bySession], count: governing.length + bySession.length, repo: change.repo };
     }
 
-    let decisions = await listDecisionsForViewer(ctx, result.userId, {
+    let decisions = await open(await listDecisionsForViewer(ctx, result.userId, {
       project_path: args.project_path,
       search: args.search,
       limit,
       offset,
-    });
+    }));
 
     if (args.tags && args.tags.length > 0) {
       decisions = decisions.filter((d) =>

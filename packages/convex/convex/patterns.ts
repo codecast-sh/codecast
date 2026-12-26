@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { teamVisibleConvTeam } from "./privacy";
 import { activeTeamMembershipFor, canAccessConversation, computeWorkspaceKey } from "./lib/access";
+import { withoutNoMemorySources } from "./lib/searchSelf";
 
 export const create = mutation({
   args: {
@@ -93,6 +94,8 @@ export const list = mutation({
     tags: v.optional(v.array(v.string())),
     limit: v.optional(v.number()),
     offset: v.optional(v.number()),
+    // An agent is asking (the request names its session): a pattern taken from a session without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
@@ -126,6 +129,7 @@ export const list = mutation({
         args.tags!.some((tag) => p.tags?.includes(tag))
       );
     }
+    if (args.agent_read) patterns = await withoutNoMemorySources(ctx, patterns, (p) => p.source_conversation_id);
 
     const formatted = patterns.map((p) => ({
       id: p._id,
@@ -146,6 +150,7 @@ export const get = mutation({
   args: {
     api_token: v.string(),
     name: v.string(),
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
@@ -160,7 +165,7 @@ export const get = mutation({
       )
       .first();
 
-    if (!pattern) {
+    if (!pattern || (args.agent_read && (await withoutNoMemorySources(ctx, [pattern], (p) => p.source_conversation_id)).length === 0)) {
       return { error: "Pattern not found" };
     }
 

@@ -49,7 +49,7 @@ function withChangeLog(ctx: any): any {
   // decision finishing brings back the decisions parked on it (lib/decisionParkWake.ts).
   // Outermost of all: every layer beneath sees only well-formed strings (lib/wellFormed.ts)
   // and remote addresses without userinfo (lib/remoteAddressDb.ts).
-  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
+  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db, ctx.scheduler), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
   wrapped[SYNC_ACK] = collector;
   return wrapped;
 }

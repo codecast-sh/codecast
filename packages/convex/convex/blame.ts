@@ -117,7 +117,7 @@ async function fileEditRows(
     for (const row of recentEdits) {
       if (row.change_type !== "edit" && row.change_type !== "write") continue;
       if (bytes >= MAX_FILE_EDIT_BYTES) break;
-      if (!(await accessibleConversation(ctx, viewer, caches.conversations, row.conversation_id))) continue;
+      if (!(await accessibleConversation(ctx, viewer, caches, row.conversation_id))) continue;
       const body = await readFileChangeBody(ctx, row.conversation_id, row.change_key, row);
       if (!body) continue;
       bytes += bodyBytes(body);
@@ -142,6 +142,8 @@ async function fileEditRows(
 export const resolveBlame = query({
   args: {
     api_token: v.string(),
+    // An agent is asking (the request names its session): a session started without memory is not named (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
     // Bare SHAs resolve via stored commit hashes only; entries in `commits`
     // additionally carry the blame porcelain's summary + author-time (ms) for
     // the subject/timestamp fallback, and the conversation id the commit's
@@ -174,7 +176,7 @@ export const resolveBlame = query({
       return { error: "Unauthorized" };
     }
     const userId = auth.userId;
-    const caches = newResolveCaches();
+    const caches = newResolveCaches(args.agent_read);
 
     const descriptors = [...(args.shas ?? []).map((sha) => ({ sha })), ...(args.commits ?? [])];
     const resolved = await resolveCommitSessions(ctx, userId, descriptors, caches);
