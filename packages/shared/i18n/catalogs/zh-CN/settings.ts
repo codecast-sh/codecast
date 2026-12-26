@@ -30,6 +30,8 @@ export const settingsZhCN: Record<string, string> = {
   "Dictation into any box, hearing replies read aloud, and recognizing your voice in recordings": "任意输入框语音听写、朗读回复与录音中的声纹识别",
   "Read aloud": "朗读",
   "Press the speaker at the top right of a reply to hear it.": "点击回复右上角的喇叭即可朗读。",
+  "Read new replies": "朗读新回复",
+  "Reads a finished reply in the open conversation.": "在当前打开的对话中朗读已完成的回复。",
   "Stop reading": "停止朗读",
   "Reading aloud": "正在朗读",
   "Loading voice": "正在加载语音",
