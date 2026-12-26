@@ -17,10 +17,13 @@ mock.module('@codecast/web/hooks/useLateAnswerResend', () => ({
   useLateAnswerResend: (...args: unknown[]) => ({ ...resend, offered: resend.offered && !!args[0], send: () => void sent.push(args) }),
 }));
 
+const refusedCalls: unknown[][] = [];
+mock.module('@codecast/web/lib/lateRefusals', () => ({ noteCallRefused: (...args: unknown[]) => void refusedCalls.push(args) }));
+
 const { default: TestRenderer, act } = await import('react-test-renderer');
 const { LateAnswerRail } = await import('./LateAnswerRail');
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-beforeEach(() => { sent.length = 0; resend = { offered: true, sent: false }; });
+beforeEach(() => { sent.length = 0; refusedCalls.length = 0; resend = { offered: true, sent: false }; });
 
 const said = 'Your answer "Request changes" came too late and was not sent: the agent is not waiting on that request any more. No key was pressed.';
 const notes = `${'Keep the old table. '.repeat(40)}\nAnd use <Button> for the retry.`;
@@ -56,4 +59,11 @@ test('someone who cannot command the session reads the words and gets no button'
 
 test('an answer that was only a choice offers nothing to send', () => {
   expect(draw('').findAll((n: any) => n.type === 'Pressable')).toEqual([]);
+});
+
+test('the row tells the card of the call it names that its answer was refused, and names nothing when it has no call', () => {
+  act(() => { TestRenderer.create(<LateAnswerRail notice={{ said, notes, call: 'toolu_1' }} conversationId="c1" timestamp={7} />); });
+  expect(refusedCalls).toEqual([['toolu_1', 7]]);
+  draw(notes);
+  expect(refusedCalls).toHaveLength(1);
 });

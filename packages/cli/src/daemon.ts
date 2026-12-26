@@ -907,6 +907,35 @@ async function regenerationCwd(data: ExportResult, cwdOverride?: string): Promis
   });
 }
 
+/** Whether an agent runs this session on this machine now: in an SDK host, on the Codex app server, in a pane or outside one.
+ *  Null while its SDK host is not known to be gone: one that is up but does not answer, or is starting. */
+async function agentRunsHere(conversationId: string, sessionId: string | undefined): Promise<boolean | null> {
+  if (claudeSdkBackend?.isRunning(conversationId) || appServerConversations.has(conversationId)) return true;
+  if (claudeSdkBackend && !authorizesTeardown(await claudeSdkBackend.hostVerdict(conversationId))) return null;
+  const session = sessionId ?? buildReverseConversationCache(readConversationCache())[conversationId];
+  if (!session) return false;
+  const agentType = resolveResumeAgentType(undefined, findSessionFile(session, { staleOk: true })?.agentType);
+  const live = await resolveLiveTmuxTarget(conversationId, session, agentType, resumeTmuxName(agentType, session));
+  return !!live.tmuxTarget || !!live.proc;
+}
+
+/**
+ * Write why a session did not start here. The word of the machine that owns it always lands: a
+ * parked session still beats, and the server drops an unforced error while one is fresh. Nothing
+ * is written on a session that runs, here or on another machine that owns it. When either is not
+ * known, the server's check decides.
+ */
+async function showStartRefusal(conversationId: string, told: string, known: { sessionId?: string; stopped?: boolean } = {}): Promise<void> {
+  const owner = await syncServiceRef?.getConversationOwner(conversationId).catch(() => null);
+  if (owner && owner !== deviceId()) return log(`[OWNER] ${conversationId.slice(0, 12)} did not start here, owned by ${owner.slice(0, 8)}: not shown`);
+  const running = known.stopped ? false : await agentRunsHere(conversationId, known.sessionId).catch(() => null);
+  if (running) return log(`[REMOTE] ${conversationId.slice(0, 12)} already runs here, not shown on it: ${told}`);
+  await syncServiceRef?.setSessionError(conversationId, told, { force: !!owner && running === false }).catch(logConvexFailure);
+}
+
+/** What the SDK backend itself refuses, from inside a start: it has ruled the session's host out, though that host may still be shutting down. */
+const showSdkStartRefusal = (conversationId: string, told: string) => showStartRefusal(conversationId, told, { stopped: true });
+
 // When a resume can't be placed in a real local checkout, mirror start_session:
 // stay silent if another device owns the conversation (it will run it), else
 // surface "clone it first" on the conversation. Never falls back to $HOME.
@@ -914,6 +943,7 @@ async function refuseResumeNoLocalCheckout(
   sessionId: string,
   conversationId: string | undefined,
   recordedCwd: string | undefined,
+  known: { stopped?: boolean } = {},
 ): Promise<string> {
   const short = sessionId.slice(0, 8);
   // What the refused command reports as its error, so whoever sent it (a move,
@@ -938,7 +968,7 @@ async function refuseResumeNoLocalCheckout(
     if (!unmade && !noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
       if (owner === deviceId() && recordedCwd) {
         const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
-        syncServiceRef.setSessionError(conversationId, err).catch(() => {});
+        await showStartRefusal(conversationId, err, { sessionId, ...known });
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;
       }
@@ -948,7 +978,7 @@ async function refuseResumeNoLocalCheckout(
       return refused;
     }
     const err = unmade ?? noLocalCheckoutError(remote, recordedCwd);
-    syncServiceRef.setSessionError(conversationId, err).catch(() => {});
+    await showStartRefusal(conversationId, err, { sessionId, ...known });
     log(`[REMOTE] resume refused for ${short}: ${err}`);
     return err;
   }
@@ -7243,12 +7273,12 @@ function commandLogContext(args: string | undefined): string {
 }
 
 /** Why this machine cannot start or resume the agent (its CLI is not installed), also put on the session's banner. */
-async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined): Promise<string | undefined> {
+async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined, sessionId?: string): Promise<string | undefined> {
   const error = agentType === "claude" ? await claudeMissingError() : agentType === "codex" && codexAppServerInstance?.binaryMissing
     ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
   if (!error) return undefined;
   log(`[REMOTE] ${command} refused: ${error}`);
-  if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
+  if (conversationId) await showStartRefusal(conversationId, error, { sessionId });
   return error;
 }
 
@@ -9072,11 +9102,11 @@ async function executeRemoteCommand(
             if (client && sdkSession && sdkCwd) {
               // Running again: active, connected, claimed and beating, as every tmux resume marks it.
               await bindSdkSession(conversationId, sdkSession, sdkCwd);
-              result = JSON.stringify({ sdk_session: sdkSession });
+              result = JSON.stringify({ resumed: true, sdk_session: sdkSession });
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
             error = err instanceof SdkStartError ? err.told : `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
-            syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
+            await showStartRefusal(conversationId, error, { sessionId });
           }
           break;
         }
@@ -9122,7 +9152,7 @@ async function executeRemoteCommand(
         const normalizedResumeAgent = fromConvexAgentType(parsed.agent_type);
         const resumeAgentType: AgentClientId | undefined =
           normalizedResumeAgent === "claude" ? undefined : normalizedResumeAgent;
-        if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId))) break;
+        if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId, sessionId))) break;
         // Skip if a resume is already in flight for this session. An in-place
         // agent switch must not join that promise: it is the OLD agent, and
         // adopting it would silently no-op the switch.
@@ -26827,6 +26857,10 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     } else if (agentType === "gemini" && !recordedCwd) {
       cwd = process.env.HOME || "/tmp";
     } else {
+      // The probe above ran only with an agent type given: an agent still running outlives its folder, and is left alone.
+      const live = await resolveLiveTmuxTarget(conversationId, sessionId, agentType, resumeTmuxName(agentType, sessionId));
+      if (await reuseLiveSession(live, agentType)) return true;
+      if (refuseSecondCopy(live)) return false;
       await refuseResumeNoLocalCheckout(sessionId, conversationId, recordedCwd);
       return false;
     }
@@ -33276,7 +33310,7 @@ async function main(): Promise<void> {
       return { account: pin.cc_account ?? undefined, ...(pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
-    resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },
+    resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd, { stopped: true }) }; },
     transcriptExists: (sessionId, cwd, agent) => agent === "grok" ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
       : !!claudeTranscriptFor(sessionId) || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(cwd), sessionId)),
     // Grok records no delivery uuid, so a resend after a host death is decided by the host's own message-id dedupe alone.
@@ -33295,7 +33329,7 @@ async function main(): Promise<void> {
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, next, cwd).catch((err) => log(`[claude-sdk] rebind failed: ${err instanceof Error ? err.message : String(err)}`));
     },
-    unableToStart: (convId, told) => void syncService.setSessionError(convId, told, { force: true }).catch(logConvexFailure),
+    unableToStart: (convId, told) => void showSdkStartRefusal(convId, told),
     resumed: (convId, sessionId) => {
       noteSdkResume(sessionId);
       syncService.setSessionError(convId).catch(logConvexFailure);
@@ -33314,7 +33348,7 @@ async function main(): Promise<void> {
     stopped: (convId, sessionId, reason, abandonedCards) => sdkHostStopped(syncService, convId, sessionId, reason, abandonedCards),
     questionClosed: (convId) => void releasePromptHold(convId),
     tooOld: (convId, sessionId, version, minimum) => {
-      syncService.setSessionError(convId, claudeTooOld(version, minimum), { force: true }).catch(logConvexFailure);
+      void showSdkStartRefusal(convId, claudeTooOld(version, minimum));
       sendAgentStatus(syncService, convId, sessionId, "stopped");
     },
   });

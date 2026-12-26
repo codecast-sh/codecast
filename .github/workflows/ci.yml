@@ -20,7 +20,10 @@ concurrency:
 
 # The gated jobs stand with the long ones first: codecast's pool starts them in
 # this order, sixteen runners at once, and a long job that waits for a runner
-# sets the run's time (ct-118651).
+# sets the run's time. test-cli ends the first sixteen with its shards, so its
+# short e2e part waits rather than one of them. test-convex once stood after
+# lint, waited 70 to 106s and ended every full run 45s after the rest
+# (ct-118651).
 jobs:
   # Why a job and not `on.pull_request.paths`: path filters drop the checks
   # from the run entirely, so a branch protection rule waiting on `verify`
@@ -43,17 +46,17 @@ jobs:
       playground: ${{ steps.scope.outputs.playground }}
       infra: ${{ steps.scope.outputs.infra }}
       docs: ${{ steps.scope.outputs.docs }}
+      run_test_web: ${{ steps.scope.outputs.run_test_web }}
+      run_test_convex: ${{ steps.scope.outputs.run_test_convex }}
       run_build: ${{ steps.scope.outputs.run_build }}
       run_typecheck: ${{ steps.scope.outputs.run_typecheck }}
-      run_test_web: ${{ steps.scope.outputs.run_test_web }}
       run_test_cli: ${{ steps.scope.outputs.run_test_cli }}
-      run_lint: ${{ steps.scope.outputs.run_lint }}
-      run_test_convex: ${{ steps.scope.outputs.run_test_convex }}
-      run_test_computer: ${{ steps.computer_scope.outputs.run_test_computer }}
       run_test_platform: ${{ steps.scope.outputs.run_test_platform }}
-      run_test_shared: ${{ steps.scope.outputs.run_test_shared }}
-      run_test_mobile: ${{ steps.scope.outputs.run_test_mobile }}
+      run_test_computer: ${{ steps.computer_scope.outputs.run_test_computer }}
       run_test_electron: ${{ steps.scope.outputs.run_test_electron }}
+      run_test_mobile: ${{ steps.scope.outputs.run_test_mobile }}
+      run_test_shared: ${{ steps.scope.outputs.run_test_shared }}
+      run_lint: ${{ steps.scope.outputs.run_lint }}
       run_test_injection: ${{ steps.injection_scope.outputs.run_test_injection }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -139,7 +142,7 @@ jobs:
           deps: none
 
       - name: Unit tests (ci scripts + workflow contract)
-        run: bun test scripts/ci/
+        run: bun test --parallel scripts/ci/
 
   # The test files no gate can cover, run on every change
   # (scripts/ci/always-run-tests.ts): guard and ratchet tests, which read
@@ -173,72 +176,6 @@ jobs:
           bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts
           node --test infra/call-face-worker/turns.test.mjs
           node --experimental-strip-types --test infra/call-scribe/turns.test.mjs infra/call-scribe/scribe.test.mjs
-
-  build:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_build == 'true'
-    runs-on: ubuntu-latest
-    # Measured 2026-11-27 over 300 CI runs (Nov 25 20:54 to Nov 27 00:07 UTC):
-    # green builds p50 6.5 min, p90 7.9, max 8.3. The builds that reached 20
-    # minutes on Nov 26 hung in the web build after the others finished (its
-    # prerender held a convex client open, fixed in c6c7a326b), so a hang now
-    # fails at 15, not 20.
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Build
-        # The web bundle outgrew V8's default heap on the runner: on 2026-10-24
-        # vite died with "JavaScript heap out of memory" (exit 134).
-        env:
-          NODE_OPTIONS: --max-old-space-size=8192
-        run: bun run build
-
-  typecheck:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_typecheck == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # The programs in .codecast/check.toml, in three jobs, on a push as on a pull
-    # request. `bun check` (TypeScript's native compiler) checks each one whole
-    # in under a minute on one thread, so no build info is kept. More threads are
-    # no faster: each works out the generated `api` type again, and sim took 123s
-    # on four against 53s on one. tsc took 300s for web after any change to a
-    # Convex function, which changes that type (ct-118651). The other job
-    # matrices narrow on a push to main (the free plan runs 20 jobs at once for
-    # the whole repository) and widen where the repository variable CI_WIDE is
-    # true (codecast's own pool, in .codecast/ci.toml [vars]). mobile is left
-    # out: `cast check mobile` is its only check (see the contract test).
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { key: web, programs: web }
-          - { key: cli-evals, programs: cli evals ci-scripts }
-          - { key: convex-sim-playground, programs: convex sim playground }
-    name: typecheck (${{ matrix.programs }})
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      # 1.5 is the first bun whose checker agrees with tsc here: 1.4.4 reports
-      # errors tsc does not, and takes 22 GB for web where 1.5 takes 1.3.
-      - uses: ./.github/actions/setup-bun
-        with:
-          bun-version: "1.5.0"
-
-      - name: Typecheck
-        # Each program's tsconfig is the one .codecast/check.toml names for it.
-        run: |
-          status=0
-          for program in ${{ matrix.programs }}; do
-            tsconfig="$(bun -e "console.log(Bun.TOML.parse(await Bun.file('.codecast/check.toml').text()).projects['$program'])")"
-            echo "::group::$program ($tsconfig)"
-            bun check -p "$tsconfig" --no-pretty --all --no-script --threads 1 || status=1
-            echo "::endgroup::"
-          done
-          exit $status
 
   test-web:
     needs: [code_paths]
@@ -300,6 +237,117 @@ jobs:
           path: ${{ runner.temp }}/sim
           if-no-files-found: ignore
           retention-days: 14
+
+  test-convex:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_test_convex == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # One process for the whole suite on GitHub; a runner with no job cap
+    # (CI_WIDE, see typecheck) splits it by recorded time.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
+    name: test-convex (${{ matrix.shard }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Unit tests (convex package)
+        working-directory: packages/convex
+        # Split (CI_WIDE), a shard spreads its files over one worker per CPU,
+        # each file in a fresh global (--parallel implies --isolate): a timer
+        # one file left behind otherwise fires inside a later file and calls
+        # its stubbed fetch, which only the split's file order exposed
+        # (ct-112575). A serial shard used one CPU of its runner's four. The
+        # single GitHub process keeps one global: isolating every file there
+        # holds each one's global to the end.
+        run: |
+          files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
+          # shellcheck disable=SC2086 # one argument per file
+          bun test ${{ vars.CI_WIDE == 'true' && '--parallel' || '' }} --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+
+      - name: Upload test timings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: junit-convex-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_build == 'true'
+    runs-on: ubuntu-latest
+    # Measured 2026-11-27 over 300 CI runs (Nov 25 20:54 to Nov 27 00:07 UTC):
+    # green builds p50 6.5 min, p90 7.9, max 8.3. The builds that reached 20
+    # minutes on Nov 26 hung in the web build after the others finished (its
+    # prerender held a convex client open, fixed in c6c7a326b), so a hang now
+    # fails at 15, not 20.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Build
+        # The web bundle outgrew V8's default heap on the runner: on 2026-10-24
+        # vite died with "JavaScript heap out of memory" (exit 134).
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: bun run build
+
+  typecheck:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_typecheck == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The programs in .codecast/check.toml, in three jobs, on a push as on a pull
+    # request, and in one on codecast's pool (CI_WIDE), where a program on one
+    # thread left three of its slot's four CPUs idle while other jobs waited
+    # for a slot. `bun check` (TypeScript's native compiler) checks each one whole
+    # in under a minute on one thread, so no build info is kept. More threads are
+    # no faster: each works out the generated `api` type again, and sim took 123s
+    # on four against 53s on one. tsc took 300s for web after any change to a
+    # Convex function, which changes that type (ct-118651). The other job
+    # matrices narrow on a push to main (the free plan runs 20 jobs at once for
+    # the whole repository) and widen where the repository variable CI_WIDE is
+    # true (codecast's own pool, in .codecast/ci.toml [vars]). mobile is left
+    # out: `cast check mobile` is its only check (see the contract test).
+    strategy:
+      fail-fast: false
+      matrix:
+        # The longest program first in each: a runner starts four at once.
+        include: ${{ fromJSON(vars.CI_WIDE == 'true' && '[{"key":"all","programs":"web cli convex evals sim playground ci-scripts"}]' || '[{"key":"web","programs":"web"},{"key":"cli-evals","programs":"cli evals ci-scripts"},{"key":"convex-sim-playground","programs":"convex sim playground"}]') }}
+    name: typecheck (${{ matrix.programs }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # 1.5 is the first bun whose checker agrees with tsc here: 1.4.4 reports
+      # errors tsc does not, and takes 22 GB for web where 1.5 takes 1.3.
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: "1.5.0"
+
+      - name: Typecheck
+        # Each program's tsconfig is the one .codecast/check.toml names for it.
+        # A job's programs run side by side, one thread each, and print in turn.
+        run: |
+          status=0
+          printf '%s\n' ${{ matrix.programs }} | xargs -n 1 -P 4 bash -c '
+            tsconfig="$(bun -e "console.log(Bun.TOML.parse(await Bun.file(\".codecast/check.toml\").text()).projects[process.argv[1]])" "$1")"
+            echo "$1 ($tsconfig)" > "$RUNNER_TEMP/check-$1.name"
+            bun check -p "$tsconfig" --no-pretty --all --no-script --threads 1 > "$RUNNER_TEMP/check-$1.log" 2>&1
+          ' _ || status=1
+          for program in ${{ matrix.programs }}; do
+            echo "::group::$(cat "$RUNNER_TEMP/check-$program.name")"
+            cat "$RUNNER_TEMP/check-$program.log"
+            echo "::endgroup::"
+          done
+          exit $status
 
   test-cli:
     needs: [code_paths]
@@ -438,81 +486,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  lint:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_lint == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      # eslint keeps each file's result keyed by its content and the config,
-      # main saves the cache after every push, and a run lints only the files
-      # that differ.
-      - name: Restore lint cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/eslintcache
-          key: eslintcache-${{ github.sha }}
-          restore-keys: eslintcache-
-
-      # packages/web is the only package with a lint script.
-      - name: Lint (eslint flat config)
-        working-directory: packages/web
-        run: node_modules/.bin/eslint . --cache --cache-strategy content --cache-location "$RUNNER_TEMP/eslintcache/web"
-
-      # Also from a landing run on codecast's pool (vars.CI_LANDING_SAVES_CACHE,
-      # .codecast/ci.toml): main takes a passed landing run's verdict and runs
-      # no push CI of its own on that commit, so landing runs keep it fresh.
-      - name: Save lint cache
-        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/eslintcache
-          key: eslintcache-${{ github.sha }}
-
-  test-convex:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_test_convex == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # One process for the whole suite on GitHub; a runner with no job cap
-    # (CI_WIDE, see typecheck) splits it by recorded time.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
-    name: test-convex (${{ matrix.shard }})
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Unit tests (convex package)
-        working-directory: packages/convex
-        # Split (CI_WIDE), a shard spreads its files over one worker per CPU,
-        # each file in a fresh global (--parallel implies --isolate): a timer
-        # one file left behind otherwise fires inside a later file and calls
-        # its stubbed fetch, which only the split's file order exposed
-        # (ct-112575). A serial shard used one CPU of its runner's four. The
-        # single GitHub process keeps one global: isolating every file there
-        # holds each one's global to the end.
-        run: |
-          files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
-          # shellcheck disable=SC2086 # one argument per file
-          bun test ${{ vars.CI_WIDE == 'true' && '--parallel' || '' }} --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
-
-      - name: Upload test timings
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: junit-convex-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/junit.xml
-          if-no-files-found: ignore
-          retention-days: 7
-
   # platform/packages is the vendored mirror of the shared @platform/* packages,
   # and it is what Railway, the CLI release workflow and the desktop build ship
   # from. Until now nothing ran its tests and nothing checked it for drift, so a
@@ -549,55 +522,6 @@ jobs:
         # It runs every package's tests, names each red one, and fails a run
         # in which no suite was found.
         run: scripts/vendor-platform.sh --test
-
-  # The whole shared package. Its contracts are read by the CLI, the daemon,
-  # Convex and the browser, so a regression here is a regression everywhere:
-  # the capability layer, and the shared inbox projection with its golden hash
-  # gate (tied to INBOX_PROJECTION_VERSION), digest vector and property suite,
-  # which the validation plan in docs/architecture/sync-convergence.md rests on
-  # running on every merge. Its own job rather than steps inside test-web, so it
-  # can gate on what it reads (see JOB_AREAS in scripts/ci/changed-path-scope.ts).
-  test-shared:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_test_shared == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Unit tests (shared package)
-        working-directory: packages/shared
-        run: bun test
-
-  # The mobile app's guard tests are what stand between an OTA update and a
-  # binary that cannot run it: nativeDeps.guard (no static import of a native
-  # package outside the frozen baseline), bundleGraph.guard (no unresolvable
-  # alias or web route on the native import graph) and metro.config.test.cjs
-  # (one copy of every package the bundle names). The lib tests ride along.
-  test-mobile:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_test_mobile == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      # canvasShell.test.ts renders the WebView document in jsdom under a real
-      # `node`, and jsdom 30 (through undici 8) needs Node 22; the runner's
-      # default Node is older and dies on load.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Unit and guard tests (mobile package)
-        working-directory: packages/mobile
-        # --isolate: identity.test.tsx replaces react-native with mock.module,
-        # which is permanent in one process, the same hazard test-web has.
-        run: bun test --isolate
 
   # The desktop shell's node:test suites. Most load main.js against a recorder
   # (mainTestRig.js); preload.sandbox.test.js starts a real Electron, which on
@@ -637,6 +561,90 @@ jobs:
         # Without -noreset, Xvfb resets each time its last client leaves, and an
         # Electron the next test starts in that moment finds no display.
         run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" bun run test
+
+  # The mobile app's guard tests are what stand between an OTA update and a
+  # binary that cannot run it: nativeDeps.guard (no static import of a native
+  # package outside the frozen baseline), bundleGraph.guard (no unresolvable
+  # alias or web route on the native import graph) and metro.config.test.cjs
+  # (one copy of every package the bundle names). The lib tests ride along.
+  test-mobile:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_test_mobile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # canvasShell.test.ts renders the WebView document in jsdom under a real
+      # `node`, and jsdom 30 (through undici 8) needs Node 22; the runner's
+      # default Node is older and dies on load.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Unit and guard tests (mobile package)
+        working-directory: packages/mobile
+        # --isolate: identity.test.tsx replaces react-native with mock.module,
+        # which is permanent in one process, the same hazard test-web has.
+        run: bun test --isolate
+
+  # The whole shared package. Its contracts are read by the CLI, the daemon,
+  # Convex and the browser, so a regression here is a regression everywhere:
+  # the capability layer, and the shared inbox projection with its golden hash
+  # gate (tied to INBOX_PROJECTION_VERSION), digest vector and property suite,
+  # which the validation plan in docs/architecture/sync-convergence.md rests on
+  # running on every merge. Its own job rather than steps inside test-web, so it
+  # can gate on what it reads (see JOB_AREAS in scripts/ci/changed-path-scope.ts).
+  test-shared:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_test_shared == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Unit tests (shared package)
+        working-directory: packages/shared
+        run: bun test
+
+  lint:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_lint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      # eslint keeps each file's result keyed by its content and the config,
+      # main saves the cache after every push, and a run lints only the files
+      # that differ.
+      - name: Restore lint cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/eslintcache
+          key: eslintcache-${{ github.sha }}
+          restore-keys: eslintcache-
+
+      # packages/web is the only package with a lint script.
+      - name: Lint (eslint flat config)
+        working-directory: packages/web
+        run: node_modules/.bin/eslint . --cache --cache-strategy content --cache-location "$RUNNER_TEMP/eslintcache/web"
+
+      # Also from a landing run on codecast's pool (vars.CI_LANDING_SAVES_CACHE,
+      # .codecast/ci.toml): main takes a passed landing run's verdict and runs
+      # no push CI of its own on that commit, so landing runs keep it fresh.
+      - name: Save lint cache
+        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/eslintcache
+          key: eslintcache-${{ github.sha }}
 
   # `cast computer` needs a Mac, a Swift toolchain and a real signed bundle, so
   # none of it can run on the ubuntu lanes above. ADVISORY on purpose: it is
@@ -756,16 +764,16 @@ jobs:
       - code_paths
       - ci-contract
       - test-always
+      - test-web
+      - test-convex
       - build
       - typecheck
-      - test-web
       - test-cli
-      - lint
-      - test-convex
       - test-platform
-      - test-shared
-      - test-mobile
       - test-electron
+      - test-mobile
+      - test-shared
+      - lint
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

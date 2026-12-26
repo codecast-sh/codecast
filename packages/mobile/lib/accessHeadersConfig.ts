@@ -14,6 +14,7 @@ import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from './serverConfig'
 import { nsOf, scopedKey } from './serverList';
 import { sameServer } from './serverUrl';
 import { setServerSourceHeaders } from './serverSources';
+import { withBootCertRefusal, withBootCertSocket } from './clientCertConfig';
 import {
   type AccessHeader,
   headerWebSocket,
@@ -70,6 +71,22 @@ export async function storeAccessHeaders(serverUrl: string | null, headers: read
   }
 }
 
+/** What the store holds for `serverUrl`'s headers, to put back when a switch
+ *  fails part way. Throws when it cannot be read: headers taken as absent would
+ *  be deleted by the restore. */
+export function snapshotAccessHeaders(serverUrl: string): string | null {
+  const key = headersKeyFor(serverUrl);
+  return key ? SecureStore.getItem(key) : null;
+}
+
+/** Puts back what `snapshotAccessHeaders` read. The server must still be listed. */
+export async function restoreAccessHeaders(serverUrl: string, stored: string | null): Promise<void> {
+  const key = headersKeyFor(serverUrl);
+  if (!key) return;
+  if (stored === null) await SecureStore.deleteItemAsync(key);
+  else SecureStore.setItem(key, stored, WRITE);
+}
+
 // A denial reported by any request; useServerHealth turns it into a notice.
 type DenialListener = () => void;
 const denialListeners = new Set<DenialListener>();
@@ -91,9 +108,15 @@ function reportDenied() {
 export const baseFetch: typeof fetch = globalThis.fetch;
 
 /** `fetch` for a request to `serverUrl` with `headers`, unwrapped by the boot
- *  server's: the sign-in form checks a server with the headers typed there. */
-export function fetchWithHeaders(serverUrl: string, headers: readonly AccessHeader[], onDenied: (status: number) => void): typeof fetch {
-  return withAccessHeaders(baseFetch, { serverUrl, headers: INJECT_ACCESS_HEADERS ? headers : [], onDenied });
+ *  server's: the sign-in form checks a server with the headers typed there.
+ *  `inner` wraps the network fetch first (the certificate layer of that check). */
+export function fetchWithHeaders(
+  serverUrl: string,
+  headers: readonly AccessHeader[],
+  onDenied: (status: number) => void,
+  inner: (base: typeof fetch) => typeof fetch = (base) => base,
+): typeof fetch {
+  return withAccessHeaders(inner(baseFetch), { serverUrl, headers: INJECT_ACCESS_HEADERS ? headers : [], onDenied });
 }
 
 /**
@@ -104,7 +127,7 @@ export function fetchWithHeaders(serverUrl: string, headers: readonly AccessHead
  */
 export function installServerFetch(): void {
   if (!INJECT_ACCESS_HEADERS || !BOOT_SERVER.custom || !baseFetch) return;
-  globalThis.fetch = withAccessHeaders(baseFetch, {
+  globalThis.fetch = withAccessHeaders(withBootCertRefusal(baseFetch), {
     serverUrl: BOOT_SERVER.convexUrl,
     headers: BOOT_ACCESS_HEADERS,
     onDenied: reportDenied,
@@ -115,7 +138,7 @@ export function installServerFetch(): void {
  *  the server's socket, a refused handshake reported. */
 export function serverWebSocket(Native: typeof WebSocket | undefined = globalThis.WebSocket): typeof WebSocket | undefined {
   if (!INJECT_ACCESS_HEADERS || !Native || !BOOT_SERVER.custom) return Native;
-  return headerWebSocket(Native, { serverUrl: BOOT_SERVER.convexUrl, headers: BOOT_ACCESS_HEADERS, onDenied: reportDenied });
+  return headerWebSocket(withBootCertSocket(Native), { serverUrl: BOOT_SERVER.convexUrl, headers: BOOT_ACCESS_HEADERS, onDenied: reportDenied });
 }
 
 /**

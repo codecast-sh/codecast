@@ -4,8 +4,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { START_PAUSE_MAX_MS, imagesFromTags, type ClaudeSdkBackendDeps } from "./backend.js";
+import { START_PAUSE_MAX_MS, imagesFromTags, type ClaudeSdkBackend, type ClaudeSdkBackendDeps } from "./backend.js";
 import { backends, castArgv, makeBackend, T, useBackends, worlds } from "../test-helpers/sdkBackendWorld.js";
+import { cutDaemon } from "../test-helpers/cutDaemon.js";
 import { fakeWorld, until } from "./testing/harness.js";
 import { sdkHostPaths } from "./paths.js";
 import { ClaudeProfileLookupError, ClaudeProfileUnavailableError } from "../claudeProfileLaunch.js";
@@ -426,6 +427,78 @@ describe("a session that keeps failing to start", () => {
     expect(said).toEqual([told]);
     expect(backend.owns("conv1")).toBe(false);
     expect(resumeParkRemainingMs("conv1")).toBe(0);
+  }, T);
+
+  test("a Claude Code too old for this backend is told on the session even while it takes a moment to exit", async () => {
+    const world = fakeWorld(["text"], { FAKE_CLAUDE_VERSION: "2.1.100", FAKE_CLAUDE_LINGER_MS: "1000" });
+    worlds.push(world);
+    const spec = world.spec({ resume: true });
+    fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: spec.sessionId, hostId: spec.sessionId, spec } }));
+    const shown: unknown[] = [];
+    let stillUp = false;
+    const { backend } = makeBackend(world, undefined, {
+      tooOld: (conv, _s, version, minimum) => { stillUp = backend.isRunning(conv); void daemon.showSdkStartRefusal(conv, claudeTooOld(version, minimum)); },
+    });
+    const daemon = await cutDaemon(["agentRunsHere", "showStartRefusal", "showSdkStartRefusal"], {
+      claudeSdkBackend: backend, log: () => {}, logConvexFailure: () => {}, deviceId: () => "this-machine",
+      syncServiceRef: { getConversationOwner: async () => "this-machine", setSessionError: async (...args: unknown[]) => { shown.push(args); } },
+    });
+    const told = claudeTooOld("2.1.100", MINIMUM_CLAUDE_VERSION);
+    await expect(backend.deliver("conv1", "m1", "hi")).rejects.toMatchObject({ told });
+    expect(stillUp).toBe(true);
+    expect(shown).toEqual([["conv1", told, { force: true }]]);
+  }, T);
+
+  // The daemon's own functions over `backend`, with a server that keeps what it is told.
+  async function refusals(backend: () => ClaudeSdkBackend) {
+    const shown: unknown[] = [];
+    const daemon = await cutDaemon(["agentRunsHere", "showStartRefusal", "refuseResumeNoLocalCheckout"], {
+      get claudeSdkBackend() { return backend(); },
+      log: () => {}, logConvexFailure: () => {}, deviceId: () => "this-machine", appServerConversations: new Map(),
+      findSessionFile: () => null, resolveLiveTmuxTarget: async () => ({ tmuxTarget: null, proc: null }), folderFetchFailure: () => undefined, remakeFailure: () => undefined,
+      syncServiceRef: { getConversationOwner: async () => "this-machine", getProjectInfo: async () => null, setSessionError: async (...args: unknown[]) => { shown.push(args); } },
+    });
+    return { daemon, shown };
+  }
+
+  test("a host that runs without answering is no stopped session: its error is not forced past the heartbeat until it is gone", async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const first = makeBackend(world);
+    await first.backend.start("conv1", world.spec());
+    const { readHostState } = await import("./client.js");
+    const { pid } = readHostState(world.spec().sessionId, world.hostDir)!;
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+    const { backend } = makeBackend(world);
+    (backend as unknown as { launchOpts: { attachTimeoutMs: number } }).launchOpts.attachTimeoutMs = 500;
+    const { daemon, shown } = await refusals(() => backend);
+    const { sessionId } = world.spec();
+    process.kill(pid, "SIGSTOP");
+    try {
+      const failed = await backend.ensure("conv1", { userInitiated: true }).then(() => "", (err: Error) => err.message);
+      expect(failed).toContain("running but not answering");
+      await daemon.showStartRefusal("conv1", failed, { sessionId });
+      expect(shown.splice(0)).toEqual([["conv1", failed, { force: false }]]);
+    } finally {
+      process.kill(pid, "SIGCONT");
+    }
+    await backend.stop("conv1", { forget: false });
+    await daemon.showStartRefusal("conv1", "gone", { sessionId });
+    expect(shown).toEqual([["conv1", "gone", { force: true }]]);
+  }, T);
+
+  test("a delivery to a parked session whose folder is gone shows why, from inside the start", async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const spec = world.spec({ resume: true, cwd: path.join(world.dir, "gone") });
+    fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: spec.sessionId, hostId: spec.sessionId, spec } }));
+    const { backend } = makeBackend(world, undefined, {
+      resumeCwd: async (conv, session, cwd) => ({ refused: await daemon.refuseResumeNoLocalCheckout(session, conv, cwd, { stopped: true }) }),
+    });
+    const { daemon, shown } = await refusals(() => backend);
+    await expect(backend.deliver("conv1", "m1", "hi")).rejects.toThrow("could not start");
+    expect(shown).toEqual([["conv1", expect.stringContaining("gone"), { force: true }]]);
   }, T);
 
   test.each([new ClaudeProfileUnavailableError("glm"), new ProfileNotSharedError("Not launched: not shared"), new ClaudeProfileLookupError()])("a launch codecast itself refuses keeps its own error and is no failed start: %p", async (refusal) => {
