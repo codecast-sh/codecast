@@ -22,11 +22,11 @@ export function holdsContent(sc: Scanner, comments: boolean): boolean {
       case "w:comment":
         if (comments) return true;
         break;
+      // A picture, an object, a symbol, an equation, and the data of a form field or a control (a tick box, a list), are content with no text in it.
       case "w:drawing":
       case "w:pict":
       case "w:object":
       case "w:sym":
-      // An equation, and the data of a form field or a control (a tick box, a list), are content with no text in it.
       case "m:oMath":
       case "m:oMathPara":
       case "w:ffData":
