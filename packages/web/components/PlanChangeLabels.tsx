@@ -48,7 +48,7 @@ export function ChangeLabels({ labels }: { labels: readonly ChangeLabel[] }) {
     <div className="plan-change-labels" data-change-labels="">
       {labels.map((l, i) => (
         <span key={i} className="plan-change-label" data-change-label={l.name}>
-          {labelText(t, l.name)}
+          <span className="plan-label-name">{labelText(t, l.name)}</span>
           <Values was={l.was} now={l.now} />
           {l.more ? <span className="plan-label-values">+{l.more}</span> : null}
         </span>
@@ -62,7 +62,7 @@ export function TitleChangeRow({ title }: { title: TitleChange }) {
   const t = useT();
   return (
     <div className="plan-change-labels plan-title-change" data-diff-title="">
-      <span className="plan-change-label" data-change-label="Title">{t("Title")}<Values was={title.was} now={title.now} /></span>
+      <span className="plan-change-label" data-change-label="Title"><span className="plan-label-name">{t("Title")}</span><Values was={title.was} now={title.now} /></span>
     </div>
   );
 }

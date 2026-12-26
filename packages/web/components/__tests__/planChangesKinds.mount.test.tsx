@@ -89,6 +89,18 @@ describe("a block whose change its words do not show", () => {
     expect(labelsOf(content)).toContain("Indentation");
     await unmount();
   });
+
+  test("a code line that moved out of its block is drawn where it is now, with no old indent before it", async () => {
+    const { content, units, unmount } = await mount("```py\nif x:\n    a()\n    b()\n```", "```py\nif x:\n    a()\n  b()\n```");
+    expect(units()[0].textContent!.trimEnd()).toBe("if x:\n    a()\n  b()");
+    expect(content.querySelector("mark[data-was]")).toBeNull();
+    expect(labelsOf(content)).toEqual(["Indentation"]);
+    await unmount();
+    const gone = await mount("```py\nif x:\n    a()\n    b()\n```", "```py\nif x:\n    a()\nb()\n```");
+    expect(gone.content.querySelector("mark[data-was]")).toBeNull();
+    expect(labelsOf(gone.content)).toEqual(["Indentation"]);
+    await gone.unmount();
+  });
 });
 
 describe("the plan's title", () => {

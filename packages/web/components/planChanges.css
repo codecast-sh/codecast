@@ -11,6 +11,8 @@
 [data-plan-changes] [data-diff="added"]::before { background: var(--sol-green); }
 [data-plan-changes] [data-diff="changed"]::before { background: var(--sol-yellow); }
 [data-plan-changes] [data-diff="removed"]::before { background: var(--sol-red); }
+/* A slot between the items of a numbered list takes no number, or every item after it would read one too high. */
+[data-plan-changes] li[data-reveal-slot] { counter-increment: list-item 0; }
 [data-plan-changes] tr[data-diff] { position: static; }
 [data-plan-changes] tr[data-diff="added"] > td:first-child { box-shadow: inset 3px 0 0 var(--sol-green); }
 [data-plan-changes] tr[data-diff="changed"] > td:first-child { box-shadow: inset 3px 0 0 var(--sol-yellow); }
@@ -43,6 +45,7 @@
 [data-plan-changes] .plan-earlier-note[data-state="untouched"] .plan-note-state { color: var(--sol-text-dim); }
 [data-plan-changes] .plan-change-labels { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.15rem 0 0.15rem 0; font-size: 0.7rem; line-height: 1.3; }
 [data-plan-changes] .plan-change-label { display: inline-flex; align-items: baseline; gap: 0.4rem; padding: 0 0.4rem; color: var(--sol-yellow); border: 1px solid color-mix(in srgb, var(--sol-yellow) 45%, transparent); border-radius: 0.25rem; font-weight: 600; }
+[data-plan-changes] .plan-label-name { flex: none; white-space: nowrap; }
 [data-plan-changes] .plan-label-values { display: inline-flex; align-items: baseline; gap: 0.3rem; font-weight: 400; color: var(--sol-text-muted); min-width: 0; overflow-wrap: anywhere; }
 [data-plan-changes] .plan-label-was { color: var(--sol-red); opacity: 0.8; }
 [data-plan-changes] .plan-label-now { color: var(--sol-green); }

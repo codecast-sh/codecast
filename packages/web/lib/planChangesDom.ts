@@ -96,23 +96,28 @@ type Piece = { from: number; to: number; was: string; gone: boolean };
  * its first mark, and the marks and the rest of the text go in after it. A late redraw of React's (an id that turns into a pill
  * once it loads) then finds its node where it left it. Returns what takes the marks away.
  */
-function drawWords(at: Array<[Text, number] | null>, words: readonly WordMark[], raw = false): () => void {
+/** `code` is a code block's text as written, for marks that are offsets into it. */
+function drawWords(at: Array<[Text, number] | null>, words: readonly WordMark[], code: string | null): () => void {
   // In code a replaced newline is drawn as a symbol, so the old text does not break the line it is shown on.
-  const shownWas = (was: string) => (raw ? was.replace(/\n/g, "\u21b5") : was);
+  const shownWas = (was: string) => (code !== null ? was.replace(/\n/g, "\u21b5") : was);
+  // An indent that changed is drawn as it is now: the old one before it would push the line further in than it is. Its label says it.
+  const oldIndent = (w: WordMark) => code !== null && /^[ \t]+$/.test(w.was) && (w.start === 0 || code[w.start - 1] === "\n");
   const byNode = new Map<Text, Piece[]>();
   const put = (node: Text, piece: Piece) => { const held = byNode.get(node); if (held) held.push(piece); else byNode.set(node, [piece]); };
   for (const w of words) {
+    const old = oldIndent(w) ? "" : w.was;
     if (w.start === w.end) {
+      if (!old) continue;
       // Words that are gone: an empty marker before the next character, or after the last one.
       let next = w.start;
       while (next < at.length && !at[next]) next++;
       let prev = w.start - 1;
       while (prev >= 0 && !at[prev]) prev--;
       const spot = at[next] ?? (at[prev] ? ([at[prev]![0], at[prev]![1] + 1] as [Text, number]) : null);
-      if (spot) put(spot[0], { from: spot[1], to: spot[1], was: w.was, gone: true });
+      if (spot) put(spot[0], { from: spot[1], to: spot[1], was: old, gone: true });
       continue;
     }
-    let was = w.was;
+    let was = old;
     let open: { node: Text; piece: Piece } | null = null;
     for (let i = w.start; i < w.end; i++) {
       const c = at[i];
@@ -194,7 +199,7 @@ export function decorateChanges(container: HTMLElement, o: DecorateInput): { slo
     if (!u.words?.length) return;
     const { text, at } = u.onRaw ? rawText(el) : collapsedText(el);
     if (text !== (u.onRaw ? o.now[i].raw : o.now[i].text)) return;
-    undo.push(drawWords(at, u.words, !!u.onRaw));
+    undo.push(drawWords(at, u.words, u.onRaw ? text : null));
   });
 
   // Where a block that is gone sat: between its neighbours, in the list or table they are in.
