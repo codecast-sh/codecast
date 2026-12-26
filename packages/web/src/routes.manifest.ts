@@ -228,6 +228,7 @@ const ShareDecision = lazy(() => import("@/app/share/decision/[token]/page"));
 const ShareStack = lazy(() => import("@/app/share/stack/[token]/page"));
 const ShareTrigger = lazy(() => import("@/app/share/trigger/[token]/page"));
 const ShareRun = lazy(() => import("@/app/share/run/[token]/page"));
+const ClosedPicturePage = lazy(() => import("@/app/i/[token]/page"));
 const ReloadOutsideApp = lazyNamed(() => import("@/components/ReloadOutsideApp"), "ReloadOutsideApp");
 
 // Browsing a repository
@@ -461,6 +462,8 @@ export const ROUTES: RouteEntry[] = [
   { path: "share/decision/:token", component: cast(ShareDecision), layout: "share", guestOk: true, guestKind: "public" },
   { path: "share/stack/:token", component: cast(ShareStack), layout: "share", guestOk: true, guestKind: "public" },
   { path: "share/trigger/:token", component: cast(ShareTrigger), layout: "share", guestOk: true, guestKind: "public" },
+  // A closed picture's own address: asks a visitor to sign in, then shows it to people of its workspace.
+  { path: "i/:token", component: cast(ClosedPicturePage), layout: "share", guestOk: true, guestKind: "public" },
   { path: "share/run/:token", component: cast(ShareRun), layout: "share", guestOk: true, guestKind: "public" },
   // A guest's meeting page boots standalone (shareBoot); inside the app this
   // route only turns an in-app navigation into the full load the page needs.

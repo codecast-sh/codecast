@@ -7,6 +7,7 @@
 // optionally materializes the quotes as editable text in the composer (answers
 // stay); "Clear" discards everything.
 
+import { PictureImg } from "./ClosedPicture";
 import React, { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { X, Trash2, PencilLine } from "lucide-react";
@@ -123,7 +124,7 @@ export function PendingBatchRows({ batchKey, proposalId, onJump }: { batchKey: s
               {c.image
                 ? (
                   <span className="cc-review-tray-thumb">
-                    <img src={c.image.src} alt="" draggable={false} />
+                    <PictureImg small src={c.image.src} alt="" draggable={false} />
                     {c.image.point && (
                       <span className="cc-review-tray-pin" style={{ left: `${c.image.point.x * 100}%`, top: `${c.image.point.y * 100}%` }} />
                     )}
