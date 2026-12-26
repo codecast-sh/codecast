@@ -1,11 +1,12 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useState, type MouseEvent } from "react";
 import { ArrowDown, ArrowUp, Combine, X, Zap } from "lucide-react";
 import { jointAuthors } from "@codecast/shared/contracts/jointMessage";
 import { useInboxStore } from "../../store/inboxStore";
 import { heldQueueRowsOf, partsOf, type QueueRow } from "../../lib/sharedQueue";
 import { PresenceAvatar } from "../PresenceFacepile";
+import "./sharedQueue.css";
 
 // Messages held for the end of the agent's turn ("Queue for later", ⌘↵),
 // from every person in the session, in the order the session will take them,
@@ -23,6 +24,11 @@ function queueSig(status: any): string {
 export const SharedQueue = memo(function SharedQueue({ conversationId, canSteerQueue }: { conversationId: string; canSteerQueue: boolean }) {
   // Wake only when the line itself changes, not on every status tick.
   useInboxStore((s) => queueSig((s.pendingMessageStatus as any)[conversationId]));
+  // With no hover, a tap on a row shows its buttons and a second tap hides them (sharedQueue.css). A mouse never sees this.
+  const [tapped, setTapped] = useState<string | null>(null);
+  const tap = (e: MouseEvent, id: string) => {
+    if (!(e.target as Element).closest("button")) setTapped((open) => (open === id ? null : id));
+  };
   const st = useInboxStore.getState();
   const rows = heldQueueRowsOf((st.pendingMessageStatus as any)[conversationId]);
   if (rows.length === 0) return null;
@@ -48,7 +54,7 @@ export const SharedQueue = memo(function SharedQueue({ conversationId, canSteerQ
           <span className="tabular-nums">{rows.length}</span>
           <span className="normal-case tracking-normal">· goes in when this turn ends</span>
           {canSteerQueue && (
-            <button type="button" onClick={release} className="ml-auto normal-case tracking-normal text-meta text-sol-cyan hover:underline">
+            <button type="button" data-sv-queue-release onClick={release} className="ml-auto normal-case tracking-normal text-meta text-sol-cyan hover:underline">
               Send now
             </button>
           )}
@@ -60,15 +66,15 @@ export const SharedQueue = memo(function SharedQueue({ conversationId, canSteerQ
             const prev = rows[i - 1];
             const next = rows[i + 1];
             return (
-              <li key={row.message_id} data-sv-queue-row={row.message_id} className="group flex items-center gap-2 px-3 py-1 text-xs border-t border-sol-border/20 first:border-t-0">
+              <li key={row.message_id} data-sv-queue-row={row.message_id} data-tapped={tapped === row.message_id || undefined} onClick={canSteerQueue ? (e) => tap(e, row.message_id) : undefined} className="group flex items-center gap-2 px-3 py-1 text-xs border-t border-sol-border/20 first:border-t-0">
                 <span className="w-4 text-right tabular-nums text-sol-text-dim shrink-0">{i + 1}</span>
                 <PresenceAvatar person={{ user_id: row.from_user_id ?? row.message_id, user_name: row.from_name ?? "Someone", user_color: "var(--sol-blue)", user_image: row.from_image }} size={18} ring={false} title={who} />
                 <span className="shrink-0 font-medium text-sol-text">{who}</span>
-                <span className="truncate min-w-0 text-sol-text-muted" title={parts.map((p) => `${p.from}: ${p.body}`).join("\n\n")}>
+                <span data-sv-queue-text className="truncate min-w-0 text-sol-text-muted" title={parts.map((p) => `${p.from}: ${p.body}`).join("\n\n")}>
                   {parts.map((p) => p.body).join("  ·  ")}
                 </span>
                 {canSteerQueue && (
-                  <span className="ml-auto shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <span data-sv-queue-actions className="ml-auto shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                     <QueueButton label="Interrupt the agent and send this next" disabled={false} onClick={() => interruptWith(row)}>
                       <Zap className="w-3 h-3" /><span className="ml-1">Interrupt &amp; send</span>
                     </QueueButton>

@@ -149,6 +149,8 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  `signal`: stops the wait, leaving the line, and throws.
  *  `onDisk`: given the token just before the first ask, to keep where the taker's next run finds it. True says it is
  *  kept, and a stop then leaves the place in line for that run rather than giving it up.
+ *  `stillKept`: whether that token is still there when the wait ends, by a stop or past its `waitMs`. Deleted since, no
+ *  run is coming back for it, and the place, which would only hold up the line, is given up.
  *  `waitMs`: how long to wait in line before throwing LeaseLineWait, leaving the line, or with `keepPlace` keeping
  *  the place for a retake with its `token` (the Merge station runs again; `cast repo lease --wait` exits).
  *  `onLost`: told once each time the lease, once held, is found lost (another holds it, or no renewal for half the lease),
@@ -160,7 +162,7 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  `whileWaiting`: asked after each answer that leaves the taker in line. `{ note }` replaces the note the next asks
  *  leave on the place (the server keeps the newest); `{ leave }` gives the place up and throws LeftLine with its words.
  *  `now` and `sleep` stand in for the clock and the waits between asks. */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; stillKept?: () => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
   const pollMs = o.pollMs ?? POLL_MS;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
@@ -183,7 +185,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     if (o.signal?.aborted) {
       // Stopped before the first ask, a taker with a file has nothing of its own in line to give up: a token it was
       // given is an earlier run's place, still in that file.
-      if (onDisk === false || !o.onDisk) await ask("release").catch(() => {});
+      if (onDisk === false || !o.onDisk || o.stillKept?.() === false) await ask("release").catch(() => {});
       throw new Error(`stopped waiting for the lease on ${o.repository}`);
     }
     onDisk ??= o.onDisk?.(token) ?? false;
@@ -197,7 +199,7 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     });
     const out = r === null ? waitedOut(told) : r?.held ? null : waitedOut(placeOf(r));
     if (out) {
-      if (!o.keepPlace) await ask("release").catch(() => {});
+      if (!o.keepPlace || o.stillKept?.() === false) await ask("release").catch(() => {});
       throw out;
     }
     if (r === null) { await pause(askAgainIn(pollMs, ++failed)); continue; }

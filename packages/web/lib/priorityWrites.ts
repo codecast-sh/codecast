@@ -50,7 +50,7 @@ function doneUndoable(label: string, isDone: () => boolean, press: () => void, u
 }
 
 /** Every priority control, each reporting a refusal through `onError`; a check-off also records its undo. */
-export function priorityWrites(onError: (message: string) => void): PriorityWrites {
+export function priorityWrites(onError: (message: string, error: unknown) => void): PriorityWrites {
   const st = () => useInboxStore.getState() as any;
   const held = () => Object.fromEntries(KEYS.map((k) => [k, st()[k] ?? {}])) as Record<string, Rows>;
   const run = (write: () => Promise<unknown>) => {

@@ -159,3 +159,13 @@ test("the sheet sits above every window level an installed app can reach, so an 
   assert.match(tray, /level = \.popUpMenu/);
   assert.ok(above("pop-up-menu"));
 });
+
+test("the address a page opens from rides the request for the sheet to show, and only a text one", () => {
+  const { consent } = rig();
+  consent.ask({ kind: "install", info: INFO, asked: [], current: [], added: [], pageAddress: "pages.example.com/k3j2h4ab" });
+  assert.equal(consent.get("c1").pageAddress, "pages.example.com/k3j2h4ab");
+  consent.ask({ kind: "install", info: { ...INFO, slug: "zzzz1234" }, asked: [], current: [], added: [], pageAddress: { host: "x" } });
+  assert.equal("pageAddress" in consent.get("c2"), false);
+  consent.ask({ kind: "install", info: { ...INFO, slug: "yyyy1234" }, asked: [], current: [], added: [] });
+  assert.equal("pageAddress" in consent.get("c3"), false, "a codecast.sh install shows what it always did");
+});

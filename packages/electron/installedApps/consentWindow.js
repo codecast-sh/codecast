@@ -109,6 +109,8 @@ function createConsentWindows({ createWindow, url, display, newId = () => crypto
       asked: uniq(request.asked),
       current: uniq(request.current),
       added: uniq(request.added),
+      // Where the page opens from, for an app from a self-hosted server (host.js): the sheet shows it.
+      ...(typeof request.pageAddress === "string" && request.pageAddress ? { pageAddress: request.pageAddress } : {}),
     };
     let resolve;
     const promise = new Promise((r) => (resolve = r));
