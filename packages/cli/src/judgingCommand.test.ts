@@ -76,6 +76,7 @@ describe("an agent judge tried on a stored moment", () => {
     expect(text).toContain("session: /tmp/t/try-1-mo-6476");
   });
   test("a failed session says why", () => {
+    expect(formatAgentTry({ moment: "mo-2", ok: false, error: "left out", refused: "left out", findings: [], account: "", took_ms: 0, notional_usd: 0, dir: "" })).toBe("mo-2: refused, nothing ran: left out");
     expect(formatAgentTry({ moment: "a.json", ok: false, error: "the findings turn ended without an answer", findings: [], account: "claude3", took_ms: 0, notional_usd: 0, dir: "/tmp/x" })).toContain("a.json: failed, the findings turn ended without an answer");
   });
 });
