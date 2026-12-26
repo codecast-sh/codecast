@@ -218,6 +218,25 @@ describe("claude sdk host as its own process", () => {
     expect(results[0]).toBe("done");
   }, 240_000);
 
+  // 2026-12-26: under systemd the daemon's PATH is bare, and agents on the cloud hosts got "bun: command not found".
+  test("a host started by a daemon with a bare PATH finds the tools in the agent dirs", async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const seen = path.join(world.dir, "host-path");
+    const saved = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin";
+    try {
+      const client = await launchSdkHost(world.spec(), { castArgv, shellPrefix: `printf %s "$PATH" > '${seen}'; `, dir: world.hostDir, noLaunchd: true, startTimeoutMs: 120_000 });
+      stops.push(async () => { await client.stop(); });
+    } finally {
+      process.env.PATH = saved;
+    }
+    const dirs = fs.readFileSync(seen, "utf8").split(":");
+    expect(dirs).toContain(`${process.env.HOME}/.bun/bin`);
+    expect(dirs).toContain(`${process.env.HOME}/.local/bin`);
+    expect(dirs).toContain("/usr/bin");
+  }, 240_000);
+
   test("a host that dies mid-turn is reported gone, and a resumed host continues the session", async () => {
     const world = fakeWorld(["interrupt", "resume"]);
     worlds.push(world);

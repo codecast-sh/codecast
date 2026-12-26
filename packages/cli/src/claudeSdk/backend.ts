@@ -12,7 +12,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { stopLaunchdJob } from "../launchdJob.js";
-import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, readHostState, type SdkHostClient } from "./client.js";
+import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, markStopTold, readHostState, type SdkHostClient } from "./client.js";
 import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, writeFileAtomic } from "./paths.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
@@ -666,14 +666,20 @@ export class ClaudeSdkBackend {
   /** Reattach every host a previous daemon left running. Hosts that died stay bound and resume on demand. */
   async reattachAll(): Promise<string[]> {
     const attached: string[] = [];
-    for (const [conv, b] of this.bindings) {
+    for (const [conv, b] of [...this.bindings]) {
+      // A machine keeps thousands of bindings, and a dead one is judged without waiting on anything: let other work in between.
+      await new Promise((r) => setImmediate(r));
+      if (this.bindings.get(conv) !== b) continue;
       const state = readHostState(b.hostId, this.dir);
+      if (state?.stopTold) continue;
       if (!state || !(await hostProcessAlive(state.pid, b.hostId, this.dir))) {
         // Died while no daemon listened: say so now (nothing else will), and close the cards it left.
         // What it reported last goes first, as a live attach replays it: a turn
         // that ended before the host died must read as ended.
         if (state?.activity) this.deps.activity(conv, b.sessionId, state.activity, b.spec.env.CODECAST_LAUNCH_TOKEN);
         if (state) this.deps.stopped(conv, b.sessionId, "host not running when the daemon started", state.pending.map((p) => p.cardId).filter((id): id is string => !!id));
+        // Once is enough. Told again at every start, 2,449 dead hosts held a Mac's daemon 7 s each time (2026-12-26).
+        if (state) markStopTold(b.hostId, state, this.dir);
         continue;
       }
       // Through ensure, so a delivery racing the reattach shares this attach instead of adopting a second client.

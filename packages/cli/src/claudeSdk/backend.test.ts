@@ -224,6 +224,40 @@ describe("ClaudeSdkBackend", () => {
     expect(second.cards).toEqual([]);
   }, T);
 
+  // 2026-12-26: 2,449 hosts that had died long before were told as stopped again at every daemon start,
+  // in one stretch that let nothing else run for 7 s.
+  test("a host that died while no daemon listened is told once, not at every start, and other work runs in between", async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const ids = Array.from({ length: 20 }, () => crypto.randomUUID());
+    fs.mkdirSync(world.hostDir, { recursive: true });
+    fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify(Object.fromEntries(
+      ids.map((id, i) => [`conv${i}`, { sessionId: id, hostId: id, spec: { ...world.spec(), sessionId: id } }]))));
+    // A pid no process has: the host is gone.
+    const state = (id: string) => ({ sessionId: id, claudeSessionId: id, conversationId: null, pid: 2 ** 30, status: "stopped", init: null, pending: [{ cardId: "card-1" }], lastError: null, activity: { status: "idle", ts: 1 }, startedAt: 1 });
+    for (const id of ids) fs.writeFileSync(sdkHostPaths(id, world.hostDir).state, JSON.stringify(state(id)));
+
+    const first = makeBackend(world);
+    let told: number | null = null;
+    setImmediate(() => { told = first.stopped.length; });
+    expect(await first.backend.reattachAll()).toEqual([]);
+    expect(first.stopped.length).toBe(ids.length);
+    expect(first.activity.length).toBe(ids.length);
+    expect(told as number | null).toBeLessThan(ids.length);
+
+    const second = makeBackend(world);
+    expect(await second.backend.reattachAll()).toEqual([]);
+    expect(second.stopped).toEqual([]);
+    expect(second.activity).toEqual([]);
+    expect(await second.backend.hostVerdict("conv0")).toBe("exited");
+
+    // A host started since writes its own state, so its death is told again.
+    fs.writeFileSync(sdkHostPaths(ids[3]!, world.hostDir).state, JSON.stringify(state(ids[3]!)));
+    const third = makeBackend(world);
+    await third.backend.reattachAll();
+    expect(third.stopped.length).toBe(1);
+  }, T);
+
   // 2026-12-08: a Mac's daemon was frozen when 23 sessions were killed, so the
   // kills expired unrun, and each boot re-attached the hosts and kept them going.
   // A Close reaches the machine the same way, so a closed session counts too: the
