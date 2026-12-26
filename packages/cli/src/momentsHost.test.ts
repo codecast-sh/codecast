@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "./proc.js";
 import { extractorLastWords, pruneHostMoments, runExtractor, shadowDir, tickMoments, type MomentClaim } from "./momentsHost.js";
-import { readPublishSet } from "./momentsCommand.js";
+import { publishRoot, readPublishSet } from "./momentsCommand.js";
 
 let root: string;
 let data: string;
@@ -69,6 +69,33 @@ describe("what a checkout publishes", () => {
     expect(set.judges.map((j) => [j.name, j.moment, j.mode, j.projects])).toEqual([["comms", "conversation", "live", ["Agent Quality"]]]);
     expect(set.problems.some((p) => p.includes("Bad Name.ts"))).toBe(true);
     expect(set.problems.some((p) => p.includes("broken.md"))).toBe(true);
+  }, 60_000);
+});
+
+describe("where a publish binds its extractors", () => {
+  test("the repository's own checkout, from any folder in it; a worktree is refused and names that checkout", async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "moments-root-")));
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+    try {
+      const repo = path.join(dir, "product");
+      fs.mkdirSync(path.join(repo, ".codecast/moments"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".codecast/moments/conversation.ts"), "console.log('{}');\n");
+      git(repo, "init", "-q");
+      git(repo, "add", ".");
+      git(repo, "commit", "-qm", "x");
+      git(repo, "worktree", "add", "-q", path.join(repo, ".codecast/worktrees/state-audit"));
+      git(repo, "worktree", "add", "-q", path.join(dir, "elsewhere"));
+      expect(await publishRoot(repo)).toEqual({ root: repo });
+      expect(await publishRoot(path.join(repo, ".codecast/moments"))).toEqual({ root: repo });
+      for (const wt of [path.join(repo, ".codecast/worktrees/state-audit"), path.join(dir, "elsewhere")]) {
+        const at = await publishRoot(path.join(wt, ".codecast"));
+        expect(at).toEqual({ root: wt, worktree: expect.stringContaining(`is a worktree`) });
+        expect((at as { worktree: string }).worktree).toEndWith(`cd ${repo}`);
+      }
+      expect(await publishRoot(dir)).toEqual({ error: expect.stringContaining("inside the product's repository") });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 });
 

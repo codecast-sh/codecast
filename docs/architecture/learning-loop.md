@@ -196,7 +196,10 @@ same door errors and deploys use, `POST /cli/ingest/<key>`):
   checks are `shared/contracts/moments.ts`.
 - **It runs where it was published.** `cast line moments publish --source
   <name>` sends a checkout's extractors and judges, each at its file's git
-  blob sha, and names this machine as the one that runs them. Its daemon
+  blob sha, and names this machine and checkout as the ones that run them.
+  The checkout is the repository's own: a publish from a worktree is
+  refused, since the worktree goes when its work ends and every moment
+  after it would fail. Its daemon
   claims due moments every minute (`/cli/moments/claim`), runs each extractor
   in the checkout the way a line station runs a script (its own process, the
   checkout as working directory, the event on stdin, a timeout), and hands
