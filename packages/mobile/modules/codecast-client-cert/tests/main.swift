@@ -16,6 +16,7 @@ runStoreTests()
 runPickedTests()
 runChallengeTests()
 runViewerDownloadTests()
+runHooksTests()
 
 if failures.isEmpty {
     print("ok: \(checks) checks")
