@@ -9,8 +9,10 @@
 // first parent as `before` (squash and rebase merges land one commit per push, and pushes seconds apart fall inside
 // one poll), at most QUEUE_CAP. A push that creates the branch, or rewrites it (forced), queues its head alone with
 // no `before`: GitHub's CI then has no diff base and runs every job. A deleted branch queues nothing. A pull request
-// into the pool's branch queues its head when opened, pushed to (synchronize) or reopened, unless it comes from a
-// fork: a fork's code never runs on the pool, which holds the repository's secrets.
+// into the pool's branch queues its head when opened, pushed to (synchronize) or reopened. A pool host runs what it
+// claims with the repository's secrets and caches, so a fork's head is queued only when everyone who could have written
+// it may already push to the repository (forkHeadRefusal): the fork is its author's own, and GitHub says both the
+// author and whoever sent the delivery have write access.
 
 export const QUEUE_CAP = 50;
 const ZERO = /^0{40}$/;
@@ -76,13 +78,31 @@ export function pushedBranch(ref: string): string | null {
 /** The pull request actions that give the pool a new head to run. */
 export const PR_QUEUE_ACTIONS = new Set(["opened", "synchronize", "reopened"]);
 
-/** A pull request's head to queue, or why it is not queued. */
-export function pullRequestQueue(o: { action: string; repository: string; headRepository: string | null; baseRef: string; headSha: string; headRef: string; branch: string }): { commit: QueuedCommit; landing: string } | { skip: string } {
+/** A pull request's head to queue (`fork`: only once forkHeadRefusal clears its people), or why it is not queued. */
+export function pullRequestQueue(o: { action: string; repository: string; headRepository: string | null; baseRef: string; headSha: string; headRef: string; branch: string }): { commit: QueuedCommit; landing: string; fork: boolean } | { skip: string } {
   if (!PR_QUEUE_ACTIONS.has(o.action)) return { skip: `action ${o.action} brings no new head` };
   if (o.baseRef !== o.branch) return { skip: `targets ${o.baseRef}, not ${o.branch}` };
-  if (!o.headRepository || o.headRepository.toLowerCase() !== o.repository.toLowerCase()) return { skip: "from a fork: its code never runs on the pool" };
   if (!SHA.test(o.headSha.toLowerCase())) return { skip: "no head sha" };
-  return { commit: { sha: o.headSha.toLowerCase() }, landing: o.headRef };
+  return { commit: { sha: o.headSha.toLowerCase() }, landing: o.headRef, fork: o.headRepository?.toLowerCase() !== o.repository.toLowerCase() };
+}
+
+/** What GitHub answered for one person's access to the repository (`collaborators/<login>/permission`), or null when it did not answer. */
+export type RepoPermission = "admin" | "write" | "read" | "none" | null;
+
+/**
+ * Why a fork's head may not run on the pool, or null when it may. `opened` and `synchronize` name in `sender` who put
+ * the head there; a `reopened` names only who reopened it, while anyone the fork's owner let in may have pushed since,
+ * so it waits for the next push. A fork someone other than the author owns is refused for the same reason: its owner
+ * can push to it. A permission GitHub did not give is no permission.
+ */
+export function forkHeadRefusal(o: { action: string; headOwner: string | null; author: string | null; authorPermission: RepoPermission; senderPermission: RepoPermission }): string | null {
+  const writes = (p: RepoPermission) => p === "admin" || p === "write";
+  if (!o.author || !o.headOwner || o.headOwner.toLowerCase() !== o.author.toLowerCase()) return "the fork is not its author's own";
+  if (o.action === "reopened") return "it was reopened; push a commit to run it";
+  if (o.authorPermission === null || o.senderPermission === null) return "GitHub did not confirm write access";
+  if (!writes(o.authorPermission)) return "its author has no write access";
+  if (!writes(o.senderPermission)) return "whoever pushed it has no write access";
+  return null;
 }
 
 /** A lease not heartbeated for this long is its dead host's no longer: the next claim takes it over. */

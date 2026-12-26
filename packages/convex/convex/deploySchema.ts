@@ -170,6 +170,9 @@ export const deployTables = {
     // push: a commit on main; pull_request: a landing candidate (its branch in `landing`).
     event: v.union(v.literal("push"), v.literal("pull_request")),
     landing: v.optional(v.string()),
+    // The pull request a fork's head came from. Only the webhook path writes it, after GitHub confirmed its people's
+    // write access (ciForkGate.ts), and the host runs a sha off the repository's own branches only with it.
+    fork_pr: v.optional(v.number()),
     // The flow run that asked for a landing run (`cast ci request`, its station's run_id): the last to ask, when two did.
     // The pool serves the repository lease holder's run first (ciLeases.pending), matched by this against
     // repo_leases.holder_run_id, so its CI never waits behind landings of runs still waiting for the lease.
