@@ -8,6 +8,8 @@
 // private leaves its team's count at once.
 
 import type { Doc, Id } from "../_generated/dataModel";
+import { makeFunctionReference } from "convex/server";
+import { v } from "convex/values";
 import { teamVisibleConvTeam } from "../privacy";
 
 /** The conversation fields a session_starts row derives from. */
@@ -64,7 +66,7 @@ export async function syncSessionStart(db: any, conversationId: Id<"conversation
  * Rows are written through the raw db: they are a derived index, not news
  * for the sync log.
  */
-export function makeSessionStartsDb(db: any, rawDb: any): any {
+export function makeSessionStartsDb(db: any, rawDb: any, scheduler?: any): any {
   if (typeof rawDb?.normalizeId !== "function") return db;
   const isConversation = (id: any) => !!rawDb.normalizeId("conversations", String(id));
   return {
@@ -79,8 +81,11 @@ export function makeSessionStartsDb(db: any, rawDb: any): any {
       return id;
     },
     async patch(id: any, fields: any) {
+      // A session that turns the flag on takes every session started below it along, whichever link gave it (handDownNoMemory).
+      const turnsOn = fields?.no_memory === true && !walking.has(String(id)) && isConversation(id) && (await db.get(id))?.no_memory !== true;
       const res = await db.patch(id, fields);
       if (fields && DERIVED_FROM.some((f) => f in fields) && isConversation(id)) await syncSessionStart(rawDb, id);
+      if (turnsOn) await handDownNoMemory(db, scheduler, handDownItems(id));
       return res;
     },
     async replace(id: any, doc: any) {
@@ -116,4 +121,68 @@ export async function noMemoryFor(ctx: { db: any }, requested: boolean | undefin
     if (inheritNoMemory(row).no_memory) return { no_memory: true };
   }
   return {};
+}
+
+// A session that gets the flag after it has children (a parent linked later, a
+// spawner or a plan handoff learned late) hands it down to everything started
+// below it: its children, the sessions it spawned or was forked into, and the
+// primaries of the runs it started. The wrapper above calls this on any patch
+// that turns the flag on, so no link has to remember to. The walk is a stack of
+// pages, a few pages per mutation, and the rest goes to a scheduled follow-up
+// (spawn.ts handDownNoMemoryPage). It only turns the flag on and skips a row
+// that has it (that row's own descendants were handed it when it got it), so a
+// second run changes nothing.
+
+const HAND_DOWN_SOURCES = ["parent", "spawned", "fork", "run"] as const;
+const HAND_DOWN_PAGE = 25;
+const HAND_DOWN_PAGES = 12;
+
+export type HandDownItem = { id: Id<"conversations">; src: (typeof HAND_DOWN_SOURCES)[number]; after: number | null };
+export const handDownItemsValidator = v.array(v.object({
+  id: v.id("conversations"),
+  src: v.union(v.literal("parent"), v.literal("spawned"), v.literal("fork"), v.literal("run")),
+  after: v.union(v.number(), v.null()),
+}));
+const HAND_DOWN_NEXT = makeFunctionReference<"mutation", { stack: HandDownItem[] }>("spawn:handDownNoMemoryPage");
+/** The rows a walk is patching now. The follow-up writes through the wrapper above, which must not start a walk of its own for them. By row, so a link written beside a walk still gets its own. */
+const walking = new Set<string>();
+
+const handDownItems = (id: Id<"conversations">): HandDownItem[] => HAND_DOWN_SOURCES.map((src) => ({ id, src, after: null }));
+
+const BIRTH_INDEX = {
+  parent: ["by_parent_conversation_id", "parent_conversation_id"],
+  spawned: ["by_spawned_by", "spawned_by_conversation_id"],
+  fork: ["by_forked_from", "forked_from"],
+} as const;
+
+async function childrenPage(db: any, item: HandDownItem): Promise<{ ids: Id<"conversations">[]; after: number | null }> {
+  // A page is read from where the last one ended, by creation time: a function may run only one paginated query.
+  const from = (q: any, field: string) => (item.after === null ? q.eq(field, item.id) : q.eq(field, item.id).gt("_creationTime", item.after));
+  if (item.src === "run") {
+    const runs: Doc<"workflow_runs">[] = await db.query("workflow_runs").withIndex("by_spawner", (q: any) => from(q, "spawner_conversation_id")).take(HAND_DOWN_PAGE);
+    return { ids: runs.flatMap((run) => (run.primary_conversation_id ? [run.primary_conversation_id] : [])), after: runs.length === HAND_DOWN_PAGE ? runs[runs.length - 1]._creationTime : null };
+  }
+  const [index, field] = BIRTH_INDEX[item.src];
+  const rows: Doc<"conversations">[] = await db.query("conversations").withIndex(index, (q: any) => from(q, field)).take(HAND_DOWN_PAGE);
+  return { ids: rows.map((c) => c._id), after: rows.length === HAND_DOWN_PAGE ? rows[rows.length - 1]._creationTime : null };
+}
+
+/** Walks `stack` (a walk's pages still to read), a few pages at a time; what is left goes to the scheduled follow-up. Without a scheduler it runs to the end. */
+export async function handDownNoMemory(db: any, scheduler: any, stack: HandDownItem[]): Promise<void> {
+  for (let pages = 0; stack.length; pages++) {
+    if (scheduler && pages >= HAND_DOWN_PAGES) {
+      await scheduler.runAfter(0, HAND_DOWN_NEXT, { stack });
+      return;
+    }
+    const item = stack.pop()!;
+    const page = await childrenPage(db, item);
+    if (page.after !== null) stack.push({ ...item, after: page.after });
+    for (const id of page.ids) {
+      const row = await db.get(id);
+      if (!row || row.no_memory === true) continue;
+      walking.add(String(id));
+      try { await db.patch(id, { no_memory: true }); } finally { walking.delete(String(id)); }
+      stack.push(...handDownItems(id));
+    }
+  }
 }

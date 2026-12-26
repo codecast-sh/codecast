@@ -1,4 +1,5 @@
-import { mutation } from "./functions";
+import { internalMutation, mutation } from "./functions";
+import { handDownItemsValidator, handDownNoMemory } from "./lib/sessionStarts";
 import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { v } from "convex/values";
 import { boundSessionsOf } from "./lib/taskOwner";
@@ -757,3 +758,9 @@ export async function recordHandStart(ctx: { db: any }, role: any, conversationI
  *  `org_role_hold` stamp). */
 export const HAND_BRIEFING_HEADER = "## You are a hand of ";
 export const isHandBriefing = (text: string | null | undefined) => (text ?? "").trimStart().startsWith(HAND_BRIEFING_HEADER);
+
+/** The rest of a flag's hand-down to the sessions below a session that got it late (lib/sessionStarts.ts handDownNoMemory). */
+export const handDownNoMemoryPage = internalMutation({
+  args: { stack: handDownItemsValidator },
+  handler: async (ctx, args) => handDownNoMemory(ctx.db, ctx.scheduler, args.stack),
+});

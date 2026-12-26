@@ -18,7 +18,6 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
-import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { snoozeChoices } from '@codecast/shared/contracts/snooze';
 import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/decisionPark';
 import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
@@ -31,7 +30,7 @@ import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
 import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { DecisionSource } from '@/components/decisions/DecisionSource';
-import { openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { answeredWords, openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { isOwnWordsTalk } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
@@ -127,7 +126,7 @@ export default function DecisionScreen() {
   // Settled: say how, and move on.
   if (!item) {
     const settled = row && row.status !== 'pending'
-      ? row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}` : row.status === 'withdrawn' ? 'The agent withdrew this question.' : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}` : 'Dismissed.'
+      ? row.status === 'answered' ? answeredWords(row) : row.status === 'withdrawn' ? 'The agent withdrew this question.' : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}` : 'Dismissed.'
       : 'This decision is no longer in your queue.';
     return (
       <>

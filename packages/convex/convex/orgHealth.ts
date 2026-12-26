@@ -851,7 +851,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       name,
       direct_roles,
       decisions_waiting: waiting,
-      flags: capacityFlags({ kind: "person", name, direct_roles }),
+      flags: capacityFlags({ kind: "person" as const, name, direct_roles }),
     });
   }
 

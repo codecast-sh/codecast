@@ -3,6 +3,7 @@ import { ANA_TOKEN, finishBackends, seed } from "./originator.testkit";
 import { CALLER_SESSION_HEADER } from "@codecast/shared/contracts/memoryCaller";
 import { collectOrgSessions } from "./org";
 import { MEMORY_ROUTES, takesAgentRead } from "./lib/noMemory";
+import { TITLE_ROWS } from "./noMemory.openRoutes.testkit";
 
 afterEach(finishBackends);
 
@@ -181,6 +182,15 @@ const CASES: Record<string, (w: World) => Promise<void>> = {
     await linkedTask(w);
     await w.leavesOut("/cli/work/context", { short_id: "ct-9" }, { hidden: HIDDEN, open: OPEN });
   },
+  "/cli/sessions/originator": async (w) => {
+    // A task named without a session reads the sessions tied to it: the one that filed it and those bound to it.
+    const task = await linkedTask(w);
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(task, { created_from_conversation: w.hidden });
+      await ctx.db.patch(w.open, { active_task_id: task });
+    });
+    await w.leavesOut("/cli/sessions/originator", { task: "ct-9" }, { hidden: HIDDEN, open: OPEN });
+  },
   "/cli/work/get": async (w) => {
     await linkedTask(w);
     await w.leavesOut("/cli/work/get", { short_id: "ct-9" }, { hidden: HIDDEN, open: OPEN });
@@ -215,7 +225,21 @@ describe("a listing for an agent leaves out a session without memory", () => {
 
   test("every route that leaves them out through its handler has a case here", () => {
     const handled = Object.entries(MEMORY_ROUTES).filter(([, rule]) => takesAgentRead(rule)).map(([route]) => route).sort();
-    expect(Object.keys(CASES).sort()).toEqual(handled);
+    // The work objects that stay open and name a session only by its title are checked route by route in noMemory.titles.test.ts.
+    expect([...Object.keys(CASES), ...Object.keys(TITLE_ROWS)].sort()).toEqual(handled);
+  });
+
+  test("a task leaves out a session a person moved under one without memory, and that one above it", async () => {
+    const w = await world();
+    const task = await linkedTask(w);
+    const moved = await w.conv({ title: "Moved under it", session_id: "sess-moved" });
+    // The move writes the parent and no flag: the session keeps its own history.
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(moved, { parent_conversation_id: w.hidden });
+      await ctx.db.patch(task, { created_from_conversation: moved });
+      await ctx.db.patch(w.open, { active_task_id: task });
+    });
+    for (const hidden of ["Moved under it", HIDDEN]) await w.leavesOut("/cli/sessions/originator", { task: "ct-9" }, { hidden, open: OPEN });
   });
 
   test("the org scan every scope read goes through", async () => {

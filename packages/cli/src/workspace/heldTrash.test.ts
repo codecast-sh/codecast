@@ -44,6 +44,7 @@ async function endRun(current = false) {
   console.log = () => {};
   const before = new Set(trash());
   try { await releaseEndedRunTree(repo, { worktree: NAME }); } finally { console.log = log; }
+  if (!fs.existsSync(tree())) expect(trash()).toHaveLength(before.size + 1);
   if (!current) for (const t of trash()) if (!before.has(t)) fs.renameSync(t, t.replace(/@.*$/, ""));
 }
 /** Have the host note the listed tree while it stands, then forget the listing, so that its run's end trashes it as an old runner would. */
@@ -347,13 +348,15 @@ test("a known tree goes back, and the newer trash beside it that nothing places 
   await endRun();
   const [old] = trash();
   trashedAgo(old, 120_000);
-  git(repo, "worktree", "add", "-q", tree(), `codecast/${NAME}`);
+  // As a resumed run makes it, with a workspace record: a tree without one is deleted by its run's end at once.
+  expect(await restoreRunWorktree(repo, NAME, `codecast/${NAME}`, { noPorts: true })).toBe("restored");
   fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
   await endRun();
   for (const t of trash()) if (t !== old) trashedAgo(t, 10_000);
   hold(tree());
   expect(await restore()).toEqual([tree()]);
   expect(fs.existsSync(path.join(tree(), "notes.local"))).toBe(false);
+  expect(trash()).toHaveLength(1);
   expect((await sweepTrashAtLowPriority(root())).held.map((h) => h.path)).toEqual(trash()); // too young for its mark, and kept
   makeDue(trash()[0]);
   await staysKept();

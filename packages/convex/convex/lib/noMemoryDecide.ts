@@ -104,7 +104,7 @@ export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: 
     if (!target || !(await canAccessConversation(ctx, userId, target))) continue;
     const error = without_memory
       ? (await startedUnder(ctx, target, top!)) ? null : NO_MEMORY_CALLER_REFUSAL
-      : leavesNoMemory(target) && !(await startedUnder(ctx, target, self)) ? NO_MEMORY_TARGET_REFUSAL : null;
+      : (await treeTop(ctx, target)) && !(await startedUnder(ctx, target, self)) ? NO_MEMORY_TARGET_REFUSAL : null;
     if (!error) continue;
     if (!access.batch) return { error, without_memory };
     left_out.push(ref);

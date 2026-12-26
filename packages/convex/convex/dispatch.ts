@@ -11,7 +11,7 @@ import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionChar
 import { PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
-import { snoozeCore, type ParkWire } from "./decisionSnooze";
+import { snoozeCore, type ParkWire } from "./decisionSnooze"; import { appFormAnswer } from "./lib/decisionVerdict";
 import { writeWaitingOn } from "./lib/waitingOn";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
@@ -126,7 +126,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
+import { MILESTONE_VERBS, answerChosen, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
@@ -245,7 +245,7 @@ export const dispatch = mutation({
       !(hasReceiptCommandId(result) && RECEIPT_OWNS_SERVER_WRITE.has(action))
     ) {
       const close = EXPLICIT_CLOSE_ACTIONS.has(action);
-      await applyPatches(ctx, userId, withoutCommandWrites(action, actionArgs, patches), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs) });
+      await applyPatches(ctx, userId, withoutCommandWrites(action, actionArgs, patches), { forceKill: EXPLICIT_KILL_ACTIONS.has(action), close, cause: `web:${action}`, presence: answerPresence(action, actionArgs), chosen: answerChosen(action, actionArgs) });
     }
 
     const out = sideEffect ? await sideEffect(ctx, userId, actionArgs, result) : undefined;
@@ -364,7 +364,7 @@ export async function applyPatches(
   ctx: HandlerCtx,
   userId: Id<"users">,
   patches: Record<string, Record<string, Record<string, any>>>,
-  opts?: { forceKill?: boolean; close?: boolean; cause?: string; presence?: string }
+  opts?: { forceKill?: boolean; close?: boolean; cause?: string; presence?: string; chosen?: boolean }
 ) {
   let bucketViewChanged = false;
   // Every row this gesture names decides for itself: a lead's cascade never
@@ -445,13 +445,13 @@ export async function applyPatches(
         }
         if (!permitted) continue;
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;
-        // A hosted assistant's question is answered by its owner only, and a
-        // Vault Ask first one by the asking session's owner, whose Approve
-        // takes a passkey grant. The refusal throws, so the outbox treats it as permanent and the client takes
+        // A hosted assistant's question is answered by its owner only, a Vault Ask first one by the asking session's owner,
+        // whose Approve takes a passkey grant, and a form by every field of it. The refusal throws, so the outbox treats it as permanent and the client takes
         // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
         if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe, userId)).length > 0) {
           const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
-          if (refusal) throw new Error(refusal);
+          const form = refusal ? { error: refusal } : appFormAnswer(doc as any, safe, !!opts?.chosen);
+          if ("error" in form) throw new Error(form.error); else Object.assign(safe, form);
         }
         const finalSafe = config.beforePatch ? config.beforePatch(doc, { ...safe }, userId) : safe;
         // Favorite membership belongs to the conversation's runner principal,

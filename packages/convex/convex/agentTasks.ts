@@ -12,6 +12,7 @@ import { extractTitleJson } from "./lib/titleText";
 import { callModel } from "./lib/anthropic";
 import { isRefusalProse } from "./lib/summaryProse";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { hiddenSessions, sessionLeftOut } from "./lib/searchSelf";
 import { enqueuePush } from "./pushRouter";
 import { focusHolds } from "./lib/priorityFocus";
 import { isTeamMember } from "./privacy";
@@ -703,10 +704,13 @@ export const listTasks = query({
     // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
     // list is the armed ones, which is all `cast trigger ls` shows.
     include_finished: v.optional(v.boolean()),
+    // An agent is asking (lib/noMemory.ts): a row keeps its sessions' ids and loses the titles of those sessionLeftOut names.
+    ...hiddenSessions,
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = sessionLeftOut(args);
 
     if (args.originating_conversation_id !== undefined || args.refs) {
       const found = new Map<string, Doc<"agent_tasks">>();
@@ -721,7 +725,7 @@ export const listTasks = query({
       }
       const visible: Doc<"agent_tasks">[] = [];
       for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push(t);
-      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible, leftOut));
     }
 
     if (args.project_id) {
@@ -730,7 +734,7 @@ export const listTasks = query({
       const rows = await ctx.db.query("agent_tasks").withIndex("by_project", (q) => q.eq("project_id", args.project_id)).collect();
       const visible: Doc<"agent_tasks">[] = [];
       for (const t of rows) if ((!args.status || t.status === args.status) && (await canViewTask(ctx, auth.userId, t))) visible.push(t);
-      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible, leftOut));
     }
 
     // Finished triggers pile up for good (4,830 completed on one account by
@@ -749,7 +753,7 @@ export const listTasks = query({
     }));
     const tasks = perStatus.flat().sort((a, b) => a._creationTime - b._creationTime);
 
-    return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks));
+    return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks, leftOut));
   },
 });
 
@@ -955,11 +959,13 @@ export const getDueTasks = query({
     if (!auth) throw new Error("Unauthorized");
 
     const now = Date.now();
-    // This caller's tasks due by now, in run_at order (the order the status
-    // index gave), without reading every other user's schedule on each poll.
+    // This caller's scheduled tasks due by now, in run_at order. A finished
+    // task keeps its run_at, so the status belongs in the range: without it
+    // each poll read every trigger the account ever ran (40 MB, 2026-12-25).
+    // The lower bound leaves out event triggers, which have no run_at.
     const tasks = await ctx.db
       .query("agent_tasks")
-      .withIndex("by_user_run_at", (q) => q.eq("user_id", auth.userId).lte("run_at", now))
+      .withIndex("by_user_status_run_at", (q) => q.eq("user_id", auth.userId).eq("status", "scheduled").gte("run_at", 0).lte("run_at", now))
       .collect();
 
     const limit = args.limit || 5;
@@ -969,7 +975,6 @@ export const getDueTasks = query({
     const watchesPerDevice = new Map<string, number>();
     const dueTasks = [];
     for (const task of tasks) {
-      if (task.status !== "scheduled" || task.user_id !== auth.userId || task.run_at === undefined || !(task.run_at <= now)) continue;
       const device = task.created_device_id ?? "";
       const window = watchPrecheckDue(task) ? watchesPerDevice : perDevice;
       const taken = window.get(device) ?? 0;
@@ -1566,7 +1571,9 @@ export const RUN_CONVERSATION_READS = 2000;
 async function withResolvedRunConversations(
   ctx: TaskCtx,
   userId: Id<"users">,
-  tasks: Doc<"agent_tasks">[]
+  tasks: Doc<"agent_tasks">[],
+  // The sessions an agent is not told of (sessionLeftOut): their rows stay, their titles go.
+  leftOut?: (conv: Doc<"conversations">) => boolean
 ) {
   // Enrich with conversation titles so rows can link to the last run and
   // the originating session without N client queries.
@@ -1591,11 +1598,11 @@ async function withResolvedRunConversations(
   await Promise.all(
     [...convIds].map(async (id) => {
       const conv = await ctx.db.get(id);
-      if (conv) titles.set(id, conv.title || "Untitled");
+      if (conv && !leftOut?.(conv)) titles.set(id, conv.title || "Untitled");
     })
   );
 
-  const uuidToConv = new Map<string, { id: Id<"conversations">; title: string }>();
+  const uuidToConv = new Map<string, { id: Id<"conversations">; title?: string }>();
   await Promise.all(
     [...pendingUuids].map(async (uuid) => {
       const conv = await ctx.db
@@ -1603,7 +1610,7 @@ async function withResolvedRunConversations(
         .withIndex("by_session_id", (q: any) => q.eq("session_id", uuid))
         .filter((q: any) => q.eq(q.field("user_id"), userId))
         .first();
-      if (conv) uuidToConv.set(uuid, { id: conv._id, title: conv.title || "Untitled" });
+      if (conv) uuidToConv.set(uuid, { id: conv._id, title: leftOut?.(conv) ? undefined : conv.title || "Untitled" });
     })
   );
 

@@ -12,6 +12,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { readableConversation, streamMessageRows } from "./conversations";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { canAccessTask } from "./lib/access";
+import { leavesNoMemory } from "./lib/searchSelf";
 import { findTaskByRef } from "./taskEvidence";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import type { ScanCursor } from "./lib/conversationRead";
@@ -70,7 +71,7 @@ async function walkFrom(ctx: any, userId: Id<"users">, start: Conv) {
     title: c.title || "New Session",
     link,
   }));
-  return { chain, stopped, root: hops[hops.length - 1].conversation };
+  return { chain, stopped, quiet: hops.some((h) => leavesNoMemory(h.conversation)), root: hops[hops.length - 1].conversation };
 }
 
 /** The most sessions bound to or handing off a task that its chains start from, the newest kept. */
@@ -101,12 +102,14 @@ async function taskAnchors(ctx: any, task: Doc<"tasks">, worked: boolean): Promi
  * The chains up from the sessions tied to a task (taskAnchors), merged, as far as `userId` may read them: the filing
  * session's alone, or with `worked` the bound and handoff sessions' too.
  */
-async function taskChains(ctx: any, userId: Id<"users">, task: Doc<"tasks">, worked: boolean): Promise<{ chain: ChainEntry[]; stopped?: ChainStop }> {
+async function taskChains(ctx: any, userId: Id<"users">, task: Doc<"tasks">, worked: boolean, agentRead = false): Promise<{ chain: ChainEntry[]; stopped?: ChainStop }> {
   const chain = new Map<string, ChainEntry>();
   let stopped: ChainStop | undefined;
   for (const anchor of await taskAnchors(ctx, task, worked)) {
     if (!(await canOwnerOrTeamAccess(ctx, userId, anchor))) { stopped ??= "access_denied"; continue; }
     const walk = await walkFrom(ctx, userId, anchor);
+    // Another agent reading a task is not told of a session without memory that filed or worked it, nor of one above it (lib/noMemory.ts).
+    if (agentRead && walk.quiet) continue;
     for (const hop of walk.chain) if (!chain.has(hop.conversation_id)) chain.set(hop.conversation_id, hop);
     stopped ??= walk.stopped;
   }
@@ -137,7 +140,7 @@ async function starterOf(ctx: any, run: Doc<"workflow_runs">) {
  * a run no session started, and a task no session is tied to is an error.
  */
 export const chain = internalQuery({
-  args: { api_token: v.string(), conversation_id: v.optional(v.string()), task: v.optional(v.string()), run_id: v.optional(v.string()) },
+  args: { api_token: v.string(), conversation_id: v.optional(v.string()), task: v.optional(v.string()), run_id: v.optional(v.string()), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<(OriginatorHead & Partial<Awaited<ReturnType<typeof starterOf>>>) | { error: string }> => {
     let userId: Id<"users">;
     let start: Conv | null = null;
@@ -183,7 +186,7 @@ export const chain = internalQuery({
     }
     if (task) {
       // A read of a task alone takes the sessions that worked it; beside a session, only the one that filed it.
-      head.task = { short_id: task.short_id ?? String(task._id), ...(await taskChains(ctx, userId, task, worked)) };
+      head.task = { short_id: task.short_id ?? String(task._id), ...(await taskChains(ctx, userId, task, worked, args.agent_read === true)) };
       if (!start && !head.task.chain.length) return { error: `No session you can read is tied to ${args.task}` };
     }
     // Cards asked in any session on the chain, then the task's approval cards: one line per card.

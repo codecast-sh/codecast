@@ -6,6 +6,7 @@
 // conversations.ts loads this one already, and its closure budget
 // (entryClosure.test.ts) has no room for another. What a new session takes from
 // its parents is in lib/sessionStarts.ts.
+import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
@@ -84,6 +85,9 @@ export function selfFamilyTest(ctx: QueryCtx, selfId: Id<"conversations">) {
 export function leavesNoMemory(conv: Pick<Doc<"conversations">, "no_memory">): boolean {
   return conv.no_memory === true;
 }
+
+/** The two fields the gate adds to the body of a route that hides sessions (`reads: "hides"`, lib/noMemory.ts): spread them into the function's args, and give the args to `sessionLeftOut`. */
+export const hiddenSessions = { agent_read: v.optional(v.boolean()), no_memory: v.optional(v.boolean()) };
 
 /** Which sessions a read that stays open (a task's context) leaves out of its answer for an agent: those that ran without memory, and all of them for a caller that runs without memory itself (`no_memory`, which the gate sets). None for a person's own shell. */
 export function sessionLeftOut(args: { agent_read?: boolean; no_memory?: boolean }): ((conv: Pick<Doc<"conversations">, "no_memory">) => boolean) | undefined {

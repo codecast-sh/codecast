@@ -203,7 +203,7 @@ export class ClaudeSdkBackend {
   private readonly tooOldHosts = new WeakSet<SdkHostClient>();
   private readonly registry: string;
 
-  constructor(private readonly deps: ClaudeSdkBackendDeps, private readonly dir: string = sdkHostDir(), private readonly launchOpts: { noLaunchd?: boolean; startTimeoutMs?: number; initTimeoutMs?: number } = {}) {
+  constructor(private readonly deps: ClaudeSdkBackendDeps, private readonly dir: string = sdkHostDir(), private readonly launchOpts: { noLaunchd?: boolean; startTimeoutMs?: number; initTimeoutMs?: number; attachTimeoutMs?: number } = {}) {
     this.registry = path.join(dir, "conversations.json");
     try {
       const saved = JSON.parse(fs.readFileSync(this.registry, "utf-8")) as Record<string, Binding>;
@@ -453,7 +453,7 @@ export class ClaudeSdkBackend {
       if (current && !current.client.gone) return current.client;
       const binding = this.bindings.get(conversationId);
       if (!binding) return null;
-      const attached = await attachSdkHost(binding.hostId, this.dir);
+      const attached = await attachSdkHost(binding.hostId, this.dir, this.launchOpts.attachTimeoutMs);
       if (attached) {
         this.adopt(conversationId, attached);
         // What happened while no daemon listened (a turn ended, a prompt opened) is in the host's
