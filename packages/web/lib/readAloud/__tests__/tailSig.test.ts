@@ -8,11 +8,13 @@ test("the same tail is the same number", () => {
   expect(tailSig(undefined)).toBe(tailSig([]));
 });
 
-test("a new row, a longer reply or a replaced row changes it", () => {
+test("a new row, a longer reply, a replaced row or a tool call changes it", () => {
   const base = tailSig([row(1), row(2)]);
   expect(tailSig([row(1), row(2), row(3)])).not.toBe(base);
   expect(tailSig([row(1), row(2, "xx")])).not.toBe(base);
   expect(tailSig([row(1), row(9)])).not.toBe(base);
+  // A tool call that joins a row already here says its text was not the answer.
+  expect(tailSig([row(1), { ...row(2), tool_calls: [{}] }])).not.toBe(base);
 });
 
 test("only the last few rows count", () => {

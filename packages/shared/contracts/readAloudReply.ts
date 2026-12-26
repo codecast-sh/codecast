@@ -108,7 +108,14 @@ export function mayReadReply(f: ReplyFacts, t: ReplyTiming, settleMs: number = R
 
 // ── The watcher ───────────────────────────────────────────────────────────
 
-export type WatchedMessage = { id: string; role: string; timestamp: number; content?: string | null };
+export type WatchedMessage = {
+  id: string;
+  role: string;
+  timestamp: number;
+  content?: string | null;
+  /** The row carries a tool call: its text, and everything written before it, is the agent narrating. */
+  toolCall?: boolean;
+};
 
 export type ReplyWatcher = {
   /**
@@ -123,7 +130,10 @@ export type ReplyWatcher = {
    * at work). A look with the window hidden or covered forgets all of it, so
    * the next one opens the conversation again. Nothing is read while
    * the turn is open, and then only its last reply (the lines it wrote between
-   * tool calls are the agent narrating, not the answer). `facts` are what the
+   * tool calls are the agent narrating, not the answer). A reply that is not
+   * newer than the newest tool call is never the answer, whatever the turn says:
+   * an interrupted turn ends on such a line. So an answer followed by one last
+   * tool call is not read either. `facts` are what the
    * runtime collects for mayReadReply.
    * Returns the ids to read now and when to look again (null when nothing is
    * waiting on the clock).
@@ -205,6 +215,13 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
         .sort((a, b) => a.timestamp - b.timestamp);
       // When each reply was first seen, whether or not the turn is over: a reply is as new as that.
       for (const m of fresh) if (!arrived.has(m.id)) arrived.set(m.id, t);
+      // What was written up to the newest tool call is narration, and is passed over for good.
+      const newestCall = messages.reduce((at, m) => (m.toolCall ? Math.max(at, m.timestamp) : at), -Infinity);
+      while (fresh.length && fresh[0]!.timestamp <= newestCall) {
+        const { id } = fresh.shift()!;
+        done.add(id);
+        waiting.delete(id);
+      }
       const last = fresh[fresh.length - 1];
       if (!last) return { read: [], recheckIn: null };
       // The turn is running, or waits on the person: whatever it has said so far is narration or a draft.

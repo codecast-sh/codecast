@@ -100,7 +100,7 @@ const NO_KEY = { ok: false, reason: "unconfigured", error: "Read aloud is not co
 const AUDIO = { ok: true, chunk: 0, chunks: 1, truncated: false, mime: "audio/mpeg", audio: new Uint8Array([1]).buffer };
 const LIMITED = { ok: false, reason: "limited", error: "Read aloud limit reached for today" };
 
-type Msg = { _id: string; role: string; timestamp: number; content?: string };
+type Msg = { _id: string; role: string; timestamp: number; content?: string; tool_calls?: unknown[] };
 const reply = (n: number, content: string, timestamp = Date.now()): Msg => ({ _id: mid(n), role: "assistant", timestamp, content });
 const HISTORY = reply(1, "An answer from before.", Date.now() - 60 * 60_000);
 
@@ -243,6 +243,84 @@ test("what a turn says between its tool calls is not read: only its last reply, 
   await settle(WHILE);
   expect(spoken.length).toBe(1);
   await ui.unmount();
+}, 30_000);
+
+test("an interrupted turn that ended on a line with a tool call reads nothing, and the next answer is read", async () => {
+  seed(AUTO, [HISTORY], { agent_status: "working" });
+  const ui = await mount(<ReadAloudRuntime />);
+  await append({ ...reply(2, "Let me look at the config first."), tool_calls: [{ id: "t1", name: "Read", input: "{}" }] });
+  await setTurn({ agent_status: "idle" });
+  await settle(5_500);
+  silent();
+  await append(reply(3, "It was the port."));
+  await until(() => spoken.length > 0, "the answer is read");
+  expect(spoken.join(" ")).not.toContain("Let me look");
+  await ui.unmount();
+}, 30_000);
+
+test("a tool call that joins a line already here keeps it from being read", async () => {
+  seed(AUTO, [HISTORY]);
+  const ui = await mount(<ReadAloudRuntime />);
+  const line = reply(2, "Let me look at the config first.");
+  await append(line);
+  await settle(300);
+  await act(async () => useInboxStore.setState((s: any) => ({ messages: { ...s.messages, [CONV]: [HISTORY, { ...line, tool_calls: [{ id: "t1", name: "Read", input: "{}" }] }] } })));
+  await settle(WHILE);
+  silent();
+  await ui.unmount();
+}, 30_000);
+
+test("a teammate's session is not read by itself, whatever its row says, and one's own is", async () => {
+  seed(AUTO, [HISTORY]);
+  const owner = (user_id: string) => act(async () => useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [CONV]: { ...s.sessions[CONV], user_id } } })));
+  await owner("u2");
+  const ui = await mount(<ReadAloudRuntime />);
+  await append(reply(2, "Let me look at the config first."));
+  await settle(WHILE);
+  await append(reply(3, "Now the second file."));
+  await settle(WHILE);
+  silent();
+  await owner("u1");
+  await append(reply(4, "All done."));
+  await until(() => spoken.length > 0, "one's own is read");
+  expect(spoken.join(" ")).toBe("All done.");
+  await ui.unmount();
+}, 30_000);
+
+test("a session with no row here is judged by its conversation, and read by nobody without one", async () => {
+  for (const [user_id, reads] of [["u2", false], [undefined, false], ["u1", true]] as const) {
+    seed(AUTO, [HISTORY], {}, { sessions: {}, conversations: user_id ? { [CONV]: { _id: CONV, user_id } } : {} });
+    await act(async () => useInboxStore.setState({ sessions: {} } as any));
+    const ui = await mount(<ReadAloudRuntime />);
+    await append(reply(2, "Done, the tests pass."));
+    if (reads) await until(() => spoken.length > 0, "one's own is read");
+    else {
+      await settle(WHILE);
+      silent();
+    }
+    await ui.unmount();
+  }
+}, 30_000);
+
+test("a page nobody has clicked yet asks the voice service for nothing, and does once it was", async () => {
+  const activation = { hasBeenActive: false };
+  Object.defineProperty(w.navigator, "userActivation", { value: activation, configurable: true });
+  Object.defineProperty(globalThis.navigator, "userActivation", { value: activation, configurable: true });
+  try {
+    seed(AUTO, [HISTORY]);
+    const ui = await mount(<ReadAloudRuntime />, fakeConvex(AUDIO));
+    await append(reply(2, "Done, the tests pass."));
+    await settle(WHILE);
+    silent();
+    activation.hasBeenActive = true;
+    await append(reply(3, "And the build is green."));
+    await until(() => clips.length > 0, "the next reply is read");
+    expect(vendorCalls.map((c) => c.message_id)).toEqual([mid(3)]);
+    await ui.unmount();
+  } finally {
+    delete (w.navigator as any).userActivation;
+    delete (globalThis.navigator as any).userActivation;
+  }
 }, 30_000);
 
 test("nothing is read while the agent waits on the person", async () => {

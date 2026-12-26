@@ -11,6 +11,7 @@ import { isConvexId } from "../../store/inboxStore";
 import { subscribeWalkie } from "../../lib/calls/walkie";
 import { useReadNewReplies, type NewReply } from "../../hooks/useReadNewReplies";
 import { claimReply, voiceHeldElsewhere } from "../../lib/readAloud/crossWindow";
+import { pageMayStartSound } from "../../lib/readAloud/pageSound";
 import { readAloudBusy, readAloudState, startAutoReadAloud, subscribeReadAloud } from "../../lib/readAloud/player";
 import { storedDrift } from "../../lib/readAloud/useReadAloud";
 
@@ -30,7 +31,8 @@ const subscribeVisibility = (cb: () => void) => {
 
 /** The reply goes to the voice, once, if this window wins the right to it. */
 function readReply(conversationId: string, reply: NewReply): void {
-  if (!isConvexId(reply.messageId)) return;
+  // Asked before the voice service is: a clip the browser will not play is paid for all the same.
+  if (!isConvexId(reply.messageId) || !pageMayStartSound()) return;
   void claimReply(reply.messageId).then((release) => {
     if (!release) return;
     const { idNow, drift } = storedDrift(conversationId, reply.messageId, reply.content);

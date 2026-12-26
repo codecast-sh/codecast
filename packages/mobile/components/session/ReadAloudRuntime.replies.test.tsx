@@ -114,7 +114,7 @@ beforeAll(async () => {
 
 const CONV = 'jx7readaloud'.padEnd(32, '0');
 const mid = (n: number) => `kx7msg${String(n).padStart(3, '0')}`.padEnd(32, '0');
-type Msg = { _id: string; role: string; timestamp: number; content?: string };
+type Msg = { _id: string; role: string; timestamp: number; content?: string; tool_calls?: unknown[] };
 const reply = (n: number, content: string, timestamp = Date.now()): Msg => ({ _id: mid(n), role: 'assistant', timestamp, content });
 const HISTORY = reply(1, 'An answer from before.', Date.now() - 60 * 60_000);
 type Turn = { agent_status?: string; has_pending?: boolean; awaiting_input?: boolean };
@@ -210,6 +210,34 @@ test('what a turn says between its tool calls is not read: only its last reply, 
   await setTurn({ agent_status: 'idle' });
   await until(() => started.length > 0, 'the answer is read');
   expect(started.map((s) => s.text)).toEqual(['All done, everything passes.']);
+});
+
+test('an interrupted turn that ended on a line with a tool call reads nothing, and the next answer is read', async () => {
+  seed(AUTO, [HISTORY], { agent_status: 'working' });
+  await mount();
+  await append({ ...reply(2, 'Let me look at the config first.'), tool_calls: [{ id: 't1', name: 'Read', input: '{}' }] });
+  await setTurn({ agent_status: 'idle' });
+  await settle(5_500);
+  expect(started).toEqual([]);
+  await append(reply(3, 'It was the port.'));
+  await until(() => started.length > 0, 'the answer is read');
+  expect(started.map((s) => s.text)).toEqual(['It was the port.']);
+});
+
+test("a teammate's session is not read by itself, and one's own is", async () => {
+  seed(AUTO, [HISTORY]);
+  const owner = (user_id: string) => TestRenderer.act(async () => useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [CONV]: { ...s.sessions[CONV], user_id } } })));
+  await owner('u2');
+  await mount();
+  await append(reply(2, 'Let me look at the config first.'));
+  await settle(WHILE);
+  await append(reply(3, 'Now the second file.'));
+  await settle(WHILE);
+  expect(started).toEqual([]);
+  await owner('u1');
+  await append(reply(4, 'All done.'));
+  await until(() => started.length > 0, "one's own is read");
+  expect(started.map((s) => s.text)).toEqual(['All done.']);
 });
 
 test('a read in progress is never cut: the newest reply waits for it, and only the newest', async () => {

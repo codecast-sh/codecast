@@ -6,10 +6,14 @@
 // effect, never the rows), the turn's facts (useReplyFacts) and the gates the
 // caller holds (shown and in front, a microphone open, a read going, and
 // another window's read), and calls `read` once per reply that may be read now.
+//
+// Only the person's own sessions are followed. A teammate's row is made once, on
+// open, without an agent status, and nothing refreshes it, so its turn would
+// always look over. The speaker on a message still reads a teammate's reply.
 import { useState } from "react";
 import { speakableText } from "@codecast/shared/contracts/readAloud";
 import { createReplyWatcher, type ReplyFacts, type WatchedMessage } from "@codecast/shared/contracts/readAloudReply";
-import { useInboxStore } from "../store/inboxStore";
+import { isForeignRow, useInboxStore, type InboxSession } from "../store/inboxStore";
 import { tailSig, type Row } from "../lib/readAloud/tailSig";
 import { useReplyFacts } from "./useReplyFacts";
 import { useWatchEffect } from "./useWatchEffect";
@@ -28,17 +32,23 @@ export type NewReply = { messageId: string; text: string; content: string | unde
 export function useReadNewReplies(conversationId: string, gates: ReplyGates, read: (reply: NewReply) => void): void {
   const turn = useReplyFacts(conversationId);
   const sig = useInboxStore((s) => tailSig(s.messages[conversationId] as Row[] | undefined));
+  // The conversation stands in for a session that has no row here. With neither, nothing says whose it is.
+  const own = useInboxStore((s) => {
+    const row = (s.sessions[conversationId] ?? s.conversations[conversationId]) as InboxSession | undefined;
+    const me = s.currentUser?._id;
+    return !!row && !!me && !isForeignRow(row, me);
+  });
   const [tick, setTick] = useState(0);
   const [watcher] = useState(() => createReplyWatcher({ speakable: (c) => speakableText(c).length > 0 }));
 
   useWatchEffect(() => {
     const rows = useInboxStore.getState().messages[conversationId] as Row[] | undefined;
     const tail = (rows ?? []).slice(-TAIL_ROWS);
-    const messages: WatchedMessage[] = tail.map((m) => ({ id: m._id, role: m.role, timestamp: m.timestamp, content: m.content }));
+    const messages: WatchedMessage[] = tail.map((m) => ({ id: m._id, role: m.role, timestamp: m.timestamp, content: m.content, toolCall: !!m.tool_calls?.length }));
     const { visible, microphone, playing, otherWindow } = gates;
     const { read: ids, recheckIn } = watcher.observe({
       conversationId,
-      ready: rows !== undefined,
+      ready: rows !== undefined && own,
       messages,
       facts: { ...turn, visible, microphone, playing, otherWindow: otherWindow?.() ?? false },
     });
@@ -50,5 +60,5 @@ export function useReadNewReplies(conversationId: string, gates: ReplyGates, rea
     const h = setTimeout(() => setTick((n) => n + 1), recheckIn + 20);
     return () => clearTimeout(h);
     // `read` and `otherWindow` are read when the effect runs, and wake nothing.
-  }, [conversationId, sig, tick, turn, gates.visible, gates.microphone, gates.playing, watcher]);
+  }, [conversationId, sig, own, tick, turn, gates.visible, gates.microphone, gates.playing, watcher]);
 }

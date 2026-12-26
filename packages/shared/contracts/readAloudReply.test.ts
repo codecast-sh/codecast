@@ -418,6 +418,53 @@ describe("createReplyWatcher", () => {
     expect(look(messages, { status: "idle" }).read).toEqual([]);
   });
 
+  describe("a reply that is not newer than the newest tool call", () => {
+    const call = (id: string, at: number, content = "") => ({ ...msg(id, at, content), toolCall: true });
+    // A conversation that already holds a row: two rows landing in an empty one are history, whatever they carry.
+    const h = msg("h", -9_000, "Earlier.");
+
+    test("is not read when the turn ends on it: the line and the call in one row, or the call in a row of its own", () => {
+      for (const turn of [[call("a", 0, "Let me look at the config first.")], [msg("a", 0, "Let me look at the config first."), call("t", 0)], [msg("a", 0, "Let me look at the config first."), call("t", 300)]]) {
+        const { look, advance } = watch();
+        look([h], { status: "working", live: true });
+        look([h, ...turn], { status: "working", live: true });
+        advance(500);
+        for (let i = 0; i < 6; i++) {
+          expect(look([h, ...turn], i < 3 ? { status: "idle", live: true } : {})).toEqual({ read: [], recheckIn: null });
+          advance(REPLY_QUIET_MS);
+        }
+      }
+    });
+
+    test("is not read when the call joins its row while it holds still", () => {
+      const { look, advance } = watch();
+      look([h]);
+      look([h, msg("a", 0, "Let me look at the config first.")]);
+      advance(900);
+      look([h, call("a", 0, "Let me look at the config first.")]);
+      advance(5000);
+      expect(look([h, call("a", 0, "Let me look at the config first.")]).read).toEqual([]);
+    });
+
+    test("leaves the answer after it to be read", () => {
+      const { look, advance } = watch();
+      look([h]);
+      const turn = [call("a", 0, "Let me look at the config first."), msg("b", 10, "It was the port.")];
+      look([h, ...turn]);
+      advance(1000);
+      expect(look([h, ...turn]).read).toEqual(["b"]);
+    });
+
+    test("an answer followed by one last call is not read", () => {
+      const { look, advance } = watch();
+      look([h]);
+      const turn = [msg("b", 0, "It was the port."), call("t", 10)];
+      look([h, ...turn]);
+      advance(5000);
+      expect(look([h, ...turn]).read).toEqual([]);
+    });
+  });
+
   test("a reply that pauses and then grows is read whole, once the turn ends", () => {
     const { look, advance } = watch();
     look([]);
