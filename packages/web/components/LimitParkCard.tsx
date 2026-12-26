@@ -24,7 +24,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { DISPATCH_REFUSED, latestSessionCommand, switchPending } from "../lib/sessionCommands";
 import { formatResetPhrase, limitResetAsPrinted, limitWindowLabel, parseLimitResetAt } from "../lib/limitReset";
 import type { LimitRecoveryAction } from "../lib/limitRecovery";
-import { continueOnAccount, continueOnModel, familyStandingLabel, limitContinueTarget, otherModelFor } from "../lib/limitContinue";
+import { continueOnAccount, continueOnModel, familyStandingLabel, limitContinueTarget, machineCodexOpensAt, otherModelFor, resumesByItselfAt } from "../lib/limitContinue";
 import { useAccountRecoveryToggles } from "../hooks/useAccountRecoveryToggles";
 import { RecoveryModePicker } from "./RecoveryModeSelect";
 import { Button } from "./ui/button";
@@ -145,10 +145,10 @@ export function LimitParkCard({
     next = `${windowLabel.replace(/ limit$/, "")} is out${best ? "" : " on every account"} — continue on ${otherModelLabel}, or it waits for the reset.`;
   } else if (!device) {
     next = "Parked until the window resets — send a message after that.";
-  } else if (onMachineLogin && (device.auto_continue || device.auto_switch)) {
+  } else if (onMachineLogin && resumesByItselfAt(device, timestamp, resetAt)) {
     nextIcon = <TimerReset className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Resumes on its own when the window resets — nothing to do.";
-  } else if (codex && !ownLogin && (device.auto_continue || device.auto_switch)) {
+  } else if (codex && !onMachineLogin && !ownLogin && resumesByItselfAt(device, timestamp, machineCodexOpensAt(device, now))) {
     // Still on a login the machine has left: its own reset wakes nothing.
     next = "Parked until this machine's current ChatGPT login has room, or you continue it.";
   } else if (codex) {
@@ -167,7 +167,7 @@ export function LimitParkCard({
   } else if (device.auto_switch) {
     nextIcon = <Zap className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Auto-switch is on — moving this session to an account with room, nothing to do.";
-  } else if (device.auto_continue) {
+  } else if (resumesByItselfAt(device, timestamp, resetAt)) {
     nextIcon = <TimerReset className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Resumes on its own when the window resets — nothing to do.";
   } else {

@@ -96,6 +96,41 @@ test("a metered window that rolled reads as open, never as the printed clock aga
   device.codex_accounts.profiles = [gpt];
 });
 
+const RESUMES = "Resumes on its own when the window resets";
+const STAYS = "Parked until you continue it.";
+async function inMode(mode: Record<string, boolean>, run: () => Promise<void>) {
+  const before = { auto_switch: device.auto_switch, auto_continue: device.auto_continue, ask_first: device.ask_first };
+  Object.assign(device, mode);
+  try { await run(); } finally { Object.assign(device, before); }
+}
+
+for (const ask_first of [false, true]) {
+  test(`without auto-switch${ask_first ? ", asking first" : ""}, only a reset the loop still acts on is promised`, () =>
+    inMode({ auto_switch: false, auto_continue: true, ask_first }, async () => {
+      const weekly = (await card("codex", PRINTED)).text;
+      expect(weekly).toContain("Weekly limit on me@chatgpt.test · resets in 2d");
+      expect(weekly).toContain(STAYS);
+      expect(weekly).not.toContain(RESUMES);
+      // Still on a login the machine left, with the machine's own spent for days.
+      const old = (await card("codex", PRINTED, { codex_account: "gone" })).text;
+      expect(old).toContain(STAYS);
+      expect(old).not.toContain("has room");
+      device.codex_accounts.profiles = [{ ...gpt, usage: { fetched_at: now, session: { percent: 100, resets_at: now + 4 * HOUR } } }];
+      expect((await card("codex", PRINTED)).text).toContain(RESUMES);
+      expect((await card("codex", PRINTED, { codex_account: "gone" })).text).toContain("current ChatGPT login has room");
+      device.codex_accounts.profiles = [gpt];
+    }));
+}
+
+test("a Claude limit follows the same rule", () =>
+  inMode({ auto_switch: false, auto_continue: true }, async () => {
+    device.auto_switch_state = {};
+    const at = (h: number) => `${new Date(now + h * HOUR).getUTCHours() % 12 || 12}${new Date(now + h * HOUR).getUTCHours() < 12 ? "am" : "pm"}`;
+    expect((await card("claude_code", `Session limit · resets ${at(3)} (UTC)`)).text).toContain(RESUMES);
+    expect((await card("claude_code", `Weekly limit · resets ${at(12)} (UTC)`)).text).toContain(STAYS);
+    device.auto_switch_state = { last_action: "switch:two", last_action_at: now };
+  }));
+
 test("a card opened after the meter was read again with room says the window is open", async () => {
   device.codex_accounts.profiles = [{ ...gpt, usage: { fetched_at: now - 60_000, weekly: { percent: 0, resets_at: now + 160 * HOUR } } }];
   const { text } = await card("codex", PRINTED, {}, now - 3 * HOUR);
