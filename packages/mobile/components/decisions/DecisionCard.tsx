@@ -28,15 +28,18 @@ import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/us
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { heldForWords, isOwnWordsTalk, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
-import { decisionAnswerLabel } from '@codecast/shared/contracts';
+import { answerWords, unconfirmedWords } from '@codecast/shared/contracts/decisionForm';
 import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
 
 
+/** An answered decision in words, with the fields nobody is known to have chosen named under it. */
+export const answeredWords = (row: SessionDecisionItem): string => [`Answered: ${answerWords(row) ?? ''}`, unconfirmedWords(row)].filter(Boolean).join('\n');
+
 /** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits.
  *  `forMe`: the viewer is one of the people it asks, who answer it while its readers hold it (takesAnswerFrom). */
 function settledOf(row: SessionDecisionItem, forMe = false): string | null {
-  return row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}`
+  return row.status === 'answered' ? answeredWords(row)
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
     : isCheckingDecision(row) && !forMe ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`

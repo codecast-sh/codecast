@@ -4,6 +4,7 @@
 // (lib/messageProvenance.ts). The route drives them through
 // lib/originatorChain.readOriginator. /cli/intent/verify (lib/intentHttp.ts)
 // drives citeRun and typedStep through lib/originatorChain.verifyCitation.
+import { publicPersonName } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
 import { insertTaskComment } from "./tasks";
@@ -59,7 +60,7 @@ export type CardLine = {
 };
 
 const shortIdOf = (c: Conv) => c.short_id ?? String(c._id).slice(0, 7);
-const nameOf = (u: Doc<"users"> | null) => u?.name || u?.github_username || u?.email?.split("@")[0] || null;
+const nameOf = (u: Doc<"users"> | null) => publicPersonName(u);
 
 async function walkFrom(ctx: any, userId: Id<"users">, start: Conv) {
   const { hops, stopped } = await walkOriginatorChain<Conv & { _id: any }>(chainLoader(ctx, (c) => canOwnerOrTeamAccess(ctx, userId, c)), start);

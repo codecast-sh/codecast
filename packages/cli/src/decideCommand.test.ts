@@ -571,6 +571,60 @@ describe("cast decide --category outside the vocabulary", () => {
   });
 });
 
+// Which asks say `check`: the promise that this cast starts the card's readers, so the server holds it for them.
+describe("cast decide asks for readers", () => {
+  const SITE = "https://x.test";
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  let asks: any[] = [];
+  let spec: string;
+  beforeEach(() => {
+    asks = [];
+    spec = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cast-decide-form-")), "spec.json");
+    fs.writeFileSync(spec, JSON.stringify({ question: "How should late orders be refunded?", kind: "form", form: { fields: [
+      { key: "scope", label: "Which orders?", type: "select", options: ["All", "Only the first"] },
+      { key: "when", label: "From when?", type: "select", options: ["Now", "Next month"] },
+    ] } }));
+    console.log = () => {};
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      asks.push(JSON.parse(String(init!.body)));
+      return new Response(JSON.stringify({ id: "d1", short_id: "sd-1" }), { status: 200 });
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+    fs.rmSync(path.dirname(spec), { recursive: true, force: true });
+  });
+  async function posted(...argv: string[]) {
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    program.command("vault"); // --run takes only a command cast has
+    await program.parseAsync(["node", "cast", "decide", ...argv, "--context", "One real case.", "--no-task"]);
+    return asks.at(-1);
+  }
+
+  it("a form of two menus with a page does, like any card with a page", async () => {
+    expect(await posted("--spec", spec, "--report", "PageSlug01")).toMatchObject({ kind: "form", report_slug: "PageSlug01", check: true });
+    expect(await posted("Refund?", "-o", "Yes", "-o", "No", "--report", "PageSlug01")).toMatchObject({ kind: "single", check: true });
+    expect(await posted("Where do bills go?", "--line", "Billing email", "--report", "PageSlug01")).toMatchObject({ kind: "form", check: true });
+  });
+
+  it("an edit always does, and lets the server say whether the card needs them", async () => {
+    await posted("edit", "sd-1", "--report", "PageSlug01");
+    expect(asks.at(-1)).toMatchObject({ action: "edit", report_slug: "PageSlug01", check: true });
+  });
+
+  it("a value ask or a form with no page, and a --run, do not", async () => {
+    expect((await posted("Where do bills go?", "--line", "Billing email")).check).toBeUndefined();
+    expect((await posted("--spec", spec)).check).toBeUndefined();
+    expect((await posted("Let this session read the key?", "--run", "cast vault ls", "--report", "PageSlug01")).check).toBeUndefined();
+  });
+});
+
 describe("the cards' confidence against their answers", () => {
   const row = (answer_label: string, verdict: "ship" | "revise" | "drop", confidence?: number) => ({
     id: answer_label, question: "q", options: [], answer_label,

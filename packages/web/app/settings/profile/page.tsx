@@ -1,5 +1,6 @@
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
+import { useProfileForm } from "../../../hooks/useProfileForm";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { useShallow } from "zustand/react/shallow";
@@ -54,31 +55,9 @@ export default function ProfilePage() {
  *  real value only as hint text below each input. */
 function ProfileSection({ user }: { user: any }) {
   const t = useT();
-  const updateMyProfile = useInboxStore((s) => s.updateMyProfile);
-  const [form, setForm] = useState({
-    name: user.name ?? "", bio: user.bio ?? "", title: user.title ?? "",
-    status: user.status ?? "available", timezone: user.timezone ?? "",
-  });
-
-  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
-  const dirty =
-    form.name !== (user.name ?? "") ||
-    form.bio !== (user.bio ?? "") ||
-    form.title !== (user.title ?? "") ||
-    form.status !== (user.status ?? "available") ||
-    form.timezone !== (user.timezone ?? "");
-
-  // Local-first: the store patches the user and roster rows now (a refusal
-  // rolls back with the standard dispatch toast). Empty strings are sent too:
-  // clearing a field is a real edit, and updateProfile skips only undefined.
+  const { form, set, dirty, save } = useProfileForm(user);
   const handleSave = () => {
-    updateMyProfile({
-      name: form.name,
-      bio: form.bio,
-      title: form.title,
-      status: form.status as "available" | "busy" | "away",
-      timezone: form.timezone,
-    });
+    save();
     toast.success(t("Profile saved"));
   };
 

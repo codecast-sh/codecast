@@ -65,12 +65,14 @@ export function FadeGradient({ colors, style, children, pointerEvents }: { color
  * once clipped the child re-reports the clipped height; latching the tallest
  * height ever measured keeps that from flipping the clip on and off.
  */
-export function CollapsibleBody({ fadeColor, height = 160, labels = ['Show all', 'Show less'], toggleColor, children }: {
+export function CollapsibleBody({ fadeColor, height = 160, labels = ['Show all', 'Show less'], toggleColor, large, children }: {
   fadeColor: string;
   height?: number;
   labels?: [string, string];
   /** The toggle's colour where the surface has its own palette (a hosted card). */
   toggleColor?: string;
+  /** A full-size toggle (44pt, body text) for a surface people read at length. */
+  large?: boolean;
   children: ReactNode;
 }) {
   const Theme = useTheme();
@@ -91,9 +93,9 @@ export function CollapsibleBody({ fadeColor, height = 160, labels = ['Show all',
         {clipped && <FadeGradient colors={[fadeColor + '00', fadeColor]} style={styles.fade} pointerEvents="none" />}
       </RNView>
       {overflows && (
-        <TouchableOpacity onPress={() => setExpanded((e) => !e)} style={styles.toggle} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={expanded ? labels[1] : labels[0]} onPress={() => setExpanded((e) => !e)} style={[styles.toggle, large && styles.toggleLarge]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
           <Feather name={expanded ? 'chevron-up' : 'chevron-down'} size={12} color={toggleColor ?? Theme.textDim} />
-          <RNText style={[styles.toggleText, toggleColor ? { color: toggleColor, fontWeight: '500' } : null]}>{expanded ? labels[1] : labels[0]}</RNText>
+          <RNText style={[styles.toggleText, large && styles.toggleTextLarge, toggleColor ? { color: toggleColor, fontWeight: '500' } : null]}>{expanded ? labels[1] : labels[0]}</RNText>
         </TouchableOpacity>
       )}
     </RNView>
@@ -104,4 +106,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   fade: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 44 },
   toggle: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
   toggleText: { fontSize: 12, color: Theme.textDim },
+  toggleLarge: { minHeight: 44, marginTop: 0 },
+  toggleTextLarge: { fontSize: 15 },
 }));

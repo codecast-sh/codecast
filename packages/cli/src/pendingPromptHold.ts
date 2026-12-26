@@ -90,27 +90,38 @@ export const RESUME_PARK_AFTER = 5;
 export const RESUME_PARK_MAX_MS = 30 * 60_000;
 const RESUME_PARK_STEP_MS = 60_000;
 
-const resumeFailures = new Map<string, { count: number; cause: string; until: number; wake?: ReturnType<typeof setTimeout> }>();
+const resumeFailures = new Map<string, { count: number; cause: string; until: number; fixed?: () => boolean; wake?: ReturnType<typeof setTimeout> }>();
 
 // Count one failed resume. Returns how long the conversation is now parked, 0
 // while it is below the threshold. Logs only when the park starts or its cause
-// changes.
-export function noteResumeFailure(conversationId: string, cause: string, log: (line: string) => void, now: number = Date.now()): number {
+// changes. `fixed` says the cause is gone: the wait ends at the next scan that finds it so.
+export function noteResumeFailure(conversationId: string, cause: string, log: (line: string) => void, now: number = Date.now(), o: { maxMs?: number; fixed?: () => boolean } = {}): number {
+  const maxMs = o.maxMs ?? RESUME_PARK_MAX_MS;
   const prev = resumeFailures.get(conversationId);
   const count = (prev?.count ?? 0) + 1;
-  const waitMs = count < RESUME_PARK_AFTER ? 0 : Math.min(RESUME_PARK_STEP_MS * 2 ** (count - RESUME_PARK_AFTER + 1), RESUME_PARK_MAX_MS);
+  const waitMs = count < RESUME_PARK_AFTER ? 0 : Math.min(RESUME_PARK_STEP_MS * 2 ** (count - RESUME_PARK_AFTER + 1), maxMs);
   clearTimeout(prev?.wake);
   const wake = waitMs ? setTimeout(() => redrive?.(), waitMs) : undefined;
   wake?.unref?.();
-  resumeFailures.set(conversationId, { count, cause, until: now + waitMs, wake });
+  resumeFailures.set(conversationId, { count, cause, until: now + waitMs, fixed: o.fixed, wake });
   if (waitMs && (count === RESUME_PARK_AFTER || cause !== prev?.cause)) {
-    log(`PARKED: conv=${conversationId.slice(0, 12)} after ${count} failed resumes: ${cause}; retrying less often, at most every ${RESUME_PARK_MAX_MS / 60_000} min`);
+    log(`PARKED: conv=${conversationId.slice(0, 12)} after ${count} failed resumes: ${cause}; retrying less often, at most every ${maxMs / 60_000} min`);
   }
   return waitMs;
 }
 
+/** Why a conversation's last resume failed; undefined once one worked. */
+export const resumeFailureCause = (conversationId: string): string | undefined => resumeFailures.get(conversationId)?.cause;
+
 export function resumeParkRemainingMs(conversationId: string, now: number = Date.now()): number {
-  return Math.max(0, (resumeFailures.get(conversationId)?.until ?? 0) - now);
+  const failed = resumeFailures.get(conversationId);
+  return !failed || failed.until <= now || failed.fixed?.() ? 0 : failed.until - now;
+}
+
+/** Something every waiting session may have waited for came back (a sign-in): each is tried now. */
+export function endResumeParks(): void {
+  for (const failed of resumeFailures.values()) failed.until = 0;
+  if (resumeFailures.size) redrive?.();
 }
 
 // A row queued during a park was never attempted, so it has no reason to show
@@ -125,13 +136,16 @@ export function explainParkedRow(
   if (cause && !inFlight && !row.delivery_disposition_reason) repend(cause);
 }
 
-// A message got through, or the session was torn down: start counting again.
+// A message got through, or the session was torn down: start counting again,
+// and send what waited behind the park.
 export function clearResumeFailures(conversationId: string, log: (line: string) => void): void {
   const failed = resumeFailures.get(conversationId);
   if (!failed) return;
   clearTimeout(failed.wake);
   resumeFailures.delete(conversationId);
-  if (failed.count >= RESUME_PARK_AFTER) log(`UNPARKED: conv=${conversationId.slice(0, 12)}`);
+  if (failed.count < RESUME_PARK_AFTER) return;
+  log(`UNPARKED: conv=${conversationId.slice(0, 12)}`);
+  redrive?.();
 }
 
 // "Send anyway": the person read the screen a message was held on and chose

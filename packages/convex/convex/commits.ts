@@ -173,22 +173,26 @@ export const linkCommitToSession = mutation({
 // be attributed and are withheld (fail closed). Giving `commits` an owner
 // column is the real fix; until then these read as "signed in, and either the
 // row is yours by conversation or it is not served".
+// The author's address stays in the row (git history holds it too) and is not in any answer: no screen draws it, and
+// a teammate who hides theirs must not read it here (#602).
+const withoutAddress = <T extends { author_email?: string }>({ author_email: _address, ...rest }: T): Omit<T, "author_email"> => rest;
+
 export async function accessibleCommits<
-  T extends { conversation_id?: Id<"conversations">; team_id?: Id<"teams"> },
+  T extends { conversation_id?: Id<"conversations">; team_id?: Id<"teams">; author_email?: string },
 >(
   ctx: Parameters<typeof canAccessCommit>[0],
   userId: Id<"users">,
   commits: T[],
-): Promise<T[]> {
+): Promise<Omit<T, "author_email">[]> {
   // A repository's commits arrive in long runs that share one session or one
   // team, so the verdict is cached per provenance pair instead of being derived
   // again for every row.
   const verdict = new Map<string, boolean>();
-  const out: T[] = [];
+  const out: Omit<T, "author_email">[] = [];
   for (const c of commits) {
     const key = `${c.conversation_id ?? ""}|${c.team_id ?? ""}`;
     if (!verdict.has(key)) verdict.set(key, await canAccessCommit(ctx, userId, c));
-    if (verdict.get(key)) out.push(c);
+    if (verdict.get(key)) out.push(withoutAddress(c));
   }
   return out;
 }
@@ -210,7 +214,7 @@ export const getCommitsForConversation = query({
       )
       .collect();
 
-    return commits.sort((a, b) => b.timestamp - a.timestamp);
+    return commits.sort((a, b) => b.timestamp - a.timestamp).map(withoutAddress);
   },
 });
 

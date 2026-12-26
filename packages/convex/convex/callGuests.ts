@@ -105,7 +105,8 @@ import { newSlug } from "./lib/slug";
 import { nudgeRecordingForShare, roomFilming, roomRecordingState } from "./lib/callRecordingRuns";
 import { kickShareFeed } from "./callShareFeed";
 import { guestNoticeValidator } from "./lib/callValidators";
-import { personImage, publicPersonLabel, teammateLabel } from "./lib/personLabel";
+import { personImage, publicPersonLabel } from "./lib/personLabel";
+import { personNamer } from "./lib/personNaming";
 import {
   GUEST_ROSTER_TAIL_MS,
   GUEST_SETTLED_WATCH_MS,
@@ -342,10 +343,11 @@ async function waitingGuests(
  *  link. A teammate's name as teammates see it; it moves only with the link. */
 export async function guestKnocks(ctx: any, roomKey: string, now: number, viewer: { canAnswer: boolean; userId: Id<"users"> }) {
   const creators = new Map<string, string>();
+  const namer = personNamer(ctx, viewer.userId);
   const out = [];
   for (const { guest, link } of await waitingGuests(ctx, roomKey, now)) {
     const by = String(link.created_by);
-    if (!creators.has(by)) creators.set(by, teammateLabel(await ctx.db.get(link.created_by)));
+    if (!creators.has(by)) creators.set(by, await namer.name(await ctx.db.get(link.created_by)));
     out.push({
       from_user: guestIdentity(String(guest._id)),
       from_name: guest.name,
@@ -566,6 +568,7 @@ export const listGuestLinks = query({
     for (const g of await roomGuestRows(ctx, args.room_key, "waiting", now)) if (isGuestPresent(g, now)) count(g.link_id, "waiting");
     for (const g of await admittedGuests(ctx, args.room_key, now)) count(g.link_id, "admitted");
     const out = [];
+    const namer = personNamer(ctx, userId);
     for (const l of links.sort((a, b) => b.created_at - a.created_at)) {
       const creator = await ctx.db.get(l.created_by);
       out.push({
@@ -573,7 +576,7 @@ export const listGuestLinks = query({
         token: l.token,
         path: guestJoinPath(l.token),
         created_by: String(l.created_by),
-        created_by_name: teammateLabel(creator),
+        created_by_name: await namer.name(creator),
         mine: String(l.created_by) === String(userId),
         created_at: l.created_at,
         expires_at: l.expires_at,

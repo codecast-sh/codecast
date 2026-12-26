@@ -8,6 +8,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { api } from '@codecast/convex/convex/_generated/api';
 import type { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { resolveImageThumbs, resolveShowCharacters } from '@codecast/web/lib/uiPrefDefaults';
 import { useSettingsData } from '@codecast/web/hooks/useSyncSettings';
 import { LANE_COPY } from '@codecast/web/components/simple/lane';
@@ -23,6 +24,7 @@ import { PRIORITY_FOCUS_TOPS, focusTopFor, focusTopLabel, type PriorityFocus } f
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
+import { editedProfileValue } from '@/lib/profileEdit';
 import { webLink } from '@/lib/links';
 import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
@@ -133,18 +135,25 @@ function ProfilePage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [editingField, setEditingField] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [editStart, setEditStart] = useState('');
 
   const startEditing = useCallback((field: string, currentValue?: string | null) => {
     setEditingField(field);
     setEditValue(currentValue || '');
+    setEditStart(currentValue || '');
   }, []);
 
   const saveField = useCallback(() => {
     if (!editingField) return;
-    // An emptied field is a real edit: send "" (updateProfile skips undefined).
-    updateMyProfile({ [editingField]: editValue.trim() });
+    // An emptied field is a real edit: send "" (updateProfile skips undefined). A field left as it was shown sends nothing.
+    const value = editedProfileValue(editStart, editValue);
+    if (value !== null) {
+      updateMyProfile({ [editingField]: value }).catch((e: unknown) => {
+        if (!isParkedDispatchError(e)) showNotice("Couldn't save. Try again");
+      });
+    }
     setEditingField(null);
-  }, [editingField, editValue, updateMyProfile]);
+  }, [editingField, editStart, editValue, updateMyProfile]);
 
   const showStatusPicker = useCallback(() => {
     showActionSheet('Set Status', STATUS_OPTIONS.map((s) => ({
@@ -344,7 +353,7 @@ function NotificationsPage() {
                 <RNView key={member._id} style={settingsStyles.row}>
                   <UserAvatar user={member} size={32} />
                   <RNText style={[settingsStyles.label, { flex: 1, marginLeft: Spacing.sm, marginRight: Spacing.md }]} numberOfLines={1}>
-                    {member.name || member.email}
+                    {member.name || member.display_name || member.email}
                   </RNText>
                   <SettingsSwitch value={!muted.includes(member._id)} onValueChange={() => toggleMuteMember(member._id)} />
                 </RNView>

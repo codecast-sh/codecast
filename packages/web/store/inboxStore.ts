@@ -1,5 +1,6 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
-import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark";
+import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
+import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark"; import { leavesFieldsOut } from "@codecast/shared/contracts/decisionForm";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
@@ -382,7 +383,7 @@ import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/setting
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
-import { isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { isRecordedQuote, mirrorQuoteBatch, refileComments, type QuoteDraftWire } from "../lib/quoteDraftWire";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -1620,9 +1621,9 @@ export type DecisionKind = "single" | "multi" | "rank" | "form";
 // What the web hands answerDecision: one index (single), a typed answer, a
 // list of indexes (multi / rank) or a key→value map (form), or a dismissal.
 // `presence`: the passkey grant string an Ask first Approve spends; it rides
-// the dispatch's arguments to the server's gate and is written to no row.
-export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string } | { dismiss: true };
-export type DecisionFormField = { key: string; label: string; type: "text" | "number" | "select" | "bool"; options?: string[] };
+// the dispatch's arguments to the server's gate and is written to no row. So does `chosen`: the person answered every
+// field of the form, where an older app may have filled some in (shared/contracts/decisionForm).
+export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string; chosen?: true } | { dismiss: true };
 export type DecisionHop = { role_id: string; recommendation?: number; note?: string; at: number; passed_at?: number };
 // `via`: the session that carried a person's answer at their word (cast decide answer --for-human).
 export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string };
@@ -1669,7 +1670,8 @@ export type SessionDecisionItem = {
   category?: string;
   category_proposed?: string;
   doc_id?: string;
-  form?: { fields: DecisionFormField[] };
+  form?: import("@codecast/shared/contracts/decisionForm").DecisionForm;
+  answer_unconfirmed?: string[]; // keys of the form fields an older app may have sent untouched (convex lib/decisionVerdict)
   task_id?: string;
   station?: string;
   stack_id?: string;
@@ -2659,7 +2661,7 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
   if (detail.decision !== row) detail.decision = { ...row };
   if (to.kind === "user") {
     const m = teamMembersOf(draft).find((u: any) => String(u._id) === to.id) ?? draft.decisionHandoffParties[decisionId]?.people.find((u: any) => u._id === to.id);
-    detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
+    detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.display_name ?? m?.email ?? "a teammate" }];
     return;
   }
   const r = draft.orgTree?.roles.find((x) => String(x._id) === to.id) ?? (draft as any).viewerRoles?.[to.id];
@@ -3038,33 +3040,7 @@ export function filterInboxScopeFromState(st: TeamInboxIdsState & {
 
 // ── Projection stamps: checking data, never render sources (C1/C6) ──────────
 
-// One stamped row from the overlay payload: the server's placement of a
-// projection MEMBER. Stored per scope in sessionsProjection, NEVER on the
-// session row.
-export type InboxProjectionStamp = {
-  bucket: InboxBucket;
-  work_state: WorkState;
-  asking: boolean;
-  below_fold: boolean;
-  // A client recompute scheduling hint and payload staleness signal; the
-  // stale_bucket twin is never rendered.
-  bucket_stale_at: number | null;
-  stale_bucket: InboxBucket | null;
-};
-
-export type SessionsProjectionSlot = {
-  // The payload's projection version — compared against the client's own
-  // INBOX_PROJECTION_VERSION before any diff (deploy skew = silence + metric).
-  v: number;
-  // The payload's epoch: the compare evaluates the shared module AT this clock.
-  epoch: number;
-  // Receipt time on the monotonic clock — payload age for the compare gates.
-  receivedAtMono: number;
-  tally: { shown: InboxTally; folded: InboxTally };
-  set_digest: string | null;
-  truncated: InboxTruncation[];
-  stamps: Record<string, InboxProjectionStamp>;
-};
+export type { InboxProjectionStamp, SessionsProjectionSlot } from "./livenessSlots";
 
 // The overlay-owned FACT fields as the client preserve list: the base list and
 // every other sessions channel carry null for these (the server strips them),
@@ -3162,6 +3138,11 @@ function applyHeldOverlayFacts(sessions: Record<string, unknown>, pending: Recor
     }
   }
   return pending;
+}
+/** No running feed carries this session's liveness: the personal one, and the team's while its board is up. */
+export function livenessFeedsLeaveOut(s: Pick<InboxStoreState, "sessionsProjection" | "clientState">, id: string): boolean {
+  const ui = s.clientState.ui;
+  return slotsLeaveOut(s.sessionsProjection, ui?.inbox_scope === "team" ? ["mine", `team:${ui.active_team_id ?? ""}`] : ["mine"], id);
 }
 export function __resetHeldOverlayFactsForTests(): void {
   _heldOverlayFacts = {};
@@ -6705,6 +6686,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   commitReviewComment: (conversationId: string, id: string, body: string) => void;
   /** `sent`: the item rides a message that stamps its record, so the record stays. */
   removeReviewComment: (conversationId: string, id: string, sent?: boolean) => void;
+  /** Re-file the comments of one message key under another, in one write: each keeps its id, so an editor open on one carries on. */
+  moveReviewComments: (conversationId: string, from: string, to: string) => void;
   applyReviewVerdict: (conversationId: string, item: PendingComment) => void;
   clearReviewVerdict: (conversationId: string, id: string) => void;
   /** `sent`: ids riding a message that stamps their records, which stay. */
@@ -6898,7 +6881,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Answer a workflow run's open gate (a choice key or free text). */
   respondToGate: (runId: string, response: string) => void;
   setMyStatus: (status: "available" | "busy" | "away") => void;
-  updateMyProfile: (patch: MyProfilePatch) => void;
+  updateMyProfile: (patch: MyProfilePatch) => Promise<unknown>;
   setActiveTeamPointer: (teamId: string | null) => void;
   setWalkiePref: (pref: "team" | "off") => void;
   adoptTimezone: (timezone: string) => void;
@@ -10461,6 +10444,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const liveness = livenessMapOf(payload);
     if (!liveness) return;
     const stamps: Record<string, InboxProjectionStamp> = {};
+    const unstamped: Record<string, true> = {};
     const held: Record<string, Record<string, unknown>> = {};
     const collection = this.sessions;
     // Plain views of the state as this action found it, for the unchanged-row
@@ -10482,7 +10466,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
           bucket_stale_at: row.bucket_stale_at ?? null,
           stale_bucket: row.stale_bucket ?? null,
         };
-      }
+      } else unstamped[id] = true;
       // Field-by-field merge over untyped bags: the payload row is unvalidated
       // wire data and the session row's fact fields are an open set.
       const base = baseSessions[id];
@@ -10507,6 +10491,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         set_digest: projection.set_digest ?? null,
         truncated: Array.isArray(projection.truncated) ? projection.truncated : [],
         stamps,
+        unstamped,
       };
     }
   }),
@@ -10713,6 +10698,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.reviewActiveBlock = 0;
       this.reviewEditingId = null;
     }
+  }),
+  moveReviewComments: sync(function (this: Draft, conversationId: string, from: string, to: string) {
+    const ids = refileComments(this.reviewComments[conversationId], from, to);
+    if (ids.length) afterCommit(() => mirrorQuoteBatch(get(), conversationId, ids));
   }),
   clearReviewComments: sync(function (this: Draft, conversationId: string, sent?: string[]) {
     const list = this.reviewComments[conversationId];
@@ -12439,7 +12428,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   // The identity fields (name, title, bio, timezone, status), same two rows
   // and same authority: the updateMyProfile side effect runs users.updateProfile.
-  updateMyProfile: action(function (this: Draft, patch: MyProfilePatch) {
+  updateMyProfile: asyncAction(function (this: Draft, patch: MyProfilePatch) {
     patchMyProfileInDraft(this, patch);
   }),
 
@@ -16879,7 +16868,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   const row = draft.sessionDecisions[decisionId];
   // Open (pending, or still with its readers, whose people the page lets answer: takesAnswerFrom), or an answer on
   // record a person is changing (answerOpenToChange): the new pick is one more message, naming the answer it replaces.
-  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
+  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row))) || (!("dismiss" in answer) && leavesFieldsOut(row, answer))) return;
   const replaced = row.status === "answered" ? decisionAnswerLabel(row, { answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json }) : undefined;
   // A typed answer still waiting for its pause must not write the draft back.
   cancelDraftWrite(decisionDraftKey(decisionId));
@@ -16891,12 +16880,13 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
     return;
   }
   const answerText = decisionAnswerLabel(row, { answer_index: answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined), answer_text: answer.text, answer_json: answer.json });
-  // Picking the answer already on record changes nothing and tells the agent nothing.
-  if (replaced !== undefined && answerText === replaced) return;
+  // Picking the answer already on record changes nothing and tells the agent nothing, unless it confirms one it was told to doubt.
+  const confirms = replaced !== undefined && answerText === replaced;
+  if (confirms && !row.answer_unconfirmed?.length) return;
   row.status = "answered";
   row.answer_index = answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined);
   row.answer_text = answer.text;
-  row.answer_json = answer.json;
+  row.answer_json = answer.json; row.answer_unconfirmed = undefined;
   row.resolved_at = now;
   // The chosen option enters the session as a normal user message so the
   // parked agent resumes with it — same rail as typing into the composer,
@@ -16911,7 +16901,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   // against its ask and link back to the `cast decide` call.
   // A silent card (a staffing proposal's pointer, org-staffing.md S4) is
   // cleared by the answer and delivers nothing: the author is not woken.
-  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
+  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: confirms ? "This confirms my earlier answer." : `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
   const convId = row.conversation_id;
   // A Run on a `cast decide --run` card (commandRun.ts) is the server's to
   // deliver, with the command's output, once the machine has run it.

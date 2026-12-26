@@ -158,6 +158,8 @@ async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): 
     handle: card.short_id ?? String(card._id),
     version: card.check_version ?? 1,
     question: card.question,
+    kind: card.kind,
+    form: card.form,
     report_url: card.report_slug ? artifactUrl(card.report_slug) : undefined,
     task: task?.short_id,
     asked_in: asker.short_id,
