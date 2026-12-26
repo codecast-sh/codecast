@@ -23,6 +23,8 @@ import { EntityIdPill } from "../EntityIdPill";
 import { PRLinked, PRReviewers } from "./PRLinked";
 import { PRDeployBand, PRReachChip } from "./PRDeploy";
 import { PRShipStrip } from "./PRShipStrip";
+import { ShepherdWakeLimit, type ShepherdWakeLimits } from "./ShepherdWakeLimit";
+import { ShepherdWakesMenu } from "./ShepherdWakesMenu";
 import { usePrDeploy } from "../../hooks/usePrDeploy";
 import { usePullRequestRun } from "../../hooks/useSyncWorkflows";
 import { reviewEarlier, reviewOnHead, type ChangeLink } from "../../lib/ship/changePage";
@@ -245,11 +247,13 @@ const SHEPHERD_EXPLAINED =
 function ShepherdControl({
   pr,
   sessionChoices,
+  wakeLimits,
   onSetShepherd,
 }: {
   pr: any;
   sessionChoices: { id: string; title: string }[];
-  onSetShepherd: (conversationId: string | undefined, enabled: boolean) => void;
+  wakeLimits?: ShepherdWakeLimits | null;
+  onSetShepherd: (conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") => void;
 }) {
   const [picking, setPicking] = useState(false);
   const bound = pr.shepherd_conversation_id as string | undefined;
@@ -311,20 +315,14 @@ function ShepherdControl({
       </span>
       {open && <span style={{ color: accentVar(style.accent) }}>{style.phrase}</span>}
       {open && (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={awake}
-          onClick={() => onSetShepherd(bound, !awake)}
-          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors ${
-            awake ? "bg-sol-green/10 text-sol-green hover:bg-sol-green/20" : "bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
-          }`}
-          title={awake ? "Changes to this pull request wake the session. Click to pause." : "Paused: changes do not wake the session. Click to resume."}
-        >
-          <span className={`h-1.5 w-1.5 rounded-full ${awake ? "bg-sol-green" : "bg-sol-text-dim"}`} />
-          {awake ? "Wakes on changes" : "Paused"}
-        </button>
+        <ShepherdWakesMenu
+          awake={awake}
+          paused={wakeLimits?.paused === true}
+          wakes={pr.shepherd_wakes}
+          onChange={(enabled, wakes) => onSetShepherd(bound, enabled, wakes)}
+        />
       )}
+      {open && awake && <ShepherdWakeLimit limits={wakeLimits} />}
     </div>
   );
 }
@@ -335,6 +333,7 @@ export function PRHeader({
   number,
   openComments,
   sessionChoices,
+  wakeLimits,
   onSetShepherd,
   actions,
   reviews = [],
@@ -360,7 +359,9 @@ export function PRHeader({
   reviews?: PrReviewRow[];
   linkedSessionIds?: string[];
   sessionChoices: { id: string; title: string }[];
-  onSetShepherd: (conversationId: string | undefined, enabled: boolean) => void;
+  /** What keeps reviewers from waking the shepherd (prShepherd.wakeLimits). Nothing is said until it answers. */
+  wakeLimits?: ShepherdWakeLimits | null;
+  onSetShepherd: (conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") => void;
   /** The verbs: review, merge, and the rest. A function receives the way to
    *  open the title editor, which lives in this header. */
   actions?: ReactNode | ((controls: { editTitle: () => void }) => ReactNode);
@@ -481,7 +482,7 @@ export function PRHeader({
         model={deploy}
         authed={authed}
         runVerdict={runReview ? run?.review_verdict?.verdict ?? null : null}
-        shepherd={<ShepherdControl pr={pr} sessionChoices={sessionChoices} onSetShepherd={onSetShepherd} />}
+        shepherd={<ShepherdControl pr={pr} sessionChoices={sessionChoices} wakeLimits={wakeLimits} onSetShepherd={onSetShepherd} />}
       />
       <PRDeployBand model={deploy} />
     </header>

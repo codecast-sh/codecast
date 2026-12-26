@@ -20,6 +20,8 @@ mock.module("../../../lib/ship/changePage", () => ({ reviewOnHead: () => null, r
 mock.module("../../pr/PRDeploy", () => ({ PRDeployBand: () => null, PRReachChip: () => null, PRShipsTo: () => null }));
 // An open PR's shepherd sits in its Shipping strip, whose run read needs Convex: the strip here is the shepherd it is handed.
 mock.module("../../pr/PRShipStrip", () => ({ PRShipStrip: ({ shepherd }: any) => <>{shepherd}</> }));
+// The words come from the store's locale, which this process does not boot: English, as the keys read.
+mock.module("../../../hooks/useI18n", () => ({ useT: () => (message: string, vars?: Record<string, string>) => message.replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? "") }));
 // The session pill resolves titles from the live store; here it is the link
 // it becomes, named by the title the header hands it.
 mock.module("../../EntityIdPill", () => ({
@@ -30,27 +32,108 @@ const { createRoot } = await import("react-dom/client");
 const { PRHeader } = await import("../../pr/PRHeader");
 const container = document.getElementById("root")!;
 const root = createRoot(container);
-const changes: Array<[string | undefined, boolean]> = [];
-const render = (enabled?: boolean) => act(() => root.render(<PRHeader
-  pr={{ title: "Fix test", state: "open", shepherd_conversation_id: "conv_1", shepherd_enabled: enabled }}
+const changes: Array<[string | undefined, boolean, string | undefined]> = [];
+const render = (enabled?: boolean, wakes?: string, wakeLimits?: { owner_unlinked?: true; mine?: boolean; paused?: true } | null) => act(() => root.render(<PRHeader
+  pr={{ title: "Fix test", state: "open", shepherd_conversation_id: "conv_1", shepherd_enabled: enabled, shepherd_wakes: wakes }}
   repository="codecast-sh/codecast" number={12} openComments={0}
   sessionChoices={[{ id: "conv_1", title: "Linked session" }]}
-  onSetShepherd={(id, on) => changes.push([id, on])}
+  wakeLimits={wakeLimits}
+  onSetShepherd={(id, on, wakes) => changes.push([id, on, wakes])}
 />));
-const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+const trigger = () => container.querySelector<HTMLButtonElement>("[data-shepherd-wakes]")!;
+const choose = async (label: string) => {
+  await act(async () => { trigger().click(); });
+  assert.equal(trigger().getAttribute("aria-expanded"), "true");
+  const item = Array.from(container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((el) => el.textContent === label);
+  assert.ok(item, `menu item ${label}`);
+  await act(async () => { item!.click(); });
+  assert.equal(container.querySelector('[role="menu"]'), null);
+};
 
 try {
+  // Not explicitly on: paused, and the state reads without opening the menu.
   await render();
-  assert.equal(toggle().getAttribute("aria-checked"), "false");
+  assert.equal(trigger().dataset.shepherdWakes, "paused");
+  assert.equal(trigger().textContent, "Paused");
+  assert.equal(trigger().getAttribute("aria-label"), null);
   assert.equal(container.querySelector('a[href="/conversation/conv_1"]')?.textContent, "Linked session");
-  await act(() => toggle().click());
-  assert.deepEqual(changes, [["conv_1", true]]);
   await render(true);
-  assert.equal(toggle().getAttribute("aria-checked"), "true");
-  await act(() => toggle().click());
-  assert.deepEqual(changes, [["conv_1", true], ["conv_1", false]]);
+  assert.equal(trigger().dataset.shepherdWakes, "work");
+  assert.equal(trigger().textContent, "Wakes on what needs work");
+  await render(true, "everything");
+  assert.equal(trigger().dataset.shepherdWakes, "everything");
+  assert.equal(trigger().textContent, "Wakes on everything");
+  await render(false, "everything");
+  assert.equal(trigger().dataset.shepherdWakes, "paused");
+
+  // Each choice is one press and says what it chose.
+  await render(true, "work");
+  await choose("Everything");
+  assert.deepEqual(changes, [["conv_1", true, "everything"]]);
+  await choose("Paused");
+  assert.deepEqual(changes.at(-1), ["conv_1", false, undefined]);
   await render(false);
-  assert.equal(toggle().getAttribute("aria-checked"), "false");
+  await choose("What needs work");
+  assert.deepEqual(changes.at(-1), ["conv_1", true, "work"]);
+  // The keyboard: opening puts focus on the checked item, the arrows, Home and End move among the items, Escape and a choice give focus back to the button.
+  const key = (el: Element, k: string) => act(async () => { el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+  const items = () => Array.from(container.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+  const active = () => items().findIndex((el) => el === document.activeElement);
+  await render(true, "everything");
+  await act(async () => { trigger().focus(); trigger().click(); });
+  assert.deepEqual(items().map((el) => el.textContent), ["Paused", "What needs work", "Everything"]);
+  assert.equal(active(), 2, "focus starts on the checked item");
+  await key(document.activeElement!, "ArrowDown");
+  assert.equal(active(), 0, "down wraps to the first");
+  await key(document.activeElement!, "ArrowUp");
+  assert.equal(active(), 2, "up wraps to the last");
+  await key(document.activeElement!, "ArrowUp");
+  assert.equal(active(), 1);
+  await key(document.activeElement!, "End");
+  assert.equal(active(), 2);
+  await key(document.activeElement!, "Home");
+  assert.equal(active(), 0);
+  await key(document.activeElement!, "Escape");
+  assert.equal(container.querySelector('[role="menu"]'), null);
+  assert.equal(document.activeElement, trigger(), "Escape gives focus back to the button");
+  await key(trigger(), "ArrowDown");
+  assert.equal(trigger().getAttribute("aria-expanded"), "true", "the arrow opens it from the button");
+  assert.equal(active(), 2);
+  const before = changes.length;
+  await act(async () => { items()[1].click(); });
+  assert.equal(container.querySelector('[role="menu"]'), null);
+  assert.equal(document.activeElement, trigger(), "a choice gives focus back to the button");
+  assert.deepEqual(changes.slice(before), [["conv_1", true, "work"]]);
+  // A click anywhere else takes focus away without a document listener (Safari never focuses a clicked button): that closes it.
+  await act(async () => { trigger().click(); });
+  assert.equal(trigger().getAttribute("aria-expanded"), "true");
+  await act(async () => { (document.activeElement as HTMLElement).blur(); });
+  assert.equal(container.querySelector('[role="menu"]'), null, "focus leaving closes it");
+  // A press on the button or the list must not move focus (the leaving above would close it before the click lands).
+  await act(async () => { trigger().click(); });
+  const down = (el: Element) => el.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  assert.equal(down(items()[0]), false, "a press on the list is not let move focus");
+  assert.equal(down(trigger()), false, "a press on the button is not let move focus");
+  await act(async () => { trigger().click(); });
+  assert.equal(container.querySelector('[role="menu"]'), null, "the button closes it again");
+  const link = () => container.querySelector('a[href="/settings/accounts"]');
+  const text = () => container.textContent!;
+  await render(true, "work", null);
+  assert.ok(!link() && !text().includes("Only teammates wake it"));
+  await render(true, "work", { owner_unlinked: true, mine: true });
+  assert.equal(link()?.textContent, "Link GitHub to let other reviewers wake it");
+  await render(true, "work", { owner_unlinked: true, mine: false });
+  assert.ok(!link() && text().includes("Only teammates wake it"));
+  await render(false, "work", { owner_unlinked: true, mine: true });
+  assert.ok(!link());
+  // A trigger a person paused leaves the row on: the menu reads Paused by the trigger's own status, and a choice made there is sent as it is.
+  await render(true, "everything", { paused: true });
+  assert.equal(trigger().dataset.shepherdWakes, "paused");
+  assert.equal(trigger().textContent, "Paused");
+  await choose("What needs work");
+  assert.deepEqual(changes.at(-1), ["conv_1", true, "work"]);
+  await render(true, "everything", null);
+  assert.equal(trigger().dataset.shepherdWakes, "everything");
   console.log("PR shepherd default, explicit toggle and session link verified");
 } finally {
   await act(() => root.unmount());

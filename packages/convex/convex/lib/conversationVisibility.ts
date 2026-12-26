@@ -53,6 +53,7 @@ export async function patchConversationVisibility(
     is_private?: boolean;
     auto_shared?: boolean;
     team_visibility?: string;
+    pr_status?: unknown;
   },
   updates: Record<string, any>,
   /** Who moved it; the owner when the caller does not know (a sweep, a late
@@ -83,6 +84,11 @@ export async function patchConversationVisibility(
   if (row) await withOwnersAudit(ctx, row, { user_id: actor }, "visibility", write);
   else await write();
   if (drop) await drop.tell();
+  // Its pull request card holds what its readers may open: a change of readers draws it again. A session with no card
+  // stored has no list that could be stale (one that hid everything shows it at the next wake).
+  if (conversation.pr_status && String(teamVisibleConvTeam(conversation) ?? "") !== String(teamVisibleConvTeam({ ...conversation, ...updates }) ?? "")) {
+    await ctx.scheduler?.runAfter(0, internal.prShepherd.refreshCard, { conversation_id: conversation._id });
+  }
   await flagPriorityRewrite(ctx, conversation as { priority_id?: Id<"priorities"> });
   await settleAcross(ctx, conversation._id);
   // Sharing a temporary session ends its being temporary: the team can read it now.

@@ -304,6 +304,16 @@ describe("age as a phrase", () => {
   });
 });
 
+describe("who wakes the shepherd", () => {
+  test("show says so only while the owner has no linked GitHub account and it is on", () => {
+    const show = (shepherd: Record<string, any>) =>
+      formatPrShow({ pull_request: { repository: "a/b", number: 1, state: "open", updated_at: 1, shepherd: { session_short_id: "jx7mine", ...shepherd } } }, 1);
+    expect(show({ enabled: true, owner_unlinked: true })).toContain("Link GitHub in Settings > Accounts to let other reviewers wake it");
+    expect(show({ enabled: true })).not.toContain("woken by");
+    expect(show({ enabled: false, owner_unlinked: true })).not.toContain("woken by");
+  });
+});
+
 describe("review threads", () => {
   const threads = [
     { short_id: "aaaa0001", file_path: "src/auth.ts", line_number: 12, author: "reviewer", resolved: false, first_line: "This leaks a handle" },

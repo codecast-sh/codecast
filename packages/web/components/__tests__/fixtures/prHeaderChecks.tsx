@@ -20,6 +20,8 @@ mock.module("../../../lib/ship/changePage", () => ({ reviewOnHead: () => null, r
 mock.module("../../pr/PRDeploy", () => ({ PRDeployBand: () => null, PRReachChip: () => null, PRShipsTo: () => null }));
 // An open PR's shepherd sits in its Shipping strip, whose run read needs Convex: the strip here is the shepherd it is handed.
 mock.module("../../pr/PRShipStrip", () => ({ PRShipStrip: ({ shepherd }: any) => <>{shepherd}</> }));
+// The words come from the store's locale, which this process does not boot: English, as the keys read.
+mock.module("../../../hooks/useI18n", () => ({ useT: () => (message: string, vars?: Record<string, string>) => message.replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? "") }));
 // The session pill resolves titles from the live store; here it is the link
 // it becomes, named by the title the header hands it.
 mock.module("../../EntityIdPill", () => ({

@@ -37,6 +37,7 @@ import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { isQuoteRow } from "./lib/quoteRows";
 import { isConversationComment, withoutBorrowedRows } from "./lib/conversationCommentRows";
 import { forgetRevokedMirrorToken, mirrorTokenFor, tokenForPR } from "./lib/prAppAccess";
+import { isAnchored, isThreaded } from "./lib/prPageComments";
 
 const GITHUB_API_BASE = "https://api.github.com";
 // The feed row clips a long summary and expands it on click, so keep the whole
@@ -467,14 +468,15 @@ export const create = mutation({
         : await openPRsTouchingFile(ctx, args.repository, args.file_path);
       const target = targets.filter(Boolean)[0] as Doc<"pull_requests"> | undefined;
       if (target && target.state === "open") {
-        if (!pullRequestId) await ctx.db.patch(commentId, { pull_request_id: target._id });
+        if (!pullRequestId) await ctx.db.patch(commentId, { pull_request_id: (pullRequestId = target._id) });
         await ctx.scheduler.runAfter(0, internal.codeComments.mirrorToGitHub, {
           comment_id: commentId,
           pr_id: target._id,
         });
       }
     }
-
+    // It may wake the session that shepherds the pull request (lib/prWakeAuthor codecastCommentMayWake).
+    if (pullRequestId) await ctx.scheduler.runAfter(0, internal.prShepherd.wakeForCodecastComment, { comment_id: commentId });
     return { comment_id: commentId };
   },
 });
@@ -526,10 +528,10 @@ export const mirrorToGitHub = internalAction({
 
     // A line comment needs a commit to anchor to; without a line there is
     // nothing to anchor and the comment goes on the conversation instead.
-    const anchored = !!(comment.file_path && comment.line_number && pr.head_sha);
+    const anchored = isAnchored(comment, pr.head_sha);
     // GitHub threads review comments only; a reply on the conversation is
     // another conversation comment.
-    const threaded = !!(parent?.github_comment_id && parent.file_path);
+    const threaded = isThreaded(parent);
     const url = threaded
       ? `${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${pr.number}/comments/${parent!.github_comment_id}/replies`
       : anchored
