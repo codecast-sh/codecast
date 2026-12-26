@@ -59,32 +59,34 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
       <View style={[styles.wrap, { backgroundColor: tone + '22', borderColor: tone + '66' }]}>
         <FontAwesome name="exchange" size={12} color={tone} style={{ marginTop: 3 }} />
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.title} numberOfLines={1}>
+          <Text style={styles.title}>
             <Text style={{ color: tone }}>{`${roleFailoverTag(f)} `}</Text>
             {f.from.label}{f.to ? ` → ${f.to.label}` : ''}
           </Text>
-          <Text style={styles.note} numberOfLines={2}>{facts}</Text>
+          <Text style={styles.note}>{facts}</Text>
+          <View style={styles.acts}>
+            {update && (update.state === 'ok' || update.state === 'failed') && (
+              <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); update.press().catch((e) => appAlert('Not updated', e instanceof Error ? e.message : 'Try again')); }} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-update">
+                <Text style={styles.actText}>{update.state === 'failed' ? 'Retry' : 'Update'}</Text>
+              </Pressable>
+            )}
+            {next && (
+              <Pressable onPress={moveNow} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-now">
+                <Text style={styles.actText}>Move now</Text>
+              </Pressable>
+            )}
+            {canMove && back !== 'not_yours' && (
+              <Pressable onPress={moveBack} disabled={back !== 'ok'} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }, back !== 'ok' && { opacity: 0.45 }]} testID="role-failover-back">
+                <Text style={styles.actText}>Move back</Text>
+              </Pressable>
+            )}
+            {canMove && (
+              <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); useInboxStore.getState().keepOrgRoleHere(role._id); }} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-keep">
+                <Text style={styles.actText}>Keep here</Text>
+              </Pressable>
+            )}
+          </View>
         </View>
-        {update && (update.state === 'ok' || update.state === 'failed') && (
-          <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); update.press().catch((e) => appAlert('Not updated', e instanceof Error ? e.message : 'Try again')); }} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-update">
-            <Text style={styles.actText}>{update.state === 'failed' ? 'Retry' : 'Update'}</Text>
-          </Pressable>
-        )}
-        {next && (
-          <Pressable onPress={moveNow} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-now">
-            <Text style={styles.actText}>Move now</Text>
-          </Pressable>
-        )}
-        {canMove && back !== 'not_yours' && (
-          <Pressable onPress={moveBack} disabled={back !== 'ok'} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }, back !== 'ok' && { opacity: 0.45 }]} testID="role-failover-back">
-            <Text style={styles.actText}>Move back</Text>
-          </Pressable>
-        )}
-        {canMove && (
-          <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); useInboxStore.getState().keepOrgRoleHere(role._id); }} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-keep">
-            <Text style={styles.actText}>Keep here</Text>
-          </Pressable>
-        )}
       </View>
     </View>
   );
@@ -95,6 +97,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   wrap: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
   title: { fontSize: 13, fontWeight: '600', color: Theme.text, lineHeight: 17 },
   note: { fontSize: 12, color: Theme.textMuted, lineHeight: 16, marginTop: 1 },
-  act: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth },
+  // Under the text, never beside it: the reason has to be read whole on a small phone. Each button carries its own top gap, so a line with none has no empty row.
+  acts: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 8 },
+  act: { marginTop: 8, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth },
   actText: { fontSize: 12, fontWeight: '600', color: Theme.text },
 }));
