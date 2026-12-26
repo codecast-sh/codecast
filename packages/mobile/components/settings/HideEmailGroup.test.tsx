@@ -12,6 +12,8 @@ const notices: string[] = [];
 mock.module('@/lib/undoBar', () => ({ showNotice: (text: string) => { notices.push(text); } }));
 let parked = false;
 mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => parked }));
+let reported = false;
+mock.module('@codecast/web/lib/dispatchBinding', () => ({ wasDispatchFailureReported: () => reported }));
 
 let storeState: any = {};
 const listeners = new Set<() => void>();
@@ -38,6 +40,7 @@ beforeEach(() => {
   writes.length = 0;
   notices.length = 0;
   parked = false;
+  reported = false;
   refused = false;
   answer = null;
   listeners.clear();
@@ -100,6 +103,15 @@ test('a write parked while offline says nothing: it is still delivered', async (
   parked = true;
   const rows = await mount();
   await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(notices).toEqual([]);
+});
+
+test('a refusal the app already told about is not said twice, and still goes back', async () => {
+  refused = true;
+  reported = true;
+  const rows = await mount();
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(rows()[0].props.value).toBe(false);
   expect(notices).toEqual([]);
 });
 
