@@ -13,6 +13,10 @@
 // - Stop is immediate and final: nothing fetched late ever plays.
 // - Never into an open microphone: the host's `busy` is asked before a message
 //   starts and before each chunk, and what it names is said, not read.
+// - A new reply read by itself (`startAuto`) never cuts what plays, and is
+//   silent about every failure (nobody pressed anything, so nobody is told a
+//   sound was refused). The day's allowance running out ends such reads for the
+//   rest of the day, quietly, and the device's voice does not stand in for it.
 // - One failure is one failure: only "no key on this deployment" is remembered
 //   for every conversation, and a team the vendor may not receive from is
 //   remembered for that team's conversations only.
@@ -80,6 +84,8 @@ export type ReadAloudRequest = {
   text: string;
   /** What the message belongs to (its conversation): a refusal for a team is remembered for it only. */
   scope?: string;
+  /** Read by itself, not asked for: every failure is silent, and the day's allowance ending stops these reads for the day. */
+  auto?: boolean;
   /**
    * How the stored message differs from the words this read began with, or
    * null: "grew" (it still starts as it did: a reply that is being written) or
@@ -145,11 +151,15 @@ const PLAY_FAILED = "Read aloud stopped";
 const FAILED = "Read aloud failed";
 /** Longest a missing key (or a refused team) stays remembered, so a fixed one is noticed. */
 const VENDOR_MEMORY_MS = 5 * 60_000;
+/** How long a spent day's allowance stops the reads of new replies (the allowance is counted over a day). */
+const AUTO_LIMIT_MEMORY_MS = 24 * 60 * 60_000;
 
 export type ReadAloud = {
   readonly state: ReadAloudState;
   /** Read this message now, replacing what plays. */
   start(req: ReadAloudRequest): void;
+  /** Read a new reply, only when nothing plays and the day's allowance has not run out: false when it did not start. */
+  startAuto(req: ReadAloudRequest): boolean;
   /** Stop what plays. */
   stop(): void;
   subscribe(fn: (state: ReadAloudState) => void): () => void;
@@ -169,6 +179,8 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
   let unconfiguredUntil = 0;
   /** A team the vendor may not receive from, by the scope of its messages. */
   const refusedUntil = new Map<string, number>();
+  /** The day's allowance ran out for a new reply: none is read until then. */
+  let autoLimitedUntil = 0;
 
   const set = (next: Partial<ReadAloudState>) => {
     state = { ...state, ...next };
@@ -315,7 +327,10 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         // Nothing played by the vendor, and no reason that forbids another voice: the device reads it.
         // The day's allowance of the vendor voice is spent: the device's voice reads it, with the limit said.
         const limited = refusal === "limited";
-        const spoke = v?.ok === true || played || (!!refusal && FINAL.has(refusal)) || busy;
+        // A new reply that met the spent allowance ends there: no device voice stands in, and the next ones wait for the day.
+        const autoSpent = !!req.auto && limited && !played;
+        if (autoSpent) autoLimitedUntil = now() + AUTO_LIMIT_MEMORY_MS;
+        const spoke = v?.ok === true || played || (!!refusal && FINAL.has(refusal)) || busy || autoSpent;
         if (!spoke && host.speakSystem && req.text) {
           error = limited ? (REFUSAL_LINES.limited ?? null) : null;
           if (error) set({ error });
@@ -340,7 +355,8 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       }
       if (id !== run) return;
       current = null;
-      set({ ...READ_ALOUD_IDLE, error });
+      // Nobody asked for a new reply to be read: whatever went wrong with it is not shown.
+      set({ ...READ_ALOUD_IDLE, error: req.auto ? null : error });
     })();
   };
 
@@ -349,6 +365,11 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       return state;
     },
     start: begin,
+    startAuto(req) {
+      if (state.phase !== "idle" || autoLimitedUntil > now()) return false;
+      begin({ ...req, auto: true });
+      return true;
+    },
     stop() {
       halt();
       if (state.phase !== "idle" || state.error) set({ ...READ_ALOUD_IDLE });

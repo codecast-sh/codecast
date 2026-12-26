@@ -65,6 +65,8 @@ const CURRENT_USER_METADATA_FIELDS = [
   "dictation_enabled",
   // Read aloud (dictation.ts): the reply action reads it off currentUser. Absent is off.
   "read_aloud",
+  // Read new replies (dictation.ts): the reply watcher reads it off currentUser. A dropped field reads as off.
+  "read_aloud_replies",
   // Clear-on-pr switches (Settings > Profile): absent is off, and a dropped field would read as off.
   "clear_sessions_on_pr",
   // Telemetry opt-out (Settings > Profile): absent is off, and a dropped field would read as off.
