@@ -12,16 +12,20 @@
 // within the host included) are ever taken, and all of them are taken as the
 // proxy's, because nothing that answers for a page sets a cookie of its own: the
 // backend's page route (convex/artifactsHttp.ts, the /cli/a/ handler in http.ts)
-// and the artifact edge (infra/artifact-edge) send no Set-Cookie. A test reads
-// those sources and goes red the day one of them does, so that day somebody has
+// and the artifact edge (infra/artifact-edge) send no Set-Cookie. A guard in
+// packages/web (pageAnswersSetNoCookie.guard.test.ts) goes red the day one of them does, so that day somebody has
 // to decide how the page's cookie is told from the proxy's. Until then a cookie
 // the page itself sets in the app is the page's and never leaves the app.
 //
 // A cookie that works beyond the page host would open the rest of the backend, on
 // which an installed page (allow-same-origin) could use it with no headers at all.
-// So a cookie whose Domain covers any host of the backend, or a host-only cookie
-// on a page host that is the backend's host, is never handed over: the install is
-// refused, and a cookie renewed later is dropped.
+// So only a cookie of the page host itself is handed over: one with no Domain, or
+// with exactly the page host as its Domain. A parent domain is refused whether or
+// not a host of the backend is known under it, since Codecast may not know them all
+// (no Convex address saved, or saved later). So is a host-only cookie on a page host
+// that is the backend's host. Refused means the install is, and a cookie renewed
+// later is dropped. Whether the proxy accepts the cookie's session on another host
+// is nothing a cookie says: serverPages.js asks the backend's hosts.
 //
 // Kept free of electron, and of anything else, so it is unit-testable
 // (proxyCookies.test.js).
@@ -103,8 +107,8 @@ function parseSetCookie(line, { now = Date.now(), requestPath = "/" } = {}) {
 
 /**
  * What a cookie of the page host's answer may do:
- *   "ok"        host-only, or a Domain that reaches the page host and no host of the backend
- *   "backend"   it also works on a host of the backend: nothing may be handed over
+ *   "ok"        no Domain, or exactly the page host, with no known host of the backend under it
+ *   "wide"      it works beyond the page host, or on a host of the backend: nothing may be handed over
  *   "foreign"   its Domain does not even take in the page host: a browser refuses it, so does this
  * A host-only cookie (no Domain) works on the page host alone, which is the
  * backend's host too when the two are one host (another port, say).
@@ -114,9 +118,9 @@ function reachOf(cookie, { pageHost, backendHosts }) {
   const backends = [...backendHosts].map(normalizeHost).filter(Boolean);
   if (cookie.domain) {
     if (!domainCovers(cookie.domain, page)) return "foreign";
-    return backends.some((b) => domainCovers(cookie.domain, b)) ? "backend" : "ok";
+    return normalizeHost(cookie.domain) !== page || backends.some((b) => domainCovers(page, b)) ? "wide" : "ok";
   }
-  return backends.includes(page) ? "backend" : "ok";
+  return backends.includes(page) ? "wide" : "ok";
 }
 
 /**
@@ -139,7 +143,7 @@ function handOver(setCookieLines, { pageHost, backendHosts, requestPath = "/", n
       kept.delete(`${cookie.name}\n${cookie.path}`);
       continue;
     }
-    if (reach === "backend") return { problem: "cookie-domain" };
+    if (reach === "wide") return { problem: "cookie-domain" };
     kept.set(`${cookie.name}\n${cookie.path}`, {
       name: cookie.name,
       value: cookie.value,
@@ -154,11 +158,14 @@ function handOver(setCookieLines, { pageHost, backendHosts, requestPath = "/", n
   return { cookies: [...kept.values()].slice(0, MAX_COOKIES) };
 }
 
+/** Every handed-over cookie as a Cookie header, whatever its path: what somebody who holds them can send anywhere. */
+const cookieHeaderOf = (cookies) => cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+
 /** A Cookie request header for `path` from handed-over cookies (what a browser would send), or "". */
 function cookieHeaderFor(cookies, path) {
   const target = String(path || "/");
   const matches = (cp) => target === cp || (target.startsWith(cp) && (cp.endsWith("/") || target[cp.length] === "/"));
-  return cookies.filter((c) => matches(c.path)).map((c) => `${c.name}=${c.value}`).join("; ");
+  return cookieHeaderOf(cookies.filter((c) => matches(c.path)));
 }
 
 /** The Set-Cookie lines of a fetch response (none for a response that cannot say). */
@@ -170,4 +177,4 @@ function setCookiesOf(res) {
   return one ? [one] : [];
 }
 
-module.exports = { normalizeHost, domainCovers, defaultPath, parseSetCookie, reachOf, handOver, cookieHeaderFor, setCookiesOf, MAX_COOKIES };
+module.exports = { normalizeHost, domainCovers, defaultPath, parseSetCookie, reachOf, handOver, cookieHeaderFor, cookieHeaderOf, setCookiesOf, MAX_COOKIES };

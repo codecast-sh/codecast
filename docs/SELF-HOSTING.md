@@ -621,14 +621,16 @@ What the install checks, and turns down in words if it fails:
 
 - The proxy sets a cookie when it lets the headers in. A proxy that sets none cannot be used.
 - The page host answers when it gets only that cookie, with no headers. A proxy that wants the headers on every request (Cloudflare calls it "Strict service token authentication") refuses the cookie, and the app cannot send the headers with its files.
-- The cookie is for the page host alone. A cookie for a parent domain that also covers your web or Convex address, such as `Domain=yourdomain.com`, would open your whole backend, so it is refused. A leading dot or capital letters do not change that.
+- The cookie is for the page host alone: it has no `Domain`, or exactly the page host as its `Domain`. A cookie for a parent domain, such as `Domain=yourdomain.com`, could open your whole backend, so it is refused. In the proxy, leave the cookie's domain setting empty (oauth2-proxy calls it `cookie_domains`).
+- The cookie opens nothing else of your server. A proxy can accept one session on several hosts even when the cookie names only one, so Codecast asks your web address and your Convex address (with its `.convex.site` twin) for their front page, once with the cookie and once with nothing. If the cookie makes a difference, the install is refused. Give the page host an access application of its own in the proxy, separate from the one for your web and Convex addresses. The check covers the addresses Codecast knows, so save the Convex address under Access Headers if you have a separate one.
 
 Limits to know:
 
-- Another program running as you can ask Codecast for this cookie while the app is running, and use it. It works for the page host only, it expires, and it never gives the access headers themselves. The headers stay in Codecast and your computer's secure store.
+- Another program running as you can ask Codecast for this cookie whenever Codecast runs, whether or not the app is open, and use it. It works for the page host only, it expires, and it never gives the access headers themselves. The headers stay in Codecast and your computer's secure store.
 - The app starts like a private window each time: what the page keeps in localStorage, IndexedDB and its own cookies is gone when you quit it. Apps installed from codecast.sh keep their storage.
 - When the cookie expires the app asks Codecast once more, and if the page or one of its files is still refused (a 401 or a 403) it shows a message and stops, with a button to Access Headers. It does not keep trying. A proxy that answers a file with a redirect to its sign-in page is not noticed, so such a page may load without that file.
-- If you remove the headers, or the server, an open app drops its cookie, stops and says so. It loads again when the headers are back.
+- If you remove the headers, or the server, an open app deletes all its cookies, the page's own included, stops and says so. It loads again when the headers are back.
+- An app you installed before you saved any access headers for its server does not ask for the cookie. If the page host needs one now, install the app again.
 - `SameSite` is passed on as the proxy set it, and Secure is always set. A page's files load from the page host itself, which is the same site, so a Lax or Strict cookie goes with them. This has not been measured on a Mac yet.
 
 ### Behind a proxy that asks for a client certificate

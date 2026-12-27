@@ -8,7 +8,8 @@
 // would, over the page host's exact origin, and records what each request carried.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { PageError, createServerPages, SERVER_WORDS } = require("./serverPages");
+const http = require("node:http");
+const { PageError, createServerPages, exchangeProxyCookies, SERVER_WORDS } = require("./serverPages");
 const { sealAccess } = require("../accessHeaders");
 
 const SERVER = "https://codecast.example.com";
@@ -33,12 +34,21 @@ const cookieLine = (extra = "") => `CAS=${COOKIE}; Path=/; HttpOnly; Secure${ext
  *   none      lets the headers in and sets no cookie
  *   strict    wants the headers on every request: the cookie alone is refused
  *   notice    answers the cookie alone with a 200 page of its own, not the app's
- * Every request is recorded with its headers.
+ * Every request to the page host is recorded with its headers in `calls`, every one to
+ * another host in `probes`. `backend` answers those: by default each host has a session
+ * of its own, so everybody without one is sent to sign in.
  */
-function proxy({ mode = "host", cookie = cookieLine(), page = () => json(INFO) } = {}) {
+const signIn = () => new Response("sign in", { status: 302, headers: { location: `https://login.example.com/sign-in?state=${Math.random()}` } });
+const holds = (headers) => (headers.get("cookie") || "").includes(COOKIE);
+function proxy({ mode = "host", cookie = cookieLine(), page = () => json(INFO), pages = PAGES, backend = signIn } = {}) {
   const calls = [];
+  const probes = [];
   const fetchImpl = async (url, init = {}) => {
     const headers = new Headers(init.headers || {});
+    if (!url.startsWith(`${pages}/`)) {
+      probes.push({ url, headers, redirect: init.redirect });
+      return backend(url, headers);
+    }
     calls.push({ url, headers, redirect: init.redirect });
     const lets = headers.get("x-proxy-secret") === TOKEN;
     const withCookie = headers.get("cookie") === `CAS=${COOKIE}`;
@@ -48,7 +58,7 @@ function proxy({ mode = "host", cookie = cookieLine(), page = () => json(INFO) }
     if (lets && mode !== "none") res.headers.append("set-cookie", mode === "parent" ? cookieLine("; Domain=example.com") : cookie);
     return res;
   };
-  return { fetchImpl, calls };
+  return { fetchImpl, calls, probes };
 }
 
 function settingsOf({ chosen = SERVER, access = { [SERVER]: PAIRS } } = {}) {
@@ -90,36 +100,160 @@ test("a cookie for the page host only: handed over, with the headers on the firs
   assert.equal(p.calls[1].headers.get("x-proxy-secret"), null);
   // The answer holds no header value.
   assert.equal(JSON.stringify(got).includes(TOKEN), false);
+  // The backend was asked once with the cookie and once with nothing, never with a header.
+  assert.deepEqual(p.probes.map((c) => [c.url, c.headers.get("cookie"), c.redirect]), [[`${SERVER}/`, `CAS=${COOKIE}`, "manual"], [`${SERVER}/`, null, "manual"]]);
+  assert.ok(p.probes.every((c) => !c.headers.has("x-proxy-id") && !c.headers.has("x-proxy-secret")));
 });
 
 test("a cookie for the parent domain also opens the backend: nothing is handed over and the words say why", async () => {
   const p = proxy({ mode: "parent" });
   assert.equal(await codeOf(ask(pagesOver(p))), "cookie-domain");
   assert.equal(p.calls.length, 1, "no second request, no cookie went anywhere");
-  assert.match(SERVER_WORDS["cookie-domain"], /parent domain/);
+  assert.equal(p.probes.length, 0);
+  assert.match(SERVER_WORDS["cookie-domain"], /cookie's Domain setting/, "the setting to change is named");
   for (const domain of [".EXAMPLE.com", "Example.Com", "example.com."]) {
     const q = proxy({ cookie: cookieLine(`; Domain=${domain}`) });
     assert.equal(await codeOf(ask(pagesOver(q))), "cookie-domain", domain);
   }
 });
 
-test("the Domain of the backend's own Convex host counts too, and a Domain the page host is under but the backend is not does not", async () => {
+test("a parent domain is refused whether or not a host of the backend is known under it, and the page host as Domain is fine", async () => {
   // The backend is reached at codecast.example.com and, when saved, at the Convex address.
   const settings = settingsOf();
   const sealed = sealAccess({ origin: SERVER, convex: "https://convex.corp.test", headers: PAIRS, vault });
   settings.set({ customServerAccess: sealed });
-  const viaConvex = proxy({ cookie: cookieLine("; Domain=corp.test") });
-  assert.equal(await codeOf(ask(pagesOver(viaConvex, settings), { ...PAGE, base: "https://pages.corp.test" })), "cookie-domain");
+  const corp = { ...PAGE, base: "https://pages.corp.test" };
+  for (const saved of [settings, settingsOf()]) {
+    const p = proxy({ cookie: cookieLine("; Domain=corp.test"), pages: corp.base });
+    assert.equal(await codeOf(ask(pagesOver(p, saved), corp)), "cookie-domain");
+  }
+  const suffix = proxy({ cookie: cookieLine("; Domain=co.uk"), pages: "https://pages.co.uk" });
+  assert.equal(await codeOf(ask(pagesOver(suffix), { ...PAGE, base: "https://pages.co.uk" })), "cookie-domain");
   const narrow = proxy({ cookie: cookieLine("; Domain=pages.example.com") });
   assert.equal((await ask(pagesOver(narrow))).cookies.length, 1, "the page host named by its own Domain is fine");
 });
 
 test("the page host a subdomain of the backend's: its host-only cookie is fine, the parent as Domain is refused", async () => {
   const sub = { base: "https://pages.codecast.example.com", server: SERVER, own: false, proxy: true };
-  const host = proxy();
+  const host = proxy({ pages: sub.base });
   assert.equal((await ask(pagesOver(host), sub)).cookies.length, 1);
-  const parent = proxy({ cookie: cookieLine("; Domain=codecast.example.com") });
+  const parent = proxy({ cookie: cookieLine("; Domain=codecast.example.com"), pages: sub.base });
   assert.equal(await codeOf(ask(pagesOver(parent), sub)), "cookie-domain");
+});
+
+/** Settings whose server has the Convex address `convex` saved. */
+function settingsWithConvex(convex) {
+  const settings = settingsOf();
+  settings.set({ customServerAccess: sealAccess({ origin: SERVER, convex, headers: PAIRS, vault }) });
+  return settings;
+}
+const html = (title, status = 200) => new Response(`<html><head><title>${title}</title></head>${Math.random()}</html>`, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+
+test("a host-only cookie whose session the proxy accepts on a host of the backend is refused: web, Convex and its site twin", async () => {
+  const convex = "https://happy-otter-123.convex.cloud";
+  const site = "https://happy-otter-123.convex.site";
+  const doors = {
+    "the page behind the sign-in": (h) => (holds(h) ? html("Codecast") : signIn()),
+    "a 404 behind the sign-in": (h) => (holds(h) ? new Response("", { status: 404 }) : signIn()),
+    "a page where a sign-in page was": (h) => html(holds(h) ? "Codecast" : "Sign in"),
+    "a redirect inside the host": (h) => (holds(h) ? new Response("", { status: 302, headers: { location: "/inbox" } }) : signIn()),
+    "a server error behind the sign-in": (h) => (holds(h) ? new Response("", { status: 502 }) : signIn()),
+    "an answer behind a 403": (h) => (holds(h) ? new Response("ok") : new Response("", { status: 403 })),
+  };
+  for (const origin of [SERVER, convex, site]) {
+    for (const [name, door] of Object.entries(doors)) {
+      const p = proxy({ backend: (url, headers) => (url === `${origin}/` ? door(headers) : signIn()) });
+      assert.equal(await codeOf(ask(pagesOver(p, settingsWithConvex(convex)))), "cookie-domain", `${origin}: ${name}`);
+      assert.deepEqual([...new Set(p.probes.map((c) => c.url))].sort(), [SERVER, convex, site].map((o) => `${o}/`).sort());
+    }
+  }
+});
+
+test("a backend with a session of its own, or open to everybody, does not stand in the way", async () => {
+  const fine = {
+    "a session of its own": signIn,
+    "a refusal either way": () => new Response("", { status: 403 }),
+    "a cookie it does not know, refused in other words": (_, h) => (holds(h) ? new Response("", { status: 403 }) : signIn()),
+    "open to everybody, with a nonce in the page": () => html("Codecast"),
+    "open, nothing at the front page": () => new Response("", { status: 404 }),
+  };
+  for (const [name, backend] of Object.entries(fine)) {
+    const p = proxy({ backend });
+    assert.equal((await ask(pagesOver(p, settingsWithConvex("https://convex.example.com")))).cookies.length, 1, name);
+    assert.equal(p.probes.length, 4, name);
+  }
+});
+
+test("a backend that cannot be asked is no proof that the cookie stays out: nothing is handed over", async () => {
+  const broken = {
+    "no connection": () => { throw new TypeError("fetch failed"); },
+    "no connection with the cookie": (_, h) => { if (holds(h)) throw new TypeError("fetch failed"); return signIn(); },
+    "a server error either way": () => new Response("", { status: 502 }),
+  };
+  for (const [name, backend] of Object.entries(broken)) assert.equal(await codeOf(ask(pagesOver(proxy({ backend })))), "unreachable", name);
+});
+
+test("a cookie for a path is asked with too: whoever holds it can send it to any path", async () => {
+  const p = proxy({ cookie: `CAS=${COOKIE}; Path=/${SLUG}`, backend: (_, h) => (holds(h) ? html("Codecast") : signIn()) });
+  assert.equal(await codeOf(ask(pagesOver(p))), "cookie-domain");
+});
+
+test("the server or its headers removed while an answer is held back: no cookie comes out, at any of the requests", async () => {
+  const stops = {
+    "headers-gone": (settings) => settings.set({ customServerAccess: undefined }),
+    // The page's own server saved again without a trace of it: the same stop.
+    "headers-gone, another server chosen": (settings) => settings.set({ customServer: OTHER_SERVER, customServerAccess: undefined }),
+  };
+  for (const [name, stop] of Object.entries(stops)) {
+    for (const held of ["headers", "cookie", "backend"]) {
+      const settings = settingsOf();
+      const p = proxy();
+      let arrived;
+      let release;
+      const waiting = new Promise((r) => { arrived = r; });
+      const gate = new Promise((r) => { release = r; });
+      const fetchImpl = async (url, init) => {
+        const res = await p.fetchImpl(url, init);
+        const which = !url.startsWith(`${PAGES}/`) ? "backend" : new Headers(init.headers || {}).has("cookie") ? "cookie" : "headers";
+        if (which === held) { arrived(); await gate; }
+        return res;
+      };
+      const code = codeOf(ask(createServerPages({ server: SERVER, settings, vault, fetchImpl })));
+      await waiting;
+      stop(settings);
+      release();
+      assert.equal(await code, "headers-gone", `${name}: ${held}`);
+    }
+  }
+});
+
+test("a page that came to share the backend's origin while an answer was held back gets no cookie either", async () => {
+  let state = "ok";
+  const p = proxy({ backend: () => { state = "own-origin"; return signIn(); } });
+  const getAccess = () => ({ state, pairs: PAIRS });
+  assert.equal(await codeOf(exchangeProxyCookies({ page: PAGE, slug: SLUG, gate: {}, getAccess, getConvex: () => null, fetchImpl: p.fetchImpl })), "own-origin-now");
+});
+
+test("an answer that never comes, or stops halfway, ends the exchange as unreachable", { timeout: 20_000 }, async () => {
+  for (const stuck of ["headers", "body", "cookie", "backend"]) {
+    const server = http.createServer((req, res) => {
+      const which = req.url === "/" ? "backend" : req.headers.cookie ? "cookie" : "headers";
+      if (which === stuck) return;
+      res.setHeader("content-type", "application/json");
+      if (which === "headers") res.setHeader("set-cookie", cookieLine());
+      if (stuck === "body") return void res.write('{"slug":');
+      res.end(JSON.stringify(INFO));
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const fetchImpl = (url, init) => fetch(`http://127.0.0.1:${server.address().port}${new URL(url).pathname}`, init);
+      const got = exchangeProxyCookies({ page: PAGE, slug: SLUG, gate: {}, getAccess: () => ({ state: "ok", pairs: PAIRS }), getConvex: () => null, fetchImpl, timeoutMs: 300 });
+      assert.equal(await codeOf(got), "unreachable", stuck);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
 });
 
 test("a proxy that sets no cookie cannot be used: the install says so", async () => {

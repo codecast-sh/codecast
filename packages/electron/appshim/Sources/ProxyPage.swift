@@ -16,7 +16,11 @@ import WebKit
 ///    Codecast, which answers with a fresh cookie once, and after that with the
 ///    message. The shim never asks twice for one refusal and never on a timer.
 ///  - When Codecast says the app may not open (its headers were removed, its server
-///    forgotten) it deletes the cookie, blanks the page and shows the words.
+///    forgotten) it deletes every cookie in the store, the ones the proxy or the page
+///    set in the app included, blanks the page and shows the words. Nothing loads,
+///    the tray neither, until it holds a cookie again.
+///  - A cookie the proxy sets on the app's own requests follows the rule for the handed
+///    ones: one for a parent of the page host is deleted as it comes in.
 extension AppDelegate {
     /// One store for the window and the tray, in memory only.
     static let proxyDataStore = WKWebsiteDataStore.nonPersistent()
@@ -24,6 +28,13 @@ extension AppDelegate {
     /// Sets a web view up for the proxy: the in-memory store, and the watcher of refused files.
     func configureProxy(_ conf: WKWebViewConfiguration) {
         conf.websiteDataStore = Self.proxyDataStore
+        // The window and the tray share the store: the observer goes in once.
+        if proxyCookieObserver == nil {
+            let observer = ProxyCookieObserver()
+            observer.onChange = { [weak self] in self?.proxySweep() }
+            Self.proxyDataStore.httpCookieStore.add(observer)
+            proxyCookieObserver = observer
+        }
         let world = WKContentWorld.world(name: ProxyWatch.worldName)
         conf.userContentController.addUserScript(
             WKUserScript(source: ProxyWatch.script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
@@ -49,15 +60,34 @@ extension AppDelegate {
     func proxyInstall(_ cookies: [HTTPCookie]) {
         let store = Self.proxyDataStore.httpCookieStore
         for old in proxy.install(cookies) { store.delete(old, completionHandler: nil) }
+        let turn = proxy.turn
         shimLog("proxy: \(ProxyCookies.summary(cookies))")
         pageState = nil
-        // The page loads once every cookie is in the store.
+        // The page loads once every cookie is in the store, unless a stop came first.
         let group = DispatchGroup()
         for cookie in cookies {
             group.enter()
             store.setCookie(cookie) { group.leave() }
         }
-        group.notify(queue: .main) { [weak self] in MainActor.assumeIsolated { self?.proxyLoadPage() } }
+        group.notify(queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.proxy.stored(turn) { self.proxyLoadPage() } else { self.proxySweep(all: true) }
+            }
+        }
+    }
+
+    /// Deletes what the store may not keep (ProxyCookies.unwanted): on a stop everything,
+    /// and whenever a cookie changes what the rule for the app's state says.
+    func proxySweep(all: Bool = false) {
+        let store = Self.proxyDataStore.httpCookieStore
+        store.getAllCookies { [weak self] cookies in
+            guard let self else { return }
+            let all = all || !(self.proxy.ready || self.proxy.installing)
+            for cookie in ProxyCookies.unwanted(cookies, pageHost: self.config.pageUrl.host ?? "", held: self.proxy.held, all: all) {
+                store.delete(cookie, completionHandler: nil)
+            }
+        }
     }
 
     func proxyLoadPage() {
@@ -66,7 +96,8 @@ extension AppDelegate {
         trayWebView?.load(URLRequest(url: config.url(surface: "tray")))
     }
 
-    /// Deletes the cookie and blanks the page, so nothing of the app runs on a pass it no longer holds.
+    /// Deletes the cookies and blanks the page, so nothing of the app runs on a pass it no longer holds.
+    /// An answer still on its way can bring another one: the store's observer sweeps again.
     func proxyDrop(stopping: Bool) {
         let store = Self.proxyDataStore.httpCookieStore
         for cookie in proxy.drop(stopping: stopping) { store.delete(cookie, completionHandler: nil) }
@@ -78,6 +109,7 @@ extension AppDelegate {
         trayWebView?.stopLoading()
         trayWebView?.load(blank)
         trayPanel?.dismiss("access")
+        proxySweep(all: true)
     }
 
     /// Codecast's words on the cover; the cookie is gone and the page is blank.
@@ -106,22 +138,22 @@ extension AppDelegate {
         startProxyPage(retry: true, refused: status, kind: kind)
     }
 
-    /// The document's answer: a 401 or 403 from the page host is the proxy's refusal (or
+    /// The document's answer, in the window or the tray: a 401 or 403 from the page host is the proxy's refusal (or
     /// Codecast's own locked page, which the host tells apart).
     func proxyResponse(_ response: WKNavigationResponse, in view: WKWebView) {
-        guard config.proxyCookie, response.isForMainFrame, view === webView, let http = response.response as? HTTPURLResponse,
+        guard config.proxyCookie, response.isForMainFrame, let http = response.response as? HTTPURLResponse,
               http.url?.host?.lowercased() == config.pageUrl.host?.lowercased(),
               ProxyCookies.isRefusal(status: http.statusCode) else { return }
         proxyRefused(kind: "page", status: http.statusCode)
     }
 
-    /// The proxy answering the page's request with a redirect to its sign-in page: the shim neither
-    /// opens that page nor follows it; it counts as a refusal. A link the person clicked is not one,
-    /// and neither is a page that finished loading and then sent itself elsewhere.
-    func proxySignIn(_ action: WKNavigationAction) -> Bool {
+    /// The proxy answering a request of the window or the tray with a redirect to its sign-in page:
+    /// the shim neither opens that page nor follows it; it counts as a refusal. A link to another site
+    /// is not one, and neither is a page that finished loading and then sent itself elsewhere.
+    func proxySignIn(_ action: WKNavigationAction, in view: WKWebView) -> Bool {
         guard config.proxyCookie, let url = action.request.url, action.targetFrame?.isMainFrame ?? true,
               ProxyCookies.isSignInRedirect(toOtherHost: !config.allows(url), byLink: action.navigationType == .linkActivated,
-                                            loading: webView.isLoading)
+                                            loading: view.isLoading, provisional: unanswered[ObjectIdentifier(view)] != nil)
         else { return false }
         if ["http", "https"].contains(url.scheme?.lowercased() ?? "") { proxyRefused(kind: "page", status: 302) }
         return true
@@ -131,6 +163,15 @@ extension AppDelegate {
     func proxyCoverAction(_ notice: ProxyNotice) {
         if notice.headers { engine.hostCall("access-headers") } else { startProxyPage() }
     }
+}
+
+/// Hears of every change in the cookie store. The store holds its observers weakly, so the
+/// app keeps this one.
+@MainActor
+final class ProxyCookieObserver: NSObject, WKHTTPCookieStoreObserver {
+    var onChange: (@MainActor () -> Void)?
+
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { onChange?() }
 }
 
 /// Receives the watcher's post from the page's own content world.

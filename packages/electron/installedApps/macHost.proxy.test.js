@@ -16,7 +16,8 @@ const { readInfo } = require("../appshim/install");
 const { writeSolidPng } = require("../appshim/fixtures");
 
 const mac = process.platform === "darwin";
-const { PageError, SERVER_WORDS } = require("./serverPages");
+const { PageError, SERVER_WORDS, createServerPages } = require("./serverPages");
+const { sealAccess } = require("../accessHeaders");
 
 const SLUG = "vitals";
 const PAGES = "https://pages.example.com";
@@ -172,7 +173,7 @@ test("a 403 that is Codecast's own team gate is no refusal of the proxy: no exch
   });
 });
 
-test("a shim that connects after the headers went hears it at once, and one that was stopped hears when it may open again", async () => {
+test("a shim hears how its access stands each time it connects, whether or not anything is remembered", async () => {
   const r = rig();
   r.state.access = "headers-gone";
   r.state.answer = async () => { throw new PageError("headers-gone"); };
@@ -198,16 +199,51 @@ test("a shim that connects after the headers went hears it at once, and one that
     await third.host("report", {});
     assert.deepEqual(await third.nextEvent("host-access"), { state: "ok" });
     await third.close();
-    // Nothing to say to a shim that connects with all well and was told nothing.
-    const fourth = fakeShim(r.socketPath, SLUG);
-    await fourth.ready;
-    await fourth.host("report", {});
-    assert.equal(fourth.events.filter((e) => e.event === "host-access").length, 0);
-    await fourth.close();
   } finally {
     await r.host.stop();
     fs.rmSync(r.dir, { recursive: true, force: true });
   }
+  // Codecast restarted after the stop, with the headers back: it remembers no stop, and the shim still hears.
+  await withShim(rig(), async (shim) => {
+    await shim.host("report", {});
+    assert.deepEqual(await shim.nextEvent("host-access"), { state: "ok" });
+  });
+});
+
+test("the server removed while its proxy's answer is held back: the shim hears the stop, and the reply is the stop, not a cookie", async () => {
+  const SERVER = "https://codecast.example.com";
+  const vault = { available: () => true, seal: (t) => `S:${t}`, open: (s) => s.slice(2) };
+  let file = { customServer: SERVER, customServerAccess: sealAccess({ origin: SERVER, convex: null, headers: [{ name: "X-Proxy-Id", value: "abc" }], vault }) };
+  let arrived;
+  let release;
+  const waiting = new Promise((resolve) => { arrived = resolve; });
+  const held = new Promise((resolve) => { release = resolve; });
+  const fetchImpl = async (url, init = {}) => {
+    const headers = new Headers(init.headers || {});
+    if (!url.startsWith(`${PAGES}/`)) return new Response("", { status: 403 });
+    if (headers.has("x-proxy-id")) return new Response(JSON.stringify({ slug: SLUG }), { headers: { "content-type": "application/json", "set-cookie": `CAS=${COOKIE}; Path=/; Secure` } });
+    arrived();
+    await held;
+    return new Response(JSON.stringify({ slug: SLUG }), { headers: { "content-type": "application/json" } });
+  };
+  const pages = createServerPages({ server: SERVER, settings: { load: () => file }, vault, fetchImpl });
+  const page = { base: PAGES, server: SERVER, own: false, proxy: true };
+  const r = rig({ answer: () => pages.cookies({ page, slug: SLUG, gate: {} }) });
+  await withShim(r, async (shim) => {
+    await shim.host("report", {});
+    assert.deepEqual(await shim.nextEvent("host-access"), { state: "ok" });
+    const reply = shim.host("proxy-cookies");
+    await waiting;
+    file = {};
+    r.state.access = pages.accessOf(page).state;
+    r.host.accessChanged();
+    assert.equal((await shim.nextEvent("host-access")).state, "headers-gone");
+    release();
+    const { value } = await reply;
+    assert.equal(value.state, "headers-gone");
+    assert.equal("cookies" in value, false);
+    assert.equal(JSON.stringify([value, shim.events]).includes(COOKIE), false);
+  });
 });
 
 test("editing the headers gives a refusal that was final another try", async () => {
@@ -233,9 +269,10 @@ test("the headers removed: the proxy is asked for no cookie, the running shim is
   const r = rig();
   await withShim(r, async (shim) => {
     await shim.host("proxy-cookies");
-    // Nothing changed yet: no event.
+    assert.deepEqual(await shim.nextEvent("host-access"), { state: "ok" });
+    // Nothing changed yet: no further event.
     r.host.accessChanged();
-    assert.equal(shim.events.filter((e) => e.event === "host-access").length, 0);
+    assert.equal(shim.events.filter((e) => e.event === "host-access").length, 1);
     r.state.access = "headers-gone";
     r.state.answer = async () => { throw new PageError("headers-gone"); };
     r.host.accessChanged();
@@ -247,7 +284,7 @@ test("the headers removed: the proxy is asked for no cookie, the running shim is
     assert.equal((await shim.host("proxy-cookies")).value.state, "headers-gone");
     // Said once: a second change notice with the same state says nothing more.
     r.host.accessChanged();
-    assert.equal(shim.events.filter((e) => e.event === "host-access").length, 1);
+    assert.equal(shim.events.filter((e) => e.event === "host-access").length, 2);
     r.state.access = "ok";
     r.state.answer = async () => GOOD;
     r.host.accessChanged();
@@ -259,6 +296,7 @@ test("a shim that asked while the headers were already gone hears when they come
   const r = rig({ answer: async () => { throw new PageError("headers-gone"); } });
   await withShim(r, async (shim) => {
     assert.equal((await shim.host("proxy-cookies")).value.state, "headers-gone");
+    assert.deepEqual(await shim.nextEvent("host-access"), { state: "ok" }, "how it stood when it connected");
     r.state.access = "ok";
     r.host.accessChanged();
     assert.deepEqual(await shim.nextEvent("host-access"), { state: "ok" });
@@ -269,6 +307,7 @@ test("an app page that now shares the backend's origin is stopped the same way",
   const r = rig();
   await withShim(r, async (shim) => {
     await shim.host("proxy-cookies");
+    assert.deepEqual(await shim.nextEvent("host-access"), { state: "ok" });
     r.state.access = "own-origin";
     r.host.accessChanged();
     const stop = await shim.nextEvent("host-access");
@@ -285,6 +324,7 @@ test("only the app whose headers went hears it, and an app not behind a proxy he
   await Promise.all([mine.ready, plain.ready]);
   try {
     await mine.host("proxy-cookies");
+    assert.deepEqual(await mine.nextEvent("host-access"), { state: "ok" });
     await plain.host("report", {});
     r.state.access = "headers-gone";
     r.host.accessChanged();

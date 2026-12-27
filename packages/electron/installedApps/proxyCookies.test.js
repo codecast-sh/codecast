@@ -4,7 +4,7 @@
 // only, never one that also works on the backend.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { normalizeHost, domainCovers, parseSetCookie, reachOf, handOver, cookieHeaderFor, setCookiesOf } = require("./proxyCookies");
+const { normalizeHost, domainCovers, parseSetCookie, reachOf, handOver, cookieHeaderFor, cookieHeaderOf, setCookiesOf } = require("./proxyCookies");
 
 const NOW = Date.UTC(2026, 11, 25, 12, 0, 0);
 const PAGE = "pages.example.com";
@@ -44,15 +44,22 @@ test("a Set-Cookie line is read for its name, value and attributes", () => {
   for (const bad of ["", "novalue", "=x", "a b=c", "a=b c", "a=\u0001", `a=${"x".repeat(5000)}`, 7, null]) assert.equal(parseSetCookie(bad, { now: NOW }), null, String(bad).slice(0, 20));
 });
 
-test("a cookie with no Domain works on the page host alone, and with a Domain on every host under it", () => {
+test("only a cookie with no Domain, or with exactly the page host as its Domain, is the page host's own", () => {
   const ctx = { pageHost: PAGE, backendHosts: BACKEND };
   const c = (domain) => ({ domain });
   assert.equal(reachOf(c(null), ctx), "ok", "host only");
   assert.equal(reachOf(c(PAGE), ctx), "ok", "the page host itself");
   assert.equal(reachOf(c(".Pages.Example.COM"), ctx), "ok", "leading dot and case");
-  assert.equal(reachOf(c("example.com"), ctx), "backend", "the parent covers the backend hosts too");
-  assert.equal(reachOf(c(".example.com"), ctx), "backend", "a leading dot does not hide it");
-  assert.equal(reachOf(c("EXAMPLE.COM"), ctx), "backend", "case does not hide it");
+  assert.equal(reachOf(c("example.com"), ctx), "wide", "a parent domain");
+  assert.equal(reachOf(c(".example.com"), ctx), "wide", "a leading dot does not hide it");
+  assert.equal(reachOf(c("EXAMPLE.COM"), ctx), "wide", "case does not hide it");
+  for (const backendHosts of [[], ["codecast.corp.test"]]) {
+    const unknown = { pageHost: "pages.shop.co.uk", backendHosts };
+    assert.equal(reachOf(c("shop.co.uk"), unknown), "wide", "a parent domain with no backend host known under it");
+    assert.equal(reachOf(c("co.uk"), unknown), "wide", "a public suffix");
+    assert.equal(reachOf(c("pages.shop.co.uk"), unknown), "ok");
+  }
+  assert.equal(reachOf(c(PAGE), { pageHost: PAGE, backendHosts: [`convex.${PAGE}`] }), "wide", "the page host's own Domain takes in a backend host under it");
   assert.equal(reachOf(c("app.example.com"), ctx), "foreign", "a Domain that does not take in the page host is refused by browsers");
   assert.equal(reachOf(c("other.test"), ctx), "foreign");
 });
@@ -60,12 +67,12 @@ test("a cookie with no Domain works on the page host alone, and with a Domain on
 test("the page host being a subdomain of the backend's host: its own host-only cookie is fine, the backend's host as Domain is not", () => {
   const ctx = { pageHost: "pages.example.com", backendHosts: ["example.com"] };
   assert.equal(reachOf({ domain: null }, ctx), "ok", "host-only on a subdomain never reaches the parent");
-  assert.equal(reachOf({ domain: "example.com" }, ctx), "backend", "a Domain equal to the backend's host");
+  assert.equal(reachOf({ domain: "example.com" }, ctx), "wide", "a Domain equal to the backend's host");
 });
 
 test("a host-only cookie on a page host that is the backend's host reaches the backend (another port is the same host to a cookie)", () => {
-  assert.equal(reachOf({ domain: null }, { pageHost: "example.com", backendHosts: ["example.com"] }), "backend");
-  assert.equal(reachOf({ domain: null }, { pageHost: "EXAMPLE.com", backendHosts: ["example.com"] }), "backend", "case");
+  assert.equal(reachOf({ domain: null }, { pageHost: "example.com", backendHosts: ["example.com"] }), "wide");
+  assert.equal(reachOf({ domain: null }, { pageHost: "EXAMPLE.com", backendHosts: ["example.com"] }), "wide", "case");
 });
 
 test("the proxy's cookies come back ready for the shim: https only, the host's own, the last of each name", () => {
@@ -120,6 +127,7 @@ test("the Cookie header of the second request is what a browser would send for t
   assert.equal(cookieHeaderFor(cookies, "/filesystem"), "a=1", "a path prefix is not a path match");
   assert.equal(cookieHeaderFor(cookies, "/cli/a/k3j2h4ab"), "a=1; d=4");
   assert.equal(cookieHeaderFor([], "/"), "");
+  assert.equal(cookieHeaderOf(cookies), "a=1; b=2; c=3; d=4", "whoever holds them can send them anywhere");
 });
 
 test("a response's Set-Cookie lines are read one by one", () => {

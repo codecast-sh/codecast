@@ -48,6 +48,17 @@ test("nothing that writes to disk in the shim touches the cookie or its store", 
   }
 });
 
+test("without the cookie the tray loads nothing, and a stop empties the store", () => {
+  const main = fs.readFileSync(path.join(SOURCES, "main.swift"), "utf8");
+  const tray = main.slice(main.indexOf("func toggleTray"), main.indexOf("// MARK: Menu"));
+  const guard = tray.indexOf("if config.proxyCookie && !proxy.ready { showWindow(); return }");
+  assert.ok(guard > 0 && guard < tray.indexOf('config.url(surface: "tray")'), "the guard comes before the load");
+  const page = fs.readFileSync(path.join(SOURCES, "ProxyPage.swift"), "utf8");
+  const drop = page.slice(page.indexOf("func proxyDrop"), page.indexOf("func proxyStop"));
+  assert.match(drop, /proxySweep\(all: true\)/);
+  assert.match(page, /if self\.proxy\.stored\(turn\) \{ self\.proxyLoadPage\(\) \} else/, "a stop before the cookies are in the store wins");
+});
+
 test("the shim's web views use the store that writes nothing, and only apps behind a proxy do", () => {
   const page = fs.readFileSync(path.join(SOURCES, "ProxyPage.swift"), "utf8");
   assert.match(page, /static let proxyDataStore = WKWebsiteDataStore\.nonPersistent\(\)/);

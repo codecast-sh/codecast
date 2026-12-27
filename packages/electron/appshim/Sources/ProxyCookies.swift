@@ -97,10 +97,30 @@ enum ProxyCookies {
     static func isRefusal(status: Int) -> Bool { status == 401 || status == 403 }
 
     /// Whether the main frame going to another host is the proxy sending the person to
-    /// sign in: it happens while the page's own request is still loading, and is no link
-    /// the person clicked. It is a refusal: the shim never opens the proxy's sign-in page
-    /// and never tries another address.
-    static func isSignInRedirect(toOtherHost other: Bool, byLink: Bool, loading: Bool) -> Bool { other && !byLink && loading }
+    /// sign in. Either the request the frame made is still unanswered (`provisional`), so
+    /// this is where it was redirected, whatever started it: a link inside the page keeps
+    /// its "link" type through the redirect. Or the page is still `loading` and sends
+    /// itself away with no click, as a sign-in page that moves on by script does. It is a
+    /// refusal: the shim never opens the proxy's sign-in page and never tries another address.
+    static func isSignInRedirect(toOtherHost other: Bool, byLink: Bool, loading: Bool, provisional: Bool) -> Bool {
+        other && (provisional || (loading && !byLink))
+    }
+
+    /// The cookies of the app's store that have to go. A proxy can set cookies on the
+    /// app's own requests too, a sliding renewal for one, and those come straight from the
+    /// network, past the rules the handed-over ones were held to.
+    /// `all` (the app is stopped, or holds no cookie yet): everything but `held`, the page's
+    /// own cookies included. Otherwise only a cookie for a parent of the page host, which
+    /// would open more than the page host. One with no Domain, or with the page host as
+    /// its Domain, stays, and so does one of another site.
+    static func unwanted(_ cookies: [HTTPCookie], pageHost: String, held: [HTTPCookie], all: Bool) -> [HTTPCookie] {
+        let page = pageHost.lowercased()
+        return cookies.filter { cookie in
+            if all { return !held.contains { $0.name == cookie.name && $0.path == cookie.path && $0.domain == cookie.domain } }
+            let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return domain != page && page.hasSuffix("." + domain)
+        }
+    }
 
     /// The cookie names and nothing else, for a log line: never a value. (The shim logs counts only.)
     static func summary(_ cookies: [HTTPCookie]) -> String { "\(cookies.count) cookie(s)" }
@@ -113,14 +133,18 @@ struct ProxyState {
     private(set) var held: [HTTPCookie] = []
     /// A request to Codecast is in flight: a second refusal in that time is the same refusal.
     private(set) var asking = false
+    /// Cookies are on their way into the store; the page may not load yet.
+    private(set) var installing = false
     /// Cookies are in the store and the page was told to load.
     private(set) var ready = false
     /// A cover with the host's words is up, and nothing loads until the host or the person says so.
     private(set) var stopped = false
+    /// Counts installs and stops, so that an install knows whether it is still the current one.
+    private(set) var turn = 0
 
-    /// Starts a request, or false when one is already running.
+    /// Starts a request, or false when one is already running or its cookies are going in.
     mutating func beginAsk() -> Bool {
-        if asking { return false }
+        if asking || installing { return false }
         asking = true
         return true
     }
@@ -135,18 +159,32 @@ struct ProxyState {
     var shouldReportRefusal: Bool { ready && !asking && !stopped }
 
     /// The answer was cookies: they replace the held ones, whose list is returned for deletion.
+    /// Nothing loads until `stored` says they are in the store.
     mutating func install(_ cookies: [HTTPCookie]) -> [HTTPCookie] {
         let old = held
         held = cookies
-        ready = true
+        turn += 1
+        installing = true
+        ready = false
         stopped = false
         return old
+    }
+
+    /// The cookies of the install `turn` are in the store: true when the page may load now,
+    /// false when a stop or another install came in between.
+    mutating func stored(_ turn: Int) -> Bool {
+        guard installing, turn == self.turn else { return false }
+        installing = false
+        ready = true
+        return true
     }
 
     /// The cookie goes (headers removed, a stop): everything held is returned for deletion.
     mutating func drop(stopping: Bool) -> [HTTPCookie] {
         let old = held
         held = []
+        turn += 1
+        installing = false
         ready = false
         stopped = stopping
         return old
@@ -154,7 +192,7 @@ struct ProxyState {
 
     /// The connection to Codecast came (back): ask unless the cookie is in use, a cover is up
     /// (Codecast pushes `host-access` when that changes), or a request is already running.
-    var shouldAskOnConnect: Bool { !ready && !stopped && !asking }
+    var shouldAskOnConnect: Bool { !ready && !installing && !stopped && !asking }
 }
 
 /// A script that tells the shim when a file of the page is refused. WKNavigationDelegate

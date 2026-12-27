@@ -85,6 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     var pageRetry: Timer?
     /// The proxy's cookie and what the shim is doing about it (ProxyPage.swift).
     var proxy = ProxyState()
+    var proxyCookieObserver: ProxyCookieObserver?
+    /// The main-frame request of each web view that has no answer yet (proxySignIn).
+    var unanswered: [ObjectIdentifier: WKNavigation] = [:]
     lazy var proxyWatchHandler: ProxyWatchHandler = {
         let handler = ProxyWatchHandler()
         handler.onRefused = { [weak self] status in self?.proxyRefused(kind: "file", status: status) }
@@ -412,7 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-        if proxySignIn(action) { decisionHandler(.cancel); return }
+        if proxySignIn(action, in: webView) { decisionHandler(.cancel); return }
         guard let url = action.request.url, action.targetFrame?.isMainFrame ?? true, !config.allows(url) else {
             decisionHandler(.allow)
             return
@@ -437,6 +440,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         proxyResponse(response, in: webView)
         decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        unanswered[ObjectIdentifier(webView)] = navigation
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { answered(webView, navigation) }
+
+    /// A request that failed after the next one started leaves the next one unanswered.
+    func answered(_ view: WKWebView, _ navigation: WKNavigation?) {
+        if unanswered[ObjectIdentifier(view)] === navigation { unanswered[ObjectIdentifier(view)] = nil }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -480,6 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        answered(webView, navigation)
         pageLoadFailed(webView, error)
     }
 
@@ -786,6 +801,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // The click on the item that closed the panel (any click outside it
         // closes it) arrives here next; it closes, it does not reopen.
         if Date().timeIntervalSince(trayClosedAt) < 0.3 { return }
+        // Behind a proxy the tray page waits for the cookie, as the window does; the window says why.
+        if config.proxyCookie && !proxy.ready { showWindow(); return }
         let panel = trayPanel ?? {
             let view = makeWebView(surface: "tray")
             trayWebView = view
@@ -886,7 +903,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     @objc func reloadPage() {
-        if pageState != nil { retryPage() } else { webView.reload() }
+        if pageState != nil || (config.proxyCookie && !proxy.ready) { retryPage() } else { webView.reload() }
     }
 
     @objc func actualSize() { setPageZoom(1) }

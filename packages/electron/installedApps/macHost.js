@@ -159,7 +159,8 @@ function createMacHost(deps) {
   // saved headers with, asked of the page host by this process (serverPages
   // exchangeProxyCookies), and keeps it in memory. The token itself never crosses
   // the socket. Any program of this user that can connect could ask for the cookie
-  // too, which docs/SELF-HOSTING.md says plainly; it works for the page host only.
+  // too, whenever Codecast runs, which docs/SELF-HOSTING.md says plainly; it works for
+  // the page host only.
   //
   // The shim asks when it starts and after a reconnect ("proxy-cookies"), and once
   // more after the page or a file was refused ("proxy-retry"): the first refusal
@@ -235,10 +236,11 @@ function createMacHost(deps) {
     if (!conns.has(slug)) conns.set(slug, new Set());
     conns.get(slug).add(conn);
     conn.send({ event: "host-state", data: { signedIn: !!signedIn() } });
-    // A shim that was away while the headers went hears it now, whatever it held.
+    // An app of a proxy hears how its access stands each time it connects: headers that went
+    // while it was away, or came back while Codecast was not running and nobody remembers the stop.
     const access = accessNotice(slug);
-    if (access && (access.state !== "ok" || (accessSeen.get(slug) || "ok") !== "ok")) {
-      accessSeen.set(slug, access.state === "ok" ? "ok" : access.state);
+    if (access) {
+      accessSeen.set(slug, access.state);
       conn.send({ event: "host-access", data: access });
     }
     onStatus(slug);
