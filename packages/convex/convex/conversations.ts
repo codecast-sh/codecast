@@ -104,7 +104,7 @@ import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAcco
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
-import { listedHandoff, listingRule, nestedOnParentCard, newestChildren, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
+import { handoffsByParent, listedHandoff, listingRule, nestedOnParentCard, newestChildren, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
@@ -9341,6 +9341,8 @@ export async function scanInboxConversations(
   // Named path only: teammates of the named rows the windows would have
   // pooled, for groupPoolChildren. Never rows of their own.
   poolChildren: any[];
+  // Plan handoffs by parent, newest first, the ones the drops take included.
+  handoffs: Map<string, any[]>;
 }> {
   const dismissedCutoff = now - INBOX_DISMISSED_WINDOW_MS;
   const sessionWindowCutoff = now - INBOX_SESSION_WINDOW_MS;
@@ -9796,6 +9798,9 @@ export async function scanInboxConversations(
   const escalatedIds = new Set<string>();
   const owned = await Promise.all([...byId.values()].map((conv) => withInboxOwners(ctx, conv)));
   for (const conv of owned) byId.set(conv._id.toString(), conv);
+  // Read before the drops below: a parent still points to a handoff that sits
+  // in someone else's inbox.
+  const handoffs = handoffsByParent(owned);
   for (const [idStr, conv] of [...byId.entries()]) {
     if (modelWindowIds.has(idStr) && !underOwnersModel(conv)) {
       byId.delete(idStr);
@@ -9883,7 +9888,7 @@ export async function scanInboxConversations(
 
   return {
     conversations, maps, deliberateIds, clusterCutoff, selectionIds: new Set(selection.members.keys()), belowFold, viewer: uidStr,
-    ownedByMeIds, myOwnerRowById, ownerRowFor, listed, truncated, pinnedOverflowIds, escalatedOnlyIds, recentSubagents, poolChildren,
+    ownedByMeIds, myOwnerRowById, ownerRowFor, listed, truncated, pinnedOverflowIds, escalatedOnlyIds, recentSubagents, poolChildren, handoffs,
   };
 }
 
@@ -9998,16 +10003,7 @@ export async function computeInboxSessions(
   // Parked rows skip the per-row children scan (see enrichInboxSessionRow), so
   // their implementation-session pointer resolves from the candidate pool
   // instead — a recently active plan-handoff child is already in the recent
-  // window, zero extra reads. Newest first, matching the scan's order, so
-  // listedHandoff picks as it does there.
-  const poolHandoffs = new Map<string, any[]>();
-  for (const c of conversations) {
-    if (c.parent_conversation_id && c.parent_message_uuid === "plan-handoff" && !c.is_subagent) {
-      const pid = c.parent_conversation_id.toString();
-      poolHandoffs.set(pid, [...(poolHandoffs.get(pid) ?? []), c]);
-    }
-  }
-  for (const handoffs of poolHandoffs.values()) handoffs.sort((a, b) => (b.started_at ?? 0) - (a.started_at ?? 0));
+  // window, zero extra reads (scan.handoffs).
   // One memoized get for every per-row reference (plan/task/workflow run, the
   // acting bot, run-by / owner users): rows share these ids heavily, and each
   // duplicate read counts against the same system-operation budget. It is the
@@ -10038,7 +10034,7 @@ export async function computeInboxSessions(
       : enrichSkip;
     const { row, subagentChildren, dismissed, stashed, hidden } = await enrichInboxSessionRow(ctx, conv, maps, now, belowFoldFor(scan, conv), rowSkip, getDoc, scan.listed);
     if ((dismissed || stashed) && !row.implementation_session) {
-      const impl = await listedHandoff(poolHandoffs.get(conv._id.toString()) ?? [], scan.listed);
+      const impl = await listedHandoff(scan.handoffs.get(conv._id.toString()) ?? [], scan.listed);
       if (impl) row.implementation_session = impl;
     }
     // The scan holds my owner rows (the owner window plus any extra id it

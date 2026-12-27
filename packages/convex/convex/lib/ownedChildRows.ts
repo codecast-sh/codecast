@@ -111,10 +111,24 @@ export function listingRule(
     || (await teamLevel(c)) !== "none" || !!(await ownerRowFor(c)));
 }
 
+const isPlanHandoff = (c: any) => c.parent_message_uuid === "plan-handoff" && !c.is_subagent;
+
+/** The plan handoffs among `rows` by parent, newest first as newestChildren reads them. */
+export function handoffsByParent(rows: any[]): Map<string, any[]> {
+  const byParent = new Map<string, any[]>();
+  for (const c of rows) {
+    if (!c.parent_conversation_id || !isPlanHandoff(c)) continue;
+    const pid = c.parent_conversation_id.toString();
+    byParent.set(pid, [...(byParent.get(pid) ?? []), c]);
+  }
+  for (const handoffs of byParent.values()) handoffs.sort((a, b) => (b._creationTime ?? 0) - (a._creationTime ?? 0));
+  return byParent;
+}
+
 /** The plan handoff a row points to: the first of `children` (newest first) its viewer may be shown. */
 export async function listedHandoff(children: any[], listed: (conv: any) => Promise<boolean>): Promise<{ _id: string; title?: string } | undefined> {
   for (const c of children) {
-    if (c.parent_message_uuid === "plan-handoff" && !c.is_subagent && (await listed(c))) return { _id: c._id.toString(), title: c.title };
+    if (isPlanHandoff(c) && (await listed(c))) return { _id: c._id.toString(), title: c.title };
   }
   return undefined;
 }
