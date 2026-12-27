@@ -10,7 +10,7 @@ import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser.js";
 import { runWorkflow } from "./runner.js";
 import { NO_SLOT, withStationSlot } from "./stationSlot.js";
-import { roundWaitWords, runRoundInLine, withRoundPlace } from "./roundPlace.js";
+import { onlySessionsLeft, placeUntilSessions, roundWaitWords, runRoundInLine, withRoundPlace } from "./roundPlace.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { machineSlotDir } from "../machineSlot.js";
 import type { WorkflowNode } from "./types.js";
@@ -502,6 +502,84 @@ describe("a fan-out's round place", () => {
     for (const w of ["ran-a", "ran-b", "no-place-held"]) expect(said).toContain(w);
     fs.rmSync(root, { recursive: true, force: true });
   }, 60_000);
+
+  test("a round whose review is parked gives its place back once its commands are done, and goes on without one", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slot-parked-"));
+    const go = path.join(root, "go");
+    const flow = (tag: string, script: string) => parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      checks [shape=component, machine_slot="change_checks"]
+      local [shape=parallelogram, script="${script}"]
+      review [label="Review", backend=session, agent=claude, prompt="review ${tag}"]
+      both [shape=tripleoctagon]
+      exit [shape=Msquare]
+      start -> checks
+      checks -> local
+      checks -> review
+      local -> both
+      review -> both
+      both -> exit
+    }`, root);
+    const free = async () => { try { (await acquireFileSlot(machineSlotDir(SLOT), 1, { waitMs: 0 }))(); return true; } catch { return false; } };
+    // The first run's review sits on a usage limit until `parked` is lifted; every other review answers at once.
+    let parked = true;
+    let looks = 0;
+    let spawned = 0;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const route = String(url).replace(/^https?:\/\/[^/]+/, "");
+      const body = JSON.parse(init?.body || "{}");
+      const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+      if (route === "/cli/spawn") return reply({ conversation_id: `conv_${++spawned}`, short_id: `jx${spawned}` });
+      if (route === "/cli/inbox") {
+        const id = body.session_ids?.[0];
+        if (id === "conv_1" && parked) { looks++; return reply({ sessions: [{ id, work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 4, blocked_on: "limit" }] }); }
+        return reply({ sessions: [{ id, work_state: "done", thread_state_status: "done", is_live: false }] });
+      }
+      if (route === "/cli/sessions/state/get") return reply({ state: "done", status: "done" });
+      return reply({ ok: true });
+    }) as typeof fetch;
+    const start = (g: ReturnType<typeof flow>, runId: string) => runWorkflow(g, { cwd: root, runId, runSession: `s_${runId}`, apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 5 });
+    try {
+      let firstOver = false;
+      const first = start(flow("one", `until [ -e ${go} ]; do sleep 0.05; done`), "run-parked-1").finally(() => { firstOver = true; });
+      await pollUntil(() => looks > 2, "the first review to be parked", { ms: 15_000 });
+      // Its command still runs, so the place stays taken however long the review has waited.
+      expect(await free()).toBe(false);
+      const second = start(flow("two", "echo ran-two"), "run-parked-2");
+      await pollUntil(() => logs.some((l) => l.includes("1st in line")), "the second run to wait", { ms: 15_000 });
+      expect(logs.join("\n")).not.toContain("ran-two");
+      fs.writeFileSync(go, "");
+      expect(await second).toBe("completed");
+      expect(logs.join("\n")).toContain("ran-two");
+      expect(firstOver).toBe(false);
+      // The parked round ends with another run in its old place, which it neither waits for nor frees.
+      const other = await acquireFileSlot(machineSlotDir(SLOT), 1, { waitMs: 5_000 });
+      parked = false;
+      expect(await first).toBe("completed");
+      expect(await free()).toBe(false);
+      other();
+      expect(await free()).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("only branches that load the machine keep a round's place", () => {
+    const command = { ...fan(), id: "local", type: "command" } as WorkflowNode;
+    const review = { ...fan(), id: "review", type: "agent", backend: "session" } as WorkflowNode;
+    let given = 0;
+    const ended = placeUntilSessions([command, review], () => { given++; });
+    ended(review);
+    expect(given).toBe(0);
+    ended(command);
+    expect(given).toBe(1);
+    expect(onlySessionsLeft([command, review], [])).toBe(false);
+    expect(onlySessionsLeft([command, review], ["local"])).toBe(true);
+    // A fan-out of sessions alone keeps its place to the end: that is all its machine_slot= can mean.
+    expect(onlySessionsLeft([review], [])).toBe(false);
+  });
 
   test("a fan-out never names where no place goes", () => {
     const g = parseWorkflowSource(`digraph g {

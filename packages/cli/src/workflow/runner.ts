@@ -28,7 +28,7 @@ import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError }
 import { keepEnds } from "./keepEnds";
 import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
 import { NO_SLOT, withStationSlot } from "./stationSlot";
-import { runRoundInLine } from "./roundPlace";
+import { onlySessionsLeft, placeUntilSessions, runRoundInLine } from "./roundPlace";
 import { branchWords, changesAsked, freshVerdict } from "./queuedStop";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
@@ -1329,6 +1329,10 @@ function findFanin(node: WorkflowNode, graph: WorkflowGraph): WorkflowNode | nul
   return null;
 }
 
+/** The branches a fan-out runs as it starts. */
+const fanoutBranches = (node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>): WorkflowNode[] =>
+  graph.edges.filter(e => e.from === node.id && (!e.condition || evalCondition(e.condition, context))).map(e => graph.nodes.get(e.to)).filter((n): n is WorkflowNode => !!n);
+
 // A fanout node (shape=component) runs every node its edges point at
 // concurrently, at most four at once, then continues past the fanin node
 // (shape=tripleoctagon) they converge on. Each branch's output lands under
@@ -1340,7 +1344,7 @@ function findFanin(node: WorkflowNode, graph: WorkflowGraph): WorkflowNode | nul
 // said, for the one brief that answers them all. A branch whose edge has a
 // condition runs only when it holds as the fanout starts (the change flow's
 // review, when the round's head already has one); one passed over keeps what
-// it last said.
+// it last said. `giveBack` returns the round's machine place (roundPlace.ts).
 async function executeFanout(
   node: WorkflowNode,
   graph: WorkflowGraph,
@@ -1348,8 +1352,10 @@ async function executeFanout(
   cwd: string,
   options: RunOptions,
   checkpoint: () => void,
+  giveBack: () => void = () => {},
 ): Promise<NodeOutcome> {
-  const branches = graph.edges.filter(e => e.from === node.id && (!e.condition || evalCondition(e.condition, state.context))).map(e => graph.nodes.get(e.to)).filter((n): n is WorkflowNode => !!n);
+  const branches = fanoutBranches(node, graph, state.context);
+  const placed = placeUntilSessions(branches, giveBack);
   if (branches.length === 0) {
     console.log(`  ${c.yellow}fanout has no branches${c.reset}`);
     return "success";
@@ -1417,7 +1423,7 @@ async function executeFanout(
     }
     console.log(`  ${outcome === "success" ? c.green + "✓" : c.red + "✗"} ${branch.label}${c.reset}`);
     return { branch, outcome, error: ctx["last_error"] };
-  }).finally(() => changes.ended(branch)))).finally(changes.end);
+  }).finally(() => { changes.ended(branch); placed(branch); }))).finally(changes.end);
   // Only a fanout cut short reads them: a later visit is a new round, which runs every branch.
   for (const key of [finishedKey, `${node.id}.started_at`]) delete state.context[key];
   const failed = results.filter(r => r.outcome !== "success");
@@ -1749,8 +1755,9 @@ function stationWatch(options: RunOptions): StationWatch {
 
 /** A fan-out's round, once the run holds the machine's place for it when the fan-out asks for one (roundPlace.ts). */
 async function executeRound(node: WorkflowNode, graph: WorkflowGraph, state: WorkflowRunState, cwd: string, options: RunOptions, again: boolean, checkpoint: () => void): Promise<NodeOutcome> {
-  const round = () => executeFanout(node, graph, state, cwd, options, checkpoint);
-  if (!node.machine_slot) return round();
+  const round = (giveBack?: () => void) => executeFanout(node, graph, state, cwd, options, checkpoint, giveBack);
+  const finished = options.resumed?.node_id === node.id ? options.resumed.finished : [];
+  if (!node.machine_slot || onlySessionsLeft(fanoutBranches(node, graph, state.context), finished)) return round();
   const outcome = await runRoundInLine(node, round, {
     what: slotHolder(node, options), returning: again || options.resumed?.node_id === node.id, watch: stationWatch(options), first: () => options.roundFirst ?? null,
     list: async () => (options.runId ? await cliCall(options, "/cli/workflow-runs/list", { run_id: options.runId, limit: 1, slim: true }) : null),
