@@ -353,6 +353,55 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
   });
 
+  test("a file no snapshot carries keeps the worktree and is named, unless the start brought it", async () => {
+    const { repo, wt } = await seeded("s7");
+    const inputs = path.join(repo, ".codecast/workspaces/s7/inputs");
+    fs.mkdirSync(inputs, { recursive: true });
+    const probe = async () => keepReason(await probeWorktree(wt, readState(repo, "s7")));
+    for (const at of [inputs, wt]) fs.writeFileSync(path.join(at, "intro.mp4"), "came\n");
+    for (const f of ["server.pid", "app.sqlite-shm"]) fs.writeFileSync(path.join(wt, f), "1\n");
+    fs.mkdirSync(path.join(wt, "node_modules/x"), { recursive: true });
+    fs.writeFileSync(path.join(wt, "node_modules/x/demo.mp4"), "x\n");
+    expect(await probe()).toBeNull();
+    fs.writeFileSync(path.join(wt, "intro.mp4"), "cut\n");
+    expect(await probe()).toBe("files that are only here: intro.mp4");
+    fs.writeFileSync(path.join(wt, "intro.mp4"), "came\n");
+    for (const f of ["clip.mp4", "app.sqlite-wal"]) {
+      fs.writeFileSync(path.join(wt, f), "new\n");
+      expect(await probe()).toBe(`files that are only here: ${f}`);
+      fs.rmSync(path.join(wt, f));
+    }
+    // As big as the largest file a snapshot takes, and one byte more; sparse, so it costs no disk.
+    fs.writeFileSync(path.join(wt, "dump.bin"), "");
+    fs.truncateSync(path.join(wt, "dump.bin"), 101 * 1024 * 1024);
+    expect(await probe()).toBe("files that are only here: dump.bin");
+    fs.rmSync(path.join(wt, "dump.bin"));
+    fs.mkdirSync(path.join(wt, "lib"));
+    sh(path.join(wt, "lib"), "git", ["init", "-q"]);
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "files that are only here: lib/" });
+    fs.rmSync(path.join(wt, "lib"), { recursive: true });
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
+  });
+
+  test("a submodule at its recorded commit is no work; one with changes is", async () => {
+    const { wt } = await seeded("s8");
+    const lib = path.join(wt, "lib");
+    fs.mkdirSync(lib);
+    sh(lib, "git", ["init", "-q"]);
+    fs.writeFileSync(path.join(lib, "a.txt"), "a\n");
+    const commit = (at: string, m: string) => sh(at, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", m]);
+    sh(lib, "git", ["add", "-A"]);
+    commit(lib, "lib");
+    sh(wt, "git", ["update-index", "--add", "--cacheinfo", `160000,${sh(lib, "git", ["rev-parse", "HEAD"])},lib`]);
+    commit(wt, "with lib");
+    const seedBase = sh(wt, "git", ["rev-parse", "HEAD"]);
+    fs.rmSync(path.join(wt, "wip.txt"));
+    const probe = async () => keepReason(await probeWorktree(wt, { startPoint: seedBase, seedBase }));
+    expect(await probe()).toBeNull();
+    fs.writeFileSync(path.join(lib, "b.txt"), "b\n");
+    expect(await probe()).toBe("files that are only here: lib/");
+  });
+
   test("a missing seed ref falls through to today's rules (dirty → kept)", async () => {
     const { repo, wt, ref } = await seeded("s4");
     sh(repo, "git", ["update-ref", "-d", ref]);
