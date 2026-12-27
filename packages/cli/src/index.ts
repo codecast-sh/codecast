@@ -161,8 +161,9 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { foreignDaemonService, ownsDaemonService } from "./daemonService.js";
-import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
+import { foreignDaemonService, ownsDaemonService, readServiceUnit, unitRunsCommand } from "./daemonService.js";
+import { autostartDisabledByEnv, ensureKeepSessionsDropIn, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
+import { findSystemDaemonUnit, isTemplateInstance } from "./systemdUnits.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -1060,10 +1061,13 @@ function launchAgentStaysLoaded(): boolean {
   return !!getManagedDaemonPlistPath() && !messagingOnly(readConfig());
 }
 
+/** Is this cast the installation the daemon service runs? Another copy, however new, would restart the service into its old code. */
 function ownsDaemonInstallation(): boolean {
   if (foreignService()) return false;
-  if (!getManagedDaemonPlistPath()) return true;
   const { executablePath, args } = getExecutableInfo();
+  const unit = readServiceUnit();
+  if (unit !== null) return unitRunsCommand(unit, executablePath, args);
+  if (!getManagedDaemonPlistPath()) return true;
   return daemonLauncherMatchesCommand(fs.readFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, "utf-8"), executablePath, args);
 }
 
