@@ -37,7 +37,7 @@ judged() { LAST="$run_dir/local-ci.json" bun -e 'let ok = false; try { ok = Arra
 if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
   && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ] && judged; then
   [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
-  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id" --until "$(( $(date +%s) + 2340 - SECONDS ))"
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}-$(date -u +%m%d%H%M%S)" --task "$task_id" --until "$(( $(date +%s) + 2340 - SECONDS ))"
   checked=$?
   [ "${checked}" -eq 0 ] && carry ""
   [ "${checked}" -eq 1 ] && [ "$(cat "$run_dir/local-ci.main" 2>/dev/null)" = "${main_head}" ] && exit 1
@@ -51,33 +51,63 @@ echo "${main_head}" > "$run_dir/local-ci.main"
 base=$diff_base
 onto="${base:-origin/$default_branch}"
 
-# One scratch name per change, so a tree a killed run left behind is cleared by the next run.
-scratch="localci-${wt##*/}"
+# One scratch name per round, never one that exists, so all that bears it is this round's own. A tree a killed round
+# left behind stays: nobody can say from here what it holds (ct-119985).
+scratch="localci-${wt##*/}-$(date -u +%m%d%H%M%S)"
 scratch_log="$run_dir/local-ci-tree.log"
+scratch_made=""
+scratch_head=""
+# Removes this round's scratch and its branch, each only while it holds nothing that exists nowhere else: no file that
+# is not committed, no commit but the change's rebased by this script, and a branch whose head origin or the change's
+# own branch has. Looked at here and not only by cast ws destroy, since an older cast removes without looking. Moved
+# back to the change's own commit first, the tree needs no --force. What stays is named.
 drop_scratch() {
   cd "${wt}" || return 0
-  # The scratch is Local CI's own (a detached rebase, its output untracked): --force, and plain for a cast without the flag.
-  cast ws destroy --force "${scratch}" >> "${scratch_log}" 2>&1 || cast ws destroy "${scratch}" >> "${scratch_log}" 2>&1
-  git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1
+  [ -n "${scratch_made}" ] || return 0
+  tree="$(cast ws path "${scratch}" 2>/dev/null)"
+  kept=""
+  if [ -n "${tree}" ] && [ -d "${tree}" ]; then
+    if [ -n "$(git -C "${tree}" status --porcelain 2>&1)" ]; then kept="it holds files that are not committed"
+    elif [ "$(git -C "${tree}" rev-parse HEAD 2>/dev/null)" != "${scratch_head}" ]; then kept="it holds a commit Local CI did not make"
+    elif ! git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${head_sha}" >> "${scratch_log}" 2>&1 \
+      || ! cast ws destroy "${scratch}" >> "${scratch_log}" 2>&1; then kept="its removal was refused (${scratch_log})"
+    fi
+  fi
+  [ -z "${kept}" ] || echo "Local CI left its scratch workspace ${scratch} in place: ${kept}."
+  drop_scratch_branch
   return 0
+}
+drop_scratch_branch() {
+  git show-ref -q --verify "refs/heads/codecast/${scratch}" || return 0
+  if [ -n "$(git log -1 --format=%h "codecast/${scratch}" --not --remotes=origin "${head_sha}" 2>&1)" ]; then
+    echo "Local CI left its scratch branch codecast/${scratch} in place: it holds a commit that is nowhere else."
+    return 1
+  fi
+  git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1
 }
 if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
   head_sha="$(git rev-parse HEAD)"
   : > "${scratch_log}"
-  drop_scratch
-  cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1
-  acquired=$?
+  # cast ws acquire attaches to a workspace of that name, so one that exists is another's and is not touched.
+  acquired=1
+  if [ -z "$(cast ws path "${scratch}" 2>/dev/null)" ] && ! git show-ref -q --verify "refs/heads/codecast/${scratch}"; then
+    scratch_made=1
+    cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1
+    acquired=$?
+  fi
   # Exit 3: the disk is short of room and refused the tree (diskFull.ts). Run as committed instead, the change would be
   # tested on its older base, on a disk that cannot hold the run either, so Local CI gives no verdict and says why.
   [ "${acquired}" -eq 3 ] && carry "Local CI did not run: $(grep -m1 -o 'no new worktree.*' "${scratch_log}"). CI on main judges the change once it lands."
   if [ "${acquired}" -eq 0 ] \
     && scratch_dir="$(cast ws path "${scratch}" 2>/dev/null)" && [ -n "${scratch_dir}" ] && cd "${scratch_dir}"; then
+    scratch_head="$(git rev-parse HEAD)"
     trap drop_scratch EXIT
     trap 'exit 143' TERM INT
     # Detached at the change's head, the workspace branch goes at once; no hook of the repo runs on these moves.
     if git -c core.hooksPath=/dev/null checkout -q --detach "${head_sha}" >> "${scratch_log}" 2>&1 \
-      && git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1 \
+      && scratch_head="${head_sha}" && drop_scratch_branch \
       && git -c core.hooksPath=/dev/null rebase -q "${onto}" >> "${scratch_log}" 2>&1; then
+      scratch_head="$(git rev-parse HEAD)"
       { bun install --frozen-lockfile || bun install; } >> "${scratch_log}" 2>&1
       echo "Local CI ran on this change rebased onto ${onto} ($(git rev-parse --short HEAD)), the tree Land pushes."
     else
@@ -101,7 +131,7 @@ code=$?
 [ "$code" -eq 1 ] && [ ! -s "$run_dir/local-ci.json" ] && code=2
 # A tree that predates --tree would read the check as the one after an unchanged fix, which lets more through.
 if [ "$code" -eq 1 ] && grep -q -- '"--tree"' scripts/ci/local-main-check.ts 2>/dev/null; then
-  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id" --tree "$(pwd)" --until "$(( $(date +%s) + 2340 - SECONDS ))"
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}-$(date -u +%m%d%H%M%S)" --task "$task_id" --tree "$(pwd)" --until "$(( $(date +%s) + 2340 - SECONDS ))"
   [ $? -eq 0 ] && carry ""
 fi
 [ "$code" -eq 2 ] && carry "Local CI did not finish (a step hung, timed out or crashed) and found no failing test, so the change goes on; CI judges it in full before it lands."

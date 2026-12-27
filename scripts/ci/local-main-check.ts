@@ -280,15 +280,38 @@ export async function runAlone(files: string[], o: Runs): Promise<{ results: Map
 }
 
 /**
+ * Removes the scratch workspace this check made at `sha` and its branch, each only while it holds nothing that exists
+ * nowhere else: no file that is not committed, and no commit past `sha`, which is main's own. Looked at here and not
+ * only by cast ws destroy, since an older cast removes without looking. Returns a line for each thing left in place.
+ */
+export function dropScratch(scratch: string, sha: string, wsLog: string): string[] {
+  const left: string[] = [];
+  const branch = `codecast/${scratch}`;
+  const dir = cast(["ws", "path", scratch], wsLog);
+  if (dir && existsSync(dir)) {
+    const kept = git(["-C", dir, "status", "--porcelain"]) !== "" ? "it holds files that are not committed"
+      : git(["-C", dir, "rev-parse", "HEAD"]) !== sha ? "it holds a commit this check did not make"
+      : cast(["ws", "destroy", scratch], wsLog) === null ? `its removal was refused (${wsLog})` : null;
+    if (kept) left.push(`Local CI left its scratch workspace ${scratch} in place: ${kept}.`);
+  }
+  const head = git(["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+  if (head && head !== sha) left.push(`Local CI left its scratch branch ${branch} in place: it holds a commit that is nowhere else.`);
+  else if (head) git(["branch", "-D", branch]);
+  return left;
+}
+
+/**
  * Each file alone on main, in a scratch workspace made at `sha` and destroyed after; a failed file runs up to `reruns`
  * more times. With `tree`, the change's own, a file runs there first, and one that passes never runs on main. Nothing
  * starts that `until` (epoch ms) leaves no time for.
  */
 async function runOnMain(files: string[], sha: string, reruns: number, scratch: string, logDir: string, tree?: string, until = Infinity): Promise<{ results: Map<string, OnMain>; tallies: Map<string, Tally>; problem?: string }> {
   const wsLog = join(logDir, "workspace.log");
-  // The scratch is this check's own, its test output untracked: --force, and plain for a cast that predates the flag.
-  const drop = () => { if (cast(["ws", "destroy", "--force", scratch], wsLog) === null) cast(["ws", "destroy", scratch], wsLog); git(["branch", "-D", `codecast/${scratch}`]); };
-  drop();
+  // cast ws acquire attaches to a workspace of that name, so one that exists is another's and is not touched.
+  if (cast(["ws", "path", scratch], wsLog) || git(["show-ref", "--verify", `refs/heads/codecast/${scratch}`]) !== null) {
+    return { results: new Map(), tallies: new Map(), problem: `no scratch workspace could be made at main: codecast/${scratch} exists already` };
+  }
+  const drop = () => { for (const line of dropScratch(scratch, sha, wsLog)) console.log(line); };
   const made = cast(["ws", "acquire", scratch, "--branch", `codecast/${scratch}`, "--start-point", sha, "--no-ports"], wsLog);
   const dir = made === null ? null : cast(["ws", "path", scratch], wsLog);
   if (!dir) {

@@ -227,13 +227,13 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     const run = (ctx: Record<string, string>, checkExit = 0) => {
       fs.rmSync(outcome, { force: true });
       const r = spawnSync("bash", ["-c", expandScriptVars(g.nodes.get("local_ci")!.script!, { worktree: "w", run_dir: runDir, default_branch: "main", task_id: "ct-1", ...ctx })], { encoding: "utf8", env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, CHECK_EXIT: String(checkExit), CAST_STATION_OUTCOME: outcome } });
-      // The deadline is the clock's: its place in the command is what is asserted here.
-      return { status: r.status, out: r.stdout.trim().replace(/--until \d{10}\b/, "--until <deadline>"), carried: fs.existsSync(outcome) };
+      // The deadline and the scratch's name are the clock's: their place in the command is what is asserted here.
+      return { status: r.status, out: r.stdout.trim().replace(/--until \d{10}\b/, "--until <deadline>").replace(/(--scratch localci-main-\S+)-\d{10}\b/, "$1-<time>"), carried: fs.existsSync(outcome) };
     };
     try {
       const unmoved = { sent_back_from: "checks_fix", "checks_fix.moved": "false" };
       fs.writeFileSync(checkFile, `console.log(process.argv.slice(2).join(" ")); process.exit(Number(process.env.CHECK_EXIT));\n`);
-      const args = `--json ${runDir}/local-ci.json --onto origin/main --scratch localci-main-${path.basename(wt)} --task ct-1 --until <deadline>`;
+      const args = `--json ${runDir}/local-ci.json --onto origin/main --scratch localci-main-${path.basename(wt)}-<time> --task ct-1 --until <deadline>`;
       expect(run(unmoved, 1)).toEqual({ status: 1, out: args, carried: false });
       expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
       expect(run(unmoved, 2)).toEqual({ status: 0, out: `${args}\nThe check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands.`, carried: true });

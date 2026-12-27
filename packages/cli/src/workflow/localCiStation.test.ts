@@ -46,6 +46,13 @@ if (kill) {
   process.exit(137);
 }
 console.log("ran in " + process.cwd() + " guard " + (green ? "green" : "red"));
+// What a run could leave in the scratch that exists nowhere else.
+const leave = process.env.LEAVE;
+const git = (...a) => { const r = Bun.spawnSync(["git", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
+if (leave === "file") writeFileSync("unsaved.txt", "only here");
+if (leave === "edit") writeFileSync("guard.txt", "green, edited");
+if (leave === "commit") git("commit", "-q", "--allow-empty", "-m", "own commit");
+if (leave === "branch") git("branch", "codecast/" + process.cwd().split("/").pop(), git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "own commit"));
 writeFileSync(json, JSON.stringify({ green, failing: green ? [] : [{ file: "guard.txt" }] }));
 process.exit(green ? 0 : 1);
 `;
@@ -63,7 +70,7 @@ case "$verb" in
     shift 3; branch="codecast/$name"
     while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; shift; done
     git -C "${change}" worktree add -q -b "$branch" "$dir" HEAD ;;
-  destroy) [ -d "$dir" ] || exit 1; git -C "${change}" worktree remove --force "$dir" ;;
+  destroy) echo "destroy $*" >> "${bin}/destroys"; [ -d "$dir" ] || exit 1; git -C "${change}" worktree remove --force "$dir" ;;
   *) exit 9 ;;
 esac
 `, { mode: 0o755 });
@@ -99,9 +106,14 @@ function runStation(s: { bin: string; runDir: string; repo: string }, ctx: Recor
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
+const scratchDirs = (repo: string) => {
+  const at = path.join(repo, ".codecast/worktrees");
+  return fs.existsSync(at) ? fs.readdirSync(at).filter((d) => d.startsWith("localci-")) : [];
+};
+const scratchBranches = (repo: string) => git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/codecast/localci-*").split("\n").filter(Boolean);
 const scratchGone = (repo: string) => {
-  expect(fs.existsSync(path.join(repo, ".codecast/worktrees/localci-change"))).toBe(false);
-  expect(git(repo, "branch", "--list", "codecast/localci-*")).toBe("");
+  expect(scratchDirs(repo)).toEqual([]);
+  expect(scratchBranches(repo)).toEqual([]);
   expect(git(repo, "worktree", "list")).not.toContain("localci-");
 };
 
@@ -110,9 +122,11 @@ describe("Local CI station: the change on top of the newest main", () => {
     const s = setup({ "feature.txt": "new\n" });
     const r = runStation(s);
     expect(r.out).toContain("rebased onto origin/main");
-    expect(r.out).toContain("/.codecast/worktrees/localci-change guard green");
+    expect(r.out).toMatch(/\/\.codecast\/worktrees\/localci-change-\d{10} guard green/);
+    expect(r.out).not.toContain("Local CI left");
     expect(r.code).toBe(0);
     scratchGone(s.repo);
+    expect(fs.readFileSync(path.join(s.bin, "destroys"), "utf-8")).not.toContain("--force");
     expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
     expect(git(s.repo, "status", "--porcelain")).toBe("");
   }, 60_000);
@@ -147,13 +161,45 @@ describe("Local CI station: the change on top of the newest main", () => {
     scratchGone(s.repo);
   }, 60_000);
 
-  test("a scratch workspace a killed run left behind is cleared before the next run makes its own", () => {
+  // Nothing Local CI removes may be the only copy of something (ct-119985).
+  test("a scratch a killed run left behind stays, and the next round still tests the newest main in one of its own", () => {
     const s = setup({ "feature.txt": "new\n" });
-    git(s.repo, "worktree", "add", "-q", "-b", "codecast/localci-change", path.join(s.repo, ".codecast/worktrees/localci-change"), "HEAD");
+    const old = path.join(s.repo, ".codecast/worktrees/localci-change-1227000000");
+    git(s.repo, "worktree", "add", "-q", "-b", "codecast/localci-change-1227000000", old, "HEAD");
+    fs.writeFileSync(path.join(old, "unsaved.txt"), "only here");
     const r = runStation(s);
     expect(r.out).toContain("rebased onto origin/main");
+    expect(r.out).toContain("guard green");
     expect(r.code).toBe(0);
-    scratchGone(s.repo);
+    expect(scratchDirs(s.repo)).toEqual(["localci-change-1227000000"]);
+    expect(scratchBranches(s.repo)).toEqual(["codecast/localci-change-1227000000"]);
+    expect(fs.readFileSync(path.join(old, "unsaved.txt"), "utf-8")).toBe("only here");
+  }, 60_000);
+
+  for (const [leave, why] of [["file", "it holds files that are not committed"], ["edit", "it holds files that are not committed"], ["commit", "it holds a commit Local CI did not make"]] as const) {
+    test(`a scratch workspace left with its own ${leave} stays and is named, and the verdict stands`, () => {
+      const s = setup({ "feature.txt": "new\n" });
+      const r = runStation(s, {}, { LEAVE: leave });
+      const [dir, ...more] = scratchDirs(s.repo);
+      expect(more).toEqual([]);
+      expect(r.out).toContain(`Local CI left its scratch workspace ${dir} in place: ${why}.`);
+      expect(r.code).toBe(0);
+      const at = path.join(s.repo, ".codecast/worktrees", dir);
+      if (leave === "file") expect(fs.readFileSync(path.join(at, "unsaved.txt"), "utf-8")).toBe("only here");
+      if (leave === "edit") expect(fs.readFileSync(path.join(at, "guard.txt"), "utf-8")).toBe("green, edited");
+      if (leave === "commit") expect(git(at, "log", "-1", "--format=%s")).toBe("own commit");
+      expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
+    }, 60_000);
+  }
+
+  test("a scratch branch with a commit of its own stays and is named", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const r = runStation(s, {}, { LEAVE: "branch" });
+    const [branch] = scratchBranches(s.repo);
+    expect(git(s.repo, "log", "-1", "--format=%s", branch)).toBe("own commit");
+    expect(r.out).toContain(`Local CI left its scratch branch ${branch} in place: it holds a commit that is nowhere else.`);
+    expect(scratchDirs(s.repo)).toEqual([]);
+    expect(r.code).toBe(0);
   }, 60_000);
 });
 
