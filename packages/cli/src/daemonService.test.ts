@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { passwdHome } from "./agentEnv.js";
-import { ownsDaemonService, plistStateDir, unitStateDir } from "./daemonService.js";
+import { ownsDaemonService, plistStateDir, unitRunsCommand, unitStateDir } from "./daemonService.js";
 import { buildDaemonPlistXml } from "./supervision.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 
@@ -58,14 +58,42 @@ test("a service that names its state folder is owned from there", () => {
   expect(ownsDaemonService({ home, systemUnit: null })).toBe(false);
 });
 
+test("a unit runs this installation when it starts this executable, through a link too, and for a source install a script beside ours", () => {
+  const dir = scratch();
+  const [installed, downloaded, link] = ["bin/cast", "tmp/cast", "usr/cast"].map((p) => path.join(dir, p));
+  for (const file of [installed, downloaded, link]) fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (const file of [installed, downloaded]) fs.writeFileSync(file, "");
+  fs.symlinkSync(installed, link);
+  const binary = ["--", "_daemon"];
+  for (const line of [`${link} _daemon`, `${installed} -- _daemon`, `-${installed} _daemon`, `/bin/sh -c 'exec ${link} _daemon'`]) {
+    expect(unitRunsCommand(`[Service]\nExecStart=${line}\n`, installed, binary), line).toBe(true);
+    expect(unitRunsCommand(`[Service]\nExecStart=${line}\n`, downloaded, binary), line).toBe(false);
+  }
+  expect(unitRunsCommand("[Service]\nUser=ada\n", installed, binary)).toBe(false);
+  const source = `[Service]\nExecStart=${installed} ${dir}/repo/src/main.ts _daemon\n`;
+  expect(unitRunsCommand(source, installed, [`${dir}/repo/src/daemon.ts`, "_daemon"])).toBe(true);
+  expect(unitRunsCommand(source, installed, [`${dir}/worktree/src/daemon.ts`, "_daemon"])).toBe(false);
+});
+
 // The real CLI on a machine whose daemon runs as a system unit. Every child process, the unit folder and /etc/passwd are
 // stand-ins inside the CLI's own process, so nothing here reaches this machine's sudo or systemctl.
 const timeout = Math.max(60_000, loadScaledMs(15_000));
-function runCast(args: string[], { accountHome, env }: { accountHome: string; env: Record<string, string> }) {
+type Machine = {
+  accountHome: string;
+  env: Record<string, string>;
+  /** An older daemon is running, and this cast is the copy at `cast`; the unit starts `installed`. */
+  older?: { installed: string; cast: string };
+};
+function runCast(args: string[], { accountHome, env, older }: Machine) {
   const root = scratch();
   const state = env.CODECAST_DIR ?? path.join(env.HOME!, ".codecast");
   fs.mkdirSync(state, { recursive: true });
-  fs.writeFileSync(path.join(state, "config.json"), JSON.stringify({ auth_token: "test-only-token", convex_url: "https://codecast.invalid" }));
+  fs.writeFileSync(path.join(state, "config.json"), JSON.stringify({ auth_token: "test-only-token", convex_url: "https://codecast.invalid", user_id: "ada" }));
+  if (older) {
+    fs.writeFileSync(path.join(state, "daemon.pid"), "1234\n");
+    fs.writeFileSync(path.join(state, "daemon.version"), "0.0.1");
+    fs.writeFileSync(path.join(state, "daemon.build"), "older-build");
+  }
   const calls = path.join(root, "calls.json");
   const preload = path.join(root, "sandbox.ts");
   const main = path.join(import.meta.dir, "main.ts");
@@ -80,7 +108,7 @@ const UNITS = "/etc/systemd/system";
 const { readFileSync, readdirSync } = fs;
 fs.readdirSync = (dir, ...rest) => String(dir) === UNITS ? ["codecast-daemon.service"] : readdirSync(dir, ...rest);
 fs.readFileSync = (file, ...rest) =>
-  String(file) === UNITS + "/codecast-daemon.service" ? "[Service]\\nUser=ada\\nExecStart=/usr/local/bin/cast _daemon\\n"
+  String(file) === UNITS + "/codecast-daemon.service" ? "[Service]\\nUser=ada\\nExecStart=" + ${JSON.stringify(older?.installed ?? "/usr/local/bin/cast")} + " _daemon\\n"
   : String(file) === "/etc/passwd" ? "ada:x:" + process.getuid() + ":1::" + ${JSON.stringify(accountHome)} + ":/bin/sh\\n"
   : readFileSync(file, ...rest);
 const guards = {};
@@ -93,6 +121,17 @@ for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execF
 const processes = { ...childProcess, ...guards };
 for (const id of ["node:child_process", "child_process"]) mock.module(id, () => ({ ...processes, default: processes }));
 for (const id of ["node:fs", "fs"]) mock.module(id, () => ({ ...fs, default: fs }));
+if (${JSON.stringify(older ?? null)}) {
+  let alive = true;
+  process.kill = (pid, signal) => {
+    if (pid !== 1234 || !alive) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    if (signal) calls.push("kill _daemon " + signal);
+    if (signal === "SIGTERM") alive = false;
+    return true;
+  };
+  Object.defineProperty(process, "execPath", { value: ${JSON.stringify(older?.cast ?? "")} });
+  globalThis.CODECAST_DAEMON_BUILD_ID = "newer-build";
+}
 globalThis.fetch = async () => Response.json({ short_id: "jx7test", state: "Fine", status: "done" });
 process.argv = [process.execPath, ${JSON.stringify(main)}, ...${JSON.stringify(args)}];
 await import(${JSON.stringify(main)});
@@ -131,3 +170,19 @@ onLinux.each(["start", "restart", "stop", "setup"])("cast %s with a temporary HO
   expect(run.status, run.err).toBe(command === "stop" ? 0 : 1);
   if (command !== "stop") expect(run.err).toContain("HOME or CODECAST_DIR points there");
 }, timeout + 5_000);
+
+// A release downloaded to another folder is newer than the running daemon. Restarting the service brings its own old
+// binary back up, so all it did was cut the daemon off (Dec 27 2026, on a shared machine).
+onLinux("a newer cast from another folder leaves an older running daemon alone; the installed one, after an update, restarts it", () => {
+  const home = scratch();
+  const [installed, downloaded] = ["bin", "download"].map((dir) => path.join(home, dir, "cast"));
+  for (const file of [installed, downloaded]) { fs.mkdirSync(path.dirname(file)); fs.writeFileSync(file, ""); }
+  const run = (args: string[], cast: string) => runCast(args, { accountHome: home, env: { HOME: home }, older: { installed, cast } });
+  // Any command: the version check before it.
+  expect(run(SHOW, downloaded).started).toEqual([]);
+  expect(run(SHOW, installed).started).toEqual(["kill _daemon SIGTERM", "sudo -n systemctl start codecast-daemon.service"]);
+  // The bounce cast update, the automatic update and cast sync share.
+  const [other, own] = [run(["sync"], downloaded).started, run(["sync"], installed).started];
+  expect(other.filter((c) => c !== "kill _daemon SIGUSR2")).toEqual([]);
+  expect(own.join("\n")).toMatch(/systemctl .*start codecast-daemon\.service/);
+}, 4 * timeout);
