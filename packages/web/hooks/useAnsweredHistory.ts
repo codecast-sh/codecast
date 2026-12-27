@@ -39,12 +39,16 @@ export function olderPageScope(workspace: string, upper: { at: number; inclusive
   };
 }
 
+const CLOCK_OVERLAP_MS = 60 * 60 * 1000;
+
 type Walk = { workspace: string; before: number; cursor: string | null; upper: { at: number; inclusive: boolean }; done: boolean; loading: boolean; failed: boolean };
 
 const freshWalk = (workspace: string): Walk => {
   // Held for the whole walk, so every page continues the same read; the live week starts here. What ages out of the
   // week from here on stays held for this window, so the live feed's moving edge leaves no answer neither reads.
-  const before = Date.now() - ANSWERED_WINDOW_MS;
+  // An hour inside the week: the live feed's edge is the server's clock, this one the browser's, and a clock running
+  // behind would leave the answers between the two in neither read. A card both reads bring is one row by its id.
+  const before = Date.now() - ANSWERED_WINDOW_MS + CLOCK_OVERLAP_MS;
   holdAnswersSince(workspace, before);
   return { workspace, before, cursor: null, upper: { at: before, inclusive: false }, done: false, loading: false, failed: false };
 };
