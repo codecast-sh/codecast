@@ -87,11 +87,13 @@ ask() {
   still_running && mark=""
   set -m
   : > "$err.out"
-  ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
+  ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" CAST_QUEUE_STAY_FIRST=1 cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
-  ( while kill -0 "$pid" 2>/dev/null; do
+  ( on_page=""
+    while kill -0 "$pid" 2>/dev/null; do
       if [ "$(left)" -le 0 ]; then touch "$err.stopped"; kill -TERM -- "-$pid" 2>/dev/null; exit; fi
+      say_first
       sleep 1
     done ) &
   local dog=$!
@@ -187,6 +189,30 @@ say_waiting() {
   [ "$last_killed" -eq 1 ] && line="Something on this machine killed the typecheck ($(killed_times)); asking again, for up to $((wait_s / 60)) min"
   # shellcheck disable=SC2086
   cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
+}
+
+# While an ask runs: that it stands first in line, where it can wait minutes with nothing else to show, and that it moved
+# on from there. It reads what cast check last said of the queue (checkCapacity.ts). The trap lets a post finish when the
+# ask ends meanwhile, so none lands after the station has.
+say_first() {
+  [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
+  local now line=""
+  now="$(grep -oE 'queued: (waiting for [0-9]+ cold build|[0-9]+ asks? ahead)|starting the [A-Za-z0-9_-]+ typecheck watcher' "$err" | tail -1)"
+  case "$now" in
+    "queued: waiting"*) now=first; line="First in line, waiting for the running check to finish" ;;
+    "starting the "*) now="${now#starting the }"; line="Checking ${now%% *}" ;;
+    "") return 0 ;;
+    *) line="Waiting in line for this machine's typecheck" ;;
+  esac
+  [ "$now" = "$on_page" ] && return 0
+  # Only what stood first has something to take back.
+  if [ "$now" = first ] || [ -n "$on_page" ]; then
+    trap 'exit 0' TERM
+    # shellcheck disable=SC2086
+    cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
+    trap - TERM
+    on_page="$now"
+  fi
 }
 
 # The pause before the next ask: what is left of pause_s since the last one began, and at least a second of it.
