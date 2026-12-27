@@ -1,7 +1,8 @@
 import type { Doc } from "../_generated/dataModel";
 
-// The fields the answer bubble renders: the question, the options with the
-// chosen one, and the agent's reasoning. Shared by the by-id and by-answer
+// The fields the answer bubble and an open card drawn from a reference render:
+// the question, the options with the chosen one, the agent's reasoning, and the
+// time it is good until. Shared by the by-id and by-answer
 // lookups so both return the identical shape. The Doc parameter type is what
 // keeps the query return types (and so the web bubble) fully typed.
 export function answerBubbleShape(row: Doc<"session_decisions">) {
@@ -29,6 +30,7 @@ export function answerBubbleShape(row: Doc<"session_decisions">) {
     answer_text: row.answer_text,
     answer_json: row.answer_json,
     answer_unconfirmed: row.answer_unconfirmed,
+    until: row.until ?? null,
     answered_by: row.answered_by,
     task_id: row.task_id,
     station: row.station,
