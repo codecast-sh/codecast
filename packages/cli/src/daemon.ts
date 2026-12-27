@@ -218,7 +218,7 @@ import { buildDisclaimShellPrefix } from "./disclaim.js";
 import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { runCastCommand } from "./runCastCommand.js";
-import { lookThenClaim, resumeClaim, type ResumeClaim } from "./resumeClaim.js";
+import { lookThenClaim, noteResumeStopped, resumeClaim, type ResumeClaim } from "./resumeClaim.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
@@ -6741,6 +6741,7 @@ export function clearSessionTrackingForKill(sessionId: string | null | undefined
   sessionProcessCache.delete(sessionId);
   resumeInFlight.delete(sessionId);
   resumeInFlightStarted.delete(sessionId);
+  noteResumeStopped(sessionId);
   restartingSessionIds.delete(sessionId);
   awaitingAskUserQuestion.delete(sessionId);
   openPermissionDialogs.delete(sessionId);
@@ -26116,7 +26117,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
   }
   let releaseAccountResume: (() => void) | undefined;
-  const claim: ResumeClaim = resumeClaim(sessionId, resumeInFlight, resumeInFlightStarted, () => promise, () => resumeTransferTouchMs);
+  const claim: ResumeClaim = resumeClaim(sessionId, resumeInFlight, resumeInFlightStarted, () => promise, () => resumeTransferTouchMs, () => resumeAllowed(sessionId, conversationId, opts));
   const promise = Promise.resolve().then(async () => {
     const canResume = (): Promise<boolean> => resumeAllowed(sessionId, conversationId, opts);
     if (!(await canResume()) || resumeInFlight.get(sessionId) !== promise) return false;
@@ -26884,6 +26885,11 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     (l) => !!l.tmuxTarget || liveOutsideTmux(l),
     opts?.claim,
   );
+  if (live === "closed") {
+    logDelivery(`Not resuming ${resumeShortId(sessionId)}: it was stopped or moved away while another resume of it ran`);
+    resumeTransferCancelledAt.set(requestedId, ++resumeTransferEpoch); // resumeOrRepair neither repairs nor rebuilds it
+    return false;
+  }
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
