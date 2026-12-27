@@ -6,10 +6,11 @@
  * back. Such a command never starts, stops, restarts or installs the service.
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { accountHome, osUserName } from "./agentEnv.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { findSystemDaemonUnit, readSystemDaemonUnit } from "./systemdDaemonUnit.js";
+import { findSystemDaemonUnit, readSystemDaemonUnit } from "./systemdUnits.js";
 
 /** A folder that is not there yet is named through its parent, so a linked home still compares equal. */
 const real = (p: string): string => {
@@ -17,7 +18,10 @@ const real = (p: string): string => {
   try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } catch { return path.resolve(p); }
 };
 
-/** The state folder a system unit names for its daemon, or null when it leaves that to the account's home. */
+/**
+ * The state folder a system unit names for its daemon, or null when it leaves that to the account's home. A file named by
+ * EnvironmentFile= is not read: the only one our provisioning writes (a shared host's claude.env) holds the Claude token.
+ */
 export function unitStateDir(content: string, user: string): string | null {
   const set = (name: string) => new RegExp(`^\\s*Environment=(?:.*\\s)?"?${name}=([^"\\s]+)`, "m").exec(content)?.[1]?.replace(/%[iIu]/g, user);
   const home = set("HOME");
@@ -44,11 +48,29 @@ export function ownsDaemonService(files?: ServiceFiles): boolean {
   return real(defaultConfigDir()) === real(serviceStateDir(files));
 }
 
+const userUnitPath = (): string => path.join(process.env.HOME || os.homedir(), ".config", "systemd", "user", "codecast.service");
+
+/** The systemd unit that runs this account's daemon: the system one, else this user's own. Null with neither. */
+export function readServiceUnit(): string | null {
+  const system = readSystemDaemonUnit();
+  if (system !== null) return system;
+  try { return fs.readFileSync(userUnitPath(), "utf-8"); } catch { return null; }
+}
+
+/**
+ * Does the unit start this installation? Its ExecStart names the executable, often through a link (/usr/local/bin/cast),
+ * and for a source install the interpreter and a script beside ours.
+ */
+export function unitRunsCommand(unit: string, executable: string, args: string[]): boolean {
+  const words = (/^\s*ExecStart=(.*)$/m.exec(unit)?.[1] ?? "").replace(/^[-@:+!|]+/, "").split(/[\s"';]+/).filter((w) => w.startsWith("/")).map(real);
+  if (!words.includes(real(executable))) return false;
+  const script = args.find((a) => path.isAbsolute(a));
+  return !script || words.some((w) => w !== real(executable) && path.dirname(w) === path.dirname(real(script)));
+}
+
 /** Why this command leaves the machine's daemon service alone, or null when the service is its own or there is none. */
 export function foreignDaemonService(launchAgent: string | null): string | null {
-  const home = process.env.HOME;
-  const userUnit = process.platform === "linux" && !!home && fs.existsSync(path.join(home, ".config", "systemd", "user", "codecast.service"));
-  if (!launchAgent && !userUnit && !findSystemDaemonUnit()) return null;
+  if (!launchAgent && !fs.existsSync(userUnitPath()) && !findSystemDaemonUnit()) return null;
   return ownsDaemonService() ? null
     : `The daemon service on this machine runs on ${serviceStateDir()}, and this command uses ${defaultConfigDir()} (HOME or CODECAST_DIR points there), so it leaves the service alone.`;
 }
