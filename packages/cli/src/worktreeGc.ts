@@ -50,7 +50,8 @@ import {
 } from "./gitCapability.js";
 import { execFileAsync } from "./proc.js";
 import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
-import { fetchHold, SPARING_FETCH } from "./workspace/ownReservation.js";
+import { fetchHold, noteHoldSeen, SPARING_FETCH } from "./workspace/ownReservation.js";
+import { planPrune } from "./workspace/goneNames.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
@@ -158,9 +159,13 @@ async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
       if (!(await git(cwd, ["remote"])).split("\n").includes("origin")) return;
       // A machine kept for its records fetches nothing; a held one keeps every name and starts none of git's clean-up.
       // Only the file the git sweep keeps is read here (workspace/ownReservation.ts), never the server.
-      const hold = fetchHold(cwd, await gitCommonDir(cwd));
+      const common = (await gitCommonDir(cwd)) ?? cwd;
+      const hold = fetchHold(cwd, common);
+      if (hold === "records" || hold === "held") noteHoldSeen(hold, common);
       if (hold === "records") return;
-      const how = hold ? { args: SPARING_FETCH.args, opts: { config: SPARING_FETCH.config, env: { ...process.env, ...SPARING_FETCH.env } } } : { args: ["--prune"], opts: {} };
+      // After a hold the git sweep saves the names origin dropped before it prunes; until it has, neither does this fetch.
+      const spare = hold !== null || !(await planPrune(cwd, common, { log: () => {}, ask: false })).prune;
+      const how = spare ? { args: SPARING_FETCH.args, opts: { config: SPARING_FETCH.config, env: { ...process.env, ...SPARING_FETCH.env } } } : { args: ["--prune"], opts: {} };
       // A slow download goes on without this release, which then judges from the refs on disk.
       await waitAtMost(fetchRemote(cwd, ["origin", "--quiet", ...how.args], how.opts), 10_000);
     } catch {

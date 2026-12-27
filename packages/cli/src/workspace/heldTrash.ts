@@ -17,6 +17,7 @@ import { linkedGitDir, ownGitDir } from "./gitDirPlace.js";
 import { listedPaths, missingHeld, namedPathOf, notedTree, noteHeldTrees, reposOf, standingHeld } from "./heldRecord.js";
 import { betweenDeletes, CHECKING_PREFIX, formerPathOf, markKept, sayKept, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
 import { realSpelling } from "./treePolicy.js";
+import { noteHoldsListed } from "./ownReservation.js";
 
 /** Whether `trash` is the tree that stood at `former`: known, by what it says itself or its folder, or only by git's name for it. */
 function isTrashOf(trash: string, former: string): "known" | "named" | null {
@@ -76,7 +77,7 @@ export const HELD_TRASH_INTERVAL_MS = 60_000;
  * One guarded pass for a timer. It never throws, a tick that comes while one runs is skipped, and what fails is tried
  * again at every tick but said once, until it fails another way or works.
  */
-export function heldTrashTick(log: (line: string) => void): () => Promise<void> {
+export function heldTrashTick(log: (line: string) => void, deps: { refreshReservation?: () => Promise<void> } = {}): () => Promise<void> {
   let running = false;
   const said = new Map<string, string>();
   const once = (tree: string, what: string) => {
@@ -103,6 +104,9 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
     if (running) return;
     running = true;
     note(); // what is gone now is noted as gone, and the trash that may be it marked, before anything stands there again
+    // Every hold is recorded beside the rest, sessions or none, for the first prune after it (goneNames.ts). Never throws,
+    // and neither its question to the server nor a put-back that hangs holds up the other.
+    const holds = noteHoldsListed({ log, refreshReservation: deps.refreshReservation });
     try {
       markBesideListed(log);
       for (const tree of withoutGitDir()) await list(tree);
@@ -119,13 +123,14 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
       failed("a pass", "failed", err);
     }
     note();
+    await holds;
     running = false;
   };
 }
 
 /** Start the daemon's clock for it. */
-export function startHeldTrashRestorer(log: (line: string) => void, everyMs = HELD_TRASH_INTERVAL_MS): ReturnType<typeof setInterval> {
-  const tick = heldTrashTick(log);
+export function startHeldTrashRestorer(log: (line: string) => void, everyMs = HELD_TRASH_INTERVAL_MS, deps: { refreshReservation?: () => Promise<void> } = {}): ReturnType<typeof setInterval> {
+  const tick = heldTrashTick(log, deps);
   void tick(); // what stands is noted from the start
   const timer = setInterval(() => { void tick(); }, everyMs);
   timer.unref?.();
