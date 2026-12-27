@@ -246,9 +246,11 @@ const holdsNothing = (s: Skipped) => s.reason === "rebuilt" || s.reason === "nev
  * work; otherwise the worktree is read whole (cloud/syncSide.ts, gitignored and
  * credential files included) and compared with the seed ref's tree. What that
  * read leaves out (a recording, a live database, a repository inside, an
- * agent's instructions or skill) is work too. A file the start brought, in the seed or copied beside it, is none while
- * it is as it came. null when the ref is gone or git fails: the caller falls
- * through to the dirty/ahead rules, which keep the worktree.
+ * agent's instructions or skill) is work too. A file the start copied beside
+ * the seed is none while it is as it came. One the seed itself holds and the
+ * read leaves out keeps the worktree, since the two trees differ by it. null
+ * when the ref is gone or git fails: the caller falls through to the
+ * dirty/ahead rules, which keep the worktree.
  */
 async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedBase: string): Promise<Pick<WorktreeProbe, "hostOnlyWork" | "onlyHere">> {
   try {
@@ -274,9 +276,8 @@ async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedB
     }
     if (onlyHere.length) return { hostOnlyWork: true, onlyHere };
     if (tree === seedTree) return { hostOnlyWork: false };
-    const left = new Set(skipped.map((s) => s.path));
     const differ = (await git(worktreePath, ["diff", "--name-only", "--no-renames", "-z", seedTree, tree])).split("\0").filter(Boolean);
-    return { hostOnlyWork: !differ.every((f) => left.has(f) || asCopied(f)) };
+    return { hostOnlyWork: !differ.every(asCopied) };
   } catch {
     return { hostOnlyWork: null };
   }

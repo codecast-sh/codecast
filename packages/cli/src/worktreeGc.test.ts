@@ -438,6 +438,16 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
   });
 
+  test("a file the seed holds and a snapshot leaves out keeps the worktree, also unchanged", async () => {
+    const { repo, wt, ref } = await seeded("s14");
+    fs.writeFileSync(path.join(wt, "came.mp4"), "came\n");
+    sh(wt, "git", ["add", "-A"]);
+    const seed = sh(wt, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", sh(wt, "git", ["write-tree"]), "-p", "HEAD", "-m", "seed"]);
+    sh(wt, "git", ["reset", "-q"]);
+    sh(repo, "git", ["update-ref", ref, seed]);
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "changes since the laptop seed" });
+  });
+
   test("a submodule at its recorded commit is no work; one with changes is", async () => {
     const { wt } = await seeded("s8");
     const lib = path.join(wt, "lib");
