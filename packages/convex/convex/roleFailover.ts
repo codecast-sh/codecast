@@ -182,7 +182,7 @@ async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string
   if (!conv?.owner_device_id || conv.register_only || conv.status !== "active") return { clearLine, trouble: null };
   const roster: Probe[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect();
   const device = roster.find((d) => d.device_id === conv.owner_device_id) ?? null;
-  const reason = hostTrouble(device, conv, { now, roster, minCliVersion, lastFailoverAt: last?.at ?? 0 });
+  const reason = hostTrouble(device, conv, { now, roster, minCliVersion, lastFailoverAt: movedAt });
   if (!reason || reason === "freezing") {
     // A stuck line is about the host as it was; once the session's host
     // serves again, slowly or not, the role is no longer stuck. A move (with `to`) stays, for
