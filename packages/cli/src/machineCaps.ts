@@ -33,6 +33,10 @@ export const MACHINE_CAPS = {
   // thousands of small writes each, so two at once fill a 3,000 to 5,000 IOPS volume (Dec 14: six at once on the Linux
   // agent host, and the eval Mac mini's daemon froze for 6 to 24 s on its own renames).
   materialize: { env: "CAST_MATERIALIZE_MAX", fallback: 2, what: "worktree checkouts and installs", slot: true },
+  // A change run's check round (its typecheck, Local CI and review, side by side): one place from the round's start
+  // until every part is done. The run holds none while its session fixes findings, while it lands, or at a person's
+  // answer. 0 is an answer here: the machine takes no change runs, and the server refuses one placed on it.
+  change_checks: { env: "CAST_CHANGE_CHECKS_MAX", fallback: worktreesFor(os.totalmem()), what: "check rounds of change runs", slot: true, min: 0 },
 } as const;
 
 export type MachineCapKey = keyof typeof MACHINE_CAPS;
@@ -40,12 +44,16 @@ export type MachineCapKey = keyof typeof MACHINE_CAPS;
 /** The caps that are named slots: a flow station's machine_slot= and `cast slot run --name` take a place in one. */
 export const MACHINE_SLOTS = (Object.keys(MACHINE_CAPS) as MachineCapKey[]).filter((k) => "slot" in MACHINE_CAPS[k]);
 
-const positive = (v: unknown): number | null => {
+/** The smallest number a cap takes: 1, unless its own `min` says that none is an answer. */
+export const capFloor = (key: MachineCapKey): number => (MACHINE_CAPS[key] as { min?: number }).min ?? 1;
+
+const wholeFrom = (floor: number) => (v: unknown): number | null => {
   const n = typeof v === "number" ? v : typeof v === "string" ? parseInt(v, 10) : NaN;
-  return Number.isInteger(n) && n >= 1 ? n : null;
+  return Number.isInteger(n) && n >= floor ? n : null;
 };
 
 export function machineCap(key: MachineCapKey, env: NodeJS.ProcessEnv = process.env): number {
   const cap = MACHINE_CAPS[key];
-  return positive(env[cap.env]) ?? positive(readLocalConfig()?.[key]?.per_machine) ?? cap.fallback;
+  const read = wholeFrom(capFloor(key));
+  return read(env[cap.env]) ?? read(readLocalConfig()?.[key]?.per_machine) ?? cap.fallback;
 }

@@ -3,16 +3,38 @@
 import { v } from "convex/values";
 import { agentDisplayName, deviceDisplayName, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
-import type { Id } from "./_generated/dataModel";
-import { query } from "./functions";
+import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, query } from "./functions";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { flowRepository } from "./lib/flowRoute";
 import { checkoutOriginOf, flowAgents, missingAgentOn } from "./lib/linePlacement";
 import { ANY_MACHINE, placeAnywhere } from "./lib/anyMachine";
-import { placeRunOnDevice, type DevicePlace } from "./lib/runDevicePlace";
+import { placeName, placeRunOnDevice, type DevicePlace } from "./lib/runDevicePlace";
+import { isDeviceOnline } from "./ccAccountsShared";
+import { personNameFor } from "./lib/personNaming";
+import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { ownsRun } from "./workflow_runs";
 import { isLineRunSlug } from "./workflows";
 
 type RunNeeds = { needs: readonly string[]; lineRun: boolean; flow: string | undefined; /** The repository its flow belongs to (flowRoute.flowRepository). */ repository?: string; now: number };
+
+/** The machine slot a change run's check round takes (cli machineCaps.ts), which a machine can offer none of. */
+export const ROUND_SLOT = "change_checks";
+
+/** Whether a flow has a station that takes a place in the machine's line for check rounds. */
+export const takesRound = (nodes: readonly { machine_slot?: string }[] | null | undefined): boolean => (nodes ?? []).some((n) => n.machine_slot === ROUND_SLOT);
+
+/**
+ * Why `device` takes no run whose flow has a check round, or null: its owner set it to none. Waiting there would be
+ * waiting for a place that never comes, so the run is refused as it starts, with the machines that do take one.
+ */
+export async function roundRefusal(ctx: { db: any }, userId: Id<"users">, device: any, o: { rounds: boolean; origin?: string; now: number }): Promise<string | null> {
+  if (!o.rounds || device?.settings?.change_checks_per_machine !== 0) return null;
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const takes = devices.filter((d) => (d.settings?.change_checks_per_machine ?? 0) > 0 && isDeviceOnline(d, o.now)
+    && (!o.origin || !("refusal" in placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now }))));
+  return `${placeName(device)} is set to take no change runs (change_checks.per_machine is 0 there). ${takes.length ? `Machines that take them: ${takes.map(placeName).join(", ")}; name one with --device` : "None of your machines that are online takes them now"}`;
+}
 
 /** The person's own flow of that name, which a start that names no row runs. */
 export const flowNamed = async (ctx: { db: any }, userId: Id<"users">, name: string | undefined): Promise<any> =>
@@ -36,7 +58,7 @@ export function unfitFor(device: any, o: RunNeeds & { checkout: string | null; f
 }
 
 /** The run's place on the caller's machine `target` (or on any that can: ANY_MACHINE), in its checkout of `origin`, or why it takes no part of the run. */
-export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string }): Promise<DevicePlace> {
+export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string; rounds: boolean }): Promise<DevicePlace> {
   // No machine is picked for a checkout its flow does not belong to.
   const foreign = o.target === ANY_MACHINE ? unfitFor(null, { ...o, checkout: normalizeGitOrigin(o.origin ?? "") }) : null;
   if (foreign) return { refusal: foreign };
@@ -45,7 +67,7 @@ export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: Ru
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
   if ("refusal" in place) return place;
   const checkout = normalizeGitOrigin(o.origin ?? "") ?? (o.repository ? await askedCheckout(ctx, place.row, userId, place.project_path) : null);
-  const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path });
+  const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path }) ?? (await roundRefusal(ctx, userId, place.row, o));
   return unfit ? { refusal: unfit } : place;
 }
 
@@ -57,7 +79,7 @@ export const check = query({
     place_origin: v.optional(v.string()),
     asker: v.optional(v.string()),
     workflow_name: v.string(),
-    nodes: v.array(v.object({ type: v.optional(v.string()), agent: v.optional(v.string()) })),
+    nodes: v.array(v.object({ type: v.optional(v.string()), agent: v.optional(v.string()), machine_slot: v.optional(v.string()) })),
     serves: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<{ refusal: string } | { project_path: string }> => {
@@ -65,8 +87,34 @@ export const check = query({
     if (!auth) throw new Error("Unauthorized");
     const place = await placeNamedRun(ctx, auth.userId, {
       target: args.place_device, asker: args.asker, origin: args.place_origin,
-      needs: flowAgents(args.nodes), lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, repository: flowRepository(await flowNamed(ctx, auth.userId, args.workflow_name)), now: Date.now(),
+      needs: flowAgents(args.nodes), lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, repository: flowRepository(await flowNamed(ctx, auth.userId, args.workflow_name)), now: Date.now(), rounds: takesRound(args.nodes),
     });
     return "refusal" in place ? place : { project_path: place.project_path };
+  },
+});
+
+/** Who put a run first in its machine's line, as its page and its runner say it: the session, or the person. */
+export async function roundFirstOf(ctx: { db: any }, run: Pick<Doc<"workflow_runs">, "round_first">): Promise<{ at: number; by: string } | null> {
+  const first = run.round_first;
+  if (!first) return null;
+  const user = await ctx.db.get(first.by);
+  const said = user ? personNameFor(user, null) : null;
+  const name = said?.includes("@") ? null : said; // the page may be open to people who may not read the address
+  return { at: first.at, by: [name, first.session && `(${first.session})`].filter(Boolean).join(" ") || "its owner" };
+}
+
+/** `cast slot first <run>`: the run goes ahead of every other in its machine's line for a check round. */
+export const putFirst = mutation({
+  args: { api_token: v.string(), run_id: v.id("workflow_runs"), from_session: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) throw new Error("Unauthorized");
+    const run = await ctx.db.get(args.run_id);
+    if (!run || !(await ownsRun(ctx, auth.userId, run))) throw new Error("Run not found among yours: only a run's owner puts it first");
+    if (run.status === "completed" || run.status === "failed") throw new Error(`The run already ended (${run.status})`);
+    const by = args.from_session ? await findConversationByAnyRef(ctx, args.from_session, auth.userId).catch(() => null) : null;
+    const round_first = { at: Date.now(), by: auth.userId, ...(by?.short_id ? { session: by.short_id } : {}) };
+    await ctx.db.patch(run._id, { round_first });
+    return { run_id: run._id, by: (await roundFirstOf(ctx, { round_first }))!.by, current_node_id: run.current_node_id ?? null };
   },
 });

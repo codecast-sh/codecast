@@ -8,7 +8,8 @@ import { diskProbe, type DiskSpace } from "../diskFull.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser.js";
 import { runWorkflow } from "./runner.js";
-import { NO_SLOT, withStationSlot } from "./stationSlot.js";
+import { NO_SLOT, roundWaitWords, withRoundPlace, withStationSlot } from "./stationSlot.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { machineSlotDir } from "../machineSlot.js";
 import type { WorkflowNode } from "./types.js";
 
@@ -351,9 +352,9 @@ describe("machine_slot= in a flow", () => {
 
   test("names a slot of this machine's caps, on a command station", () => {
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_ci"`))).toEqual([]);
-    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_cii"`))).toEqual([`s [machine_slot="local_cii"]: local_cii names no machine slot; the slots: local_ci, worktree, materialize`]);
+    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_cii"`))).toEqual([`s [machine_slot="local_cii"]: local_cii names no machine slot; the slots: local_ci, worktree, materialize, change_checks`]);
     // The typecheck watchers' count is a machine cap, but not one a station takes a place in.
-    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="check"`))).toEqual([`s [machine_slot="check"]: check names no machine slot; the slots: local_ci, worktree, materialize`]);
+    expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="check"`))).toEqual([`s [machine_slot="check"]: check names no machine slot; the slots: local_ci, worktree, materialize, change_checks`]);
     expect(validateWorkflow(graph(`prompt="Do it", machine_slot="local_ci"`))).toEqual([`s [machine_slot="local_ci"]: only a command station (shape=parallelogram) takes a machine slot`]);
   });
 
@@ -374,5 +375,111 @@ describe("machine_slot= in a flow", () => {
     expect(ok.nodes.get("n")!.no_slot).toBe("exit");
     expect(validateWorkflow(ok)).toEqual([]);
     expect(() => parseWorkflowFile("/r/edge.cast", { read })).toThrow("n is placed with before= and also routed here");
+  });
+});
+
+describe("a fan-out's round place", () => {
+  const SLOT = "change_checks";
+  const fan = (over: Partial<WorkflowNode> = {}): WorkflowNode => ({ id: "checks", label: "Checks", shape: "component", type: "parallel_fanout", machine_slot: SLOT, ...over });
+  beforeEach(() => { process.env.CAST_CHANGE_CHECKS_MAX = "1"; });
+  afterEach(() => { delete process.env.CAST_CHANGE_CHECKS_MAX; });
+
+  /** A round that waits, with what its page was told; `go` is when it has run. */
+  function round(tag: string, order: string[], o: { returning?: boolean; first?: () => string | null; ended?: () => boolean } = {}) {
+    const said: (string | null)[] = [];
+    const done = withRoundPlace(fan(), async () => { order.push(tag); return "success" as const; }, {
+      what: tag, machine: () => "Box", returning: !!o.returning, first: o.first ?? (() => null), say: (l) => said.push(l),
+      watch: o.ended ? { ended: async () => o.ended!(), everyMs: 50 } : undefined,
+    });
+    return { said, done };
+  }
+
+  test("waits in line, says its place, and lets a returning round and one put first go ahead", async () => {
+    const held = await acquireFileSlot(machineSlotDir(SLOT), 1);
+    const order: string[] = [];
+    let by: string | null = null;
+    const one = round("one", order);
+    await pollUntil(() => one.said.at(-1)?.includes("1st in line") ?? false, "one to be first in line", { ms: 10_000 });
+    const back = round("back", order, { returning: true });
+    await pollUntil(() => one.said.at(-1)?.includes("2nd in line") ?? false, "the returning round to pass it", { ms: 10_000 });
+    const late = round("late", order, { first: () => by });
+    await pollUntil(() => late.said.at(-1)?.includes("3rd in line") ?? false, "late to be third", { ms: 10_000 });
+    by = "Ada (jx7aaaa)";
+    await pollUntil(() => late.said.at(-1)?.includes("1st in line, put first by Ada (jx7aaaa)") ?? false, "late to be put first", { ms: 10_000 });
+    expect(order).toEqual([]);
+    held();
+    expect(await Promise.all([one.done, back.done, late.done])).toEqual(["success", "success", "success"]);
+    expect(order).toEqual(["late", "back", "one"]);
+    // The line is taken back once the round starts, and the place is free after the last one.
+    expect(late.said.at(-1)).toBeNull();
+    (await acquireFileSlot(machineSlotDir(SLOT), 1, { waitMs: 0 }))();
+  }, 60_000);
+
+  test("a run that ends while it waits never starts its round", async () => {
+    const held = await acquireFileSlot(machineSlotDir(SLOT), 1);
+    const order: string[] = [];
+    let over = false;
+    const r = round("gone", order, { ended: () => over });
+    await pollUntil(() => r.said.length > 0, "it to wait", { ms: 10_000 });
+    over = true;
+    expect(await r.done).toBeNull();
+    expect(order).toEqual([]);
+    held();
+  }, 30_000);
+
+  test("a machine set to none keeps a round waiting and says why", async () => {
+    process.env.CAST_CHANGE_CHECKS_MAX = "0";
+    const order: string[] = [];
+    let over = false;
+    const r = round("none", order, { ended: () => over });
+    await pollUntil(() => r.said.length > 0, "it to wait", { ms: 10_000 });
+    expect(r.said[0]).toBe("Waiting for room on Box: 1st in line (this machine takes no check rounds of change runs now)");
+    over = true;
+    expect(await r.done).toBeNull();
+    expect(order).toEqual([]);
+  }, 30_000);
+
+  test("places read in words", () => {
+    expect([0, 1, 2, 3, 10, 11, 12, 20].map((ahead) => roundWaitWords({ machine: "M", ahead, why: "w" }).match(/: (\S+) in/)![1])).toEqual(["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st"]);
+  });
+
+  test("a flow's branches run only once the round has its place, which is free again after them", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slot-round-"));
+    const g = parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      checks [shape=component, machine_slot="change_checks"]
+      a [shape=parallelogram, script="echo ran-a"]
+      b [shape=parallelogram, script="echo ran-b"]
+      both [shape=tripleoctagon]
+      after [shape=parallelogram, script="ls ${machineSlotDir(SLOT)} | grep -c lock || echo no-place-held"]
+      exit [shape=Msquare]
+      start -> checks
+      checks -> a
+      checks -> b
+      a -> both
+      b -> both
+      both -> after -> exit
+    }`, root);
+    expect(validateWorkflow(g)).toEqual([]);
+    const held = await acquireFileSlot(machineSlotDir(SLOT), 1);
+    const running = runWorkflow(g, { cwd: root });
+    await pollUntil(() => logs.some((l) => l.includes("1st in line")), "the round to wait", { ms: 15_000 });
+    expect(logs.join("\n")).not.toContain("ran-a");
+    held();
+    expect(await running).toBe("completed");
+    const said = logs.join("\n");
+    for (const w of ["ran-a", "ran-b", "no-place-held"]) expect(said).toContain(w);
+    fs.rmSync(root, { recursive: true, force: true });
+  }, 60_000);
+
+  test("a fan-out never names where no place goes", () => {
+    const g = parseWorkflowSource(`digraph g {
+      start [shape=Mdiamond]
+      checks [shape=component, machine_slot="change_checks", no_slot="a"]
+      a [shape=parallelogram, script="true"]
+      exit [shape=Msquare]
+      start -> checks -> a -> exit
+    }`);
+    expect(validateWorkflow(g).join("\n")).toContain("a fan-out waits for its machine slot until it has one");
   });
 });

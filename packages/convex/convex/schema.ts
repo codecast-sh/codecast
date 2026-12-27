@@ -9089,6 +9089,9 @@ export default defineSchema({
       why: v.string(), restarts: v.number(), asked_at: v.optional(v.number()), asked: v.optional(v.id("conversations")), took_over: v.optional(v.boolean()), told_at: v.optional(v.number()), handed_at: v.optional(v.number()),
     })),
     owed_look_at: v.optional(v.number()),
+    // Put first in its machine's line for a check round (`cast slot first`, runPlacement.putFirst): who, and from which
+    // session. Its runner reads it while it waits (pollGateResponse) and moves up its own ticket.
+    round_first: v.optional(v.object({ at: v.number(), by: v.id("users"), session: v.optional(v.string()) })),
   })
     .index("by_share_token", ["share_token"])
     // A daemon's sweep for its own live runs whose runner is gone.
