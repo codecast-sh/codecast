@@ -98,14 +98,14 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     const target = targetDeviceOf({ owner_device_id: owner });
     for (const status of DELIVERABLE_LATER) {
       const rows: any[] = await rawDb.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).take(RESTAMP_SCAN);
-      for (const row of rows) if (row.target_device_id !== target) await db.patch(row._id, { target_device_id: target });
+      for (const waiting of rows) if (waiting.target_device_id !== target) await db.patch(waiting._id, { target_device_id: target });
     }
   };
 
-  const patchConversation = async (id: any, fields: any) => {
+  const patchConversation = async (id: Id<"conversations">, fields: any) => {
     if ("owner_device_id" in fields) {
-      const before = await rawDb.get(id as Id<"conversations">);
-      if (before && (before.owner_device_id ?? null) !== (fields.owner_device_id ?? null)) await restampQueue(id as Id<"conversations">, fields.owner_device_id);
+      const before = await rawDb.get(id);
+      if (before && (before.owner_device_id ?? null) !== (fields.owner_device_id ?? null)) await restampQueue(id, fields.owner_device_id);
     }
     if (fields.has_pending_messages === false) return db.patch(id, { ...fields, pending_since: undefined, person_waiting_since: undefined });
     const conv = await rawDb.get(id);
@@ -163,7 +163,7 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     },
     async patch(id: any, fields: any) {
       const queueMoves = !!fields && (typeof fields.has_pending_messages === "boolean" || QUEUE_FIELDS.some((f) => f in fields));
-      if (queueMoves && is("conversations", id)) return patchConversation(id, fields);
+      if (queueMoves && is("conversations", id)) return patchConversation(id as Id<"conversations">, fields);
       const messageMoves = !!fields && (["pending", "delivered", "cancelled"].includes(fields.status) || fields.conversation_id !== undefined);
       if (messageMoves && is("pending_messages", id)) return patchMessage(id, fields);
       return db.patch(id, fields);
