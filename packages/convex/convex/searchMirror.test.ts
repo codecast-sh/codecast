@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { performMirrorAdvance, planMirrorAdvance, applyMirrorPlan, performBackfillScopes, dropMirroredMessage, MIRROR_WINDOW_MS, MIRROR_LIVE_SLACK_MS } from "./searchMirror";
+import { performMirrorAdvance, planMirrorAdvance, applyMirrorPlan, performBackfillScopes, dropMirroredMessage, updateMirroredMessage, MIRROR_WINDOW_MS, MIRROR_LIVE_SLACK_MS } from "./searchMirror";
 
 // ── In-memory Convex-ish ctx ─────────────────────────────────────────────────
 // Same pattern as notifications.needsInput.test.ts: a fake ctx.db faithful
@@ -381,4 +381,60 @@ describe("performMirrorAdvance", () => {
     await applyMirrorPlan(ctx, plan);
     expect(tables.message_search_recent.map((r) => r.message_id)).toEqual(["m2"]);
   });
+});
+
+describe("updateMirroredMessage", () => {
+  // Counts what a rewrite asks of the database.
+  async function rewrite(ageMs: number, was: Rec, patch: Rec) {
+    const row = msg("m1", Date.now() - ageMs, was);
+    const { ctx, tables } = createCtx({
+      messages: [row],
+      message_search_recent: [{ _id: "r1", message_id: "m1", content: was.content, user_id: "user_a" }],
+    });
+    const ops = { reads: 0, writes: 0 };
+    const db = {
+      ...ctx.db,
+      query: (t: string) => (ops.reads++, ctx.db.query(t as any)),
+      patch: (id: any, p: any) => (ops.writes++, (ctx.db.patch as any)(id, p)),
+      delete: (id: any) => (ops.writes++, ctx.db.delete(id)),
+    };
+    await updateMirroredMessage({ db } as any, row as any, patch as any);
+    return { ops, row: tables.message_search_recent[0] };
+  }
+  const MIN = 60_000;
+
+  test("costs nothing when no mirrored field changed", async () => {
+    for (const patch of [{}, { content: "hello" }, { model: "x", thinking: "y" }]) {
+      expect((await rewrite(60 * MIN, { content: "hello" }, patch)).ops).toEqual({ reads: 0, writes: 0 });
+    }
+    // Growth past the mirror's cap changes nothing it holds.
+    const long = "a".repeat(32_000);
+    expect((await rewrite(60 * MIN, { content: long }, { content: long + "b" })).ops).toEqual({ reads: 0, writes: 0 });
+  });
+
+  test("costs nothing while a fresh message grows", async () => {
+    expect((await rewrite(2 * MIN, { content: "hel" }, { content: "hello" })).ops).toEqual({ reads: 0, writes: 0 });
+  });
+
+  test("writes growth once the settle walk may have passed", async () => {
+    const { ops, row } = await rewrite(9.5 * MIN, { content: "hel" }, { content: "hello" });
+    expect(ops).toEqual({ reads: 1, writes: 1 });
+    expect(row).toMatchObject({ content: "hello", user_id: "user_a" });
+  });
+});
+
+test("a message rewritten between plan and apply is copied as it stands now", async () => {
+  for (const seeded of [false, true]) {
+    const at = CEILING - 1_000; // the settle walk: no later walk would repair it
+    const { ctx, tables } = createCtx({
+      messages: [msg("m1", at, { content: "old words" })],
+      message_search_recent: seeded ? [{ _id: "r1", message_id: "m1", content: "older words" }] : [],
+    });
+    const plan = await planMirrorAdvance(ctx, { now: NOW });
+    const before = { ...tables.messages[0] };
+    await ctx.db.patch("m1" as any, { content: "new words" } as any);
+    await updateMirroredMessage(ctx, before as any, { content: "new words" });
+    await applyMirrorPlan(ctx, plan);
+    expect(tables.message_search_recent.map((r) => r.content)).toEqual(["new words"]);
+  }
 });
