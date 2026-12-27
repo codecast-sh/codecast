@@ -44,7 +44,7 @@ mock.module("../RoutePane", () => ({
       <a href="/settings/accounts" data-settings>settings</a>
       <a href="/pricing" data-public>public</a>
       {SERVED.map((href, i) => <a key={href} href={href} data-served={i}>served</a>)}
-      <a href={TO} target="_blank" data-blank>blank</a>
+      <a href={TO} target="_blank" rel="noreferrer" data-blank>blank</a>
     </div>
   ),
 }));
