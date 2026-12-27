@@ -6,7 +6,7 @@ import { plainAgentLine } from "./plainText";
 import { parseScheduledTask } from "./roleCard";
 import { withoutStashedRunNote } from "./triggerLifecycle";
 
-/** The most words a summary may run to: three lines of the row beside a long name. The evals hold it. */
+/** The most words a summary may run to: about three lines of the row. The evals hold it. */
 export const GIST_MAX_WORDS = 35;
 /** What the prompt asks for. The model runs up to a third over what it is asked. */
 export const GIST_WORDS = 24;

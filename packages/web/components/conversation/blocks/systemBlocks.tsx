@@ -826,7 +826,7 @@ export function SessionMessageBlock({ from, name, body, timestamp, variant = "se
             <span data-cc-row-object className={nameText}>{from}</span>
           )
         ) : from && from !== "unknown" ? (
-          <span className={QUIET_PILL} {...ownPress}><EntityIdPill shortId={from} label={name} /></span>
+          <span className={QUIET_PILL} {...ownPress}><EntityIdPill shortId={from} label={name} wide /></span>
         ) : (
           <span data-cc-row-object className={nameText}>{name || "codecast"}</span>
         )}
