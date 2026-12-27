@@ -970,24 +970,22 @@ function SkillBlockCard({ name, description, path }: { name?: string; descriptio
 const SESSION_INTENT_LABEL: Record<string, string> = { inform: 'FYI', done: 'Done' };
 
 // A machine's message as a small row (web's QuietRow): who it is from and when,
-// a summary of what was sent, and a labelled control. A tap opens the whole
+// a summary of what was sent, and a disclosure chevron. A tap opens the whole
 // thing under it.
-function QuietRow({ icon, accent, head, gist, opens, timestamp, testID, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; opens: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
+function QuietRow({ icon, accent, head, gist, timestamp, testID, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
   const Theme = useTheme();
   const [open, setOpen] = useState(false);
+  const hasTimestamp = timestamp != null && timestamp > 0;
   return (
     <RNView testID={testID} style={styles.quietRow}>
       <Pressable onPress={() => setOpen(!open)} style={styles.quietRowPress} accessibilityRole="button" accessibilityState={{ expanded: open }}>
         <RNView style={styles.quietRowHead}>
           {icon && <Feather name={icon} size={12} color={Theme.textDim} />}
           <RNView style={{ flexShrink: 1, minWidth: 0 }}>{head}</RNView>
-          {timestamp != null && timestamp > 0 && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
+          {hasTimestamp && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
+          <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textDim} style={hasTimestamp ? undefined : { marginLeft: 'auto' }} />
         </RNView>
         {!!gist && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
-        <RNView style={styles.quietRowToggle}>
-          <RNText style={styles.quietRowToggleText}>{open ? 'Hide' : 'Show'} {opens}</RNText>
-          <Feather name={open ? 'chevron-up' : 'chevron-down'} size={12} color={Theme.textMuted} />
-        </RNView>
       </Pressable>
       {open && <RNView style={[styles.quietRowBody, { borderLeftColor: accent + '66' }]}>{children}</RNView>}
     </RNView>
@@ -1025,7 +1023,6 @@ function SessionMessageBlock({ from, name, body, timestamp, variant, intent, mes
       icon={isAgentReport ? 'cpu' : 'corner-down-right'}
       accent={isAgentReport ? Theme.violet : Theme.cyan}
       timestamp={timestamp}
-      opens="message"
       gist={gist}
       head={hasRealSender
         // Resolves the sender's title server-side and taps through to the session, as web's pill does.
@@ -1118,7 +1115,7 @@ function ScheduledTaskBlock({ content: rawContent, timestamp, messageId, convers
     : frame?.change?.line ?? frame?.focus;
   const written = useMessageGist(prompt, about || frame?.role ? undefined : messageId, conversationId);
   return (
-    <QuietRow icon={frame?.trigger ? undefined : 'zap'} accent={Theme.orange} timestamp={timestamp} opens="prompt" gist={about ?? written}
+    <QuietRow icon={frame?.trigger ? undefined : 'zap'} accent={Theme.orange} timestamp={timestamp} gist={about ?? written}
       head={<RNText style={styles.quietRowName} numberOfLines={1}>{frame?.trigger ? <EntityPill shortId={frame.trigger} fallback={title} /> : title}</RNText>}>
       {frame?.role && (
         <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]} numberOfLines={1}>
@@ -6374,16 +6371,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontSize: 14,
     lineHeight: 19,
     color: Theme.text,
-  },
-  quietRowToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    marginTop: 1,
-  },
-  quietRowToggleText: {
-    fontSize: 12,
-    color: Theme.textMuted,
   },
   quietRowBody: {
     marginHorizontal: 10,

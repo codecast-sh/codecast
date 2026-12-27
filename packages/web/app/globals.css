@@ -7903,8 +7903,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 }
 
 /* A message from another session or a trigger firing (quietRow.tsx): a summary
-   to read and a labelled control, so it keeps its own outline and may take a
-   second line. The control stands for the chevron. */
+   to read and a disclosure chevron, so it keeps its own outline and may take a
+   second line. */
 .modern-style [data-sv-feed] [data-quiet-row] { margin: 4px 0; }
 .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] {
   align-items: flex-start;
