@@ -60,12 +60,18 @@ export function turnLooksActive(hookStatus: string | null | undefined, paneState
 }
 
 // Tmux interrupt keys per agent client.
-// - OpenCode (1.18.31+): requires two Escape presses within 5s to call
-//   session.abort() (after one press it shows "again to interrupt").
-// - Claude, Codex, Pi, Antigravity, Grok, Gemini, Cursor, Muse: single Escape
-//   interrupts the running turn. Sending a second Escape to Claude or Codex
-//   aborts a queued message immediately dequeued on the first Escape (dropping
-//   it before a user turn is written) and opens Rewind/tree when idle.
+// - OpenCode (verified in 1.18.31 binary): requires two Escape presses within
+//   5s to call session.abort() (after one press it shows "again to interrupt").
+// - Claude (verified live on a Claude Code pane + 2.1.358): single Escape
+//   interrupts the running turn; a second Escape aborts a queued message
+//   immediately dequeued on the first Escape (dropping it before a user turn
+//   is written) and opens Rewind when idle.
+// - Codex, Pi, Antigravity, Gemini, Cursor, Muse (assumed from TUI prompts and
+//   fixtures, not run live): single Escape.
+// - Grok (from Grok 1.0.106 docs, 03-keyboard-shortcuts.md:299, not run live):
+//   Escape does not cancel a running turn ("Press Ctrl+c to cancel the turn"),
+//   so Stop does not currently interrupt Grok. Left on Escape rather than
+//   sending C-c untested because a second C-c while cancelling moves toward quit.
 export function interruptKeysForClient(agentType: string | null | undefined): readonly string[] {
   return agentType === "opencode" ? ["Escape", "Escape"] : ["Escape"];
 }
