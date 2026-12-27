@@ -8,6 +8,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { collectInboxSessionsByIds } from "./conversations";
 import { projectAction } from "./syncLog";
+import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { prStatusFor, stampPrStatus } from "./lib/access";
 import { refreshConversationPrStatus } from "./prShepherd";
 
@@ -67,6 +68,25 @@ describe("a session's pull request line", () => {
       expect((await read(w, w.cy)).pr_status).toBeNull();
     });
   }
+
+  test("a personal session, shared after it was bound and then moved to the pull request's team", async () => {
+    const w = await world();
+    const share = (patch: Record<string, unknown>) => w.t.run(async (ctx) => { await patchConversationVisibility(ctx as any, (await ctx.db.get(w.conv))!, patch as any); });
+    const lines = async (read: (typeof READS)[string]) => {
+      const of = async (u: Id<"users">) => { const c = await read(w, u).catch(() => null); return c?.title ? (c.pr_status ? "line" : "no line") : "no session"; };
+      return { ann: await of(w.ann), bo: await of(w.bo), cy: await of(w.cy) };
+    };
+    // Without a link the public answer is the reader's own access alone.
+    await w.t.run((ctx) => ctx.db.patch(w.conv, { share_token: undefined }));
+    for (const read of Object.values(READS)) {
+      await share({ is_private: true, team_id: undefined, team_visibility: "private" });
+      expect(await lines(read)).toEqual({ ann: "line", bo: "no session", cy: "no session" });
+      await share({ is_private: false, team_id: w.team, team_visibility: "full" });
+      expect(await lines(read)).toEqual({ ann: "line", bo: "no line", cy: "line" });
+      await share({ is_private: false, team_id: w.prTeam, team_visibility: "full" });
+      expect(await lines(read)).toEqual({ ann: "line", bo: "no session", cy: "line" });
+    }
+  });
 
   test("a session's added people follow the same rule, on the page and in the inbox", async () => {
     const w = await world();
