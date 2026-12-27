@@ -15,7 +15,7 @@ export type HostCastSource = "release" | "checkout";
 
 const RELEASES = "https://dl.codecast.sh";
 
-/** A host that cannot be brought to this laptop's cast. Whatever was about to
+/** A host whose cast is too old to start work on, or that could not be updated. Whatever was about to
  *  start there (a placement, a moved session) stops on it. */
 export class HostCastBehind extends Error {
   override name = "HostCastBehind";

@@ -117,6 +117,29 @@ restart when a tmux server is in it, leaving the new bundle installed and the
 old daemon running; `--force` restarts anyway. Tell whoever is working on the
 host before you pass it.
 
+### What starting work does to a host's cast
+
+Placing, waking or moving a session onto a host this machine registered checks
+the host's cast first (`castForPrepare` in `hosts/updateHost.ts`). A host at or
+ahead of this machine's version is left alone. For one behind it, the host's
+own automatic updates setting decides:
+
+- **Off, or unreadable:** nothing is installed or restarted. The start goes on
+  when the host has at least the version a start needs (`START_NEEDS_CAST`,
+  1.1.674, the oldest the home mirror sends to). Below that it is refused, with
+  the version there, the one needed and who can update it.
+- **On:** the host gets this machine's version. Its daemon restarts only when
+  the host has no flow run, landing, deploy, release gate or `cast run` job and
+  no message waiting to be delivered (`hosts/startRestart.ts`). Otherwise, or
+  when that cannot be read, the new version takes effect at the daemon's next
+  restart, and the start says so. A gate that runs as a script of its own,
+  outside cast, is not seen.
+
+Each restart is written to the host's `~/.codecast/daemon.log` first, as
+`host_start_restart` with the machine and session that caused it; one that was
+put off is written as `host_start_update`. `cast hosts update` does none of
+this: it is a person's own request.
+
 ## Verified on the existing AWS host
 
 The existing 12GiB volume was expanded to 32GiB, without creating an instance. One three-prompt invocation created these real Codecast installations:

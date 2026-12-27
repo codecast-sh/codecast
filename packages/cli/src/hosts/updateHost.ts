@@ -1,8 +1,9 @@
 /**
  * Keep a host's cast current: `cast hosts update` and the host prep every
  * cloud wake, placement and migration runs (cloud/prepare.ts readyHostHome)
- * both go through here. The prep holds a host to at least this laptop's
- * version before anything starts there (castForPrepare).
+ * both go through here. The prep brings a host that takes automatic updates to
+ * this laptop's version, and leaves any other at its own as long as it is new
+ * enough to start work on (castForPrepare).
  *
  * A host runs the published release, so forced updates and the Settings
  * Update button reach it like any other client. A build of this checkout
@@ -21,6 +22,8 @@ import { remoteExec } from "../browser/remote.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { installMacCast } from "./updateMac.js";
 import { MAC_HOST_PATH, restartMacDaemon } from "./provisionMac.js";
+import { noteInHostLog, readHostUpdates, restartHeldBy, startedBy } from "./startRestart.js";
+import { SAFE_RECEIVER_VERSION } from "../cloud/mirror/receiver.js";
 
 export type HostCastPlatform = "linux" | "darwin" | "devbox";
 
@@ -89,27 +92,57 @@ export function updateHostCast(host: RemoteHost, platform: HostCastPlatform, opt
     return { version, restart: { pid: "launchd" } };
   }
   const { version } = installLinuxCast(host, log, source, opts.release);
-  if (!opts.restart) return { version };
+  return opts.restart ? { version, restart: restartOnto(host, platform, opts.force) } : { version };
+}
+
+/** Restart a Linux host's daemon onto the cast installed there; a refusal is returned unless forced. */
+function restartOnto(host: RemoteHost, platform: HostCastPlatform, force?: boolean): NonNullable<HostCastUpdate["restart"]> {
   try {
-    return { version, restart: platform === "devbox" ? restartDevboxDaemon(host) : restartHostDaemon(host, { force: opts.force }) };
+    return platform === "devbox" ? restartDevboxDaemon(host) : restartHostDaemon(host, { force });
   } catch (err) {
-    if (opts.force) throw err;
-    return { version, restart: { refused: err instanceof Error ? err.message : String(err) } };
+    if (force) throw err;
+    return { refused: err instanceof Error ? err.message : String(err) };
   }
 }
 
 /**
+ * The oldest cast a host may run when work starts on it. Every start sends the
+ * home folder first, and nothing is sent to a receiver older than this one
+ * (cloud/mirror/receiver.ts). What a start asks beyond that is asked of the
+ * host itself (cloud/prepare.ts hostSupportsStartPoint).
+ */
+export const START_NEEDS_CAST = SAFE_RECEIVER_VERSION;
+
+/** Which host the start is for, and the session it is for when one is known. */
+export type StartOnHost = { hostId?: string; deviceId?: string; session?: string };
+
+export interface CastForPrepareDeps {
+  read?: typeof readHostCastVersion;
+  update?: typeof updateHostCast;
+  release?: (version: string) => CastRelease;
+  laptop?: () => string;
+  latest?: () => string | null;
+  updates?: typeof readHostUpdates;
+  heldBy?: typeof restartHeldBy;
+  restart?: typeof restartOnto;
+  note?: typeof noteInHostLog;
+}
+
+/**
  * The prep step, run before anything starts on the host (a placement, a
- * migration): the host runs at least this laptop's cast. A host behind it gets
- * exactly this laptop's release, not latest, since what the laptop asks of the
- * host is what its own version knows; the install is proven by reading the
- * host's version back. A host at or ahead of the laptop is left alone: never a
+ * migration, a wake). A host at or ahead of this laptop is left alone: never a
  * downgrade (a host on a newer release, or trying a newer checkout build,
- * keeps it). Throws when the host's cast cannot be brought to this version.
- * The guarantee is the installed binary: the host daemon moves onto it when
- * it restarts, which happens here on Linux unless live sessions refuse it,
- * and never on a Mac (a restart ends its sessions). The returned line says
- * which.
+ * keeps it). What happens to one behind it is the host's own setting:
+ *
+ * - Automatic updates off (or settings nobody could read): nothing is
+ *   installed. The start goes on from START_NEEDS_CAST up, and below it throws
+ *   HostCastBehind naming both versions and who can update.
+ * - Automatic updates on: it gets exactly this laptop's release, not latest,
+ *   proven by reading the host's version back; throws HostCastBehind when that
+ *   fails. The daemon moves onto it now only when no work on the host waits on
+ *   it (restartHeldBy), else at its next restart, and never on a Mac, where a
+ *   restart ends the sessions. The returned line says which, and the host's
+ *   own log names the machine and session (noteInHostLog).
  *
  * A cast that gives no version may be newer than this laptop's, so it is
  * asked once more with longer to answer, and if it still gives none the host
@@ -118,12 +151,13 @@ export function updateHostCast(host: RemoteHost, platform: HostCastPlatform, opt
  * an older one included: on 2026-12-14 8add88ce went back to 1.1.425 twice,
  * from 1.1.427 and from 1.1.428, the version of a second Mac that prepares it.
  */
-export function castForPrepare(
+export async function castForPrepare(
   host: RemoteHost,
   platform: HostCastPlatform,
   log: (message: string) => void,
-  deps: { read?: typeof readHostCastVersion; update?: typeof updateHostCast; release?: (version: string) => CastRelease; laptop?: () => string; latest?: () => string | null } = {},
-): string {
+  from: StartOnHost = {},
+  deps: CastForPrepareDeps = {},
+): Promise<string> {
   const read = deps.read ?? readHostCastVersion;
   const laptop = (deps.laptop ?? getVersion)();
   let current = read(host, platform);
@@ -133,6 +167,19 @@ export function castForPrepare(
     return known === laptop ? `cast ${known} on the host` : `cast ${known} on the host, ahead of this laptop's ${laptop}`;
   }
   const shown = current === CAST_UNREADABLE ? "that gives no version" : (current ?? "none");
+  const updates = (deps.updates ?? readHostUpdates)(host);
+  if (updates !== "on") {
+    const why = updates === "off" ? "its automatic updates are off" : "its update setting could not be read";
+    if (known && compareVersions(known, START_NEEDS_CAST) >= 0) {
+      const line = `cast ${known} on the host, behind this laptop's ${laptop}; ${why}, so it stays`;
+      log(line);
+      return line;
+    }
+    throw new HostCastBehind(
+      `the host runs cast ${shown}, and starting work there needs ${START_NEEDS_CAST} or newer; ${why}, so nothing was installed or started. ` +
+        `Whoever looks after that machine can update it: cast hosts update ${from.hostId ?? host.address}`,
+    );
+  }
   const fail = (why: string) => new HostCastBehind(`the host runs cast ${shown}, behind this laptop's ${laptop}, and ${why}; nothing was started there (cast hosts update to retry)`);
   let want = laptop;
   if (current === CAST_UNREADABLE) {
@@ -147,20 +194,37 @@ export function castForPrepare(
   } catch (err) {
     throw fail(`cast ${want} could not be fetched: ${err instanceof Error ? err.message : String(err)}`);
   }
-  let up: HostCastUpdate;
   try {
-    // A Mac restart ends the sessions it runs, so only Linux, whose restart refuses that, moves its daemon here.
-    up = (deps.update ?? updateHostCast)(host, platform, { restart: platform !== "darwin", release }, log);
+    (deps.update ?? updateHostCast)(host, platform, { restart: false, release }, log);
   } catch (err) {
     throw fail(`installing ${want} failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   const now = read(host, platform, SLOW_HOST_READ_MS);
   if (now !== want) throw fail(`after installing ${want} it reports ${now === CAST_UNREADABLE ? "no version" : (now ?? "no cast")}`);
-  const line = !up.restart
-    ? `host cast updated to ${want}; its daemon moves over on its next restart`
-    : "refused" in up.restart
-      ? `host cast updated to ${want}; its daemon keeps the old build until its sessions can stop (cast hosts update --force)`
-      : `host cast updated to ${want} and its daemon restarted onto it`;
+  const line = `host cast updated to ${want}${await moveDaemon()}`;
   log(line);
   return line;
+
+  async function moveDaemon(): Promise<string> {
+    // A Mac restart ends the sessions it runs, so its daemon never moves here.
+    if (platform === "darwin") return "; its daemon moves over on its next restart";
+    const note = deps.note ?? noteInHostLog;
+    const by = await startedBy(from.session);
+    // Asked after the install, which takes minutes: work may have started meanwhile.
+    const held = await (deps.heldBy ?? restartHeldBy)(host, from.deviceId);
+    if (held) {
+      try { note(host, `host_start_update: cast ${shown} -> ${want}, daemon not restarted: ${held}; by ${by}`); } catch { /* the start's own line says it too */ }
+      return `; its daemon was not restarted (${held}) and moves over on its next restart`;
+    }
+    // A restart the host's log cannot name does not happen.
+    try {
+      note(host, `host_start_restart: cast ${shown} -> ${want}, daemon restarted to run it; by ${by}`);
+    } catch (err) {
+      return `; its daemon was not restarted (its log could not be written: ${err instanceof Error ? err.message : String(err)}) and moves over on its next restart`;
+    }
+    const restart = (deps.restart ?? restartOnto)(host, platform);
+    return "refused" in restart
+      ? "; its daemon keeps the old build until its sessions can stop (cast hosts update --force)"
+      : " and its daemon restarted onto it";
+  }
 }
