@@ -21,6 +21,14 @@
   .cq-hide-compact { display: none !important; }
 }
 
+/* In a narrow pane the summary of a quiet row (quietRow.tsx) takes the row's
+   whole width, under its name, time and control. */
+[data-quiet-row] { container-type: inline-size; }
+@container (max-width: 640px) {
+  [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
+  [data-quiet-row] > [data-cc-row-head] > [data-message-gist] { order: 80; flex: 1 0 100%; }
+}
+
 /* Capabilities Installed: list + reader. Viewport `lg:` would fire inside a
    280px split pane because the window is still wide — the reader column then
    takes 28rem and crushes the list. The query container is the tab itself. */
@@ -7928,12 +7936,10 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   color: var(--sol-text);
 }
 
-/* In a narrow pane the summary of a quiet row (quietRow.tsx) takes the row's
-   whole width, under its name, time and control. */
-[data-quiet-row] { container-type: inline-size; }
+/* In a narrow pane (the base rule is beside the other container queries at the top). */
 @container (max-width: 640px) {
-  [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
-  [data-quiet-row] > [data-cc-row-head] > [data-message-gist],
+  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
+  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-cc-row-meta] { margin-left: auto; }
   .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] { order: 80; flex: 1 0 100%; }
 }
 
