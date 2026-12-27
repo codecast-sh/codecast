@@ -4,6 +4,7 @@
 // the checkouts feed does). The Deploys page reads both from the store, so a revisit paints Shipping at once.
 import { useCallback, useMemo } from "react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
+import { leasePlaceSig } from "@codecast/shared/contracts/leasePlace";
 import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
@@ -37,7 +38,7 @@ export function useSyncShipping(workspace: StrictWorkspaceKey | null | undefined
   return { ready: data !== undefined, error };
 }
 
-const runSig = (r: ShippingRunRow) => `${r.status}|${r.updated_at}|${r.current_node_id ?? ""}|${r.node_statuses.map((n) => `${n.node_id}:${n.status}`).join(",")}|${r.pr?.number ?? ""}|${r.task_title ?? ""}|${r.spawner_conversation_id ?? ""}:${r.stand_in ? 1 : 0}|${r.gate_node_id ?? ""}|${r.merge?.sha ?? ""}|${r.ci_verdict?.green ?? ""}|${r.review_verdict?.verdict ?? ""}|${r.waiting_on_session ? `${r.waiting_on_session.since}:${r.waiting_on_session.blocked ? 1 : 0}` : ""}`;
+const runSig = (r: ShippingRunRow) => `${r.status}|${r.updated_at}|${r.current_node_id ?? ""}|${r.node_statuses.map((n) => `${n.node_id}:${n.status}`).join(",")}|${r.pr?.number ?? ""}|${r.task_title ?? ""}|${r.spawner_conversation_id ?? ""}:${r.stand_in ? 1 : 0}|${r.gate_node_id ?? ""}|${r.merge?.sha ?? ""}|${r.ci_verdict?.green ?? ""}|${r.review_verdict?.verdict ?? ""}|${r.waiting_on_session ? `${r.waiting_on_session.since}:${r.waiting_on_session.blocked ? 1 : 0}` : ""}|${leasePlaceSig(r.lease_place)}|${r.holds?.length ? JSON.stringify(r.holds) : ""}|${r.ask ? `${r.ask.short_id}:${r.ask.people.join(",")}` : ""}`;
 const shipperSig = (s: ShippingShipperRow) => `${s.merged_sha ?? ""}|${s.spawner_conversation_id ?? ""}|${s.user_id ?? ""}|${s.stand_in ? 1 : 0}`;
 
 /**
