@@ -3,9 +3,8 @@
 // question without an import cycle.
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
-import { isExpiredTemporary, teamReadLevel } from "../privacy";
 import { roleGrants } from "./orgAccess";
-import { isTeamAdmin } from "../privacy";
+import { isExpiredTemporary, isTeamAdmin, teamReadLevel } from "../privacy";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
 import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
@@ -72,10 +71,9 @@ export async function everyMemberMayRead(ctx: Ctx, row: DecisionRow, workspace: 
   return !!task && task.workspace === workspace;
 }
 
-/** Whether the card's whole routed team may read its words, so a task filed in that team may quote them: its session is
- *  visible to that team, or it is a line decision on a task of that team's. The same clauses as userMayRead. */
+/** Whether the card's whole routed team may read its words, so a task filed in that team may quote them. */
 export async function teamMayRead(ctx: Ctx, row: DecisionRow): Promise<boolean> {
-  return !!row.team_id && everyMemberMayRead(ctx, row, `team:${row.team_id}`);
+  return !!row.team_id && (await everyMemberMayRead(ctx, row, `team:${row.team_id}`));
 }
 
 /** The published pages the asking session filed on the decision: its report and any option's page. */

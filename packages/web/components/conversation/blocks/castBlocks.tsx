@@ -19,6 +19,7 @@ import { THREAD_STATE_STATUS_META } from "../../../lib/threadState";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
 import { extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, textSendOf, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
+import { untilSig } from "@codecast/shared/contracts/decisionUntil";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem } from "../../../store/inboxStore";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -370,7 +371,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
       if (!convKey) return "";
       let sig = "";
       for (const d of Object.values(st.sessionDecisions)) {
-        if (d.conversation_id === convKey) sig += `${d._id}:${d.status}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}|`;
+        if (d.conversation_id === convKey) sig += `${d._id}:${d.status}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}:${untilSig(d.until)}|`;
       }
       return sig;
     },
