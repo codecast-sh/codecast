@@ -34,7 +34,7 @@ export const MACHINE_CAPS = {
   // agent host, and the eval Mac mini's daemon froze for 6 to 24 s on its own renames).
   materialize: { env: "CAST_MATERIALIZE_MAX", fallback: 2, what: "worktree checkouts and installs", slot: true },
   // A change run's check round (its typecheck, Local CI and review, side by side): one place from the round's start
-  // until every part is done. The run holds none while its session fixes findings, while it lands, or at a person's
+  // until only the review is left. The run holds none while its session fixes findings, while it lands, or at a person's
   // answer. 0 is an answer here: the machine takes no change runs, and the server refuses one placed on it.
   change_checks: { env: "CAST_CHANGE_CHECKS_MAX", fallback: worktreesFor(os.totalmem()), what: "check rounds of change runs", slot: true, min: 0 },
 } as const;
