@@ -73,10 +73,11 @@ export interface QueuedStart {
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
-export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean } = {}): Promise<void> {
+export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean; stationOfRunOn?: string } = {}): Promise<void> {
   await enqueueStartSession(ctx, runnerUserId, {
     queueable: opts.queueable,
     targetIsDefault: opts.targetIsDefault,
+    ...(opts.stationOfRunOn ? { stationOfRunOn: opts.stationOfRunOn } : {}),
     conversationId,
     agentType: start.agentType,
     projectPath: start.projectPath,

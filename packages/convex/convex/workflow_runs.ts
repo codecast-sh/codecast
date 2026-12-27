@@ -1,4 +1,5 @@
 import { mutation, query, internalMutation } from "./functions";
+import { refuseNewWorkOn } from "./lib/recordsMachine";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -846,6 +847,15 @@ export async function createRunCore(
 // way the sweep's runs do (orgLine.startLineRun): its gates climb that role's
 // ladder to the person who answers for the project (line-profile.md LP6).
 // Without it the card asks nobody.
+/**
+ * Where a run nobody placed starts, as far as the server can tell with installed CLIs: the asking machine
+ * (run_on_device, a detached run), else the machine of the session the caller named as its starter. A spawner the
+ * server stood in for the caller (projectLeadSession) names no machine. Undefined: not known.
+ */
+export function unplacedRunMachine(args: { run_on_device?: string; spawner_session?: string }, spawner: { owner_device_id?: string } | null): string | undefined {
+  return args.run_on_device ?? (args.spawner_session ? spawner?.owner_device_id : undefined);
+}
+
 export async function projectLeadSession(ctx: Ctx, task: any): Promise<any | null> {
   const lead = await projectLeadRole(ctx, task);
   const anchor = lead?.anchor_id ? await ctx.db.get(lead.anchor_id) : null;
@@ -967,6 +977,10 @@ export const createFromCli = mutation({
       return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting), primary_conversation_id: null, spawner_conversation_id: null };
     }
     const place = pooled && "place" in pooled ? pooled.place : undefined;
+    // A run nobody placed starts on the asking machine, or on the machine of the session that named itself as its
+    // starter: none on a machine reserved for its records. The task's lead session (projectLeadSession) is only a
+    // stand-in and says nothing about where the run starts. With neither known it starts, a known gap.
+    if (!chosen && !place) await refuseNewWorkOn(ctx, userId, unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 

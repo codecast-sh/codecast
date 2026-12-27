@@ -1,4 +1,5 @@
 import { setDeviceAccountNames } from "./lib/deviceAccountNames";
+import { recordsRefusal, refuseNewWorkOn } from "./lib/recordsMachine";
 import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { hostsLineWork } from "./ccSwitchAhead";
@@ -240,12 +241,14 @@ async function insertMachineSwitchDivider(
 export async function performMoveSessionToDevice(
   ctx: { db: any },
   userId: Id<"users">,
-  args: { conversation_id: Id<"conversations">; owner_device_id: string; project_path: string; resume?: boolean; shared_with?: string[]; interrupted?: boolean },
+  args: { conversation_id: Id<"conversations">; owner_device_id: string; project_path: string; resume?: boolean; shared_with?: string[]; /** A migration that began before any reservation finishes (sessionMigrations). */ migration_begun?: boolean; interrupted?: boolean },
 ): Promise<{ ok: true; command_id: string | undefined; owner_device_id: string }> {
   const conv = await ctx.db.get(args.conversation_id);
   if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) throw new Error(moveRefusal(conv, "not your conversation"));
   const pinned = await templateMoveRefusal(ctx, conv, args.owner_device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
+  // A move there is new work on a machine reserved for its records (lib/recordsMachine), refused before anything is written.
+  if (args.owner_device_id !== conv.owner_device_id && !args.migration_begun) await refuseNewWorkOn(ctx, userId, args.owner_device_id);
   const priorDeviceId = conv.owner_device_id as string | undefined;
   // A move onto a HOST merges into its main checkout of the repo, which the
   // sessions already there keep sharing the way they share a laptop folder.
@@ -405,7 +408,7 @@ export const moveToRemote = mutation({
 export async function performReassignToDevice(
   ctx: { db: any },
   userId: Id<"users">,
-  args: { conversation_id: Id<"conversations">; device_id: string; request_id?: string; allow_cross_user?: boolean },
+  args: { conversation_id: Id<"conversations">; device_id: string; request_id?: string; allow_cross_user?: boolean; /** A migration that began before any reservation goes on. */ migration_begun?: boolean },
 ): Promise<{ ok: true; command_id: any; device_id: string; label: string; cross_user?: boolean }> {
   const conv = await ctx.db.get(args.conversation_id);
   if (!conv || conv.register_only) throw new Error(moveRefusal(conv, "not your conversation"));
@@ -413,6 +416,7 @@ export async function performReassignToDevice(
   if (replay) return { ok: true, command_id: replay._id, device_id: args.device_id, label: "" };
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
+  if (args.device_id !== conv.owner_device_id && !args.migration_begun) await refuseNewWorkOn(ctx, userId, args.device_id);
   const device = await ownDevice(ctx, userId, args.device_id);
   // A session the caller OWNS but a teammate RUNS, or a move onto a team
   // machine, can't be re-homed by a plain device restamp — the destination
@@ -428,6 +432,7 @@ export async function performReassignToDevice(
       session_id: args.conversation_id,
       device_id: args.device_id,
       request_id: args.request_id,
+      ...(args.migration_begun ? { migration_begun: true } : {}),
     });
   }
 
@@ -590,7 +595,7 @@ async function resolveRemoteForReparent(
 export async function performReparentSessionToDevice(
   ctx: { db: any },
   userId: Id<"users">,
-  args: { session_id: string; device_id: string; remote_url?: string; request_id?: string },
+  args: { session_id: string; device_id: string; remote_url?: string; request_id?: string; migration_begun?: boolean },
 ): Promise<{ ok: true; command_id: any; device_id: string; label: string; cross_user: boolean }> {
   // Authorization is folded into resolution: the caller must RUN it (user_id),
   // OWN it (owner set / cached primary), or be a HUMAN teammate who can SEE it
@@ -606,6 +611,9 @@ export async function performReparentSessionToDevice(
   assertNotRegisterOnly(conv);
   const device = await resolveSessionLaunchDevice(ctx, userId, args.device_id);
   if (!device) throw new Error("Unknown device: choose one of your machines or one your team shares");
+  // A team's machine reserved for its records takes no new session either.
+  const records = args.device_id !== conv.owner_device_id && !args.migration_begun ? recordsRefusal(device) : null;
+  if (records) throw new Error(records);
   requireClaudeProfileOn(conv, device);
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);

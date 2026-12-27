@@ -1,4 +1,5 @@
 import { namerFor } from "./lib/personNaming";
+import { triggerRefusedOnRecords } from "./lib/recordsMachine";
 import { closeReturnsOnDone, FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
@@ -978,6 +979,7 @@ export const getDueTasks = query({
       if (await cloudTriggerConversation(ctx, task)) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task)) continue;
+      if (await triggerRefusedOnRecords(ctx, task)) continue;
       window.set(device, taken + 1);
       dueTasks.push(task);
     }
@@ -1006,6 +1008,8 @@ export const claimTask = mutation({
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task)) return null;
+    // On a machine reserved for its records only a trigger of a session living there fires (lib/recordsMachine).
+    if (await triggerRefusedOnRecords(ctx, task)) return null;
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).

@@ -16,6 +16,7 @@ import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
+import { refuseNewWorkOn } from "./recordsMachine";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -246,6 +247,8 @@ export async function startQueuedOn(
   const machines = await machinesOf(ctx, conv.user_id, now);
   // No machine named: Start now's choice (its pin, else the freest machine that can run it, else its normal route).
   const device = deviceId ?? startNowDevice(queueStartOf(row), machines);
+  // A person's start or move to a machine reserved for its records is refused, and the row stays in the queue.
+  if (device !== conv.owner_device_id) await refuseNewWorkOn(ctx, conv.user_id, device);
   const commandId = await startQueued(ctx, row, device, machines, now);
   // The move's request id rides the start, so a replayed move finds it instead of moving again.
   if (commandId && extra.requestId) await ctx.db.patch(commandId, { request_id: extra.requestId });
@@ -394,6 +397,9 @@ export async function enqueueStartSession(
     // upgrade below runs only when it equals the runner: a team agent box's
     // runner is its bot, and parking a teammate's box spawn would strand it.
     callerUserId?: Id<"users"> | null;
+    // Set by the server alone (spawn.ts), never from a caller's word: the machine a live run this session is a
+    // station of already runs on. A station there goes on on a machine reserved for its records.
+    stationOfRunOn?: string;
   } & StartQueueOpts,
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
@@ -411,7 +417,11 @@ export async function enqueueStartSession(
   // A hosted conversation runs in this backend; no machine starts it.
   localAgentTypeOf(conv?.agent_type);
   localAgentTypeOf(opts.agentType);
-  if (conv?.start_queue_key !== undefined && !opts.fromStartQueue) return await updateQueuedStart(ctx, conv, opts);
+  // A queued row a person sends to a machine reserved for its records is refused, and stays in the queue as it was.
+  if (conv?.start_queue_key !== undefined && !opts.fromStartQueue) {
+    if (opts.targetDeviceId !== conv.owner_device_id) await refuseNewWorkOn(ctx, userId, opts.targetDeviceId);
+    return await updateQueuedStart(ctx, conv, opts);
+  }
   const projectPath = opts.projectPath ?? conv?.project_path ?? null;
   const gitRoot = opts.gitRoot ?? conv?.git_root ?? null;
 
@@ -451,6 +461,11 @@ export async function enqueueStartSession(
     // A profile lives on one machine, so a restart stays on the owner rather than following a live checkout.
     targetDeviceId: opts.targetDeviceId ?? ((opts.agentType === "claude" && conv?.claude_profile) || (opts.agentType === "codex" && conv?.codex_profile) || (opts.agentType === "opencode" && conv?.opencode_profile) ? conv.owner_device_id : null) ?? null,
   });
+
+  // Nothing new starts on a machine reserved for its records (lib/recordsMachine): a session that already lives there
+  // restarts, and so does a station of a run already going on there. Thrown, so the mutation takes back the row it
+  // made for the start.
+  if (target && target !== conv?.owner_device_id && target !== opts.stationOfRunOn) await refuseNewWorkOn(ctx, userId, target);
 
   // A start that lands in a folder of the cloud host's OWN roots (the
   // predicate calls it native, so nothing parks it) works in the checkout as

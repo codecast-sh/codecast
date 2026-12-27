@@ -1,4 +1,5 @@
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
+import { recordsRefusal, recordsRefusalOn } from "./lib/recordsMachine";
 import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceOffloadIntent";
 /**
  * Bulk session migration: move MANY sessions between a local machine and a
@@ -251,6 +252,9 @@ export async function performCreateBatch(
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
+  // No move to a machine reserved for its records (lib/recordsMachine).
+  const records = recordsRefusal(devices.find((d: any) => d.device_id === args.to_device_id));
+  if (records) throw new Error(records);
   const conversations: PlanConversation[] = [];
   const skipped: SkippedRow[] = [];
   for (const raw of ids) {
@@ -541,6 +545,9 @@ export async function performBeginSession(
   if (conv.inbox_killed_at) return fail("the session was killed");
   if (isClosedSession(conv)) return fail("the session was closed");
   if (conv.owner_device_id === row.to_device_id) return fail("already on the destination");
+  // Not begun yet, so nothing has stopped at its source: refused on a machine reserved for its records.
+  const records = await recordsRefusalOn(ctx, userId, row.to_device_id);
+  if (records) return fail(records);
   if (!conv.session_id) return fail("the session has no transcript yet");
 
   const devices = await ctx.db
@@ -779,6 +786,8 @@ export async function performFinishSession(
       owner_device_id: row.to_device_id,
       project_path: args.project_path,
       resume: true,
+      // Begun before the machine was reserved for its records, so it finishes: its source has already stopped.
+      migration_begun: true,
       shared_with: sharedWith,
       interrupted: args.interrupted,
     });
