@@ -12,10 +12,10 @@
 // `certificate` (the client certificate module's rule: only its own origin, for the first and the
 // current URL alike). Every other challenge, the server's own trust included, goes to the system.
 // The session lives only as long as the download, so nothing that presented the identity is shared
-// with another download. Within one download from an armed origin, a redirect that leaves the first URL's origin is
-// carried by a session of its own (the first one is cancelled and invalidated, and the request the
+// with another download. Within one download that presented the identity, or began at the armed origin, a redirect that
+// leaves the first URL's origin is carried by a session of its own (the first one is cancelled and invalidated, and the request the
 // redirect named goes out in a new one), and the chain, once out, stays in that second session, back
-// at the origin included.
+// at the origin included. That second session presents nothing, whatever the app is armed for by then.
 //
 // The bytes are written as they come into a partial file in the open's own folder,
 // and the file takes its name only when it is whole. A download task would keep its
@@ -109,6 +109,8 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     private var done = false
     /// The chain left the first URL's origin: the rest of it runs in the second session.
     private var handedOver = false
+    /// The first session presented the identity. It decides a redirect that leaves, whatever is armed when that arrives.
+    private var presented = false
     /// When the download began (system uptime): the time limit is for the whole chain, whichever session runs it.
     private var began: TimeInterval = 0
     // Touched only on the session's delegate queue (serial).
@@ -209,8 +211,16 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate,
               let certificate = Self.certificate else { return completionHandler(.performDefaultHandling, nil) }
+        // Once the chain left the first origin nothing is presented, also when the app is armed for its new host meanwhile.
+        lock.lock(); let left = handedOver; lock.unlock()
+        if left { return completionHandler(.performDefaultHandling, nil) }
         let answer = certificate.answer(task, challenge)
-        if let asked = answer.2 { lock.lock(); ask = asked; lock.unlock() }
+        if let asked = answer.2 {
+            lock.lock()
+            ask = asked
+            if asked.presented { presented = true }
+            lock.unlock()
+        }
         completionHandler(answer.0, answer.1)
     }
 
@@ -229,9 +239,13 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
         for name in self.request.headers.keys { next.setValue(nil, forHTTPHeaderField: name) }
         lock.lock()
         let first = task.originalRequest?.url
-        let leaving = !handedOver && !done && failure == nil && first.map { Self.certificate?.armed($0) == true } == true
+        // What this download presented counts, not only what is armed now: a switch of server, a new certificate or its
+        // removal may come between the certificate and the redirect.
+        let leaving = !handedOver && (presented || first.map { Self.certificate?.armed($0) == true } == true)
             && FileViewerOrigin.of(request.url) != FileViewerOrigin.of(first)
         if !leaving { lock.unlock(); return completionHandler(next) }
+        // Cancelled or failed meanwhile: neither session follows.
+        if done || failure != nil { lock.unlock(); return completionHandler(nil) }
         // The chain leaves the first origin: what follows runs in a new session, whose connections never held the identity.
         handedOver = true
         let old = session
@@ -305,8 +319,9 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
         lock.lock(); let reason = failure; lock.unlock()
         if let reason { return complete(.failure(reason)) }
         if let error {
-            // A refusal comes during the handshake, or on the first read of a TLS 1.3 connection: before any response.
-            lock.lock(); let asked = ask; let got = answered; lock.unlock()
+            // A refusal comes during the handshake, or on the first read of a TLS 1.3 connection: before any response. A
+            // chain that left was given no certificate by us, so what its server says about one is not ours to explain.
+            lock.lock(); let asked = ask; let got = answered || handedOver; lock.unlock()
             if !got, let refused = Self.certificate?.refusal(error, task, asked) { return complete(.failure(refused)) }
         }
         if let error = error as? URLError {
