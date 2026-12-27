@@ -15,6 +15,7 @@ import { stopLaunchdJob } from "../launchdJob.js";
 import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, readHostState, type SdkHostClient } from "./client.js";
 import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, writeFileAtomic } from "./paths.js";
+import { keepRecordText, keepSecondNames } from "../workspace/recordHold.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
 import { MINIMUM_CLAUDE_VERSION, versionAtLeast } from "./session.js";
@@ -427,6 +428,26 @@ export class ClaudeSdkBackend {
     client.on("state", replay);
   }
 
+  /**
+   * On a held machine, the files of a host this daemon did not start. One started before 1.1.766 deletes its spec and
+   * state when its session ends, hold or not, so they get second names in kept now, and its last state, which it writes
+   * just before it says it is ending, is kept when it ends: linked while it is there, else as the daemon received it.
+   * A host on newer code sets its own files aside, and its names here point at the same files.
+   */
+  private keepFilesOf(client: SdkHostClient): void {
+    try {
+      const { spec, state, log } = client.paths;
+      keepSecondNames([spec, state, log], "claude-sdk", this.deps.log);
+      let last = client.state;
+      client.on("state", (s) => { last = s; });
+      client.once("gone", () => {
+        try {
+          if (keepSecondNames([state], "claude-sdk", this.deps.log).length && last) keepRecordText(state, JSON.stringify(last), "claude-sdk", this.deps.log);
+        } catch {}
+      });
+    } catch {}
+  }
+
   /** Count a start that failed; past the threshold machines wait longer after each (noteResumeFailure). */
   private startFailed(conversationId: string, raw: string, why: { missing?: string; asked?: boolean } = {}): SdkStartError {
     const { missing, asked } = why;
@@ -456,6 +477,7 @@ export class ClaudeSdkBackend {
       if (!binding) return null;
       const attached = await attachSdkHost(binding.hostId, this.dir, this.launchOpts.attachTimeoutMs);
       if (attached) {
+        this.keepFilesOf(attached);
         this.adopt(conversationId, attached);
         // What happened while no daemon listened (a turn ended, a prompt opened) is in the host's
         // snapshot, not in a frame: report it once, so the session is filed where it stands.
