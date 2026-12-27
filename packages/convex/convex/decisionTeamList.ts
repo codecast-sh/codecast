@@ -1,6 +1,6 @@
 // The Decisions page's Team view: every decision of one workspace the viewer
 // may read, whoever owns it, open ones whole and the last week's answered
-// ones. A team's are the decisions routed to it (session_decisions.team_id:
+// ones (ANSWERED_WINDOW_MS, by when the answer landed). A team's are the decisions routed to it (session_decisions.team_id:
 // its problem's team, else the asking conversation's); the personal
 // workspace's are the viewer's own sessions' routed to no team. Each row still answers to userMayRead, so a
 // private session's decisions stay its owner's. Open line decisions are left
@@ -9,8 +9,12 @@
 // its task is one of the workspace's open problems (lineFeedHoldsTask), and a
 // change flow's gate on a plain task stays here. Rows read the same as every other decision
 // feed's (decisionRowsForViewer), stamped `team_workspace` for the web's prune.
+// Answers older than the week are read on demand, a page at a time
+// (listAnsweredPage), and found by their words (searchAnswered): the same rows,
+// the same userMayRead, the same stamp.
 import { query } from "./_generated/server";
 import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isTeamMember } from "./privacy";
@@ -18,25 +22,49 @@ import { userMayRead } from "./lib/decisionAccess";
 import { currentDecisions } from "./lib/superseded";
 import { decisionRowsForViewer, inViewerQueue, withLiveSession } from "./sessionDecisions";
 import { lineFeedHoldsTask } from "./lib/lineFeed";
+import { searchWords } from "./lib/decisionSearch";
+import { ANSWERED_WINDOW_MS } from "@codecast/shared/contracts/answeredWindow";
+
+export { ANSWERED_WINDOW_MS };
 
 type Ctx = { db: any };
 type DecisionRow = Doc<"session_decisions">;
 
 /** Newest open decisions one read covers, the line feed's cap. */
 const OPEN_CAP = 2000;
-/** How far back the Answered tab reaches, and how many it reads. */
-export const ANSWERED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/** How many answers the Answered tab's live read takes, back to ANSWERED_WINDOW_MS; older answers come by listAnsweredPage. */
 const ANSWERED_CAP = 500;
 
 const isLineDecision = (d: DecisionRow) => !!d.workflow_run_id && !!d.task_id;
 
-/** The rows the Team view lists for one workspace key, before the per-viewer stamps. A team's come off its own rows of
- *  by_team_status_created (session_decisions.team_id, lib/decisionTeam.ts); the personal workspace's off the viewer's
- *  own (by_user_status), those routed to no team. */
+/** The workspace key as [kind, id] when the viewer may list it: their own personal workspace, or a team they are in. */
+async function listableWorkspace(ctx: Ctx, userId: Id<"users">, workspace: string): Promise<{ team: Id<"teams"> | null } | null> {
+  const [kind, id] = workspace.split(":");
+  if (kind === "user") return id === String(userId) ? { team: null } : null;
+  if (kind !== "team" || !id || !ctx.db.normalizeId("teams", id)) return null;
+  return (await isTeamMember(ctx as any, userId, id as Id<"teams">)) ? { team: id as Id<"teams"> } : null;
+}
+
+/** A page of answered rows as the Team view's feed sends them: the readable, standing ones, stamped for the workspace. */
+async function answeredRowsForViewer(ctx: Ctx, userId: Id<"users">, workspace: string, team: Id<"teams"> | null, given: Array<DecisionRow | null>) {
+  const readable: DecisionRow[] = [];
+  for (const d of given) {
+    if (!d || d.status !== "answered" || d.trial || (team ? String(d.team_id ?? "") !== String(team) : !!d.team_id)) continue;
+    if (await userMayRead(ctx, userId, d)) readable.push(d);
+  }
+  const standing = await withLiveSession(ctx, await currentDecisions(ctx, readable));
+  return decisionRowsForViewer(ctx, userId, standing, (r) => inQueueAsTheQueueSays(ctx, r, userId), { team_workspace: workspace });
+}
+
+const EMPTY_PAGE = { page: [], isDone: true, continueCursor: "", reached: null };
+
+/** The rows the Team view lists for one workspace key, before the per-viewer stamps. A team's come off its own rows
+ *  (session_decisions.team_id, lib/decisionTeam.ts): open ones by by_team_status_created, the week's answers by
+ *  by_team_status_resolved; the personal workspace's off the viewer's own (by_user_status, by_user_status_resolved),
+ *  those routed to no team. */
 export async function teamDecisionsCore(ctx: Ctx, userId: Id<"users">, workspace: string, now: number): Promise<DecisionRow[]> {
   const [kind, id] = workspace.split(":");
   if (kind === "user" ? id !== String(userId) : kind !== "team" || !(await isTeamMember(ctx as any, userId, id as Id<"teams">))) return [];
-  // An answer is recent by when it landed; it was asked before that, so a read by asking time reaches back twice the window.
   const since = now - ANSWERED_WINDOW_MS;
   let open: DecisionRow[];
   let answered: DecisionRow[];
@@ -44,7 +72,7 @@ export async function teamDecisionsCore(ctx: Ctx, userId: Id<"users">, workspace
     const team = id as Id<"teams">;
     open = await ctx.db.query("session_decisions").withIndex("by_team_status_created", (q: any) => q.eq("team_id", team).eq("status", "pending")).order("desc").take(OPEN_CAP);
     answered = await ctx.db.query("session_decisions")
-      .withIndex("by_team_status_created", (q: any) => q.eq("team_id", team).eq("status", "answered").gte("created_at", now - 2 * ANSWERED_WINDOW_MS))
+      .withIndex("by_team_status_resolved", (q: any) => q.eq("team_id", team).eq("status", "answered").gte("resolved_at", since))
       .order("desc").take(ANSWERED_CAP);
   } else {
     open = (await ctx.db.query("session_decisions").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(OPEN_CAP))
@@ -64,7 +92,7 @@ export async function teamDecisionsCore(ctx: Ctx, userId: Id<"users">, workspace
   for (const d of open) if (!(await lineFeeds(d))) openHere.push(d);
   const candidates = [
     ...openHere,
-    ...answered.filter((d) => (d.resolved_at ?? 0) >= since),
+    ...answered,
   ].filter((d) => !d.trial);
   const out: DecisionRow[] = [];
   for (const d of candidates) if (await userMayRead(ctx, userId, d)) out.push(d);
@@ -86,5 +114,52 @@ export const listForTeam = query({
     const rows = await teamDecisionsCore(ctx, userId, args.workspace, Date.now());
     const standing = await withLiveSession(ctx, await currentDecisions(ctx, rows));
     return decisionRowsForViewer(ctx, userId, standing, (r) => inQueueAsTheQueueSays(ctx, r, userId), { team_workspace: args.workspace });
+  },
+});
+
+/**
+ * The Answered view read back past the week, newest answer first, a page at a time: the workspace's answered decisions
+ * answered before `before` (the client's edge of listForTeam's window, held for the whole walk so the cursor stays
+ * valid). A team's come off by_team_status_resolved; the personal workspace's off the viewer's own, those routed to no
+ * team. A page can hold fewer rows than asked for: rows the viewer may not read are left out.
+ */
+export const listAnsweredPage = query({
+  args: { workspace: v.string(), before: v.number(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return EMPTY_PAGE;
+    const where = await listableWorkspace(ctx, userId, args.workspace);
+    if (!where) return EMPTY_PAGE;
+    const result = where.team
+      ? await ctx.db.query("session_decisions")
+        .withIndex("by_team_status_resolved", (q) => q.eq("team_id", where.team!).eq("status", "answered").lt("resolved_at", args.before))
+        .order("desc").paginate(args.paginationOpts)
+      : await ctx.db.query("session_decisions")
+        .withIndex("by_user_status_resolved", (q) => q.eq("user_id", userId).eq("status", "answered").lt("resolved_at", args.before))
+        .order("desc").paginate(args.paginationOpts);
+    // How far back this page read, readable or not, so the client can drop what it holds in that range and was not sent.
+    const reached = result.page.length ? result.page[result.page.length - 1].resolved_at ?? null : null;
+    return { page: await answeredRowsForViewer(ctx, userId, args.workspace, where.team, result.page), isDone: result.isDone, continueCursor: result.continueCursor, reached };
+  },
+});
+
+/**
+ * The workspace's answered decisions whose words (question, answer, options, context) match `query`, best match
+ * first, a page at a time, through decision_search (lib/decisionSearch.ts). Every hit is read back as its decision and
+ * answers to userMayRead, exactly as the feed's rows do.
+ */
+export const searchAnswered = query({
+  args: { workspace: v.string(), query: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    const words = searchWords(args.query);
+    if (!userId || !words) return EMPTY_PAGE;
+    const where = await listableWorkspace(ctx, userId, args.workspace);
+    if (!where) return EMPTY_PAGE;
+    const result = await ctx.db.query("decision_search")
+      .withSearchIndex("search_text", (q) => (where.team ? q.search("text", words).eq("team_id", where.team) : q.search("text", words).eq("user_id", userId).eq("team_id", undefined)))
+      .paginate(args.paginationOpts);
+    const decisions = await Promise.all(result.page.map((h) => ctx.db.get(h.decision_id)));
+    return { page: await answeredRowsForViewer(ctx, userId, args.workspace, where.team, decisions), isDone: result.isDone, continueCursor: result.continueCursor };
   },
 });
