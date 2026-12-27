@@ -234,7 +234,7 @@ export async function collectOrgWaiting(
   }
 
   const getDoc = makeMemoGet(ctx);
-  const listed = listingRule(teamFilter, me, ownerRowOf);
+  const listed = listingRule(ctx, userId, { ownerRowFor: ownerRowOf });
   const built = await Promise.all(waiting.map(async (c) => {
     const ownerRow = await ownerRowOf(c);
     const redact = !!teamFilter && String(c.user_id) !== me && !ownerRow && !teamFilter.contentVisible(c);

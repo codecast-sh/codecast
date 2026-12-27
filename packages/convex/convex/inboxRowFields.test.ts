@@ -30,17 +30,29 @@ async function seed() {
     } as any);
     const summary = await session("summary", { team_visibility: "summary" });
     const summaryChild = await session("summary child", { team_visibility: "summary", parent_conversation_id: summary, is_subagent: true });
-    const full = await session("full", { team_visibility: "full" });
+    const privateSource = await session("private source", { is_private: true, team_visibility: "private" });
+    const sharedTarget = await session("shared target", { team_visibility: "summary" });
+    const full = await session("full", { team_visibility: "full", handed_off_from_conversation_id: privateSource, handed_off_to_conversation_id: sharedTarget });
     const fullChild = await session("full child", { team_visibility: "full", parent_conversation_id: full, is_subagent: true });
     const mixedChild = await session("mixed child", { team_visibility: "summary", parent_conversation_id: full, is_subagent: true });
     const privateChild = await session("private child", { is_private: true, team_visibility: "private", parent_conversation_id: full, is_subagent: true });
+    const sharedHandoff = await session("shared handoff", { team_visibility: "full", parent_conversation_id: full, parent_message_uuid: "plan-handoff" });
     const privateHandoff = await session("private handoff", { is_private: true, team_visibility: "private", parent_conversation_id: full, parent_message_uuid: "plan-handoff" });
     for (const [id, label] of [[privateChild, "private child"], [fullChild, "full child"]] as const) {
       await ctx.db.insert("managed_sessions", { session_id: label, conversation_id: id, user_id: ada, pid: 1, started_at: now - HOUR, last_heartbeat: now, agent_status: "working", agent_status_updated_at: now } as any);
     }
     for (const u of [ada, bo, coOwner, outsider]) await ctx.db.insert("api_tokens", { user_id: u, token_hash: await hashToken(`tok-${u}`), name: "cli", created_at: now, last_used_at: now } as any);
-    await ctx.db.insert("session_owners", { conversation_id: summary, user_id: coOwner, added_by: ada, added_at: now } as any);
-    const ids = { summary, summaryChild, full, fullChild, mixedChild, privateChild, privateHandoff };
+    for (const id of [summary, full]) await ctx.db.insert("session_owners", { conversation_id: id, user_id: coOwner, added_by: ada, added_at: now } as any);
+    // Sessions Co runs, one per list that holds a person's own, each linked to sessions Ada never shared.
+    const own: Record<string, any> = {};
+    for (const [list, extra] of Object.entries({
+      favorites: { is_favorite: true }, killed: { inbox_killed_at: now }, closed: { inbox_closed_at: now, inbox_dismissed_at: now }, dismissed: { inbox_dismissed_at: now, status: "completed" },
+    })) {
+      own[list] = await session(`own ${list}`, { user_id: coOwner, handed_off_from_conversation_id: privateSource, ...extra });
+      await session("private linked child", { is_private: true, team_visibility: "private", parent_conversation_id: own[list], is_subagent: true });
+      await session("private linked handoff", { is_private: true, team_visibility: "private", parent_conversation_id: own[list], parent_message_uuid: "plan-handoff" });
+    }
+    const ids = { summary, summaryChild, full, fullChild, mixedChild, privateChild, sharedHandoff, privateHandoff, privateSource, sharedTarget };
     // The sync log's rows as a write leaves them: the owner's scope, each owner's, and the team's for a reader who asks for it.
     for (const id of Object.values(ids)) {
       const doc = (await ctx.db.get(id))!;
@@ -49,7 +61,7 @@ async function seed() {
         await appendSyncAction(ctx.db, null, scope, "conversations", String(id), "upsert", { cargo: { patch: { settle_ask: doc.settle_ask, last_comment_excerpt: doc.last_comment_excerpt } }, access: async () => access });
       }
     }
-    return { ada, bo, coOwner, outsider, team, ids };
+    return { ada, bo, coOwner, outsider, team, ids, own };
   });
   return { t, ...s };
 }
@@ -68,6 +80,13 @@ async function readAll(s: Seeded, reader: Reader, who?: string): Promise<Record<
     await read(`board, liveness ${include_liveness}`, () => reader.query(api.conversations.listTeamInboxSessions, { activeTeamId: s.team, show_all: true, include_liveness }));
     await read(`inbox, liveness ${include_liveness}`, () => reader.query(api.conversations.listInboxSessions, { show_all: true, include_liveness }));
   }
+  await read("crawl", async () => ({ sessions: ((await reader.query(api.conversations.listInboxSessionsPaginated, { paginationOpts: { numItems: 100, cursor: null } })) as any).page }));
+  const page = { paginationOpts: { numItems: 100, cursor: null } };
+  await read("favorites", () => reader.query(api.conversations.listFavoriteSessions, {}));
+  await read("killed", async () => ({ sessions: ((await reader.query(api.conversations.listKilledSessions, page)) as any).page }));
+  await read("closed", async () => ({ sessions: ((await reader.query(api.conversations.listClosedSessions, page)) as any).page }));
+  await read("dismissed", async () => ({ sessions: await reader.query(api.conversations.listDismissedSessions, {}) }));
+  await read("inbox overlay", () => reader.query(api.conversations.sessionsLiveness, {}));
   await read("board overlay", () => reader.query(api.conversations.teamSessionsLiveness, { activeTeamId: s.team }));
   await read("by ids", () => reader.query(api.conversations.getInboxSessionsByIds, { ids }));
   await read("waiting", () => reader.query(api.orgWaiting.list, { team_id: s.team }));
@@ -104,15 +123,29 @@ test("what a teammate reads", async () => {
   }
 });
 
-test("which children the team board lists", async () => {
+test("which children a reader is shown", async () => {
   const s = await seed();
-  const all = await as(s, s.bo);
-  for (const id of [s.ids.privateChild, s.ids.privateHandoff]) {
-    for (const name of [...BOARDS, "board overlay", "waiting", "cli list", `cli named ${id}`]) {
-      expect([name, JSON.stringify(all[name] ?? null).includes(String(id))]).toEqual([name, false]);
+  for (const reader of [s.bo, s.coOwner]) {
+    const all = await as(s, reader);
+    for (const id of [s.ids.privateChild, s.ids.privateHandoff]) expect(readsWith(all, String(id)).filter((k) => !k.startsWith("log "))).toEqual([]);
+    expect(readsWith(all, '"title":"private')).toEqual([]);
+    // The newest handoff they may be shown, past a newer one they may not.
+    for (const name of [...BOARDS, "waiting", ...(reader === s.coOwner ? ["inbox, liveness true", "inbox, liveness false", "by ids"] : [])]) {
+      const row = rowOf(all[name], s.ids.full);
+      expect([name, String(row.implementation_session?._id)]).toEqual([name, String(s.ids.sharedHandoff)]);
+      expect([name, row.handed_off_from_details, row.handed_off_to_details?.title]).toEqual([name, null, "shared target"]);
     }
   }
+  const theirs = await as(s, s.coOwner);
+  for (const [list, id] of Object.entries(s.own)) expect([list, rowOf(theirs[list], id)?.title]).toEqual([list, `own ${list}`]);
+  expect(rowOf(theirs.crawl, s.own.favorites).title).toBe("own favorites");
+  for (const id of [s.ids.fullChild, s.ids.mixedChild]) expect(rowOf(theirs["inbox, liveness true"], id)).toBeDefined();
   const mine = await as(s, s.ada);
+  for (const name of ["inbox, liveness true", "inbox, liveness false", "by ids", "crawl"]) {
+    const row = rowOf(mine[name], s.ids.full);
+    expect([name, String(row.implementation_session._id), row.handed_off_from_details.title]).toEqual([name, String(s.ids.privateHandoff), "private source"]);
+  }
+  expect(rowOf(mine.crawl, s.ids.privateChild).title).toBe("private child");
   expect(rowOf(mine[BOARDS[0]], s.ids.privateChild).settle_ask.text).toBe("words of private child");
 });
 
