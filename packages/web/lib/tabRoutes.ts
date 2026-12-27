@@ -40,7 +40,9 @@ export const NON_TAB_EXACT = new Set([
   "/support",
   "/terms",
   "/pricing",
-  "/download",
+  // Standalone pages with no tab page to draw them.
+  "/explore",
+  "/cli",
   "/login",
   "/signup",
   "/forgot-password",
@@ -73,6 +75,13 @@ export const NON_TAB_EXACT = new Set([
   // The agent box: the small floating window. Same rule.
   "/agent-box",
 ]);
+// Addresses the server answers itself (server/index.ts) and the folders of
+// public/: a download, an endpoint, a picture. No page draws them, so a tab that
+// took one would show a blank pane and the download would never start.
+// src/routes.manifest.test.ts reads the server's routes and public/ and fails
+// when one is missing here.
+const SERVER_ROOTS = ["/api", "/download", "/i", "/og", "/assets", "/.well-known", "/agents", "/brand", "/hero", "/landing", "/sounds", "/tour", "/docs/app"];
+
 // "/documentation" and "/features" are prefixes (not exact) so the guide
 // pages under /documentation/<slug> and the deep dives under /features/<slug>
 // stay outside the tab shell too.
@@ -85,7 +94,8 @@ export const NON_TAB_EXACT = new Set([
 // the real router (components/LaneRedirect): a tab would intercept the click
 // and never run the redirect. A renamed page's old root (/goals) redirects
 // the same way.
-export const NON_TAB_PREFIXES: readonly string[] = ["/settings", "/auth", "/oauth", "/join", "/share", "/i", "/meet", "/blog", "/documentation", "/features", "/setup", "/compare", "/a", "/r", "/slack/connect", WHISK_RETURN_PATH, ...LANE_ROOTS, ...Object.keys(RENAMED_PAGE_ROOTS)];
+// "/apps/consent" is a window of its own with no tab page.
+export const NON_TAB_PREFIXES: readonly string[] = [...SERVER_ROOTS, "/apps/consent", "/settings", "/auth", "/oauth", "/join", "/share", "/meet", "/blog", "/documentation", "/features", "/setup", "/compare", "/a", "/r", "/slack/connect", WHISK_RETURN_PATH, ...LANE_ROOTS, ...Object.keys(RENAMED_PAGE_ROOTS)];
 
 export function isNonTabRoute(path: string): boolean {
   const clean = path.split("?")[0].split("#")[0];
