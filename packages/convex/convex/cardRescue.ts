@@ -22,7 +22,7 @@ import { artifactUrl } from "./lib/artifactRules";
 import { untoldClosedPages } from "./lib/cardPageClose";
 import { readerPages } from "./lib/cardPages";
 import { askerCanAct, limitWaitOver, openDecisions } from "./lib/cardReaders";
-import { everyMemberMayRead } from "./lib/decisionAccess";
+import { everyMemberMayRead, teamMayRead } from "./lib/decisionAccess";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { utcDay } from "./lib/orgCaps";
 import { ownDevice } from "./lib/ownDevice";
@@ -276,13 +276,13 @@ export const stopReader = internalMutation({
 });
 
 /** What an owner other than the asker reads: the card, what its readers found, and what it can do. */
-function ownerText(card: Card, asker: Conv | null, task: Doc<"tasks"> | null): string {
+function ownerText(card: Card, asker: Conv | null, task: Doc<"tasks"> | null, quote = true): string {
   const handle = card.short_id ?? String(card._id);
   const from = asker?.short_id ?? String(card.conversation_id);
   const closed = task && isTerminalTaskStatus(task.status) ? ` Its task ${task.short_id} is ${task.status}, so it most likely needs withdrawing.` : "";
   return [
-    `Card ${handle} ("${card.question}")${task ? ` on ${task.short_id}` : ""} did not pass its readers on version ${card.check_version}, and ${from}, the session that asked it, has not fixed it. Nobody has been asked.${closed}`,
-    card.checks?.length ? findingsText(card.checks) : "",
+    `Card ${handle}${quote ? ` ("${card.question}")` : ""}${task ? ` on ${task.short_id}` : ""} did not pass its readers on version ${card.check_version}, and ${from}, the session that asked it, has not fixed it. Nobody has been asked.${closed}`,
+    quote && card.checks?.length ? findingsText(card.checks) : "",
     `Do one of these, from a session on the account that asked it:\n- Fix it: \`cast decide edit ${handle} --session ${from}\` with the changes and \`--reply -\` answering each finding. Fresh readers read the new version.\n- Withdraw it: \`cast decide cancel ${handle} --note "<why>"\`, when nobody needs to be asked.`,
   ].filter(Boolean).join("\n\n");
 }
@@ -293,9 +293,10 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
   const task: Doc<"tasks"> | null = card.task_id ? await ctx.db.get(card.task_id) : null;
   if (owner.to === "role") {
     const from = asker?.short_id ?? String(card.conversation_id);
+    const quote = !card.team_id || (await teamMayRead(ctx, card));
     const made = await createTaskAs(ctx, card.user_id, {
-      title: `Fix a decision card its readers refused: ${card.question.replace(/\s+/g, " ").trim().slice(0, 120)}`,
-      description: `${ownerText(card, asker, task)}\n\nFrom another account, wake the session that asked it: \`cast send ${from} "<what to change>"\`. A day after this task was filed, or when it closes with the card unchanged, the card is shown to its person marked as not passed.`,
+      title: quote ? `Fix a decision card its readers refused: ${card.question.replace(/\s+/g, " ").trim().slice(0, 120)}` : `Card ${card.short_id} did not pass its readers and has no session to fix it`,
+      description: `${ownerText(card, asker, task, quote)}\n\nFrom another account, wake the session that asked it: \`cast send ${from} "<what to change>"\`. A day after this task was filed, or when it closes with the card unchanged, the card is shown to its person marked as not passed.`,
       task_type: "bug",
       assignee: `@${owner.role.handle}`,
       labels: ["stuck-card"],

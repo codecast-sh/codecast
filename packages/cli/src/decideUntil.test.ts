@@ -13,6 +13,8 @@ describe("the time", () => {
   });
   test("summer time is read on that day's clock", () => {
     expect(time("2027-07-01 17:00 ET")).toBe(Date.UTC(2027, 6, 1, 21, 0));
+    expect(time("2027-07-01 17:00 EDT")).toBe(Date.UTC(2027, 6, 1, 21, 0));
+    expect(time("2027-07-01 17:00 MST")).toBe(Date.UTC(2027, 6, 2, 0, 0));
     // The clocks change at 2 AM on March 14: an hour before and after it.
     expect(time("2027-03-14 01:30 ET")).toBe(Date.UTC(2027, 2, 14, 6, 30));
     expect(time("2027-03-14 03:30 ET")).toBe(Date.UTC(2027, 2, 14, 7, 30));
