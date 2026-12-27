@@ -471,6 +471,7 @@ import type * as lib_httpRateLimit from "../lib/httpRateLimit.js";
 import type * as lib_huddleGrace from "../lib/huddleGrace.js";
 import type * as lib_inProcessTakeover from "../lib/inProcessTakeover.js";
 import type * as lib_inboxOwners from "../lib/inboxOwners.js";
+import type * as lib_inboxRowParts from "../lib/inboxRowParts.js";
 import type * as lib_ingestGroups from "../lib/ingestGroups.js";
 import type * as lib_ingestPayloads from "../lib/ingestPayloads.js";
 import type * as lib_ingestScope from "../lib/ingestScope.js";
@@ -1711,6 +1712,7 @@ declare const fullApi: ApiFromModules<{
   "lib/huddleGrace": typeof lib_huddleGrace;
   "lib/inProcessTakeover": typeof lib_inProcessTakeover;
   "lib/inboxOwners": typeof lib_inboxOwners;
+  "lib/inboxRowParts": typeof lib_inboxRowParts;
   "lib/ingestGroups": typeof lib_ingestGroups;
   "lib/ingestPayloads": typeof lib_ingestPayloads;
   "lib/ingestScope": typeof lib_ingestScope;

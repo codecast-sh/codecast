@@ -3,7 +3,8 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { createTeamFeedFilter, isTeamMember } from "./privacy";
-import { classifyWorkStates, makeMemoGet, viewerInboxRow } from "./conversations";
+import { classifyWorkStates, viewerInboxRow } from "./conversations";
+import { listingRule, makeMemoGet } from "./lib/inboxRowParts";
 import { shouldShowInInbox } from "./inboxFilters";
 import { INBOX_PINNED_CAP } from "./inboxProjection";
 import { nestParentIdOf } from "./ccAccountsShared";
@@ -232,8 +233,7 @@ export async function collectOrgWaiting(
   }
 
   const getDoc = makeMemoGet(ctx);
-  // The team board's rule for a row's children (scanInboxConversations).
-  const listed = async (c: any) => !teamFilter || String(c.user_id) === me || teamFilter.isVisible(c) || !!(await ownerRowOf(c));
+  const listed = listingRule(teamFilter, me, ownerRowOf);
   const built = await Promise.all(waiting.map(async (c) => {
     const ownerRow = await ownerRowOf(c);
     const redact = !!teamFilter && String(c.user_id) !== me && !ownerRow && !teamFilter.contentVisible(c);
