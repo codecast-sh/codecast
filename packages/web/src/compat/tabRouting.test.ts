@@ -13,7 +13,8 @@ describe("isNonTabRoute", () => {
       "/support", "/terms", "/login", "/signup", "/forgot-password",
       "/reset-password", "/auth/cli", "/join/abc123", "/share/tok",
       "/share/message/tok", "/settings", "/settings/cli", "/palette",
-      "/login?return_to=%2Finbox",
+      "/login?return_to=%2Finbox", "/cli", "/explore", "/apps/consent/x",
+      "/download/mac", "/api/desktop/latest",
     ]) {
       expect(isNonTabRoute(p)).toBe(true);
     }
@@ -22,7 +23,7 @@ describe("isNonTabRoute", () => {
   it("treats dashboard routes as inside the tab shell", () => {
     for (const p of [
       "/inbox", "/feed", "/conversation/abc", "/tasks", "/tasks/x",
-      "/docs", "/docs/y", "/plans", "/projects/pj-x", "/team/someone", "/cli",
+      "/docs", "/docs/y", "/plans", "/projects/pj-x", "/team/someone",
     ]) {
       expect(isNonTabRoute(p)).toBe(false);
     }

@@ -23,6 +23,9 @@ const { mount } = await import("../../test-helpers/prioritiesList");
 const Link = (await import("../../src/compat/next-link")).default;
 
 const TO = `/conversation/${fixtureId("crflow")}`;
+const { DESKTOP_DOWNLOADS } = await import("../../lib/nativeApps");
+// Addresses on this app's own origin that only the server answers.
+const SERVED = [...DESKTOP_DOWNLOADS.map((d) => d.href), "/download/mac", "/api/desktop/latest", "/i/x"];
 const OUT = "https://example.com/x";
 let redraws = true;
 mock.module("./SessionPane", () => ({ SessionPane: () => <div data-conversation-pane /> }));
@@ -40,6 +43,7 @@ mock.module("../RoutePane", () => ({
       <a href={TO} data-raw>raw</a>
       <a href="/settings/accounts" data-settings>settings</a>
       <a href="/pricing" data-public>public</a>
+      {SERVED.map((href, i) => <a key={href} href={href} data-served={i}>served</a>)}
       <a href={TO} target="_blank" data-blank>blank</a>
     </div>
   ),
@@ -63,6 +67,7 @@ let page: Awaited<ReturnType<typeof mount>> | null = null;
 let uninstall = () => {};
 afterEach(async () => {
   uninstall();
+  uninstall = () => {};
   await page?.unmount();
   page = null;
   delete (window as any).__CODECAST_ELECTRON__;
@@ -138,6 +143,17 @@ test("a raw link to a page outside the shell, or to a new window, stays the brow
   await page?.unmount();
   uninstall();
   expect((await clickUnfocused("[data-blank]")).handled).toBe(false);
+});
+
+test("a download, or any address only the server answers, stays the browser's to follow", async () => {
+  redraws = false;
+  expect(DESKTOP_DOWNLOADS.length).toBeGreaterThan(1);
+  for (const i of SERVED.keys()) {
+    uninstall();
+    await page?.unmount();
+    const { handled } = await clickUnfocused(`[data-served="${i}"]`);
+    expect({ href: SERVED[i], handled, panes: leaves().map((l) => l.path) }).toEqual({ href: SERVED[i], handled: false, panes: ["/tasks", "/docs"] });
+  }
 });
 
 test("a raw link to a settings section opens the settings modal in place", async () => {
