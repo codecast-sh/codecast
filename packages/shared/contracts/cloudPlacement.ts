@@ -176,6 +176,14 @@ export function isCiReservation(d: { reserved_for?: string | null } | null | und
   return /^ci:/i.test(d?.reserved_for?.trim() ?? "");
 }
 
+/**
+ * Is this machine kept for its records (a reservation whose purpose starts "records", as @infra sets one while what a
+ * machine holds is being kept)? No laptop pushes it the agent logins meanwhile, so nothing there is replaced or deleted.
+ */
+export function isRecordsReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^records/i.test(d?.reserved_for?.trim() ?? "");
+}
+
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */
 export function cleanReservationPurpose(raw: string | null | undefined): string | null {
   const purpose = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60);

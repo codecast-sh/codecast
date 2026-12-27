@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
+import { credentialPushHosts, defaultCloudHost, reachableAgentAuthHosts, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
 
 let dir: string, prev: string | undefined;
 const base: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", forwardAgent: true, idleStopMinutes: 20 };
@@ -274,5 +274,33 @@ describe("credential pushes skip CI machines", () => {
     const out = await reachableRemoteHosts([], reach, credentialPushHosts(hosts));
     expect(out.map((r) => r.address).sort()).toEqual(["10.0.0.1", "10.0.0.3"]);
     expect(probed).not.toContain("10.0.0.2");
+  });
+});
+
+describe("the agent-login push leaves out machines kept for their records", () => {
+  const h = (id: string, address: string): CloudHost => ({ id, provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address, platform: "linux" });
+  const rows = (reserved: Record<string, string | undefined>) => async () => Object.entries(reserved).map(([id, r]) => ({ device_id: `d-${id}`, cloud_host: { instance_id: id }, ...(r ? { reserved_for: r } : {}) }));
+  const reservations = { "i-dev": undefined, "i-ci": "ci: codecast-sh/codecast pool", "i-rec": "records, until @infra lifts it (then back to: Union line)", "i-line": "Union line" };
+  const probing = () => { const probed: string[] = []; return { probed, reach: async (r: { address: string }) => { probed.push(r.address); return true; } }; };
+  beforeEach(() => writeHosts([h("i-dev", "10.0.0.1"), h("i-ci", "10.0.0.2"), h("i-rec", "10.0.0.3"), h("i-line", "10.0.0.4")]));
+
+  test("a 'records' machine gets no connection at all from the agent-login push; the others do", async () => {
+    const { probed, reach } = probing();
+    const out = await reachableAgentAuthHosts([], { reach, rows: rows(reservations) });
+    expect(out.map((r) => r.address).sort()).toEqual(["10.0.0.1", "10.0.0.4"]);
+    expect(probed.sort()).toEqual(["10.0.0.1", "10.0.0.4"]);
+  });
+
+  test("with the server out of reach, the last reservation read counts", async () => {
+    await hostReservations(rows(reservations));
+    const { probed, reach } = probing();
+    const out = await reachableAgentAuthHosts([], { reach, rows: async () => { throw new Error("offline"); } });
+    expect(out.map((r) => r.address).sort()).toEqual(["10.0.0.1", "10.0.0.4"]);
+    expect(probed).not.toContain("10.0.0.3");
+  });
+
+  test("the Claude login and provider keys still go to a 'records' machine (only CI is left out there)", async () => {
+    await hostReservations(rows(reservations));
+    expect(credentialPushHosts(readHosts()).map((x) => x.id)).toEqual(["i-dev", "i-rec", "i-line"]);
   });
 });
