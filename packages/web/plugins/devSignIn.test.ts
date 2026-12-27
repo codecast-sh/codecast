@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEV_SESSION_HEADER, devSessionFile } from "../../shared/contracts/devSession";
-import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, refusal as refusalFor, writeDevSession } from "./devSignIn";
+import { EventEmitter } from "node:events";
+import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, devSignInPlugin, refusal as refusalFor, writeDevSession } from "./devSignIn";
 
 const PROD = "https://convex.codecast.sh";
 const SECRET = "invented-secret";
@@ -84,6 +85,32 @@ test("the secret lies in a file only its owner can read, also over an older one"
   expect(file).toBe(devSessionFile(dir, 3207));
   expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({ pid: process.pid, secret: SECRET });
+});
+
+test("a secret that cannot be saved is a warning, and the server stays up", () => {
+  const before = process.env.CODECAST_DIR;
+  const taken = path.join(tmp(), "a-file");
+  fs.writeFileSync(taken, "");
+  process.env.CODECAST_DIR = taken;
+  try {
+    const http = Object.assign(new EventEmitter(), { address: () => ({ port: 3207 }) });
+    const warnings: string[] = [];
+    const server = { httpServer: http, config: { logger: { warn: (m: string) => warnings.push(m) } }, middlewares: { use() {} } };
+    (devSignInPlugin().configureServer as (s: unknown) => void)(server);
+    expect(() => http.emit("listening")).not.toThrow();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("stay signed out");
+  } finally {
+    if (before === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = before;
+  }
+});
+
+test("a page that takes no dev session says so before it boots", () => {
+  const main = fs.readFileSync(path.join(import.meta.dir, "..", "src", "main.tsx"), "utf-8");
+  for (const branch of ["if (isStandaloneSharePath(window.location.pathname)) {", "if (DOCS_SHOTS) {"]) {
+    expect(main.slice(main.indexOf(branch) + branch.length).trimStart()).toStartWith("takesNoDevSignIn();");
+  }
 });
 
 test("cliIdentity reads the user the CLI is signed in as", () => {

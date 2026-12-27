@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { buildClaudeResumeCommand } from "./daemon.js";
+import { buildClaudeResumeCommand, setSyncServiceForTests } from "./daemon.js";
 import { extractJsonlPermissionMode } from "./resumeCommand.js";
 import { generateClaudeCodeJsonl, type ExportResult } from "./jsonlGenerator.js";
 
@@ -13,13 +13,13 @@ const user = (permissionMode?: string) =>
   JSON.stringify({ type: "user", ...(permissionMode && { permissionMode }), message: { role: "user", content: "hi" } });
 const modeChange = (permissionMode: string) => JSON.stringify({ type: "permission-mode", permissionMode });
 
-async function resumeCmd(lines: string[], extra: { permissionMode?: string; config?: Record<string, unknown> | null; headOnly?: boolean } = {}) {
+async function resumeCmd(lines: string[], extra: { permissionMode?: string; config?: Record<string, unknown> | null; headOnly?: boolean; conversationId?: string } = {}) {
   const jsonlPath = join(dir, "t.jsonl");
   writeFileSync(jsonlPath, lines.join("\n"));
   const jsonlContent = extra.headOnly ? lines[0] : lines.join("\n");
   const { resumeCmd } = await buildClaudeResumeCommand({
     sessionId: "11111111-2222-3333-4444-555555555555", cwd: dir, jsonlPath, jsonlContent,
-    config: (extra.config ?? null) as never, permissionMode: extra.permissionMode,
+    config: (extra.config ?? null) as never, permissionMode: extra.permissionMode, conversationId: extra.conversationId,
   });
   return resumeCmd;
 }
@@ -85,5 +85,50 @@ describe("a rebuilt transcript resumes in the mode this machine is set to", () =
     const cmd = await resumeCmd(rebuilt(), { config: { claude_args: "--permission-mode acceptEdits" } });
     expect(cmd).toContain("--permission-mode acceptEdits");
     expect(cmd).not.toContain("--dangerously-skip-permissions");
+  });
+
+  describe("with a mode the server holds for the session", () => {
+    const asks = { agent_permission_modes: { claude: "default" } };
+    const held = async (check: () => Promise<{ managed: boolean; permission_mode?: string } | null>, lines = rebuilt(), config: Record<string, unknown> | null = asks) => {
+      const asked: string[] = [];
+      setSyncServiceForTests({
+        getProjectInfo: async () => null,
+        pinForResume: async () => null,
+        checkManagedSession: async (id: string) => { asked.push(id); return check(); },
+      } as never);
+      try {
+        return { cmd: await resumeCmd(lines, { config, conversationId: "conv1" }), asked };
+      } finally {
+        setSyncServiceForTests(null);
+      }
+    };
+    const bypass = /--dangerously-skip-permissions(\s|$)|--permission-mode bypassPermissions/;
+    // "--allow-dangerously-skip-permissions" only makes bypass reachable.
+    const inBypass = (cmd: string) => bypass.test(cmd.replaceAll("--allow-dangerously-skip-permissions", ""));
+
+    test("a session that ran in bypass stays there, whatever the machine is set to", async () => {
+      const { cmd, asked } = await held(async () => ({ managed: false, permission_mode: "bypassPermissions" }));
+      expect(inBypass(cmd)).toBe(true);
+      expect(asked).toEqual(["conv1"]);
+    });
+    test.each(["plan", "acceptEdits", "default"])("a session that ran in %s keeps it on a machine set to bypass", async (mode) => {
+      const { cmd } = await held(async () => ({ managed: true, permission_mode: mode }), rebuilt(), { agent_permission_modes: { claude: "bypass" } });
+      expect(cmd).toContain(`--permission-mode ${mode}`);
+      expect(inBypass(cmd)).toBe(false);
+    });
+    const unknown: [string, Parameters<typeof held>[0]][] = [
+      ["no record", async () => ({ managed: false })],
+      ["no answer", async () => null],
+      ["a failed read", async () => { throw new Error("offline"); }],
+    ];
+    test.each(unknown)("%s: the machine's setting decides", async (_name, check) => {
+      expect(inBypass((await held(check)).cmd)).toBe(false);
+      expect(inBypass((await held(check, rebuilt(), { agent_permission_modes: { claude: "bypass" } })).cmd)).toBe(true);
+    });
+    test("a transcript that names a mode is believed without asking the server", async () => {
+      const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [user("plan")]);
+      expect(cmd).toContain("--permission-mode plan");
+      expect(asked).toEqual([]);
+    });
   });
 });

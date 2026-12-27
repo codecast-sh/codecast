@@ -9,6 +9,7 @@ import { startRouteModule } from "./earlyRoutes";
 import { holdTextareaTextNodes } from "../lib/holdTextareaTextNode";
 import { copyChipsAsRefs } from "../lib/copyRefs";
 import { DOCS_SHOTS } from "../lib/docsShots/flag";
+import { DEV_SIGN_IN_GLOBAL } from "../../shared/contracts/devSession";
 import { recoverFailedBoot } from "../lib/bootRecovery";
 
 /**
@@ -36,14 +37,25 @@ copyChipsAsRefs();
 // browser. The branch and its chunk are gone from a production build.
 if (import.meta.env.DEV) void import("../lib/installedAppsDevFake");
 
+// Tells `cast browser open` that this page takes no dev session, so it does not wait for an offer (lib/devSignIn).
+function takesNoDevSignIn(): void {
+  if (import.meta.env.DEV) (window as unknown as Record<string, unknown>)[DEV_SIGN_IN_GLOBAL] = null;
+}
+
 bootAfterHandoffGate(() => {
   // Share pages boot standalone: they hydrate server-rendered markup and never
   // need the store, the inbox, or auth. Everything else is the app.
-  if (isStandaloneSharePath(window.location.pathname)) return void import("./shareBoot");
+  if (isStandaloneSharePath(window.location.pathname)) {
+    takesNoDevSignIn();
+    return void import("./shareBoot");
+  }
   // The route's own modules load beside boot's, not after the shell reaches it.
   startRouteModule(window.location.pathname);
   // Docs shots (dev only) sign in to the fixture world before the app loads.
-  if (DOCS_SHOTS) void import("../lib/docsShots/install").then(() => import("./boot"));
+  if (DOCS_SHOTS) {
+    takesNoDevSignIn();
+    void import("../lib/docsShots/install").then(() => import("./boot"));
+  }
   // A signed-out dev origin can sign in as the local `cast` user (lib/devSignIn).
   else if (import.meta.env.DEV) void import("../lib/devSignIn").then((m) => m.offerDevSignIn()).finally(() => import("./boot"));
   else import("./boot").catch(recoverFailedBoot);

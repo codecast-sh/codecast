@@ -2633,7 +2633,7 @@ export class SyncService {
     }
   }
 
-  async checkManagedSession(conversationId: string): Promise<{ managed: boolean; session_id?: string; pid?: number } | null> {
+  async checkManagedSession(conversationId: string): Promise<{ managed: boolean; session_id?: string; pid?: number; permission_mode?: string } | null> {
     try {
       const result = await this.client.query("managedSessions:isSessionManaged" as any, {
         conversation_id: conversationId,

@@ -141,8 +141,8 @@ interface Live {
   heard: boolean;
 }
 
-/** Image tags the daemon writes into a message for each attachment it downloaded: `[Image /path]`. */
-const IMAGE_TAG = /\[Image (\/[^\]\s]+)\]/g;
+/** Image tags the daemon writes into a message for each attachment it downloaded: `[Image /path]`. The path starts at the home folder, whose name may hold a space. */
+const IMAGE_TAG = /\[Image (\/[^\]\r\n]+)\]/g;
 const MEDIA_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
 /**

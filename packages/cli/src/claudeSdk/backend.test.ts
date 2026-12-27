@@ -381,6 +381,7 @@ test("imagesFromTags reads each tagged image, skipping unknown types", () => {
   const files: Record<string, string> = { "/tmp/a.png": "png-bytes", "/tmp/b.txt": "x" };
   const images = imagesFromTags("look [Image /tmp/a.png] and [Image /tmp/b.txt]", (p) => Buffer.from(files[p]));
   expect(images).toEqual([{ mediaType: "image/png", data: Buffer.from("png-bytes").toString("base64") }]);
+  expect(imagesFromTags("[Image /Users/Jane Doe/a.png] [Image /tmp/a.png]", (p) => Buffer.from(p)).map((i) => Buffer.from(i.data, "base64").toString())).toEqual(["/Users/Jane Doe/a.png", "/tmp/a.png"]);
   // A photo too big for the API rides its tag alone; Claude reads it from the path.
   expect(imagesFromTags("[Image /tmp/big.jpg]", () => Buffer.alloc(4_000_000))).toEqual([]);
 });

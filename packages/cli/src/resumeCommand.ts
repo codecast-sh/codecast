@@ -451,6 +451,27 @@ export function latestJsonlPermissionModeFromFile(jsonlPath: string): string | u
 }
 
 /**
+ * The mode a session last ran in: its transcript's, else the one the server
+ * holds for it. A transcript rebuilt from the server copy records none, and a
+ * session that ran in bypass must not come back at a prompt with nobody there.
+ * The server tells the mode only to the account that ran the session. Undefined
+ * when neither knows, and the machine's own setting decides.
+ */
+export async function lastPermissionMode(
+  jsonlPath: string,
+  conversationId: string | undefined,
+  server: { checkManagedSession(conversationId: string): Promise<{ permission_mode?: string } | null> } | null,
+): Promise<string | undefined> {
+  const recorded = latestJsonlPermissionModeFromFile(jsonlPath);
+  if (recorded || !conversationId || !server) return recorded;
+  try {
+    return (await server.checkManagedSession(conversationId))?.permission_mode ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Resume flags read back from a Claude Code transcript: the `--model` and
  * `--effort` a resumed session should run with.
  */

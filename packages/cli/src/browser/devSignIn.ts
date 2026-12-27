@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import { DEV_SIGN_IN_GLOBAL, devSessionFile, type DevSessionRecord } from "@codecast/shared/contracts/devSession";
 import { codecastDir } from "../codecastDir.js";
 import type { CdpClient } from "./cdp.js";
+import { remainingMs, setStage } from "./deadline.js";
 import { connectToTab, evaluateOn, type PageCtx } from "./pageEval.js";
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -36,25 +37,41 @@ export function devSessionSecret(url: string, dir = codecastDir()): string | nul
   }
 }
 
-/** Sign the attached page in and wait for it to come back signed in. Null when there was nothing to do; else what to tell the agent. */
-export async function signInPage(conn: CdpClient, sessionId: string, origin: string, secret: string, timeoutMs = 45_000): Promise<string | null> {
-  const deadline = Date.now() + timeoutMs;
-  // "wait" until the app has said whether it needs a session: a cold dev server takes a while to get there.
+/** How long a loaded page has to say whether it takes a session. One that never does is another app, or broken. */
+const ANSWER_MS = 15_000;
+/** The most the whole exchange may take, and what it leaves of the verb's budget for the steps after it. */
+const SIGN_IN_MS = 45_000;
+const LEAVE_MS = 15_000;
+
+/** What signing in may spend: every wait in it together, inside the verb's own budget (deadline.ts). */
+export const signInBudgetMs = (left = remainingMs()): number => Math.min(SIGN_IN_MS, Math.max(0, (left ?? Infinity) - LEAVE_MS));
+
+/**
+ * Sign the attached page in and wait for it to come back signed in. Null when
+ * there was nothing to do; else what to tell the agent. `budgetMs` covers every
+ * wait together.
+ */
+export async function signInPage(conn: CdpClient, sessionId: string, origin: string, secret: string, budgetMs: number, answerMs = ANSWER_MS): Promise<string | null> {
+  const deadline = Date.now() + budgetMs;
+  const left = () => Math.max(1, deadline - Date.now());
+  // "wait" until the app has said whether it needs a session.
   const probe = `location.origin !== ${JSON.stringify(origin)} ? "elsewhere" : !("${DEV_SIGN_IN_GLOBAL}" in window) ? "wait" : window.${DEV_SIGN_IN_GLOBAL} ? "signed-out" : "ready"`;
-  const settled = async () => {
-    for (;;) {
-      const at = await evaluateOn(conn, sessionId, probe, 5000);
+  const settled = async (until: number) => {
+    while (Date.now() < until) {
+      const at = await evaluateOn(conn, sessionId, probe, Math.min(5000, left()));
       if (at.ok && at.display !== "wait") return at.display;
-      if (Date.now() > deadline) return "wait";
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, Math.min(150, left())));
     }
+    return "wait";
   };
-  if ((await settled()) !== "signed-out") return null;
-  const asked = await evaluateOn(conn, sessionId, `window.${DEV_SIGN_IN_GLOBAL}(${JSON.stringify(secret)})`, 100_000);
+  const first = await settled(Math.min(deadline, Date.now() + answerMs));
+  if (first === "wait") return "signed out: the page did not say whether it takes a dev session";
+  if (first !== "signed-out") return null;
+  const asked = await evaluateOn(conn, sessionId, `window.${DEV_SIGN_IN_GLOBAL}(${JSON.stringify(secret)})`, left());
   if (!asked.ok || asked.display !== "null") return `signed out: ${asked.display ?? asked.output}`;
   // Gone before the reload, so the poll below cannot read the old document.
-  await evaluateOn(conn, sessionId, `delete window.${DEV_SIGN_IN_GLOBAL}; location.reload()`, 5000);
-  return (await settled()) === "ready" ? "signed in as this machine's cast user" : "signed out: the page did not come back signed in";
+  await evaluateOn(conn, sessionId, `delete window.${DEV_SIGN_IN_GLOBAL}; location.reload()`, Math.min(5000, left()));
+  return (await settled(deadline)) === "ready" ? "signed in as this machine's cast user" : "signed out: the page did not come back signed in";
 }
 
 /** After an `open`: sign this session's tab in when it shows a dev server of this machine's user. */
@@ -63,11 +80,13 @@ export async function signInDevPage(o: PageCtx, args: string[], say: (line: stri
   if (!typed) return;
   const url = /^[a-z]+:\/\//i.test(typed) ? typed : `http://${typed}`;
   const secret = devSessionSecret(url);
-  if (!secret) return;
+  const budget = signInBudgetMs();
+  if (!secret || !budget) return;
+  setStage("signing in to the dev page");
   const at = await connectToTab(o);
   if ("error" in at) return;
   try {
-    const outcome = await signInPage(at.conn, at.sessionId, new URL(url).origin, secret);
+    const outcome = await signInPage(at.conn, at.sessionId, new URL(url).origin, secret, budget);
     if (outcome) say(outcome);
   } finally {
     at.conn.close();

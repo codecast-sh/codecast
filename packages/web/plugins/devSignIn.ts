@@ -199,7 +199,13 @@ export function devSignInPlugin(): Plugin {
         const at = http.address();
         if (!at || typeof at !== "object") return;
         const mine = randomBytes(32).toString("base64url");
-        const file = writeDevSession(at.port, mine);
+        let file: string;
+        try {
+          file = writeDevSession(at.port, mine);
+        } catch (e) {
+          // The server is worth having without it: pages stay signed out.
+          return server.config.logger.warn(`[dev sign-in] pages will stay signed out, the secret could not be saved: ${(e as Error).message}`);
+        }
         secret = mine;
         http.once("close", () => {
           // Another server may have taken the port, and the file with it.

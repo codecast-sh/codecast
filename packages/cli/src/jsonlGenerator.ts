@@ -527,7 +527,7 @@ function partitionToolResultsByExpected(
 }
 
 // Names no permission mode: a resume keeps the mode its transcript records, and
-// nobody chose one for a rebuilt history, so the machine's own setting decides.
+// this one records what was said. lastPermissionMode (resumeCommand.ts) finds it.
 export function generateClaudeCodeJsonl(
   data: ExportResult,
   options: GenerateClaudeCodeJsonlOptions = {}

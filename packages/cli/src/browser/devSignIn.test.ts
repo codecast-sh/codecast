@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { devSessionFile } from "@codecast/shared/contracts/devSession";
-import { devSessionSecret, signInPage } from "./devSignIn.js";
+import { devSessionSecret, signInBudgetMs, signInPage } from "./devSignIn.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dev-sign-in-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -49,7 +49,7 @@ function page(origin: string, signIn: (secret: string) => string | null, startsS
 test("a signed-out page is given the secret, reloaded, and waited for", async () => {
   const seen: string[] = [];
   const { conn, sent } = page("http://localhost:3207", (s) => (seen.push(s), null));
-  expect(await signInPage(conn, "s", "http://localhost:3207", "invented")).toContain("signed in");
+  expect(await signInPage(conn, "s", "http://localhost:3207", "invented", 5000)).toContain("signed in");
   expect(seen).toEqual(["invented"]);
   expect(sent.filter((js) => js.includes("location.reload()")).length).toBe(1);
 });
@@ -57,13 +57,39 @@ test("a signed-out page is given the secret, reloaded, and waited for", async ()
 test("a page already signed in, or on another origin, never sees the secret", async () => {
   for (const [origin, signedOut] of [["http://localhost:3207", false], ["http://localhost:9999", true]] as const) {
     const { conn, sent } = page(origin, () => null, signedOut);
-    expect(await signInPage(conn, "s", "http://localhost:3207", "invented")).toBeNull();
+    expect(await signInPage(conn, "s", "http://localhost:3207", "invented", 5000)).toBeNull();
     expect(sent.join()).not.toContain("invented");
   }
 });
 
 test("a server that refuses says why, without a reload", async () => {
   const { conn, sent } = page("http://localhost:3207", () => "no admin key");
-  expect(await signInPage(conn, "s", "http://localhost:3207", "invented")).toBe("signed out: no admin key");
+  expect(await signInPage(conn, "s", "http://localhost:3207", "invented", 5000)).toBe("signed out: no admin key");
   expect(sent.join()).not.toContain("reload");
+});
+
+test("a page that never says gets a short wait, not the whole budget", async () => {
+  const conn = { send: async () => ({ result: { type: "string", value: "wait" } }) };
+  const from = Date.now();
+  expect(await signInPage(conn as never, "s", "http://localhost:3207", "invented", 60_000, 300)).toContain("did not say");
+  expect(Date.now() - from).toBeLessThan(5000);
+});
+
+test("every wait together stays in the budget when the page does not come back", async () => {
+  const { conn } = page("http://localhost:3207", () => null);
+  const send = (conn as unknown as { send: (m: string, p: { expression: string }) => Promise<unknown> }).send;
+  let reloaded = false;
+  const stuck = { send: async (m: string, p: { expression: string }) => {
+    if (p.expression.includes("location.reload()")) reloaded = true;
+    return reloaded ? { result: { type: "string", value: "wait" } } : send(m, p);
+  } };
+  const from = Date.now();
+  expect(await signInPage(stuck as never, "s", "http://localhost:3207", "invented", 1000)).toContain("did not come back");
+  expect(Date.now() - from).toBeLessThan(5000);
+});
+
+test("the budget leaves the command time to finish, and is nothing when the command is nearly out", () => {
+  expect(signInBudgetMs(90_000)).toBe(45_000);
+  expect(signInBudgetMs(40_000)).toBe(25_000);
+  expect(signInBudgetMs(10_000)).toBe(0);
 });
