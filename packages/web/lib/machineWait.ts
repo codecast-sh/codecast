@@ -35,6 +35,7 @@ function waitSinceAt(row: WaitRow, now: number, pending_since = row.pending_sinc
     ...facts,
     ...deriveLiveAt(facts, now),
     pending_since,
+    thread_state_status: row.thread_state_status,
     pending_api_error: row.pending_api_error,
     inbox_killed_at: row.inbox_killed_at,
     start_queue_key: row.start_queue_key,
