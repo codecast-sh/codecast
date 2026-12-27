@@ -5735,8 +5735,7 @@ function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettin
     // handler re-reads the config before spending anything.
     codex_reset_credit_auto: config.codex_reset_credit_auto === true,
     ...machineSettingValues(config as unknown as Record<string, unknown>),
-    subagents_per_machine: normalizeSubagentCaps(config.subagents).per_machine, // judges every worker counted on this machine, whoever spawned it
-    change_checks_per_machine: machineCap("change_checks"),
+    change_checks_per_machine: machineCap("change_checks"), subagents_per_machine: normalizeSubagentCaps(config.subagents).per_machine, // the latter judges every worker counted on this machine, whoever spawned it
   };
 }
 
