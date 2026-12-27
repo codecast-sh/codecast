@@ -297,6 +297,20 @@ export interface BridgeTab {
 }
 
 export type BridgeHandoffState = "waiting" | "done" | "expired" | "cancelled";
+export interface BridgeHandoffSession {
+  /** Session title shown on the handoff card. */
+  title?: string;
+  /** Short session id (e.g. "jx717af"). */
+  shortId?: string;
+  /** Org role display name when the session sits under a role (e.g. "Engineering lead"). */
+  role?: string;
+  /** Org role handle when the session sits under a role (e.g. "@eng"). */
+  roleHandle?: string;
+  /** Bound task short id if any (e.g. "ct-4102"). */
+  task?: string;
+  /** Codecast web URL that opens this session. */
+  url?: string;
+}
 export interface BridgeHandoff {
   id: string;
   state: BridgeHandoffState;
@@ -312,8 +326,9 @@ export type BridgeKeepReason = "handoff" | "lent" | "pinned" | "claimed" | "audi
 
 /**
  * Methods the extension answers itself on a tab's CDP session, never passed
- * to Chrome. `Cast.handoff {text, id?, timeoutMs?, raise?}` shows the handoff
- * card and answers `{id, state, shown, expires}`; `{cancel: true}` takes it down.
+ * to Chrome. `Cast.handoff {text, id?, timeoutMs?, raise?, session?}` shows the
+ * handoff card and answers `{id, state, shown, expires}`; `{cancel: true}`
+ * takes it down.
  */
 export const CAST_HANDOFF_METHOD = "Cast.handoff";
 
