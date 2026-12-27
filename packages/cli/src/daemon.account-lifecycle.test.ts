@@ -4,6 +4,7 @@ import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } fro
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
+import { resumeClaim } from "./resumeClaim.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
 import { FLEET_GATE_ACCOUNT, trackSwitchQueue, untrackSwitchQueue, waitingForRestart, type FleetState } from "./ccFleetState.js";
 import { paneOnCurrentFleet, type LiveClaudeSession } from "./ccLiveGate.js";
@@ -81,6 +82,7 @@ function harness() {
     accountLifecycleGate: gate, resumeInFlight, resumeInFlightStarted, resumeSessionCache,
     hibernationInFlight, expectedHibernationExits, lastResumeAt: new Map<string, number>(),
     RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000,
+    resumeClaim,
     swapHeld: (id: string) => state.swapping.has(id),
     backendSwitchHeld: () => false,
     claudeSdkBackend: null, resumedAs: (id: string) => id,
