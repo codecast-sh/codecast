@@ -99,6 +99,9 @@ function gitCommonDir(repo: string): string | null {
   }
 }
 
+/** run.sh's exit 2: it will not make this call at all, so asking again is no use. */
+export const REFUSED = "refused";
+
 function mintWithRunSh(root: string, userId: string): Promise<Minted> {
   return new Promise((resolve, reject) => {
     execFile(
@@ -106,7 +109,7 @@ function mintWithRunSh(root: string, userId: string): Promise<Minted> {
       [path.join(root, "packages", "convex", "run.sh"), "verification:mintSession", JSON.stringify({ user_id: userId })],
       { cwd: root, timeout: 90_000, encoding: "utf-8" },
       (err, stdout, stderr) => {
-        if (err) return reject(new Error((stderr || stdout || err.message).trim().split("\n").slice(-3).join(" | ")));
+        if (err) return reject(new Error((stderr || stdout || err.message).trim().split("\n").slice(-3).join(" | "), { cause: err.code === 2 ? REFUSED : undefined }));
         try {
           const minted = JSON.parse(stdout.slice(stdout.indexOf("{"))) as Minted;
           if (!minted.token || !minted.refreshToken) throw new Error("no tokens");
@@ -129,6 +132,7 @@ export type DevSignInDeps = {
 export function devSessionHandler(webUrl: () => string, servedHosts: () => readonly string[], deps: DevSignInDeps) {
   // Tabs that boot together share one mint rather than each starting a run.sh.
   let inflight: Promise<Minted> | null = null;
+  let refused: Error | null = null;
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const send = (status: number, body: object) => {
       res.statusCode = status;
@@ -145,10 +149,12 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
     const root = deps.checkout(url);
     if (!root) return send(503, { error: `no admin key for ${url} on this machine (packages/convex/.env.local)` });
     try {
+      if (refused) throw refused;
       inflight ??= deps.mint(root, me.userId).finally(() => (inflight = null));
       const minted = await inflight;
       send(200, { token: minted.token, refreshToken: minted.refreshToken, user: minted.user._id });
     } catch (e) {
+      if ((e as Error).cause === REFUSED) refused = e as Error;
       send(503, { error: `minting failed: ${(e as Error).message}` });
     }
   };
