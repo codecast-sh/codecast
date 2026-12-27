@@ -18,11 +18,13 @@ import { staticClosure } from "./staticClosure.testkit";
 // lib/sessionNarrativeTrigger, a leaf over the generated api: removing or rewriting a session's words, or handing it to
 // a new owner, drops the overview made from them in the same mutation, and a turn's end asks for a new one.
 // 2026-12-29: users, conversations, cloud and devices each allow one more for lib/machineChange, the leaf every writer of a session's machine asks whether that machine is held.
+// 2026-12-27: the same four sat at their budget again, and the one more is lib/answerRoute, a leaf over the shared
+// contracts: the rules for command and priority cards (lib/commandRuns, lib/priorityCardAccess) read an answer's route.
 const BUDGETS: Record<string, number> = {
   "users.ts": 162,
   "conversations.ts": 204, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more
   "agentTasks.ts": 180,
-  "messages.ts": 151,
+  "messages.ts": 152,
   "idleSummary.ts": 150,
   "notifications.ts": 160,
   "teams.ts": 150,
