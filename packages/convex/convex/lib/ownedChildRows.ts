@@ -6,6 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import { ridesParentCard } from "@codecast/shared/contracts";
 import { isAdoptedChild } from "../inboxFilters";
 import { inboxOwnersOf } from "./inboxOwners";
+import type { TeamFeedFilter } from "../privacy";
 
 // The children a listed row's read takes (newest by creation), and the cap on
 // the adopted workers it reads past them. The web nest keeps the same set
@@ -67,4 +68,38 @@ export async function sentOnParentCard(ctx: any, conv: any, userId: Id<"users">,
   if (!conv.parent_conversation_id || !(conv.is_subagent || !conv.parent_message_uuid) || isAdoptedChild(conv)) return false;
   if (!nestedOnParentCard(conv, userId, myOwnerRow)) return false;
   return !!(await inboxOwnersOf(ctx, conv))?.owner_session_id;
+}
+
+// Debug-only cost knobs for the temporary timing harness (debugTmp.ts): each
+// flag skips one class of per-row reads so their cost can be measured from
+// outside (Date.now() is frozen inside a query). Production callers pass only adopted and listed.
+export type InboxEnrichSkip = {
+  children?: boolean;
+  /** The adopted workers past a full children page: only a read that draws
+   *  owned children on a card (the web's own inbox, its crawl) needs them. */
+  adopted?: boolean;
+  auq?: boolean;
+  refs?: boolean;
+  /** Whether a child may be shown to this viewer at all (the scan's listed):
+   *  the team board's, whose rows' children carry a sharing level of their own. */
+  listed?: (child: any) => Promise<boolean>;
+};
+
+/** Whether a viewer may be shown a row at all. On a team's list a teammate's
+ *  session, a child included, passes the team's own listing rule. */
+export function listingRule(
+  teamFilter: Pick<TeamFeedFilter, "isVisible"> | null,
+  viewerId: unknown,
+  ownerRowFor: (conv: any) => Promise<any | null>,
+): (conv: any) => Promise<boolean> {
+  return async (c) => !teamFilter || String(c.user_id) === String(viewerId) || teamFilter.isVisible(c) || !!(await ownerRowFor(c));
+}
+
+// An inbox row spells every absent optional as null, the spelling the
+// sync-log cargo planner writes for an unset column (web lib/syncLogCargo
+// planSessions). A key one feeder omits and another nulls replaces the whole
+// row on every push of the other, so both row builders end here.
+export function spellAbsentAsNull<T extends Record<string, any>>(row: T): T {
+  for (const k of Object.keys(row)) if (row[k] === undefined) (row as any)[k] = null;
+  return row;
 }
