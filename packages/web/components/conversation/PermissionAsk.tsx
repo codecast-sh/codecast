@@ -11,6 +11,7 @@ import { Loader2, ShieldAlert, ShieldCheck, ShieldQuestion, ShieldX } from "luci
 import { permissionRecord, type PermissionOutcome } from "@codecast/shared/contracts/commandRun";
 import type { DecisionAnswerMessage } from "@codecast/shared/contracts";
 import { HostedApprovalBody } from "./HostedApprovalCard";
+import { CardUntil } from "../decisions/CardUntil";
 import { RunFallbackLine } from "../decisions/RunFallbackLine";
 import { useDecisionAnswer } from "../../hooks/useDecisionAnswer";
 import { useOneAnswer } from "../../hooks/useOneAnswer";
@@ -49,6 +50,7 @@ export function PermissionAskCard({ item }: { item: QueueItem }) {
         <Tile className="mt-px bg-sol-amber/15 text-sol-amber"><ShieldQuestion /></Tile>
         <div className="min-w-0 flex-1 pt-[5px]">
           <HostedApprovalBody question={question} options={options} onPick={pick} answered={answered} refused={refused} keys held={held} />
+          <CardUntil decision={{ status: "pending", until: item.until }} className="mt-3" />
           <RunFallbackLine run={run} className="mt-3" />
         </div>
       </div>

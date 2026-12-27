@@ -20,8 +20,8 @@ export function CardUntil({ decision, className = "" }: { decision: Card; classN
 }
 
 /** The same, as a list row's one fact: "Answer in 5 h" or "Time passed". */
-export function CardUntilFact({ decision, now }: { decision: Partial<Card>; now: number }) {
-  const short = untilShort(decision, now);
+export function CardUntilFact({ decision }: { decision: Partial<Card> }) {
+  const short = untilShort(decision, useCoarseNow(60_000));
   if (!short) return null;
   return <span className={`shrink-0 whitespace-nowrap text-meta tabular-nums ${short.passed ? "text-sol-yellow" : "text-sol-text-muted"}`} title={untilTime(decision.until!.at)} data-decision-until-fact={short.passed ? "passed" : "ahead"}>{short.text}</span>;
 }
