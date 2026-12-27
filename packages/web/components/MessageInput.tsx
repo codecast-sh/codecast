@@ -1423,10 +1423,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // ComposerCatch. Checked once per send, never per keystroke (typing budget).
   // The bar's decision re-runs the same send with catchPassRef set.
   const [caught, setCaught] = useState<{ text: string; found: FoundSecret[]; resume: () => void } | null>(null);
-  // Tell the host (compose popup, fork dialog) when Escape is spoken for by
-  // inner UI — autocomplete, image/queue selection, lightbox, handoff,
-  // dictation, rich editor, or secret catch — so its Escape handler stands down
-  // and lets the composer unwind that state instead of closing the dialog.
+  // Tell the host (compose popup, fork dialog) when Escape belongs to inner UI, so
+  // its Escape handler lets the composer unwind that instead of closing the dialog.
   useWatchEffect(() => {
     if (escapeOwnedRef) {
       escapeOwnedRef.current = ac.trigger !== null || selectedImageIndex !== null || selectedQueueIndex !== null || lightboxImageIndex !== null || handoffOpen || dictation.active || composeMode || !!caught;
@@ -1621,8 +1619,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // quoted pictures out, so its image quotes point by address instead.
     // A message selected forks from it; fork-and-send forks from the tail.
     const forkingFromSelection = !!(isSelectionActive && selectedMessageUuid && onForkFromMessage);
-    const forkingToTarget = !!onForkTarget;
-    const forking = forkingFromSelection || (forkTail && !!onForkTail) || forkingToTarget;
+    const forking = forkingFromSelection || (forkTail && !!onForkTail) || !!onForkTarget;
     // Each quoted picture is sent as a copy with its notes' points drawn on as
     // numbered markers; the bubble shows the original until that copy lands.
     // Notes pinned on the composer's own pictures ride with those pictures,
@@ -1639,11 +1636,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const beforeJoint = message;
     if (!forking) message = takeJointSend(conversationId, message);
     const typedWords = message === beforeJoint ? typed : undefined;
-    // An attached screen recording rides as its tag (a parent-composer fork leaves it here;
-    // a dedicated fork-dialog composer takes its own recording into the fork).
-    if (!forking || forkingToTarget) message = screenRec.take(message);
+    // An attached screen recording rides as its tag (a fork leaves it here, unless this is the fork dialog's composer).
+    if (!forking || onForkTarget) message = screenRec.take(message);
     // Attached files ride as tags the daemon turns into local paths.
-    if (!forking || forkingToTarget) message = fileAttach.take(message);
+    if (!forking || onForkTarget) message = fileAttach.take(message);
     const quotedOriginals: OptimisticImage[] = quoted.map(q => ({ media_type: "image/png", storage_id: q.storageId }));
     const quotedUploads = quoted.map(q => uploadMarkedImage(convex, q));
     const hasUploadingImages = submitImages.some(img => img.uploading) || quotedUploads.length > 0 || marked.size > 0;
@@ -1660,7 +1656,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       cancelPendingDraft();
       setMessage("");
       messageRef.current = "";
-      const forkId = await openFork(forkingFromSelection, forkingToTarget);
+      const forkId = await openFork(forkingFromSelection);
       if (!forkId) {
         sendingRef.current = false;
         setMessage(message);
@@ -1703,7 +1699,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // bubble; the background task revokes them once the upload resolves.
     clearAllImages(!hasUploadingImages);
     useInboxStore.getState().clearDraftFinal(conversationId);
-    if (forkingToTarget) forgetSacred(conversationId);
+    if (onForkTarget) forgetSacred(conversationId);
     if (composeMode) { composeRef.current?.clear(); setComposeMode(false); setComposeHasContent(false); }
     sendingRef.current = false;
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -1865,9 +1861,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
 
   // Opens the branch a fork send delivers into and returns its id, or null when
   // no fork came of it.
-  const openFork = async (fromSelection: boolean, toTarget = false): Promise<string | null> => {
-    if (toTarget) return (await onForkTarget?.()) ?? null;
-    if (!fromSelection) return (await onForkTail?.()) ?? null;
+  const openFork = async (fromSelection: boolean): Promise<string | null> => {
+    if (onForkTarget || !fromSelection) return (await (onForkTarget ?? onForkTail)?.()) ?? null;
     isSelectionEditedRef.current = true;
     savedDraftRef.current = null;
     onClearSelection?.();
