@@ -8,6 +8,7 @@
 // queue, inbox, ladder or notification sees it, and a gate that adopted it
 // stays paused. A content edit is a new version that is read again. The
 // readers' mutations and the delivery a pass releases are decisionReaders.ts.
+import { nextUntil, untilReworded, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
 import { v } from "convex/values";
 import { READER_ANGLES } from "@codecast/shared/contracts/cardReaderBrief";
 import { cardNeedsReaders } from "@codecast/shared/contracts/decisionChecking";
@@ -151,11 +152,12 @@ export function nextReadFields(row: DecisionRow, reply: string | undefined) {
  *  the editing cast starts readers (`check`). */
 export function rereadOnEdit(
   row: DecisionRow,
-  args: { question?: string; options?: unknown; context_md?: string; report_slug?: string; card?: unknown; kind?: string; form?: unknown; doc_md?: string; check_reply?: string; check?: boolean },
+  args: { question?: string; options?: unknown; context_md?: string; report_slug?: string; card?: unknown; kind?: string; form?: unknown; doc_md?: string; until?: UntilInput | null; check_reply?: string; check?: boolean },
 ) {
   const same = (a: unknown, b: unknown) => a === undefined || JSON.stringify(a) === JSON.stringify(b);
   const reworded = !same(args.question, row.question) || !same(args.options, row.options) || !same(args.context_md, row.context_md)
-    || !same(args.report_slug, row.report_slug) || !same(args.card, row.card) || !same(args.kind, row.kind ?? "single") || !same(args.form, row.form) || args.doc_md !== undefined;
+    || !same(args.report_slug, row.report_slug) || !same(args.card, row.card) || !same(args.kind, row.kind ?? "single") || !same(args.form, row.form) || args.doc_md !== undefined
+    || untilReworded(row.until, nextUntil(row.until, args.until)); // moving the time alone keeps the card where it is
   const read = row.check_version !== undefined || readCheckApplies({ check: args.check, report_slug: args.report_slug ?? row.report_slug, run: !!row.run, trial: row.trial });
   const reread = read && (reworded || args.check_reply !== undefined);
   const fields = reread

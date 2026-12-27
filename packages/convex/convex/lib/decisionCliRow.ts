@@ -23,6 +23,7 @@ export function cliRowShape(r: DecisionRow, conversation?: any) {
     default_option: r.default_option,
     impact: r.impact,
     impact_reason: r.impact_reason,
+    until: r.until,
     task_id: r.task_id,
     station: r.station,
     // The run whose gate posted the card, which a resume does not clear (the run's own gate_decision_id it does):
