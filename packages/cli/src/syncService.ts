@@ -2285,9 +2285,8 @@ export class SyncService {
     messageId: string;
     status: "pending" | "injected" | "delivered" | "failed" | "undeliverable";
     deliveredAt?: number;
-    // The paste was seen in the composer and the Enter accepted: if no
-    // transcript echo arrives, the healer fails the row visibly as unconfirmed
-    // instead of re-typing it automatically.
+    // Paste seen in composer and Enter accepted: if no echo arrives, the healer
+    // fails the row visibly as unconfirmed instead of re-typing automatically.
     pasteVerified?: boolean;
   }): Promise<void> {
     return this.guarded(async () => {

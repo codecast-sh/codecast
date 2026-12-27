@@ -18836,9 +18836,7 @@ export async function awaitTmuxComposerPayload(
 }
 
 type TmuxInjectionOptions = {
-  readTranscript?: () => Promise<string>; delivery?: TmuxDeliveryIdentity; journal?: TmuxDeliveryJournal; echoes?: DeliveryEchoLedger; gateBudgetMs?: number; receiptSettleMs?: number;
-  /** Server timestamp of the person's explicit Resend; fromPlainText marks a plain-text row wrapped into a menu reply. */
-  userRetriedAt?: number; fromPlainText?: boolean;
+  readTranscript?: () => Promise<string>; delivery?: TmuxDeliveryIdentity; journal?: TmuxDeliveryJournal; echoes?: DeliveryEchoLedger; gateBudgetMs?: number; receiptSettleMs?: number; userRetriedAt?: number; fromPlainText?: boolean;
   /** Probe for an agent getting no CPU; tests stand in for a starved one. */
   agentStarved?: (target: string) => Promise<boolean>;
 };
@@ -18908,9 +18906,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // usually one line, but nothing stops a user from writing several.
   const bracketed = clientAcceptsBracketedPaste(agentType);
   // Settle menu answers without blocking the pane lock (like tellContextKept).
-  const settleMenuAnswer = () => {
-    if (opts?.delivery && syncServiceRef) void syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure);
-  };
+  const settleMenuAnswer = () => { if (opts?.delivery && syncServiceRef) void syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure); };
   const poll = parsePollMessage(content);
   if (poll) {
     // Poll keys only mean anything against a live menu. A stale card click (the
@@ -19050,8 +19046,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   const retriedAt = opts?.userRetriedAt ?? userRetriedAt(opts?.delivery?.messageId);
   // Honor each server user_retried_at stamp at most once (receipt journal), never via local clocks.
   const unhonoredRetry = !!receiptJournal && retriedAt !== undefined && !receiptJournal.hasHonoredRetry(opts!.delivery!.messageId, retriedAt);
-  const userRetriedReceipt = !!receipt && unhonoredRetry;
-  if (receipt && !finished && receipt.phase !== "paste" && (receiptSettled(receipt, opts?.receiptSettleMs) || userRetriedReceipt)) {
+  if (receipt && !finished && receipt.phase !== "paste" && (receiptSettled(receipt, opts?.receiptSettleMs) || unhonoredRetry)) {
     let transcript: string;
     try {
       if (opts?.readTranscript) transcript = await opts.readTranscript();
@@ -19068,7 +19063,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // daemon from before the ledger, or before a restart lost nothing, pairs the same way.
     echoes!.expect({ ...opts!.delivery!, payload: sanitized, submittedAt: receipt.pasteAt });
     if (echoes!.echoed(receipt.messageId) || transcriptEchoes(echoes!, { ...opts!.delivery!, payload: sanitized }, agentType ?? "claude", transcript)) {
-      if (userRetriedReceipt) receiptJournal!.markRetryHonored(receipt.messageId, retriedAt!);
+      if (unhonoredRetry) receiptJournal!.markRetryHonored(receipt.messageId, retriedAt!);
       receiptJournal!.begin(opts!.delivery!, receipt.generation, sanitized);
       receiptJournal!.advance(receipt.messageId, "verified");
       if (syncServiceRef) await syncServiceRef.updateMessageStatus({ messageId: receipt.messageId, status: "delivered", deliveredAt: Date.now() });
@@ -19076,7 +19071,6 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     }
   }
   if (unhonoredRetry && !finished) {
-    // Mark honored before pasting (even with no prior receipt) so the same stamp cannot release the newly created receipt.
     receiptJournal!.markRetryHonored(opts!.delivery!.messageId, retriedAt!);
     if (receipt) { receiptJournal!.release(opts!.delivery!.messageId); echoes!.forget(opts!.delivery!.messageId); }
   }
