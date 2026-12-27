@@ -213,6 +213,7 @@ import { buildDisclaimShellPrefix } from "./disclaim.js";
 import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { runCastCommand } from "./runCastCommand.js";
+import { lookThenClaim, resumeClaim, type ResumeClaim } from "./resumeClaim.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
@@ -24770,8 +24771,8 @@ export type ResumeOptions = {
    * credential read.
    */
   onProcessSpawned?: () => void;
-  /** The later resume of this session that took over because this one outlived the in-flight guard, while it runs. */
-  successor?: () => Promise<boolean> | undefined;
+  /** This resume's hold on the session (resumeClaim.ts). */
+  claim?: ResumeClaim;
   /**
    * Runs a transcript transfer without the account-switch hold, keeping the
    * in-flight guard fresh while it runs; "superseded" when another resume
@@ -26201,6 +26202,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
   }
   let releaseAccountResume: (() => void) | undefined;
+  const claim: ResumeClaim = resumeClaim(sessionId, resumeInFlight, resumeInFlightStarted, () => promise, () => resumeTransferTouchMs);
   const promise = Promise.resolve().then(async () => {
     const canResume = (): Promise<boolean> => resumeAllowed(sessionId, conversationId, opts);
     if (!(await canResume()) || resumeInFlight.get(sessionId) !== promise) return false;
@@ -26223,17 +26225,14 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         releaseAccountResume?.();
         releaseAccountResume = undefined;
       },
-      successor: () => {
-        const current = resumeInFlight.get(sessionId);
-        return current === promise ? undefined : current;
-      },
+      claim,
       duringTransfer: async (run) => {
         const held = !!releaseAccountResume;
         releaseAccountResume?.();
         releaseAccountResume = undefined;
-        const touch = setInterval(() => { if (resumeInFlight.get(sessionId) === promise) resumeInFlightStarted.set(sessionId, Date.now()); }, resumeTransferTouchMs);
+        claim.hold();
         let out;
-        try { out = await run(); } finally { clearInterval(touch); }
+        try { out = await run(); } finally { claim.release(); }
         if ((out as unknown) === "cancelled") resumeTransferCancelledAt.set(sessionId, ++resumeTransferEpoch);
         if (held) releaseAccountResume = await accountLifecycleGate.acquireResume(agentTypeHint);
         if (resumeInFlight.get(sessionId) !== promise) return "superseded";
@@ -26251,6 +26250,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
   try {
     return await promise;
   } finally {
+    claim.release();
     if (resumeInFlight.get(sessionId) === promise) {
       lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
       resumeInFlight.delete(sessionId);
@@ -26359,25 +26359,6 @@ export const hibernationConcurrencyForTests = {
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },
   setTransferTouchMs: (ms: number) => { resumeTransferTouchMs = ms; },
 };
-
-/**
- * The last look for a live agent before a resume launches one. On a machine too
- * loaded to get here inside RESUME_IN_FLIGHT_TIMEOUT_MS a later resume has taken
- * over; this one waits for it and looks again, so it reuses that agent and its
- * message still lands. Launching beside it put two agents on one conversation,
- * in panes of different names (2026-12-26).
- */
-export async function probeAfterSuccessor<T>(probe: () => Promise<T>, isLive: (found: T) => boolean, successor?: () => Promise<boolean> | undefined): Promise<T> {
-  let waited: Promise<boolean> | undefined;
-  for (;;) {
-    const before = successor?.();
-    const found = await probe();
-    const other = successor?.() ?? before;
-    if (isLive(found) || !other || other === waited) return found;
-    await other.catch(() => false);
-    waited = other;
-  }
-}
 
 export async function resumeOrRepair(
   sessionId: string,
@@ -26984,10 +26965,10 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // first with a live agent. The started-session probe is what prevents a force-resume of
   // an already-live started session from spawning a parallel cc-resume- tmux and splitting
   // delivery across two panes.
-  const live = await probeAfterSuccessor(
+  const live = await lookThenClaim(
     () => resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession),
     (l) => !!l.tmuxTarget || liveOutsideTmux(l),
-    opts?.successor,
+    opts?.claim,
   );
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
@@ -27043,6 +27024,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
 
     // Register managed session early with "resuming" status — will transition to "connected" once prompt is visible
     resumeSessionCache.set(sessionId, tmuxSession);
+    opts?.claim?.release();
     if (syncServiceRef && conversationId) {
       syncServiceRef.registerManagedSession(sessionId, process.pid, tmuxSession, conversationId).catch(logConvexFailure);
       syncServiceRef.updateSessionAgentStatus(conversationId, "resuming").catch(logConvexFailure);
