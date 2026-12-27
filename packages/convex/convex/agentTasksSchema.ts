@@ -203,6 +203,10 @@ export const agentTaskTables = {
     // that from a natural completion, so restoring the session can re-arm
     // exactly the schedules its kill took down. Cleared on reactivation.
     canceled_on_kill_at: v.optional(v.number()),
+    // What it was when that stop came: one that was paused returns paused.
+    // Missing means the row is from before this field: its earlier state is
+    // unknown, so it is armed like any other and never taken for paused.
+    canceled_on_kill_from: v.optional(v.union(v.literal("scheduled"), v.literal("running"), v.literal("paused"))),
     // Public sharing: "anyone with the link" (publicShare.ts).
     share_token: v.optional(v.string()),
   })
