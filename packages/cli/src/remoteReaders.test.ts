@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { anonymousUrl, readersOf, remoteReaders } from "./remoteReaders.js";
-import { createWipSnapshotStrict, pushWipSnapshot, wipRef } from "./wipSnapshot.js";
+import { createWipSnapshotStrict, pushWipSnapshot, restoreWipSnapshot, wipRef } from "./wipSnapshot.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "remote-readers-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -65,5 +65,25 @@ describe("a snapshot push", () => {
     expect(await remoteReaders(cwd, "origin", PUBLIC)).toBe("anyone");
     expect((await push("d", PUBLIC)).staysLocal).toBe(true);
     expect(git(bare, "for-each-ref", "--format=%(refname)")).toBe(wipRef("c"));
+  });
+
+  test("one pushed before the repository was public is not restored over a newer clone", async () => {
+    git(cwd, "config", "--unset-all", "remote.origin.pushurl");
+    fs.writeFileSync(path.join(cwd, "a.txt"), "old draft\n");
+    expect((await push("e")).ok).toBe(true);
+    fs.writeFileSync(path.join(cwd, "a.txt"), "two\n");
+    git(cwd, "commit", "-qam", "two, pushed");
+    git(cwd, "push", "-q", "origin", "main");
+    const clone = path.join(dir, "clone");
+    execFileSync("git", ["clone", "-q", "-b", "main", bare, clone]);
+    const state = () => [git(clone, "rev-parse", "HEAD"), fs.readFileSync(path.join(clone, "a.txt"), "utf8"), git(clone, "status", "--porcelain")];
+    const fresh = state();
+    // The clone still reads from the folder; what its address answers is what the push asks too.
+    git(clone, "remote", "set-url", "--push", "origin", "https://git.test/team/app");
+    for (const readers of [PUBLIC, answer(404)]) {
+      expect(await restoreWipSnapshot(clone, { remote: "origin", conversationId: "e", fetchImpl: readers })).toBeNull();
+      expect(state()).toEqual(fresh);
+    }
+    expect(await restoreWipSnapshot(clone, { remote: "origin", conversationId: "e", fetchImpl: answer(401) })).toMatchObject({ appliedWork: true });
   });
 });
