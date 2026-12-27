@@ -4,6 +4,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
+import { DELIVERABLE_LATER } from "./lib/queueWait";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -25,6 +26,7 @@ test("only undelivered rows on a machine the session left are restamped, once", 
       right: await row(moved, "laptop", "pending", 100),
       held: await row(moved, "old-mac", "held", 100),
       released: await row(unowned, "old-mac", "failed", 100),
+      givenUp: await row(moved, "old-mac", "undeliverable", 100),
       delivered: await row(moved, "old-mac", "delivered", 100),
     };
   });
@@ -36,6 +38,6 @@ test("only undelivered rows on a machine the session left are restamped, once", 
   expect(await run({ dryRun: false, since: 50 })).toMatchObject({ stale: 1 });
   expect([await target(ids.old), await target(ids.stranded), await target(ids.right)]).toEqual(["old-mac", "laptop", "laptop"]);
   expect(await run({ dryRun: false, since: 50 })).toMatchObject({ stale: 0 });
-  for (const status of ["held", "injected", "failed"]) await run({ dryRun: false, status });
-  expect([await target(ids.held), await target(ids.released), await target(ids.delivered)]).toEqual(["laptop", "none", "old-mac"]);
+  for (const status of DELIVERABLE_LATER.slice(1)) await run({ dryRun: false, status });
+  expect([await target(ids.held), await target(ids.released), await target(ids.givenUp), await target(ids.delivered)]).toEqual(["laptop", "none", "laptop", "old-mac"]);
 });

@@ -386,14 +386,16 @@ test("a moved message goes first in an unowned session whose reports fill the un
 test("a session moved to another device takes its waiting messages along, past the account's backlog", async () => {
   const t = convexTest(schema, modules);
   const user = await owner(t);
-  const { session, pending, held } = await t.run(async (ctx) => {
+  const { session, pending, held, givenUp } = await t.run(async (ctx) => {
     const stuck = await conversation(ctx, user, "other-host");
     for (let i = 0; i < 60; i++) await queue(ctx, user, stuck, "stuck", "other-host");
     const session = await conversation(ctx, user, "old-mac");
     const pending = await queue(ctx, user, session, "report", "old-mac");
     const held = await queue(ctx, user, session, "for later", "old-mac");
     await ctx.db.patch(held, { status: "held" });
-    return { session, pending, held };
+    const givenUp = await queue(ctx, user, session, "tried", "old-mac");
+    await ctx.db.patch(givenUp, { status: "undeliverable" });
+    return { session, pending, held, givenUp };
   });
   const offered = (device: string) => t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, device)).map(r => r._id));
   const move = (owner_device_id: string | undefined) => t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(session, { owner_device_id }));
@@ -403,8 +405,14 @@ test("a session moved to another device takes its waiting messages along, past t
   expect(await offered("laptop")).toEqual([pending]);
   expect(await offered("old-mac")).toEqual([]);
   expect(await target(held)).toBe("laptop");
+  // The stuck message healer puts a given up row back to pending; the new machine is offered it in its turn.
+  await t.run(async (ctx: any) => {
+    await ctx.db.patch(pending, { status: "delivered" });
+    await ctx.db.patch(givenUp, { status: "pending" });
+  });
+  expect(await offered("laptop")).toEqual([givenUp]);
   await move(undefined);
-  expect(await target(pending)).toBe(UNOWNED_TARGET_DEVICE);
+  expect(await target(givenUp)).toBe(UNOWNED_TARGET_DEVICE);
 });
 
 // A fresh role restart carries the old seat's queue to a new session (orgRoles carrySeat).
