@@ -225,7 +225,7 @@ export async function castForPrepare(
 
   async function moveDaemon(): Promise<string> {
     const soon = "moves over by itself soon, at the next cast command there";
-    // A Mac restart ends the sessions it runs, so this path never makes one.
+    // This path restarts no Mac daemon itself: the next cast command there does.
     if (platform === "darwin") return `; its daemon ${soon}`;
     // Asked again: the install takes minutes, and work may have started meanwhile.
     const began = await heldBy();
