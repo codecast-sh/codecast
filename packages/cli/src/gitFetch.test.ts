@@ -87,7 +87,7 @@ exec ${REAL_GIT} "$@" < "$at/pack.$$"
 }
 const downloaded = (r: ReturnType<typeof behind>, n = 1) => pollUntil(() => r.indexing() >= n, "the pack to arrive", { ms: 30_000, every: 20 });
 
-const deps = (over: Partial<GitPlaneDeps> = {}) => ({ usable: [] as string[], resolveCanonical: async () => undefined, onRemoteUsable: () => {}, log: () => {}, ...over });
+const deps = (over: Partial<GitPlaneDeps> = {}) => ({ usable: [] as string[], resolveCanonical: async () => undefined, onRemoteUsable: () => {}, log: () => {}, refreshReservation: async () => {}, ...over });
 const sweep = (roots: string[], now: number, d: GitPlaneDeps): Promise<RepoPlaneState[]> =>
   sweepGitPlane(roots.map((root) => ({ root, conversationIds: ["c"] })), d, now);
 
@@ -247,6 +247,18 @@ describe.skipIf(process.platform === "win32")("a fetch whose connection died wit
     await reached(calls);
     expect((await originHead(r.clone)).sha).toBe(git(r.src, "rev-parse", "main"));
     expect(await hung).toMatchObject({ ok: false, timedOut: true, received: false, stderr: expect.stringContaining("origin sent nothing") });
+  });
+
+  test("settings for one fetch are part of what a joining caller must ask, and write nothing", async () => {
+    const r = behind();
+    const calls = dies(r, "before any data", 0); // every call reaches origin, and is counted
+    const [a, b] = await Promise.all([fetchRemote(r.clone, ["origin", "--quiet"]), fetchRemote(r.clone, ["origin", "--quiet"])]);
+    expect([a.ok, b.ok, calls()]).toEqual([true, true, 1]);
+    r.more("again");
+    const [c, d] = await Promise.all([fetchRemote(r.clone, ["origin", "--quiet"]), fetchRemote(r.clone, ["origin", "--quiet"], { config: ["gc.auto=0", "maintenance.auto=false"] })]);
+    expect([c.ok, d.ok, calls()]).toEqual([true, true, 3]);
+    expect(r.upToDate()).toBe(true);
+    expect(() => git(r.clone, "config", "--local", "--get", "gc.auto")).toThrow();
   });
 
   test("a caller that joined it asks again for itself, once", async () => {

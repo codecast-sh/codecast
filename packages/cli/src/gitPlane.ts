@@ -39,6 +39,7 @@ import { promisify } from "node:util";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { githubRepo } from "./cloud/gitOrigin.js";
 import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
+import { fetchHold, refreshOwnReservation, RESERVATION_READ_LIMIT_MS, SPARING_FETCH } from "./workspace/ownReservation.js";
 import {
   deviceKeyEnv,
   gitEnvFor,
@@ -107,6 +108,8 @@ export interface GitPlaneDeps {
   fetchWaitMs?: number;
   fetchIdleMs?: number;
   fetchLimitMs?: number;
+  /** Read this machine's reservation from the server, at most every ten minutes (workspace/ownReservation.ts). Set by tests. */
+  refreshReservation?: () => Promise<void>;
   log: (line: string) => void;
 }
 
@@ -241,6 +244,8 @@ interface OriginState {
 const origins = new Map<string, OriginState>();
 /** root -> whether its last known fetch succeeded (recovery detection). */
 const lastFetchOk = new Map<string, boolean>();
+/** root + branch of each name a held fetch could not take, said once. */
+const clashesSaid = new Set<string>();
 
 /** Test hook: forget cadence/recovery/root-cache state. */
 export function resetGitPlaneState(): void {
@@ -249,6 +254,29 @@ export function resetGitPlaneState(): void {
   repoRootCache.clear();
   commonDirs.clear();
   originUrls.clear();
+  clashesSaid.clear();
+}
+
+/**
+ * What a sparing fetch's failure says when it is nothing but new branches that found a kept name in their way, or null.
+ * Without --prune a name gone from origin stays, and a new one under it, or over it, has no place (x and x/y): git takes
+ * every other ref and fails. Read in git's own words (LC_ALL=C), in both of its wordings: before 2.51 a "cannot lock
+ * ref" line per branch; from 2.51 on, the hint about `git remote prune` for the first and a "refname conflict" line for
+ * each further one. The names found, and "" for a clash git named no branch for; any other line makes it a failure.
+ */
+export function nameClashes(stderr: string): string[] | null {
+  const names: string[] = [];
+  let hint = false;
+  for (const line of stderr.split("\n").map((l) => l.trimEnd()).filter(Boolean)) {
+    const locked = /^error: cannot lock ref 'refs\/remotes\/origin\/(.+)': 'refs\/remotes\/origin\/.+' exists; cannot create 'refs\/remotes\/origin\/.+'$/.exec(line);
+    const conflict = /^error: fetching ref refs\/remotes\/origin\/(.+) failed: refname conflict$/.exec(line);
+    if (locked || conflict) names.push((locked ?? conflict)![1]!);
+    else if (/^error: some local refs could not be updated; try running$|^ 'git remote prune origin' to remove any old, conflicting branches$/.test(line)) hint = true;
+    else if (!/^ ! \[new branch\] .* \(unable to update local ref\)$/.test(line)) return null;
+  }
+  // Before 2.51 the hint only sums up the named lines; from 2.51 on it stands for a clash of its own.
+  if (hint && !stderr.includes("error: cannot lock ref")) names.push("");
+  return names.length ? [...new Set(names)] : null;
 }
 
 /**
@@ -259,9 +287,12 @@ export function resetGitPlaneState(): void {
  * device-key failure means the machine simply hasn't been granted access yet,
  * which is the web card's job, not an error loop's.
  */
-async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, now: number): Promise<void> {
+async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, now: number, hold: "held" | "unknown" | null): Promise<void> {
   const began = Date.now();
-  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, ["origin", "--quiet", "--prune"], { env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs });
+  const args = ["origin", "--quiet", ...(hold ? SPARING_FETCH.args : ["--prune"])];
+  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, args, {
+    env: hold ? { ...(env ?? process.env), ...SPARING_FETCH.env } : env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs, ...(hold ? { config: SPARING_FETCH.config } : {}),
+  });
   let res = await fetch(st.device ? deviceKeyEnv() : gitEnvFor(root));
   let denied = false;
   if (!res.ok && isGitAuthError(res.stderr)) {
@@ -278,6 +309,16 @@ async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, no
         deps.log(`[GITPLANE] device key is the working identity for ${root}`);
       }
     }
+  }
+  // A held machine keeps vanished names, and a new branch beside one is left for later: every other ref came.
+  const clashes = hold && !res.ok ? nameClashes(res.stderr) : null;
+  if (clashes) {
+    // Git from 2.51 on names no branch for the first clash: then one line for the repository, without asking origin.
+    for (const [key, what] of clashes.map((n) => [n, n ? `origin/${n}` : "a new branch on origin"]).filter(([n]) => !clashesSaid.has(`${root}\0${n}`))) {
+      clashesSaid.add(`${root}\0${key}`);
+      deps.log(`[GITPLANE] ${what} not fetched in ${root}: a name kept on this held machine is in its way`);
+    }
+    res = { ...res, ok: true };
   }
   st.ok = res.ok;
   st.error = res.ok ? undefined : res.stderr.slice(0, 200);
@@ -326,12 +367,20 @@ async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): P
 
   // FRESHNESS: fetch on the cadence (or at once after the origin changed, by a
   // repair or by hand: what the old one answered says nothing about the new).
-  const dir = (await gitCommonDir(repo.root)) ?? repo.root;
+  const common = await gitCommonDir(repo.root);
+  const dir = common ?? repo.root;
   let st = origins.get(dir);
   if (!st || st.origin !== origin) origins.set(dir, (st = { origin: origin! }));
   const at = st;
+  // A machine kept for its records fetches nothing: no error, and fetched_at stays at the last real fetch.
+  const hold = fetchHold(repo.root, common);
+  if (hold === "records") {
+    state.fetched_at = at.fetchedAt;
+    if (at.ok) state.fetch_ok = true;
+    return measure(repo, state);
+  }
   if (!at.running && now - (at.fetchedAt ?? 0) >= FETCH_INTERVAL_MS && now >= (at.retryAt ?? 0)) {
-    const run = fetchOrigin(repo.root, at, deps, now)
+    const run = fetchOrigin(repo.root, at, deps, now, hold)
       .catch((e) => { at.ok = false; at.error = String((e as Error)?.message ?? e).slice(0, 200); })
       .finally(() => { at.running = undefined; });
     at.running = { sweep: now, waited: waitAtMost(run, deps.fetchWaitMs ?? FETCH_WAIT_MS) };
@@ -349,7 +398,10 @@ async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): P
     deps.onRemoteUsable(repo.root, repo.conversationIds);
   }
   if (at.ok !== undefined) lastFetchOk.set(repo.root, at.ok);
+  return measure(repo, state);
+}
 
+async function measure(repo: GitPlaneRepo, state: RepoPlaneState): Promise<RepoPlaneState> {
   // MEASURE: ahead/behind vs the branch's upstream, falling back to the
   // remote's default branch. Absent counts mean "not measurable", not zero.
   state.branch = await gitTry(repo.root, ["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -379,6 +431,8 @@ export async function sweepGitPlane(
   deps: GitPlaneDeps,
   now: number = Date.now(),
 ): Promise<RepoPlaneState[]> {
+  // Before the first fetch after a start too, and never longer than one try.
+  await waitAtMost((deps.refreshReservation ?? (() => refreshOwnReservation({ log: deps.log })))().catch(() => {}), RESERVATION_READ_LIMIT_MS);
   repos = [...repos].sort((a, b) => b.conversationIds.length - a.conversationIds.length);
   const results: RepoPlaneState[] = new Array(repos.length);
   let i = 0;
