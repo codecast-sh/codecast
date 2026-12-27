@@ -16,6 +16,7 @@ import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
 import { useDecisionParties, type DecisionPartyLabel } from "../../hooks/useDecisionParties";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { chosenOptions } from "../../lib/decisionLinks";
+import { decisionQueueHref } from "../../lib/decisions/decisionSet";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { ChangeCardHeadline } from "./ChangeCardView";
 import { RecordedFormAnswer } from "./DecisionFormFields";
@@ -93,7 +94,7 @@ export function AnsweredFeed({ rows }: { rows: ReadonlyArray<SessionDecisionItem
 }
 
 function FeedEntry({ d, now, answerer }: { d: SessionDecisionItem; now: number; answerer: DecisionPartyLabel | null }) {
-  const href = `/decisions/${d.short_id ?? d._id}`;
+  const href = decisionQueueHref(d.short_id ?? d._id);
   const jump = useJumpToDecisionAsk(d.conversation_id, d._id, d.question);
   const picked = new Set(chosenOptions(d));
   const by = d.answered_by;

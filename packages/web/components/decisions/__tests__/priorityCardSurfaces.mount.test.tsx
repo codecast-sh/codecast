@@ -125,7 +125,7 @@ test("the Answered feed draws a card's record, not its options, and opens the ca
   const { container, unmount } = await mount(<AnsweredFeed rows={[answered]} />);
   const record = container.querySelector("[data-answered-feed-priority-card]") as HTMLAnchorElement;
   expect(record.textContent).toContain(`Accepted 3 of ${card.changes.length}`);
-  expect(record.getAttribute("href")).toBe("/decisions/sd-9001");
+  expect(record.getAttribute("href")).toBe("/decisions/sd-9001?in=queue");
   expect(container.querySelector("[data-answered-feed-options]")).toBeNull();
   expect(container.querySelector("[data-answered-feed-session]")).toBeNull();
   expect(container.textContent).not.toContain("Host session title");

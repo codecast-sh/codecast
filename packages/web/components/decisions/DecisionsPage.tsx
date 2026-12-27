@@ -3,9 +3,10 @@
 // owns, escalated and blocking first; Team is every open decision of the
 // workspace with its owner, Unassigned a group of its own; Unassigned,
 // Escalated and Answered are the same list cut another way. Mine also keeps
-// the cards (stacks, scopes, "Waiting in a terminal"). /decisions/<id> opens a
-// decision beside the list: the one place a decision is read and answered,
-// whether it was opened from here, the inbox or a link. Team carries the
+// the cards (stacks, scopes, "Waiting in a terminal"). /decisions/<id> is the
+// one place a decision is read and answered. Its address says what is beside it
+// (lib/decisions/decisionSet): nothing for a decision opened from a link, the
+// named decisions for a set, this list for a row opened here. Team carries the
 // admins' area controls: Change areas and Share out (DecisionAreas).
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -18,6 +19,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { DecisionQueueList } from "./DecisionQueueList";
 import { DecisionDocument } from "./DecisionDocument";
 import { DecisionList } from "./DecisionList";
+import { DecisionSetList } from "./DecisionSetList";
 import { AnsweredFeed } from "./AnsweredFeed";
 import { TeamAreaControls } from "./DecisionAreas";
 import { LineDecision } from "../line/widgets/LineDecision";
@@ -26,7 +28,7 @@ import { useDecisionRows } from "../../hooks/useDecisionRows";
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from "../../hooks/useSyncSessionDecisions";
 import { isFlowDecision, isTerminalAsk, openDecisionId, terminalAskRow } from "../../lib/decisions/decisionRows";
 import { useInboxStore } from "../../store/inboxStore";
-import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet, setPosition } from "../../lib/decisions/decisionSet";
+import { DECISION_SET_PARAM, decisionQueueHref, decisionScope, decisionSetHref, parseDecisionSet } from "../../lib/decisions/decisionSet";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import type { QueueItem } from "../../lib/decisionQueue";
 import { modernButton } from "../ui/modernLook";
@@ -65,12 +67,9 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
     const terminal = queue.filter((i) => i.source !== "decide").map((i) => terminalAskRow(i, me));
     return terminal.length ? { ...decisionRows, mine: [...decisionRows.mine, ...terminal] } : decisionRows;
   }, [decisionRows, queue, me]);
-  // A row inside the set the address names opens with that set, so Next keeps walking it; any other row leaves it.
-  const named = parseDecisionSet(params?.get(DECISION_SET_PARAM));
   const routeOf = (d: SessionDecisionItem) => {
     if (isTerminalAsk(d)) return `/conversation/${d.conversation_id}`;
-    const ref = d.short_id ?? d._id;
-    return setPosition(named, [d.short_id, d._id]) ? decisionSetHref(ref, named) : `/decisions/${ref}`;
+    return decisionQueueHref(d.short_id ?? d._id);
   };
   // Mine reads as a list unless the cards are asked for; Answered reads as a feed unless the list is.
   const mode = params?.get("mode");
@@ -119,30 +118,33 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   );
 }
 
-/** Old stepper addresses still land somewhere useful: `&d=<key>` on its decision's page, `?s=<conversation>` on that
+/** Addresses that name decisions without opening one: `?set=sd-1,sd-2` opens the set at its first. Old stepper addresses still land somewhere useful: `&d=<key>` on its decision's page, `?s=<conversation>` on that
  *  session, and `?mode=step` on the first decision waiting, once the queue has loaded. */
-function useLegacyStepRedirect(id: string | undefined) {
+function useOpenNamedDecision(id: string | undefined) {
   const params = useSearchParams();
   const router = useRouter();
   const queue = useDecisionQueue();
   const conv = params?.get("s") ?? null;
   const key = params?.get("d") ?? null;
-  const legacy = !id && (!!conv || params?.get("mode") === "step");
+  const set = id ? [] : parseDecisionSet(params?.get(DECISION_SET_PARAM));
+  const legacy = !id && set.length === 0 && (!!conv || params?.get("mode") === "step");
   const pageOf = (i?: QueueItem) => (i?.source === "decide" ? i.shortId ?? i.decisionId ?? null : null);
   const ref = !legacy ? null : key ? pageOf(queue.find((i) => i.key === key)) ?? (key.startsWith("decide:") ? key.slice(7) : null) : conv ? null : pageOf(queue.find((i) => i.source === "decide"));
   // An empty queue may be a cache still loading: wait for it rather than fall back, or the address is lost before the
   // decision it names arrives. A queue that stays empty leaves the list showing under the old address.
   const waiting = !ref && queue.length === 0 && (!!key || !conv);
-  const target = !legacy || waiting ? null : ref ? `/decisions/${ref}` : conv ? `/conversation/${conv}` : "/decisions";
+  const target = set.length > 0 ? decisionSetHref(set[0], set) : !legacy || waiting ? null : ref ? decisionQueueHref(ref) : conv ? `/conversation/${conv}` : "/decisions";
   useWatchEffect(() => {
     if (target) router.replace(target);
   }, [target]);
 }
 
 export function DecisionsPage({ id }: { id?: string }) {
-  useLegacyStepRedirect(id);
+  useOpenNamedDecision(id);
+  const scope = decisionScope(useSearchParams());
+  const list = !id || scope.kind === "queue" ? <DecisionsList activeId={id} /> : scope.kind === "set" ? <DecisionSetList set={scope.set} activeId={id} /> : null;
   return (
-    <DetailSplitLayout list={<DecisionsList activeId={id} />} closeHref="/decisions">
+    <DetailSplitLayout list={list} closeHref="/decisions">
       {id ? (
         <ErrorBoundary name="Decision" level="panel">
           <DecisionDocument id={id} />

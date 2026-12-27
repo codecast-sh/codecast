@@ -24,6 +24,8 @@ import { OptionPages } from "./OptionPages";
 import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
+import { nextOpenInSet } from "../../lib/decisions/decisionSet";
+import { decisionRowOf } from "../../lib/decisions/decisionRef";
 import { HandoffNote } from "./DecisionParties";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./ChangeCardView";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
@@ -106,7 +108,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               <ArrowLeft className="w-3 h-3" /> All decisions
             </Link>
             {/* A priority card's page is built for the phone too: 44px controls there, no key caps. */}
-            <span className="ml-auto"><DecisionPager step={step} touch={!!priorityCard} /></span>
+            {step && <span className="ml-auto"><DecisionPager step={step} touch={!!priorityCard} /></span>}
           </nav>
         ))}
 
@@ -255,33 +257,38 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         </section>}
 
         {/* Settled: where to go from here, the thread that asked or the next decision waiting. */}
-        {!pending && !nav && <DecisionNext decisionId={decision._id} step={step} openSession={priorityCard ? undefined : jumpToAsk} />}
+        {!pending && !nav && <DecisionNext decision={decision} step={step} openSession={priorityCard ? undefined : jumpToAsk} />}
       </div>
     </div>
   );
 }
 
-function DecisionNext({ decisionId, step, openSession }: { decisionId: string; step: DecisionStep; openSession?: () => Promise<boolean> }) {
+function DecisionNext({ decision, step, openSession }: { decision: Pick<SessionDecisionItem, "_id" | "short_id">; step: DecisionStep | null; openSession?: () => Promise<boolean> }) {
   // Only something still waiting on the viewer, as the sidebar counts it (a
   // decision, or a session parked on a terminal question or permission prompt,
   // `s:<conversation>` as useDecisionStep refs it): the list's next when it
   // waits (working down a list keeps its order), else the first in the queue.
   // The list's order can hold settled rows; those stay for the ‹ › pager.
+  // A set stays inside itself: its next is its own next open decision,
+  // whoever that waits on. A decision opened alone offers no next.
   const queue = useDecisionQueue();
-  const waiting = queue.filter((q) => q.decisionId !== decisionId);
-  const listNext = step.pos.next?.toLowerCase();
+  const waiting = queue.filter((q) => q.decisionId !== decision._id);
+  const listNext = step?.pos.next?.toLowerCase();
   const refs = (q: (typeof waiting)[number]) => q.decisionId ? [q.shortId, q.decisionId] : [`s:${q.conversationId}`];
   const queued = (listNext && waiting.find((q) => refs(q).some((r) => r?.toLowerCase() === listNext))) || waiting[0];
-  const next = queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
+  const set = step?.scope.kind === "set" ? step.scope.set : null;
+  const setNext = useInboxStore((s) => (set ? nextOpenInSet(set, [decision.short_id, decision._id], (r) => (decisionRowOf(s, r)?.status ?? "pending") === "pending") : null));
+  const next = !step ? null : set ? setNext : queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
+  if (!step && !openSession) return null;
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>
       {openSession && <Button type="button" variant="outline" size="sm" onClick={() => void openSession()} data-decision-next-session>
         <MessagesSquare />Open the session
       </Button>}
-      <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
-        {next ? <>Next decision<ArrowRight /></> : "No decisions waiting"}
-      </Button>
+      {step && <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
+        {next ? <>Next decision<ArrowRight /></> : set ? "All answered" : "No decisions waiting"}
+      </Button>}
     </div>
   );
 }

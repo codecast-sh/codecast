@@ -7,7 +7,8 @@
 // palette, the house rule, and Backspace in an empty field steps back.
 import { useMemo, useState, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
-import { ArrowUpRight, Check, CornerUpRight, MessageSquareText, UserRound, UserRoundX, X } from "lucide-react";
+import { ArrowUpRight, Check, CornerUpRight, Layers, MessageSquareText, UserRound, UserRoundX, X } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { rosterEscalationTargets, useInboxStore, type SessionDecisionItem } from "../../store/inboxStore";
 import { windowOrgTree } from "../../store/orgSlice";
@@ -17,6 +18,7 @@ import { PaletteSearchBar } from "../PaletteRows";
 import { KeyCap } from "../KeyCap";
 import { groupClass, itemClass, paletteClass, paletteInputClass } from "../paletteStyles";
 import { answerDecisions, assignDecisions, dismissDecisions, escalateDecisions, passDecisions, sharedAnswers, unassignDecisions } from "../../lib/decisions/decisionBulk";
+import { decisionSetHref } from "../../lib/decisions/decisionSet";
 import { isOpen, type DecisionOwner } from "../../lib/decisions/decisionRows";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { modernButton, modernScrim } from "../ui/modernLook";
@@ -35,6 +37,7 @@ export function DecisionPalette({ targets, mode, standalone, onClose }: { target
     // A priority card is answered only on its card: no bulk verb is offered for it.
     return targets.map((t) => coll[t._id] ?? t).filter((d) => isOpen(d) && !isPriorityCard(d));
   }, [targets, statusSig]); // eslint-disable-line react-hooks/exhaustive-deps -- the signature stands in for the rows
+  const router = useRouter();
   const [step, setStep] = useState<Step>(STEPS.has(mode) ? (mode as Step) : "root");
   const [query, setQuery] = useState("");
   const [note, setNote] = useState("");
@@ -102,6 +105,7 @@ export function DecisionPalette({ targets, mode, standalone, onClose }: { target
     if (step === "root") {
       groups.push(
         <CommandPrimitive.Group key="verbs" heading={counted(rows.length)} className={groupClass}>
+          {rows.length > 1 && item("open", <Layers className="w-4 h-4" />, "Open as a page", () => { const refs = rows.map((d) => d.short_id ?? d._id); router.push(decisionSetHref(refs[0], refs)); onClose(); })}
           {item("assign", <UserRound className="w-4 h-4" />, "Assign to…", () => go("assign"))}
           {rows.some((d) => d.passed_to) && item("unassign", <UserRoundX className="w-4 h-4" />, "Unassign", () => done(`Unassigned ${counted(unassignDecisions(rows))}`))}
           {item("pass", <CornerUpRight className="w-4 h-4" />, "Pass with a note…", () => go("pass"))}

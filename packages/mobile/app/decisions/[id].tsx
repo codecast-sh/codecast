@@ -15,6 +15,8 @@ import { rosterEscalationTargets, useInboxStore, type DecisionAnswerInput, type 
 import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
+import { decisionQueueHref, decisionScope, decisionSetHref, nextOpenInSet, setPosition } from '@codecast/web/lib/decisions/decisionSet';
+import { decisionRowOf } from '@codecast/web/lib/decisions/decisionRef';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
@@ -34,14 +36,17 @@ import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 // One `cast decide` at a time. The queue (useDecisionQueue) is the same model
-// web's stepper walks; this screen shows the decision named in the route and,
-// once it is answered, skipped or dismissed, replaces itself with the next one
-// in queue order. Answering is the store's answerDecision: the row flips
+// web's stepper walks; this screen shows the decision named in the route. What
+// follows it is what the route holds (web's lib/decisions/decisionSet): opened
+// from the queue, the next one in queue order; as part of a set, the set's next
+// open one; from a link or a notification, nothing, so answering goes back.
+// Answering is the store's answerDecision: the row flips
 // locally and the answer is delivered into the asking session.
 export default function DecisionScreen() {
   const Theme = useTheme();
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, in: within, set: named } = useLocalSearchParams<{ id: string; in?: string; set?: string }>();
+  const scope = useMemo(() => decisionScope({ get: (k) => (k === 'set' ? named : k === 'in' ? within : null) ?? null }), [named, within]);
   const now = useCoarseNow(60_000);
 
   const queue = useDecisionQueue();
@@ -71,17 +76,20 @@ export default function DecisionScreen() {
   const look = appAnswerLook(Theme);
 
   // The next decision after this one, wrapping, never this one.
+  const setNext = useInboxStore((s) => (scope.kind === 'set' ? nextOpenInSet(scope.set, [id, row?.short_id, row?._id], (r) => (decisionRowOf(s, r)?.status ?? 'pending') === 'pending') : null));
   const nextId = useMemo(() => {
+    if (scope.kind !== 'queue') return setNext;
     const rest = decideQueue.filter((i) => i.decisionId !== decisionId);
     if (rest.length === 0) return null;
     const after = position >= 0 ? decideQueue.slice(position + 1).find((i) => i.decisionId !== decisionId) : undefined;
     return (after ?? rest[0]).decisionId ?? null;
-  }, [decideQueue, decisionId, position]);
+  }, [scope, setNext, decideQueue, decisionId, position]);
 
   const goNext = useCallback(() => {
-    if (nextId) router.replace(`/decisions/${nextId}`);
-    else router.back();
-  }, [nextId, router]);
+    if (nextId) router.replace((scope.kind === 'set' ? decisionSetHref(nextId, scope.set) : decisionQueueHref(nextId)) as never);
+    else if (router.canGoBack()) router.back();
+    else router.replace('/decisions');
+  }, [nextId, scope, router]);
 
   const source = item ?? row;
   const openAfterTalk = useOpenSessionAfterTalk('replace');
@@ -114,7 +122,8 @@ export default function DecisionScreen() {
   const reportSlug = item ? item.reportSlug : row?.report_slug;
   const words = decisionWords(contextMd, detail?.doc?.content);
 
-  const title = queued ? `${position + 1} of ${decideQueue.length}` : 'Decision';
+  const inSet = scope.kind === 'set' ? setPosition(scope.set, [id, row?.short_id, row?._id]) : null;
+  const title = scope.kind === 'set' && inSet ? `${inSet.at + 1} of ${scope.set.length}` : scope.kind === 'queue' && queued ? `${position + 1} of ${decideQueue.length}` : 'Decision';
   // What started it and where its flow stands, every station one tap away. A priority card says its own source.
   const origin = !row ? null : !isPriorityCard(row) ? <DecisionSource decision={row} />
     : row.workflow_run_id ? <FlowContext runId={row.workflow_run_id} focus={{ decisionId: row._id, nodeId: row.gate_node_id }} /> : null;

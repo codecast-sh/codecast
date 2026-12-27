@@ -124,6 +124,7 @@ export const conversationZhCN: Record<string, string> = {
   "{count} asked of you": "{count} 项由你决定",
   "{count} answered": "{count} 项已答复",
   "Go through them": "逐一查看",
+  "Open as a page": "在单独页面中打开",
   "Collapse": "收起",
   // A closed picture: the box in its place, and the share dialog's count.
   "This picture is only for people in its workspace": "此图片仅供其工作区成员查看",
