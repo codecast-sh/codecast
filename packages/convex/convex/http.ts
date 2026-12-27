@@ -58,8 +58,8 @@ import {
 
 const http = httpRouter();
 // A `cast` route on this router: POST + OPTIONS, the device-binding gate and the CLI error shape (lib/cliRoute.ts).
-// A decision's 1-5 weight from `cast decide --impact`, on ask and on edit.
-const decisionImpactOf = (body: any) => ({ impact: typeof body.impact === "number" ? body.impact : undefined, impact_reason: typeof body.impact_reason === "string" ? body.impact_reason : undefined });
+// A decision's 1-5 weight (`cast decide --impact`) and the time it is good until (`--until`), on ask and on edit.
+const decisionTermsOf = (body: any) => ({ until: body.until, impact: typeof body.impact === "number" ? body.impact : undefined, impact_reason: typeof body.impact_reason === "string" ? body.impact_reason : undefined });
 const cliRoute = (path: string, handler: (ctx: any, body: any, request: Request) => Promise<any>, opts?: CliRouteOptions) => registerCliRoute(http, path, handler, opts);
 
 registerLazyRoutes(http, LAZY_ROUTE_GROUPS.auth.routes, LAZY_ROUTE_GROUPS.auth.load);
@@ -1332,7 +1332,7 @@ http.route({
                 station: body.station,
                 stack: body.stack,
                 category: body.category,
-                card: body.card, ...decisionImpactOf(body),
+                card: body.card, ...decisionTermsOf(body),
                 ...(body.check === true ? { check: true } : {}),
                 ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}), // the presenter's answer to the last readers (cast decide edit --reply)
               });
@@ -1368,7 +1368,7 @@ http.route({
           // `cast decide --run [--on]`: a cast command for a person to run (commandRun.ts), and the machine it runs on (commandRuns.runDeviceFor).
           run: typeof body.run === "string" ? body.run : undefined, run_on: typeof body.run_on === "string" ? body.run_on : undefined,
           // LM5: the expectations proposal the decision settles.
-          proposal: body.proposal, ...decisionImpactOf(body),
+          proposal: body.proposal, ...decisionTermsOf(body),
           ...(body.check === true ? { check: true } : {}), // the CLI started the card's readers (decideCheck.ts), so it waits for them
         });
       }
@@ -1444,7 +1444,7 @@ cliRoute("/cli/decide/show", (ctx, body) =>
 );
 // `cast decide stale`: one window of a person's stale cards (staleCards.ts).
 cliRoute("/cli/decide/stale", (ctx, body) =>
-  ctx.runQuery(api.staleCards.forCli, { api_token: body.api_token, user: body.user, from: body.from, to: body.to, pending: body.pending }),
+  ctx.runQuery(api.staleCards.forCli, { api_token: body.api_token, user: body.user, from: body.from, to: body.to, pending: body.pending, time_passed: body.time_passed }),
 );
 // Stacks (D5): create | ls | show | add | remove | reorder | policy. Delegation
 // rides create and policy (`delegate: "@handle"`).

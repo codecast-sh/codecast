@@ -113,6 +113,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("decision_waiting"),
   // A comment in a decision's thread the recipient owns or takes part in.
   v.literal("decision_comment"),
+  // A card in the person's queue must now be answered sooner (lib/cardUntil.ts).
+  v.literal("decision_time_moved"),
   // Finding a team by work email: a request to its admins, then the approval.
   v.literal("team_join_request"),
   v.literal("team_join_approved"),
