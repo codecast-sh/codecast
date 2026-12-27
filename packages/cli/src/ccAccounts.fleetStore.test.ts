@@ -384,6 +384,28 @@ describe("fleet store (sandboxed $HOME)", () => {
         check(now);
       });
 
+      it("restarts on the store after its copy was taken back, or on a machine that never had it", async () => {
+        await putFleetOn("pool-a", now);
+        await removePoolProfile("pool-a", now);
+        expect(readFleetState()?.profile).toBe("pool-b");
+        for (const name of ["pool-a", "pool-elsewhere"]) {
+          const said: string[] = [];
+          const launch = launchAccountPrefix(name, (m) => said.push(m), { now });
+          expect(launch.account).toBe(FLEET_GATE_ACCOUNT);
+          expect(fleetStoreStamp(launch.prefix)).toBe("1");
+          expect(carried(launch.prefix)).toEqual({ CLAUDE_SECURESTORAGE_CONFIG_DIR: fleetStoreDir() });
+          expect(said).toEqual([`cc_account "${name}" is not saved on this machine — launching on "pool-b"`]);
+          expect(asked(name)).toContain(`no saved account named "${name}" on this machine`);
+        }
+      });
+
+      it("restarts like a session that names none once the last copy was taken back", async () => {
+        await putFleetOn("pool-a", now);
+        await removePoolProfile("pool-b", now);
+        await removePoolProfile("pool-a", now);
+        expect(launchAccountPrefix("pool-a", undefined, { now })).toEqual(launchAccountPrefix(undefined, undefined, { now }));
+      });
+
       it("moves to an account with room when its own is spent and the store no longer carries the one it named", async () => {
         process.env.CODECAST_REMOTE_DEVICE = "0";
         await putFleetOn("pool-b", now);

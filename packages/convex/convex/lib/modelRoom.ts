@@ -1,7 +1,7 @@
 // Proven room on one model's week: the pure reading behind model-room pins
 // (lib/modelLimitPins.ts) and the resume rule that keeps them
-// (ccAccountsShared.resumePinFor), and when a pin to a pooled copy no longer
-// holds. A leaf: shared contracts only.
+// (ccAccountsShared.resumePinFor), and when a pin no longer holds because its
+// machine has no login for it. A leaf: shared contracts only.
 
 import { isUsageExhausted, isWindowRolled, livePercent, labeledUsageWindows, type CcUsage } from "@codecast/shared/contracts";
 
@@ -40,13 +40,17 @@ export function hasModelRoom(usage: CcUsage | undefined | null, family: string, 
   return percent !== null && percent < 100 && !isUsageExhausted(usage, now, [family]);
 }
 
-/** Whether a pin names a pooled copy its machine is not running on (`runsOn`: fleetAccount's profile). A pooled copy runs
- *  only on the machine's fleet store, so the resume lands on whatever the store carries, or on the machine's own login
- *  when the store is empty or lapsed: the pin goes, and the row names no account the session is not on. */
-export function pooledPinOffStore(
+/** Whether a pin names an account its machine has no login for and is not running on (`runsOn`: fleetAccount's profile):
+ *  a pooled copy, which runs only on the machine's fleet store, or a name missing from the reported `profiles` (a copy
+ *  that was taken back, or one on the machine the session came from). The resume lands on whatever the store carries, or
+ *  on the machine's own login when it carries nothing, so the resume is judged as an unpinned session's and the row names
+ *  no account the session is not on. */
+export function pinHasNoLogin(
   pin: string | null | undefined,
   profiles: ReadonlyArray<{ name: string; pool_share_id?: string }> | null | undefined,
   runsOn: string | undefined,
 ): boolean {
-  return !!pin && pin !== runsOn && !!profiles?.some((p) => p.name === pin && !!p.pool_share_id);
+  if (!pin || pin === runsOn || !profiles) return false;
+  const profile = profiles.find((p) => p.name === pin);
+  return !profile || !!profile.pool_share_id;
 }
