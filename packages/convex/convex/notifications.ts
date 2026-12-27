@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { closeReturnsOnDone, isClosedSession, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -627,7 +627,7 @@ export async function performNeedsInputCheck(
   // An open question names its own ask, so the card says what is being asked.
   // The answer moves updated_at past it, which retires it (isSettleVerdictCurrent).
   const question = awaitingInput ? auqQuestionPreview(lastMsg, 400) : null;
-  if (question && conv.settle_ask?.text !== question) {
+  if (question && (conv.settle_verdict !== "needs_input" || conv.settle_ask?.text !== question || !isSettleVerdictCurrent(conv))) {
     await ctx.db.patch(conv._id, { settle_verdict: "needs_input", settle_verdict_at: now, settle_ask: { need: "answer", text: question } });
   }
 
