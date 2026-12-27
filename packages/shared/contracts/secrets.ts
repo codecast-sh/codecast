@@ -512,7 +512,7 @@ const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\
  *  match whole goes in as redactionChunks. Usernames and urls are not secret,
  *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 5;
+export const REDACTION_RULES_VERSION = 6;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -521,7 +521,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   };
   const pushLong = (v: string) => {
     if (v.length <= SECRET_REDACTION_MAX) out.push(v);
-    else out.push(...redactionChunks(v));
+    else out.push(...redactionChunks(v).filter((chunk) => !isDrawnLine(chunk)));
   };
   if (kind === "key") {
     const value = (payload as KeyPayload).value;
@@ -587,6 +587,9 @@ const NETRC_SECRET_RE = /(?:^|\s)(?:password|account)\s+(\S+)/g;
 /** A .netrc entry starts `machine <host>` or `default`. Only such a text gets NETRC_SECRET_RE: in prose it reads "a password manager" as the password `manager`. */
 const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
 
+/** Made only of the characters of a markdown divider or rule (`|---|:--:|`, `=====`, `* * *`). The same in every document, so one stored file would break the tables of every transcript. Any other symbol keeps a line redacted: it may be a password. */
+const isDrawnLine = (text: string) => /^[\s|:=_*-]+$/.test(text);
+
 /**
  * The parts of a file secret a command prints on their own: each dotenv or
  * INI value (`grep KEY .env`), each YAML value that is one token or sits
@@ -594,8 +597,8 @@ const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
  * password (in a file shaped like one), each JSON string value (`jq -r .private_key`) and each line that
  * is one token (a base64 line of a PEM). A value under a credential name
  * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
- * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
- * every file, so they are left out.
+ * anything else from FILE_PIECE_MIN. PEM armour, urls and drawn lines
+ * (isDrawnLine) are the same in every file, so they are left out.
  */
 function filePieces(content: string): string[] {
   const out: string[] = [];
@@ -632,7 +635,7 @@ function filePieces(content: string): string[] {
         continue;
       }
       if (netrc) for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
-      if (!/\s/.test(line.trim())) keep(line);
+      if (!/\s/.test(line.trim()) && !isDrawnLine(line)) keep(line);
     }
   }
   return out;
