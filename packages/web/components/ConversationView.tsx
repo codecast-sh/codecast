@@ -200,7 +200,7 @@ import { devRenderCount, devCountElements } from "../lib/devRenderCount";
 import { MessageInput } from "./MessageInput";
 import { PlanBlock } from "./conversation/blocks/planBlock";
 import { JumpEdgeButton } from "./conversation/JumpEdgeButton";
-import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext, LiveTailContext } from "../lib/conversationBlockContexts";
+import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext, LiveTailContext, type DecisionReview } from "../lib/conversationBlockContexts";
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
@@ -387,7 +387,7 @@ const ConversationViewInner = (
       return next;
     });
   }, []);
-  const [openReviews, setOpenReviews] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
+  const [openReviews, setOpenReviews] = useState<ReadonlyMap<string, DecisionReview>>(() => new Map());
   const prevFeedDensityRef = useRef(feedDensity);
   if (prevFeedDensityRef.current !== feedDensity) {
     prevFeedDensityRef.current = feedDensity;
@@ -2102,15 +2102,15 @@ const ConversationViewInner = (
     holdMessageRow(ownerId);
     toggleGroup(ownerId);
   }, [toggleGroup, holdMessageRow]);
-  const toggleReview = useCallback((messageId: string, refs: readonly string[]) => {
+  const setReview = useCallback((messageId: string, review: DecisionReview | null) => {
     holdMessageRow(messageId);
     setOpenReviews((prev) => {
       const next = new Map(prev);
-      if (!next.delete(messageId)) next.set(messageId, refs);
+      if (review) next.set(messageId, review); else next.delete(messageId);
       return next;
     });
   }, [holdMessageRow]);
-  const decisionReviews = useMemo(() => ({ open: openReviews, toggle: toggleReview }), [openReviews, toggleReview]);
+  const decisionReviews = useMemo(() => ({ open: openReviews, set: setReview }), [openReviews, setReview]);
 
   // Size-drift self-heal. If a measurement ever landed under the wrong key
   // (see the attribution guard in measureElement) — or a row changed height
