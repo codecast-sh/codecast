@@ -4,14 +4,17 @@
 // the question, every option with the pick marked or the typed answer, then
 // the agent's reasoning), so a reader scrolls through what the team decided without opening
 // anything. The decision's own page, a click away, adds its comments, its
-// attached document and the ladder it climbed. Rows come from the store
-// (the Decisions page's team feeder, the last week of answers).
+// attached document and the ladder it climbed. Rows come from the store: the
+// Decisions page's team feeder holds the last week of answers, and once the
+// reader scrolls past what the store holds, `onEnd` reads the next older page
+// (or the next page of a search's hits) into it, until `exhausted`.
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronDown, FileText, MessagesSquare } from "lucide-react";
 import type { SessionDecisionItem } from "../../store/inboxStore";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useT } from "../../hooks/useI18n";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
 import { useDecisionParties, type DecisionPartyLabel } from "../../hooks/useDecisionParties";
 import { formatTimeAgo } from "../../lib/messageNavigator";
@@ -39,7 +42,19 @@ function dayLabel(ts: number, now: number): string {
   return day.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 }
 
-export function AnsweredFeed({ rows }: { rows: ReadonlyArray<SessionDecisionItem> }) {
+export function AnsweredFeed({ rows, onEnd, exhausted = true, loading = false, failed = false, searching = false }: {
+  rows: ReadonlyArray<SessionDecisionItem>;
+  /** Read more from the server: the next older page, or the next page of a search's hits. */
+  onEnd?: () => void;
+  /** Nothing more to read: the team's first answer, or a search's last hit, is in the store. */
+  exhausted?: boolean;
+  /** A read is on its way. */
+  loading?: boolean;
+  /** The last read failed: the reader retries from the end of the feed. */
+  failed?: boolean;
+  searching?: boolean;
+}) {
+  const t = useT();
   const now = useCoarseNow(60_000);
   const { partyOf } = useDecisionParties();
   const answered = useMemo(
@@ -49,16 +64,24 @@ export function AnsweredFeed({ rows }: { rows: ReadonlyArray<SessionDecisionItem
   );
   const [shown, setShown] = useState(PAGE);
   const sentinel = useRef<HTMLDivElement>(null);
-  const more = shown < answered.length;
+  const drawnAll = shown >= answered.length;
+  const more = !drawnAll || (!exhausted && !failed);
   useWatchEffect(() => {
     const el = sentinel.current;
     if (!el || !more) return;
     const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) setShown((n) => n + PAGE);
+      if (!entries.some((e) => e.isIntersecting)) return;
+      if (!drawnAll) setShown((n) => n + PAGE);
+      else if (!loading) onEnd?.();
     }, { rootMargin: "1200px 0px" });
     io.observe(el);
     return () => io.disconnect();
-  }, [more, shown]);
+    // `loading`: a read that ended with the sentinel still in view (a page of rows the viewer may not read brings none)
+    // observes again, so the walk keeps going.
+  }, [more, shown, drawnAll, onEnd, loading]);
+  // Nothing in the store to draw: read at once rather than wait for the reader to scroll.
+  const empty = answered.length === 0;
+  useWatchEffect(() => { if (empty && more && !loading) onEnd?.(); }, [empty, more, loading, onEnd]);
 
   const days = useMemo(() => {
     const total = new Map<string, number>();
@@ -72,8 +95,18 @@ export function AnsweredFeed({ rows }: { rows: ReadonlyArray<SessionDecisionItem
     return out;
   }, [answered, shown, now]);
 
+  const loadingLine = <div ref={sentinel} className="py-8 text-center text-meta text-sol-text-dim" data-answered-feed-loading>{searching ? t("Searching older answers") : t("Loading older answers")}</div>;
+  const retryLine = failed && drawnAll && (
+    <button type="button" onClick={() => onEnd?.()} className="block mx-auto py-8 text-meta text-sol-text-dim hover:text-sol-text" data-answered-feed-retry>
+      {searching ? t("Couldn't search older answers. Try again") : t("Couldn't load older answers. Try again")}
+    </button>
+  );
   if (answered.length === 0) {
-    return <div className="flex-1 flex items-center justify-center text-sm text-sol-text-dim" data-answered-feed-empty>Nothing answered this week</div>;
+    return more ? <div className="flex-1 overflow-y-auto" data-main-scroll>{loadingLine}</div> : (
+      <div className="flex-1 flex flex-col items-center justify-center text-sm text-sol-text-dim" data-answered-feed-empty>
+        {retryLine || (searching ? t("No answered decision matches") : t("Nothing answered yet"))}
+      </div>
+    );
   }
   return (
     <div className="flex-1 overflow-y-auto decision-doc decision-feed" data-answered-feed={answered.length} data-main-scroll>
@@ -86,7 +119,7 @@ export function AnsweredFeed({ rows }: { rows: ReadonlyArray<SessionDecisionItem
             </div>
           </section>
         ))}
-        {more && <div ref={sentinel} className="py-8 text-center text-meta text-sol-text-dim">Loading older answers</div>}
+        {more ? loadingLine : retryLine}
       </div>
     </div>
   );

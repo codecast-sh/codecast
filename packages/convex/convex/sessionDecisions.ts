@@ -17,6 +17,7 @@ import { namerFor } from "./lib/personNaming"; import { lineFeedHoldsTask } from
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
+import { QUEUE_RESOLVED_WINDOW_MS } from "@codecast/shared/contracts/answeredWindow";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
@@ -117,7 +118,7 @@ type Ctx = { db: any; scheduler?: any };
 
 // Resolved rows stay in the subscription window briefly so an answer made on
 // one device reconciles on others instead of the row just vanishing.
-const RESOLVED_WINDOW_MS = 24 * 60 * 60 * 1000;
+const RESOLVED_WINDOW_MS = QUEUE_RESOLVED_WINDOW_MS;
 // A role's recommendation is expected within this; a later one still lands.
 export const HOP_DEADLINE_MS = 5 * 60 * 1000;
 // A lead told about a card that writes nothing on it within this window may

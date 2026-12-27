@@ -86,11 +86,14 @@ function plans() {
       for (const f of [...(row.images ?? []), ...(row.files ?? [])]) await deleteStored(ctx, counts, f.storage_id);
     },
   };
+  // A decision's searchable words (lib/decisionSearch.ts) go with it.
+  const decision: Partial<PurgeNode> = { children: [under("decision_search", "by_decision", "decision_id")] };
   const conversationRows: PurgeNode[] = [
     ...CONVERSATION_ROW_TABLES.map(([table, index, field = "conversation_id"]): PurgeNode =>
       under(table, index, field, {
         ...(HEAVY_TABLES.has(table) ? HEAVY : {}),
         ...(table === "messages" ? message : {}),
+        ...(table === "session_decisions" ? decision : {}),
         before: async (ctx, row, counts) => {
           await conversationRowEffects(ctx, table, row);
           if (table === "messages") await message.before!(ctx, row, counts);
@@ -241,6 +244,7 @@ function plans() {
     byWorkspace("patterns", "by_workspace"),
     byTeam("session_insights", "by_team_generated_at"),
     byTeam("session_decisions", "by_team_status_created", {
+      ...decision,
       before: async (ctx, row) => conversationRowEffects(ctx, "session_decisions", row),
     }),
     byTeam("decision_stacks", "by_team"),

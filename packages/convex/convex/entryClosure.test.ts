@@ -16,7 +16,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // it). Raise a budget only for growth the entry itself needs.
 const BUDGETS: Record<string, number> = {
   "users.ts": 160,
-  "conversations.ts": 202, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more
+  "conversations.ts": 203, // 2026-12-27: main sat at 202, and the write layer that keeps answered decisions searchable (lib/decisionSearch, a leaf over lib/wellFormed, wrapped into every mutation's db by functions.ts) is the one more
   "agentTasks.ts": 180,
   "messages.ts": 150,
   "idleSummary.ts": 150,
@@ -25,7 +25,7 @@ const BUDGETS: Record<string, number> = {
   "cloud.ts": 126, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 145,
+  "devices.ts": 146, // 2026-12-27: main sat at 145; the one more is lib/decisionSearch, as for conversations.ts
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };

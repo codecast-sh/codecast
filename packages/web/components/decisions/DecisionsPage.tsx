@@ -18,12 +18,14 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { DecisionQueueList } from "./DecisionQueueList";
 import { DecisionDocument } from "./DecisionDocument";
 import { DecisionList } from "./DecisionList";
+import { matchesDecisionSearch } from "../../lib/decisions/decisionSearchText";
 import { AnsweredFeed } from "./AnsweredFeed";
 import { TeamAreaControls } from "./DecisionAreas";
 import { LineDecision } from "../line/widgets/LineDecision";
 import { useDecisionView } from "../../hooks/useDecisionView";
 import { useDecisionRows } from "../../hooks/useDecisionRows";
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from "../../hooks/useSyncSessionDecisions";
+import { useAnsweredHistory, useAnsweredSearch } from "../../hooks/useAnsweredHistory";
 import { isFlowDecision, isTerminalAsk, openDecisionId, terminalAskRow } from "../../lib/decisions/decisionRows";
 import { useInboxStore } from "../../store/inboxStore";
 import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet, setPosition } from "../../lib/decisions/decisionSet";
@@ -75,7 +77,21 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   // Mine reads as a list unless the cards are asked for; Answered reads as a feed unless the list is.
   const mode = params?.get("mode");
   const cards = state.view.tab === "mine" && mode === "cards";
-  const feed = state.view.tab === "answered" && mode !== "list";
+  const answeredTab = state.view.tab === "answered";
+  const feed = answeredTab && mode !== "list";
+  // Answered reaches back past the store's week a page at a time, and its search asks the server too.
+  const history = useAnsweredHistory(answeredTab ? rows.workspaceKey : null);
+  const search = useAnsweredSearch(answeredTab ? rows.workspaceKey : null);
+  const searching = answeredTab && search.typed.trim().length > 0;
+  const serverSearch = useMemo(() => ({
+    onChange: search.setQuery,
+    alsoMatches: (d: SessionDecisionItem) => search.hits.has(d._id),
+    pending: search.pendingFor,
+  }), [search.setQuery, search.hits, search.pendingFor]);
+  // A search whose answer for the typed words is still on its way is not done, so the feed says it is searching.
+  const older = searching
+    ? { load: search.more, done: search.done && !search.pendingFor(search.typed), loading: search.loading, failed: search.failed }
+    : { load: history.loadOlder, done: history.done, loading: history.loading, failed: history.failed };
   const setMode = useCallback((next: string | null) => {
     const q = new URLSearchParams(params?.toString() ?? "");
     if (next) q.set("mode", next); else q.delete("mode");
@@ -114,7 +130,17 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
         </a>
       </>}
       displayExtra={viewControls}
-      customContent={cards ? () => <div className="flex-1 overflow-y-auto"><DecisionQueueList /></div> : feed ? (items) => <AnsweredFeed rows={items} /> : undefined}
+      search={answeredTab ? serverSearch : undefined}
+      older={answeredTab ? { hasMore: !older.done, load: older.load, loading: older.loading } : undefined}
+      customContent={cards ? () => <div className="flex-1 overflow-y-auto"><DecisionQueueList /></div> : feed ? (items) => (
+        <AnsweredFeed
+          rows={searching
+            ? items.filter((d) => search.hits.has(d._id) || matchesDecisionSearch(d, search.typed))
+            // Unsearched, the feed reads back unbroken: an older card a search brought waits for the walk to reach it.
+            : items.filter((d) => (d.resolved_at ?? d.created_at) >= history.reachedBack)}
+          onEnd={older.load} exhausted={older.done} loading={older.loading} failed={older.failed} searching={searching}
+        />
+      ) : undefined}
     />
   );
 }
