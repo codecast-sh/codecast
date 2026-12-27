@@ -166,16 +166,9 @@ export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): 
   return open;
 }
 
-/** The cards that filed this page, oldest first: every card whose report it is, and the cards of the sessions that
- *  published its kept versions, which name it as an answer's page. A card of any other session that shows it as an
- *  answer's page is not looked for: no index leads there, and `cast publish set --team` says so. `unfound` counts the
- *  earlier sessions whose decisions could not be looked at. `room` bounds the decisions read, open and answered ones
- *  first and the newest of each, for a caller that does this beside other work: the cards past it are left out. */
-export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact, room?: { cards: number }): Promise<{ cards: Card[]; unfound: number }> {
+/** The sessions of the page's owner that published it, any version; `unfound` counts the ones no longer on record. */
+export async function sessionsPublishing(ctx: { db: QueryCtx["db"] }, page: Artifact): Promise<{ sessions: Set<Id<"conversations">>; unfound: number }> {
   let unfound = 0;
-  const reports = ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug));
-  const found = room ? await reports.order("desc").take(Math.min(MAX_CARDS, room.cards)) : await reports.collect();
-  if (room) room.cards -= found.length;
   const sessions = new Set<Id<"conversations">>(page.session_conversation_id ? [page.session_conversation_id] : []);
   const versions = await ctx.db.query("artifact_versions").withIndex("by_artifact", (q) => q.eq("artifact_id", page._id)).collect();
   for (const short of new Set([page, ...versions].map((x) => x.session_short_id))) {
@@ -185,6 +178,20 @@ export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact, r
     if (!rows.length && short !== page.session_short_id) unfound++;
     for (const row of rows) if (row.user_id === page.user_id) sessions.add(row._id);
   }
+  return { sessions, unfound };
+}
+
+/** The cards that filed this page, oldest first: every card whose report it is, and the cards of the sessions that
+ *  published its kept versions, which name it as an answer's page. A card of any other session that shows it as an
+ *  answer's page is not looked for here: no index leads there, and a list of pages is looked up for those first
+ *  (lib/pagesShown). `unfound` counts the earlier sessions whose decisions could not be looked at. `room` bounds the
+ *  decisions read, open and answered ones first and the newest of each, for a caller that does this beside other work:
+ *  the cards past it are left out. */
+export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact, room?: { cards: number }): Promise<{ cards: Card[]; unfound: number }> {
+  const reports = ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug));
+  const found = room ? await reports.order("desc").take(Math.min(MAX_CARDS, room.cards)) : await reports.collect();
+  if (room) room.cards -= found.length;
+  const { sessions, unfound } = await sessionsPublishing(ctx, page);
   for (const id of sessions) {
     if (!room) found.push(...(await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", id)).collect()));
     else for (const status of ["checking", "pending", "answered", "dismissed", "suggested", "withdrawn"] as const) {
