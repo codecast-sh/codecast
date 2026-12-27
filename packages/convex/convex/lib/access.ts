@@ -16,6 +16,7 @@ import { effectiveMembershipVisibility } from "../teamVisibility";
 import { forbidden, notFound } from "./auth";
 import { restampPagesLinkedTo } from "./pageWorkspace";
 import {
+  accessJudgeFor,
   accessStampFor,
   accessStampFromDoc,
   authorizedFor,
@@ -521,6 +522,40 @@ export async function canAccessPlan(
   plan: any,
 ): Promise<boolean> {
   return authorizedForCtx(ctx, await accessStampFor(ctx, "plans", plan), userId);
+}
+
+type WorkItemLine = { _id: string; short_id: string; title: string; status: string };
+
+const workItemLine = (item: any): WorkItemLine => ({ _id: item._id, short_id: item.short_id, title: item.title, status: item.status });
+
+/** A plan as a session names it to this reader: null unless they may open the plan, whatever they are shown of the session. */
+export async function planLineFor(ctx: AccessCtx, viewer: Id<"users">, plan: any): Promise<WorkItemLine | null> {
+  return plan && (await canAccessPlan(ctx, viewer, plan)) ? workItemLine(plan) : null;
+}
+
+type SessionWork = { active_plan_id?: unknown; active_task_id?: unknown; plan_ids?: unknown[] };
+
+/** The plans and the task a session works on, for its page: each only when this reader may open it, its id included. A
+ *  link's reader gets none. */
+export async function workItemsOverlay(ctx: AccessCtx, viewer: Id<"users"> | null, access: AccessLevel, session: SessionWork) {
+  const none = { active_plan: null, active_task: null };
+  if (!viewer || (access !== "owner" && access !== "team")) return none;
+  if (!session.active_plan_id && !session.active_task_id && !session.plan_ids?.length) return none;
+  const judge = await accessJudgeFor(ctx, viewer);
+  const line = async (table: "plans" | "tasks", id: unknown): Promise<WorkItemLine | null> => {
+    const item = id ? await ctx.db.get(id) : null;
+    return item && (await judge(table, item)) ? workItemLine(item) : null;
+  };
+  const [active_plan, active_task, ...plans] = await Promise.all([
+    line("plans", session.active_plan_id), line("tasks", session.active_task_id), ...(session.plan_ids ?? []).map((id) => line("plans", id)),
+  ]);
+  return { active_plan, active_task, active_plan_id: active_plan?._id, active_task_id: active_task?._id, plan_ids: session.plan_ids && plans.flatMap((p) => (p ? [p._id] : [])) };
+}
+
+/** Its ids alone, for a page that draws no title. */
+export async function workIdsOverlay(ctx: AccessCtx, viewer: Id<"users"> | null, access: AccessLevel, session: SessionWork) {
+  const { active_plan: _plan, active_task: _task, ...ids } = await workItemsOverlay(ctx, viewer, access, session);
+  return ids;
 }
 
 // A signal is born with its stored key (signals.ingest), so the pure stamp is
