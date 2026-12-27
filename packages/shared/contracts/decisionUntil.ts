@@ -1,0 +1,108 @@
+/** A time a decision card is good until (`cast decide --until "<time> :: <what happens without an answer>"`), and what
+ *  happens when nobody answers by then. The time never answers, closes or hides a card: once it passes, the card says so
+ *  and the session that asked is told to update it. The words here are the ones every surface shows. */
+
+/** Who was told that the time passed: the session that asked, another session on its task, or the role that answers for
+ *  its flow. */
+export type UntilTold = { to: "asker" | "holder" | "role"; at: number };
+
+export type DecisionUntil = {
+  /** Epoch ms. */
+  at: number;
+  /** What happens without an answer, in the asker's words. */
+  then?: string;
+  /** The time it had before the last move. */
+  moved_from?: number;
+  /** Set once somebody was told that this time passed. */
+  told?: UntilTold;
+};
+
+/** What an ask or an edit sends. `then` left out keeps the sentence the card has; an empty one takes it off. */
+export type UntilInput = { at: number; then?: string };
+
+export const UNTIL_THEN_MAX = 300;
+
+/** Why a time is unusable, or null. A time that has passed is refused, so a card never arrives already late. */
+export function invalidUntil(input: UntilInput | null | undefined, now: number): string | null {
+  if (!input) return null;
+  if (!Number.isFinite(input.at)) return "the time to answer by is not a time";
+  if (input.at <= now) return `the time to answer by (${new Date(input.at).toISOString()}) has already passed`;
+  if ((input.then?.trim().length ?? 0) > UNTIL_THEN_MAX) return `what happens without an answer is one sentence, ${UNTIL_THEN_MAX} characters at most`;
+  return null;
+}
+
+/** The card's time after an ask or an edit: undefined changes nothing, null takes the time off. A new time remembers the
+ *  one before it and is a new time to be told about; new words on the same time keep both. */
+export function nextUntil(current: DecisionUntil | undefined, input: UntilInput | null | undefined): DecisionUntil | undefined {
+  if (input === undefined) return current;
+  if (input === null) return undefined;
+  const then = input.then === undefined ? current?.then : input.then.trim() || undefined;
+  const same = current?.at === input.at;
+  const moved_from = same ? current?.moved_from : current?.at;
+  return {
+    at: input.at,
+    ...(then ? { then } : {}),
+    ...(moved_from !== undefined ? { moved_from } : {}),
+    ...(same && current?.told ? { told: current.told } : {}),
+  };
+}
+
+/** Whether the sentence differs. It is wording, so a card whose sentence changes is read again; its time alone is not. */
+export function untilReworded(current: DecisionUntil | undefined, next: DecisionUntil | undefined): boolean {
+  return (current?.then ?? "") !== (next?.then ?? "");
+}
+
+/** Whether an answer is now due sooner than the person last saw: an earlier time, or a first one on a card without. */
+export function untilSooner(current: DecisionUntil | undefined, next: DecisionUntil | undefined): boolean {
+  return !!next && (!current || next.at < current.at);
+}
+
+export const untilPassed = (until: Pick<DecisionUntil, "at"> | null | undefined, now: number): boolean => !!until && until.at <= now;
+
+/** A time as its reader's clock says it, always with the zone: "Mon, Dec 28, 5:00 PM EST". `timeZone` left out is the
+ *  device's own; the server passes the reader's. */
+export function untilTime(at: number, timeZone?: string): string {
+  return new Date(at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short", ...(timeZone ? { timeZone } : {}) });
+}
+
+/** How long until, or since, in one unit: "40 min", "5 h", "3 days". */
+function span(ms: number): string {
+  const min = Math.max(1, Math.round(Math.abs(ms) / 60_000));
+  if (min < 60) return `${min} min`;
+  const hours = Math.round(min / 60);
+  if (hours < 48) return `${hours} h`;
+  return `${Math.round(hours / 24)} days`;
+}
+
+const TOLD_WORDS: Record<UntilTold["to"], string> = {
+  asker: "The session that asked has been told to update the card.",
+  holder: "Another session on its task has been told to update the card.",
+  role: "The lead who looks after this work has been asked to update the card.",
+};
+
+export type UntilWords = {
+  passed: boolean;
+  /** "Answer by Mon, Dec 28, 5:00 PM EST", or that the time has passed. */
+  lead: string;
+  /** "Moved from Mon, Dec 28, 8:00 PM EST". */
+  moved?: string;
+  /** What happens without an answer. */
+  then?: string;
+  /** "Answer in 5 h" or "Time passed", for a list row. */
+  short: string;
+};
+
+/** What a card says about its time, or null when it says nothing. Before the time, a card shows it only with the sentence
+ *  on what happens without an answer; without one the time is there to notice that it passed. */
+export function untilWords(until: DecisionUntil | null | undefined, now: number, timeZone?: string): UntilWords | null {
+  if (!until) return null;
+  const passed = untilPassed(until, now);
+  if (!passed && !until.then) return null;
+  const extra = {
+    ...(until.moved_from !== undefined ? { moved: `Moved from ${untilTime(until.moved_from, timeZone)}` } : {}),
+    ...(until.then ? { then: until.then } : {}),
+  };
+  if (!passed) return { passed, lead: `Answer by ${untilTime(until.at, timeZone)}`, short: `Answer in ${span(until.at - now)}`, ...extra };
+  const lead = ["This time has passed. You can still answer, but it may be too late for part of it.", until.told ? TOLD_WORDS[until.told.to] : ""].filter(Boolean).join(" ");
+  return { passed, lead, short: "Time passed", ...extra };
+}

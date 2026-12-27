@@ -526,9 +526,11 @@ export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
   "decision_passed",
   "decision_escalated",
   "decision_assigned",
+  "decision_time_moved",
 ]);
 
 const DECISION_EVENT_PUSH_TYPES: ReadonlySet<string> = new Set([
+  "decision_time_moved",
   "decision_passed",
   "decision_escalated",
   "decision_assigned",
