@@ -7,6 +7,7 @@ import { ArrowUpRight, Layers, LayoutTemplate, ShieldCheck, Workflow } from "luc
 import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
 import { DecisionDiscussion } from "./DecisionDiscussion";
+import { decisionQueueHref } from "../../lib/decisions/decisionSet";
 import { askingSessionName, decisionHref, gateRunLabel, ladderRecommendation, runHref } from "../../lib/decisionLinks";
 import { optionPageSlugs } from "../../lib/decisionQueue";
 import { useSyncWorkflowRun } from "../../hooks/useSyncWorkflows";
@@ -52,12 +53,15 @@ export function DecisionCompactCard({
   folded = false,
   askedOf,
   embedded = false,
+  inQueue = false,
 }: {
   decision: SessionDecisionItem;
   /** The people it was asked of, when the viewer is not one of them. */
   askedOf?: string;
   /** Drawn inside a surface that already frames it (a run's "Your call" band): no box of its own. */
   embedded?: boolean;
+  /** Drawn as a row of the viewer's queue (the Decisions page's cards): its page opens with the list beside it. Anywhere else it opens alone. */
+  inQueue?: boolean;
   keys?: boolean;
   selected?: boolean;
   onToggleSelect?: () => void;
@@ -114,6 +118,7 @@ export function DecisionCompactCard({
       askedOf={askedOf}
       docContent={(s as any).decisionDetails?.[decision._id]?.doc?.content}
       embedded={embedded}
+      inQueue={inQueue}
     />
   );
 }
@@ -153,7 +158,9 @@ export function DecisionCompactCardView({
   docContent,
   embedded = false,
   talk = true,
+  inQueue = false,
 }: {
+  inQueue?: boolean;
   decision: SessionDecisionItem;
   askedOf?: string;
   /** False leaves out the box to talk to the session: a card drawn from fixtures (the marketing film) has no session to reach. */
@@ -183,6 +190,7 @@ export function DecisionCompactCardView({
 }) {
   // Modern adds its pill looks; Classic's class strings stay as they were.
   const m = useIsModernStyle();
+  const pageHref = inQueue ? decisionQueueHref(decision.short_id ?? decision._id) : decisionHref(decision);
   const taskHref = useTaskHref();
   const kind = decision.kind ?? "single";
   const meId = useInboxStore((st) => String(st.currentUser?._id ?? ""));
@@ -217,7 +225,7 @@ export function DecisionCompactCardView({
   ] : [];
 
   const openLink = (
-    <Link href={decisionHref(decision)} className="group/open flex items-center gap-1 font-mono text-meta text-sol-text-dim hover:text-sol-text focus-visible:text-sol-text" title={decision.card ? `Open ${decision.short_id ?? "the decision"}` : undefined} aria-label={decision.card ? "Open the decision" : undefined}>
+    <Link href={pageHref} className="group/open flex items-center gap-1 font-mono text-meta text-sol-text-dim hover:text-sol-text focus-visible:text-sol-text" title={decision.card ? `Open ${decision.short_id ?? "the decision"}` : undefined} aria-label={decision.card ? "Open the decision" : undefined}>
       {/* A card's change is its link and its task chip names it, so its own
           id stays on hover. */}
       {!decision.card && (decision.short_id ?? "open")}
@@ -289,7 +297,7 @@ export function DecisionCompactCardView({
                 )}
                 {!line && decision.workflow_run_id && <GateRunChip runId={decision.workflow_run_id} nodeId={decision.gate_node_id} />}
                 {pageCount > 0 && (
-                  <Link href={decisionHref(decision)} className={`flex items-center gap-1 px-1.5 py-0.5 rounded border border-sol-border text-sol-text-dim hover:text-sol-text${m ? ` ${modernPill({ tone: "neutral" })}` : ""}`} title="The options carry pages to compare">
+                  <Link href={pageHref} className={`flex items-center gap-1 px-1.5 py-0.5 rounded border border-sol-border text-sol-text-dim hover:text-sol-text${m ? ` ${modernPill({ tone: "neutral" })}` : ""}`} title="The options carry pages to compare">
                     <LayoutTemplate className="w-3 h-3" />{pageCount} page{pageCount === 1 ? "" : "s"}
                   </Link>
                 )}
@@ -313,7 +321,7 @@ export function DecisionCompactCardView({
           <>
             <div className="flex items-start gap-2">
               {onToggleSelect && <input type="checkbox" checked={!!selected} onChange={onToggleSelect} className="mt-1 accent-[var(--sol-violet)]" aria-label="Select for a stack" />}
-              <ChangeCardHeadline card={decision.card} size="row" href={decisionHref(decision)} question={decision.question} facts={cardFacts} folded={folded} className="flex-1 min-w-0" />
+              <ChangeCardHeadline card={decision.card} size="row" href={pageHref} question={decision.question} facts={cardFacts} folded={folded} className="flex-1 min-w-0" />
               {!line && <span className="shrink-0 pt-px">{openLink}</span>}
             </div>
             <div className="cc-card-row mt-2" data-card-row>
@@ -325,13 +333,13 @@ export function DecisionCompactCardView({
           <>
             {embedded ? (
               <div className="flex items-start gap-3">
-                <Link href={decisionHref(decision)} className="decision-question block flex-1 min-w-0 text-sol-text hover:text-sol-blue transition-colors">
+                <Link href={pageHref} className="decision-question block flex-1 min-w-0 text-sol-text hover:text-sol-blue transition-colors">
                   {decision.question}
                 </Link>
                 <span className="shrink-0 pt-1.5">{openLink}</span>
               </div>
             ) : (
-              <Link href={decisionHref(decision)} className="decision-question block mt-2 text-sol-text hover:text-sol-blue transition-colors">
+              <Link href={pageHref} className="decision-question block mt-2 text-sol-text hover:text-sol-blue transition-colors">
                 {decision.priority_card ? priorityCardAsk(decision.priority_card) : decision.question}
               </Link>
             )}
@@ -375,7 +383,7 @@ export function DecisionCompactCardView({
           {kind === "single" ? (
             <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} />
           ) : (
-            <Link href={decisionHref(decision)} className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-sol-yellow/40 text-[12px] text-sol-text hover:bg-sol-yellow hover:text-sol-bg transition-colors${m ? ` ${modernButton({ variant: "outline", size: "sm" })}` : ""}${decision.priority_card ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-open-card={decision.priority_card ? "" : undefined}>
+            <Link href={pageHref} className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-sol-yellow/40 text-[12px] text-sol-text hover:bg-sol-yellow hover:text-sol-bg transition-colors${m ? ` ${modernButton({ variant: "outline", size: "sm" })}` : ""}${decision.priority_card ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-open-card={decision.priority_card ? "" : undefined}>
               {decision.priority_card ? "Review the changes" : kind === "multi" ? "Pick several" : kind === "rank" ? "Rank the options" : "Fill in the form"}<ArrowUpRight className="w-3 h-3" />
             </Link>
           )}

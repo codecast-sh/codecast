@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { rosterEscalationTargets, useInboxStore, type SessionDecisionItem } from "../../store/inboxStore";
 import { windowOrgTree } from "../../store/orgSlice";
+import { useT } from "../../hooks/useI18n";
 import { useTeamRosterIdentity } from "../../hooks/useTeamRoster";
 import { useRolesAndPeopleOptions } from "../../hooks/useRolesAndPeopleOptions";
 import { PaletteSearchBar } from "../PaletteRows";
@@ -37,6 +38,7 @@ export function DecisionPalette({ targets, mode, standalone, onClose }: { target
     // A priority card is answered only on its card: no bulk verb is offered for it.
     return targets.map((t) => coll[t._id] ?? t).filter((d) => isOpen(d) && !isPriorityCard(d));
   }, [targets, statusSig]); // eslint-disable-line react-hooks/exhaustive-deps -- the signature stands in for the rows
+  const t = useT();
   const router = useRouter();
   const [step, setStep] = useState<Step>(STEPS.has(mode) ? (mode as Step) : "root");
   const [query, setQuery] = useState("");
@@ -105,7 +107,7 @@ export function DecisionPalette({ targets, mode, standalone, onClose }: { target
     if (step === "root") {
       groups.push(
         <CommandPrimitive.Group key="verbs" heading={counted(rows.length)} className={groupClass}>
-          {rows.length > 1 && item("open", <Layers className="w-4 h-4" />, "Open as a page", () => { const refs = rows.map((d) => d.short_id ?? d._id); router.push(decisionSetHref(refs[0], refs)); onClose(); })}
+          {rows.length > 1 && item("open", <Layers className="w-4 h-4" />, t("Open as a page"), () => { const refs = rows.map((d) => d.short_id ?? d._id); router.push(decisionSetHref(refs[0], refs)); onClose(); })}
           {item("assign", <UserRound className="w-4 h-4" />, "Assign to…", () => go("assign"))}
           {rows.some((d) => d.passed_to) && item("unassign", <UserRoundX className="w-4 h-4" />, "Unassign", () => done(`Unassigned ${counted(unassignDecisions(rows))}`))}
           {item("pass", <CornerUpRight className="w-4 h-4" />, "Pass with a note…", () => go("pass"))}

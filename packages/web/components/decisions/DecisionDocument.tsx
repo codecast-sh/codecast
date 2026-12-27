@@ -25,7 +25,8 @@ import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { nextOpenInSet } from "../../lib/decisions/decisionSet";
-import { decisionRowOf } from "../../lib/decisions/decisionRef";
+import { useDecisionSet } from "../../hooks/useDecisionSet";
+import { useT } from "../../hooks/useI18n";
 import { HandoffNote } from "./DecisionParties";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./ChangeCardView";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
@@ -108,7 +109,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               <ArrowLeft className="w-3 h-3" /> All decisions
             </Link>
             {/* A priority card's page is built for the phone too: 44px controls there, no key caps. */}
-            {step && <span className="ml-auto"><DecisionPager step={step} touch={!!priorityCard} /></span>}
+            {step && <span className="ml-auto"><DecisionPager step={step} activeId={decision.short_id ?? decision._id} touch={!!priorityCard} /></span>}
           </nav>
         ))}
 
@@ -263,6 +264,8 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   );
 }
 
+const NO_SET: readonly string[] = [];
+
 function DecisionNext({ decision, step, openSession }: { decision: Pick<SessionDecisionItem, "_id" | "short_id">; step: DecisionStep | null; openSession?: () => Promise<boolean> }) {
   // Only something still waiting on the viewer, as the sidebar counts it (a
   // decision, or a session parked on a terminal question or permission prompt,
@@ -272,12 +275,14 @@ function DecisionNext({ decision, step, openSession }: { decision: Pick<SessionD
   // A set stays inside itself: its next is its own next open decision,
   // whoever that waits on. A decision opened alone offers no next.
   const queue = useDecisionQueue();
+  const t = useT();
   const waiting = queue.filter((q) => q.decisionId !== decision._id);
   const listNext = step?.pos.next?.toLowerCase();
   const refs = (q: (typeof waiting)[number]) => q.decisionId ? [q.shortId, q.decisionId] : [`s:${q.conversationId}`];
   const queued = (listNext && waiting.find((q) => refs(q).some((r) => r?.toLowerCase() === listNext))) || waiting[0];
   const set = step?.scope.kind === "set" ? step.scope.set : null;
-  const setNext = useInboxStore((s) => (set ? nextOpenInSet(set, [decision.short_id, decision._id], (r) => (decisionRowOf(s, r)?.status ?? "pending") === "pending") : null));
+  const members = useDecisionSet(set ?? NO_SET);
+  const setNext = set ? nextOpenInSet(set, [decision.short_id, decision._id], (r) => members.get(r) === "open" || members.get(r) === "loading") : null;
   const next = !step ? null : set ? setNext : queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
   if (!step && !openSession) return null;
   return (
@@ -287,7 +292,7 @@ function DecisionNext({ decision, step, openSession }: { decision: Pick<SessionD
         <MessagesSquare />Open the session
       </Button>}
       {step && <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
-        {next ? <>Next decision<ArrowRight /></> : set ? "All answered" : "No decisions waiting"}
+        {next ? <>Next decision<ArrowRight /></> : set ? t("All answered") : "No decisions waiting"}
       </Button>}
     </div>
   );

@@ -18,7 +18,7 @@ import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { groupDecisions, stackDue, PRIORITIES_SCOPE, STACK_GROUP_MIN, type DecisionGroup } from "../../lib/decisionGroups";
 import { DecisionCompactCard } from "./DecisionCompactCard";
-import { decisionHref } from "../../lib/decisionLinks";
+import { decisionQueueHref } from "../../lib/decisions/decisionSet";
 import { answeredLabel, answeredLine, answerSaid, askedOfViewer, inViewerQueue, questionAsStatement } from "../../lib/decisionQueue";
 import { StackChecklist } from "./StackChecklist";
 import { StackPolicyEditor } from "./StackPolicy";
@@ -92,13 +92,13 @@ export function DecisionQueueList() {
     const d = answered.reduce<SessionDecisionItem | null>((m, x) => ((x.resolved_at ?? 0) > (m?.resolved_at ?? 0) ? x : m), null);
     if (!d) return null;
     const outcome = d.card ? cardOutcome(d, "you", now) : null;
-    if (outcome) return { verdict: outcome.verdict, title: d.card!.change, ago: settledAgo(d.resolved_at, now), href: decisionHref(d) };
+    if (outcome) return { verdict: outcome.verdict, title: d.card!.change, ago: settledAgo(d.resolved_at, now), href: decisionQueueHref(d.short_id ?? d._id) };
     // Lead with what was answered, so "did I just let it do something?" is
     // read off the line: 'You said no to the routine "Take vitamins"'.
     const label = answeredLabel(d);
     return label
-      ? { verdict: answerSaid(label), title: questionAsStatement(d.question), line: answeredLine(label, d.question), ago: settledAgo(d.resolved_at, now), href: decisionHref(d) }
-      : { verdict: "Answered", title: d.question, ago: settledAgo(d.resolved_at, now), href: decisionHref(d) };
+      ? { verdict: answerSaid(label), title: questionAsStatement(d.question), line: answeredLine(label, d.question), ago: settledAgo(d.resolved_at, now), href: decisionQueueHref(d.short_id ?? d._id) }
+      : { verdict: "Answered", title: d.question, ago: settledAgo(d.resolved_at, now), href: decisionQueueHref(d.short_id ?? d._id) };
   }, [answered, now]);
   // "Waiting on you" counts what a person must answer. Rows a lead holds
   // under a grant stay pending in the inbox (a person may still answer first)
@@ -270,7 +270,7 @@ function QueueGroup({ group, selecting, selected, onToggle, keys }: { group: Dec
           onToggle={() => setOpen((v) => !v)}
           open={open}
         />
-        {open && <div className="space-y-2">{group.items.map((d, i) => <DecisionCompactCard key={d._id} decision={d} keys={keys && i === 0} selected={selected.has(d._id)} onToggleSelect={selecting ? () => onToggle(d._id) : undefined} />)}</div>}
+        {open && <div className="space-y-2">{group.items.map((d, i) => <DecisionCompactCard key={d._id} decision={d} inQueue keys={keys && i === 0} selected={selected.has(d._id)} onToggleSelect={selecting ? () => onToggle(d._id) : undefined} />)}</div>}
       </section>
     );
   }
@@ -279,7 +279,7 @@ function QueueGroup({ group, selecting, selected, onToggle, keys }: { group: Dec
       <section data-queue-group="default">
         <GroupHeader icon={<span className="w-1.5 h-1.5 rounded-full bg-sol-blue inline-block" />} title="Agents went ahead without you" count={group.items.length} />
         <div className="space-y-2">
-          {group.items.map((d, i) => <DecisionCompactCard key={d._id} decision={d} keys={keys && i === 0} selected={selected.has(d._id)} onToggleSelect={selecting ? () => onToggle(d._id) : undefined} />)}
+          {group.items.map((d, i) => <DecisionCompactCard key={d._id} decision={d} inQueue keys={keys && i === 0} selected={selected.has(d._id)} onToggleSelect={selecting ? () => onToggle(d._id) : undefined} />)}
         </div>
       </section>
     );
@@ -288,7 +288,7 @@ function QueueGroup({ group, selecting, selected, onToggle, keys }: { group: Dec
     <section>
       <GroupHeader icon={<span className="w-1.5 h-1.5 rounded-full bg-sol-yellow inline-block" />} title={<ScopeLabel scopeKey={group.scopeKey} sample={group.items[0]} />} count={group.items.length} />
       <div className="space-y-2">
-        {group.items.map((d, i) => <DecisionCompactCard key={d._id} decision={d} keys={keys && i === 0} selected={selected.has(d._id)} onToggleSelect={selecting ? () => onToggle(d._id) : undefined} />)}
+        {group.items.map((d, i) => <DecisionCompactCard key={d._id} decision={d} inQueue keys={keys && i === 0} selected={selected.has(d._id)} onToggleSelect={selecting ? () => onToggle(d._id) : undefined} />)}
       </div>
     </section>
   );
@@ -321,9 +321,9 @@ function HandledSection({ rows }: { rows: HandledDecisionItem[] }) {
                   <span>answered {d.resolved_at ? formatTimeAgo(d.resolved_at, now) : ""}</span>
                   {d.category && <span className="px-1.5 py-0.5 rounded border border-sol-border">{d.category}</span>}
                   {d.grant?.revoked_at && <span className="text-sol-red">grant revoked</span>}
-                  <Link href={decisionHref(d)} className="ml-auto font-mono hover:text-sol-text">{d.short_id ?? "open"}</Link>
+                  <Link href={decisionQueueHref(d.short_id ?? d._id)} className="ml-auto font-mono hover:text-sol-text">{d.short_id ?? "open"}</Link>
                 </div>
-                <Link href={decisionHref(d)} className="block mt-1 text-sm text-sol-text hover:text-sol-blue">{d.question}</Link>
+                <Link href={decisionQueueHref(d.short_id ?? d._id)} className="block mt-1 text-sm text-sol-text hover:text-sol-blue">{d.question}</Link>
                 <div className="mt-1 flex items-center gap-3 flex-wrap text-[12px]">
                   <span className="text-sol-text-muted">→ {answer}</span>
                   {d.status === "answered" && d.answered_by?.kind === "role" && (

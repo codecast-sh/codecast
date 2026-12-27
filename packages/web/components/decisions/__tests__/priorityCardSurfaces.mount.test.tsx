@@ -147,7 +147,7 @@ test("a list row that cannot join a selection draws no checkbox", async () => {
 });
 
 test("a card's page pager is a phone target: no key caps on a narrow or touch screen", async () => {
-  const step: any = { pos: { at: 0, prev: null, next: "sd-2" }, total: 2, go: () => {} };
+  const step: any = { scope: { kind: "queue" }, pos: { at: 0, prev: null, next: "sd-2" }, total: 2, go: () => {} };
   const touch = await mount(<DecisionPager step={step} touch />);
   expect([...touch.container.querySelectorAll("kbd")].every((k) => k.parentElement!.className === KEYS_ONLY)).toBe(true);
   expect(touch.container.querySelector("button")!.className).toContain("max-[520px]:min-h-11");
