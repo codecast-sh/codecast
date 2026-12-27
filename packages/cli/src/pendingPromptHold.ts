@@ -114,6 +114,12 @@ export function noteResumeFailure(conversationId: string, cause: string, log: (l
 /** Why a conversation's last resume failed; undefined once one worked. */
 export const resumeFailureCause = (conversationId: string): string | undefined => resumeFailures.get(conversationId)?.cause;
 
+/** The failed resume just counted has a plainer cause (the agent is not installed here): messages queued behind the park say that one. */
+export function knownResumeFailure(conversationId: string, cause: string): void {
+  const failed = resumeFailures.get(conversationId);
+  if (failed) failed.cause = cause;
+}
+
 export function resumeParkRemainingMs(conversationId: string, now: number = Date.now()): number {
   const failed = resumeFailures.get(conversationId);
   return !failed || failed.until <= now || failed.fixed?.() ? 0 : failed.until - now;
