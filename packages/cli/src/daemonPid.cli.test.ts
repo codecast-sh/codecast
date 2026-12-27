@@ -58,6 +58,9 @@ process.kill = (pid, signal) => {
   if (pid !== 1234 || (signal !== 0 && signal !== "SIGTERM")) throw new Error("Unexpected process signal");
   throw Object.assign(new Error("Probe denied"), { code: ${JSON.stringify(code)} });
 };
+// No system unit: on a host that has one, this scratch HOME is not the state its daemon runs on.
+const readdir = fs.readdirSync;
+fs.readdirSync = (dir, ...rest) => String(dir) === "/etc/systemd/system" ? [] : readdir(dir, ...rest);
 const unlink = fs.unlinkSync;
 fs.unlinkSync = file => {
   if (String(file) === ${JSON.stringify(pidFile)}) {

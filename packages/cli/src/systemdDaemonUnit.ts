@@ -14,6 +14,7 @@ import { spawnSync } from "./proc.js";
 import { ownDaemonPids, snapshotProcessTable } from "./processTable.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { osUserName } from "./agentEnv.js";
+import { ownsDaemonService } from "./daemonService.js";
 
 export function daemonUnitFor(units: { name: string; content: string }[], user: string): string | null {
   let template: string | null = null;
@@ -36,6 +37,17 @@ export function findSystemDaemonUnit(user?: string, dir = "/etc/systemd/system")
     try { return [{ name, content: fs.readFileSync(path.join(dir, name), "utf-8") }]; } catch { return []; }
   });
   return daemonUnitFor(units, user ?? osUserName());
+}
+
+/** The file behind findSystemDaemonUnit's unit: the template for an instance of one. Null with no unit. */
+export function readSystemDaemonUnit(dir = "/etc/systemd/system"): string | null {
+  const unit = findSystemDaemonUnit(undefined, dir);
+  return unit ? readUnitFile(unit, dir) : null;
+}
+
+function readUnitFile(unit: string, dir: string): string | null {
+  const file = isTemplateInstance(unit) ? unit.replace(/@[^@/]+\.service$/, "@.service") : unit;
+  try { return fs.readFileSync(path.join(dir, file), "utf-8"); } catch { return null; }
 }
 
 /**
@@ -85,7 +97,8 @@ export function autostartDisabledByEnv(env: NodeJS.ProcessEnv = process.env): bo
 
 type UserSystemctl = (args: string[]) => { status: number | null; stdout?: { toString(): string } };
 
-const userSystemctl: UserSystemctl = (args) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf-8", timeout: 60_000 });
+/** The account's own service manager, whatever $HOME says, so only a command on that account's state asks it anything. */
+const userSystemctl: UserSystemctl = (args) => !ownsDaemonService() ? { status: 1 } : spawnSync("systemctl", ["--user", ...args], { encoding: "utf-8", timeout: 60_000 });
 
 /** Give older installs the same stop behavior without replacing their service file. */
 export function ensureKeepSessionsDropIn(home = process.env.HOME, run: UserSystemctl = userSystemctl): void {
@@ -209,8 +222,7 @@ export function daemonWantedPath(home = os.homedir()): string {
 
 /** Does the installed unit that runs `unit` start and stop on the wanted file? */
 export function unitUsesWantedFlag(unit: string, dir = "/etc/systemd/system"): boolean {
-  const file = isTemplateInstance(unit) ? unit.replace(/@[^@/]+\.service$/, "@.service") : unit;
-  try { return fs.readFileSync(path.join(dir, file), "utf-8").includes(DAEMON_WANTED_FILE); } catch { return false; }
+  return readUnitFile(unit, dir)?.includes(DAEMON_WANTED_FILE) ?? false;
 }
 
 /**
