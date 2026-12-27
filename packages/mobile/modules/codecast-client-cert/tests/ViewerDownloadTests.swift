@@ -37,6 +37,8 @@ private final class Network: URLProtocol {
     static var log: [String] = []
     /// The session that served each request, in order: "host:port=sN".
     static var sessions: [String] = []
+    /// Runs once, on the network's side, after a server answered with a redirect and before the download hears of it.
+    static var beforeRedirect: (() -> Void)?
     private static let lock = NSLock()
     private var stopped = false
 
@@ -67,6 +69,9 @@ private final class Network: URLProtocol {
             return client!.urlProtocol(self, didFailWithError: URLError(code))
         }
         if let to = hop.redirectTo {
+            let meanwhile = Network.beforeRedirect
+            Network.beforeRedirect = nil
+            meanwhile?()
             let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": to])!
             return client!.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: to)!), redirectResponse: response)
         }
@@ -96,7 +101,8 @@ func runViewerDownloadTests() {
     let other = "https://other.example.com"
 
     struct Outcome { var result: Result<URL, FileViewerFailure>?; var log: [String]; var sessions: [String] = [] }
-    func run(_ url: String, hops: [String: Hop], linked: Bool = true, armed: OpenedIdentity?? = .some(identity)) -> Outcome {
+    func run(_ url: String, hops: [String: Hop], linked: Bool = true, armed: OpenedIdentity?? = .some(identity), armedAt: String? = nil, beforeRedirect: (() -> Void)? = nil) -> Outcome {
+        Network.beforeRedirect = beforeRedirect
         Network.hops = hops
         Network.log = []
         Network.sessions = []
@@ -104,7 +110,7 @@ func runViewerDownloadTests() {
         limits = []
         if linked { FileViewerCertificateLink.install() } else { FileViewerDownload.certificate = nil }
         switch armed {
-        case .some(let held): armForTests(identity: held)
+        case .some(let held): armForTests(identity: held, origin: armedAt ?? armedOrigin)
         case .none: ClientCertState.shared.disarm()
         }
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -161,6 +167,61 @@ func runViewerDownloadTests() {
     check(succeeded(unarmedOut) && unarmedOut.sessions == ["convex.example.com:8443=s1", "other.example.com:443=s1"], "with nothing armed a redirect keeps the one session: \(unarmedOut.sessions)")
     let farAway = run("\(other)/f/a.pdf", hops: ["other.example.com:443": Hop(asks: false, redirectTo: "https://third.example.com/f/a.pdf")])
     check(succeeded(farAway) && farAway.sessions.count == 2 && Set(farAway.sessions.map { $0.components(separatedBy: "=")[1] }).count == 1, "a chain that did not begin at the armed origin keeps its session: \(farAway.sessions)")
+
+    // Between the certificate and the redirect the arming changes: what the download already presented decides.
+    let leaves = [
+        "convex.example.com:8443": Hop(asks: true, redirectTo: "\(other)/f/a.pdf"),
+        "other.example.com:443": Hop(asks: true, withoutCertificate: .clientCertificateRequired),
+    ]
+    let twoSessions = ["convex.example.com:8443=s1", "other.example.com:443=s2"]
+    let removed = run("\(home)/f/a.pdf", hops: leaves, beforeRedirect: { ClientCertState.shared.disarm() })
+    check(removed.sessions == twoSessions, "a certificate removed before the redirect: what leaves still runs in a new session: \(removed.sessions)")
+    let replaced = run("\(home)/f/a.pdf", hops: leaves, beforeRedirect: { armForTests(identity: identity) })
+    check(replaced.sessions == twoSessions, "a certificate replaced before the redirect: the same: \(replaced.sessions)")
+    // The server is switched to the very host the redirect names: the second session is asked, and presents nothing.
+    let switched = run("\(home)/f/a.pdf", hops: leaves, beforeRedirect: { armForTests(identity: identity, origin: other) })
+    check(switched.sessions == twoSessions, "a switch to the redirect's host before the redirect: the same: \(switched.sessions)")
+    check(switched.log.last == "other.example.com:443 certificate=none header=-", "and the second session presents nothing, armed for that host or not: \(switched.log)")
+    check(failed(switched, .error), "and its refusal is not shown as ours (\(String(describing: switched.result)))")
+    let armedThere = run("\(other)/f/a.pdf", hops: ["other.example.com:443": Hop(asks: true)], armedAt: other)
+    check(armedThere.log == ["other.example.com:443 certificate=sent header=sesame"], "a download that begins at that host while it is armed does get it: \(armedThere.log)")
+    let insideRemoved = run("\(home)/f/a.pdf", hops: [
+        "convex.example.com:8443/f": Hop(asks: true, redirectTo: "\(home)/g/a.pdf"),
+        "convex.example.com:8443/g": Hop(asks: false),
+    ], beforeRedirect: { ClientCertState.shared.disarm() })
+    check(succeeded(insideRemoved) && insideRemoved.sessions == ["convex.example.com:8443=s1", "convex.example.com:8443=s1"], "a redirect inside the origin keeps its session then too: \(insideRemoved.sessions)")
+
+    // A cancel between the two. The system may drop the redirect of a cancelled task, so the delegate is called directly.
+    func redirected(cancelled: Bool) -> (followed: URLRequest?, sessions: Int) {
+        Network.hops = [:]
+        FileViewerCertificateLink.install()
+        armForTests(identity: identity)
+        sessionCount = 0
+        let ended = DispatchSemaphore(value: 0)
+        let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let request = FileViewerRequest(url: URL(string: "\(home)/f/a.pdf")!, headers: [:], maxBytes: 1_000_000, expectedSize: nil, timeout: 5)
+        let download = FileViewerDownload(request: request, destination: folder.appendingPathComponent("doc.pdf")) { _ in ended.signal() }
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: request.url)
+        let space = URLProtectionSpace(host: "convex.example.com", port: 8443, protocol: "https", realm: nil, authenticationMethod: NSURLAuthenticationMethodClientCertificate)
+        let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: 0, failureResponse: nil, error: nil, sender: Sender { _ in })
+        var used = false
+        download.urlSession(session, task: task, didReceive: challenge) { disposition, _ in used = disposition == .useCredential }
+        if cancelled { download.cancel() }
+        let answer = HTTPURLResponse(url: request.url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": "\(other)/f/a.pdf"])!
+        var followed: URLRequest?
+        var called = false
+        download.urlSession(session, task: task, willPerformHTTPRedirection: answer, newRequest: URLRequest(url: URL(string: "\(other)/f/a.pdf")!)) { followed = $0; called = true }
+        check(called && used, "the certificate was sent and the redirect was answered")
+        if !cancelled { _ = ended.wait(timeout: .now() + 15) }
+        session.invalidateAndCancel()
+        return (followed, sessionCount)
+    }
+    let goesOn = redirected(cancelled: false)
+    check(goesOn.followed == nil && goesOn.sessions == 1, "called directly, a redirect that leaves is not followed in the first session and starts the second (\(goesOn.sessions))")
+    let stopped = redirected(cancelled: true)
+    check(stopped.followed == nil && stopped.sessions == 0, "a download cancelled before the redirect is followed by neither session (\(String(describing: stopped.followed)), \(stopped.sessions))")
 
     // Another port of the same host, another host: asked, and nothing is presented.
     let port = run("https://convex.example.com:9443/f/a.pdf", hops: ["convex.example.com:9443": Hop(asks: true, withoutCertificate: .clientCertificateRequired)])
