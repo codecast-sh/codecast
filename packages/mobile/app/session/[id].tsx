@@ -76,7 +76,7 @@ import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
 import { useJumpLanding } from '@/hooks/useJumpLanding';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import { usePendingMessageStatus, usePendingPermissions } from '@codecast/web/hooks/useSyncPendingPermissions';
-import { pendingMessageHoldReason } from '@codecast/web/lib/pendingBanner';
+import { pendingCancelRef, pendingMessageHoldReason, pendingMessageUnconfirmed } from '@codecast/web/lib/pendingBanner';
 import { HeldSendRow } from '@/components/HeldSendRow';
 import { TerminalOfferBar } from '@/components/terminal/TerminalOfferBar';
 import { terminalAvailable } from '@/components/terminal/PaneTerminal';
@@ -2964,6 +2964,24 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       (e) => { if (!wasDispatchFailureReported(e)) showToast("Couldn't send. Check your connection and try again."); },
     );
   }, [id, showToast]);
+  const retryUnconfirmedSend = useCallback((item: { _id: string; _clientId?: string; content?: string }, pending: any) => {
+    if (item._clientId) {
+      retryFailedSend(item._clientId, item.content ?? '');
+      return;
+    }
+    void useInboxStore.getState().retryPendingMessage(id, pendingCancelRef(item._id, pending)).then(
+      (status) => {
+        if (status === 'cancelled' || status === 'not_found') showToast('This message is no longer queued');
+        else if (status === 'delivered' || status === 'injected') showToast('This message has already reached the session');
+      },
+      (e) => { if (!wasDispatchFailureReported(e)) showToast("Couldn't resend. Check your connection and try again."); },
+    );
+  }, [id, retryFailedSend, showToast]);
+  const cancelUnconfirmedSend = useCallback((item: { _id: string; _clientId?: string }, pending: any) => {
+    void useInboxStore.getState().cancelPendingMessage(id, pendingCancelRef(item._clientId ?? item._id, pending)).catch((e) => {
+      if (!wasDispatchFailureReported(e)) showToast("Couldn't cancel. Check your connection and try again.");
+    });
+  }, [id, showToast]);
   const title = hosted ? conversationTitle(conversation) : conversation?.title || 'Conversation';
 
   // Gate every server query that takes a v.id("conversations") on isConvexId. A
@@ -3866,7 +3884,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // Also read while a pane exists, not only while this phone has sends in
   // flight: a message sent from the desktop and held for a dialog must offer
   // the terminal here too.
-  const conversationPending = usePendingMessageStatus(conversation?._id && isConvexId(conversation._id) ? conversation._id : null, hasPendingSends || (!!tmuxPane && !!conversation?.is_own && conversation?.status !== 'completed'));
+  const conversationPending = usePendingMessageStatus(conversation?._id && isConvexId(conversation._id) ? conversation._id : null, hasPendingSends || !!conversation?.has_pending_messages || (!!tmuxPane && !!conversation?.is_own && conversation?.status !== 'completed'));
   // The live terminal, for what the transcript cannot show. A stuck session
   // writes no transcript, so this never waits on recent activity: a pane on
   // a session of yours, in a binary that can draw it, not ended.
@@ -4467,6 +4485,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const isQueued = !!item._isQueued;
     const isFailed = item._isFailed;
     const isPending = item._isOptimistic || isQueued;
+    const isUnconfirmed = isPending && pendingMessageUnconfirmed(item._clientId ?? item._id, conversationPending);
     const holdReason = isPending ? pendingMessageHoldReason(item._clientId ?? item._id, conversationPending) : undefined;
     const run = toolRuns.get(item._id);
     return (
@@ -4521,15 +4540,32 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             />
           </RNView>
         ) : null}
-        {holdReason ? <HeldSendRow reason={holdReason} /> : null}
-        {isPending && !holdReason && !hosted && agentMidTurn ? (
+        {isUnconfirmed ? (
           <RNView style={styles.pendingStatusRow}>
-            <RNText style={styles.pendingStatusText}>Queued · goes in at the agent's next step</RNText>
+            <FontAwesome name="exclamation-circle" size={11} color={Theme.orange} />
+            <RNText style={[styles.pendingStatusText, { color: Theme.orange }]}>
+              Not confirmed by the agent
+            </RNText>
+            <Pressable onPress={() => retryUnconfirmedSend(item, conversationPending)} hitSlop={8} accessibilityRole="button">
+              <RNText style={[styles.pendingStatusText, { color: hosted ? Theme.text : Theme.cyan, fontWeight: '600' }]}>Resend</RNText>
+            </Pressable>
+            <Pressable onPress={() => cancelUnconfirmedSend(item, conversationPending)} hitSlop={8} accessibilityRole="button">
+              <RNText style={styles.pendingStatusText}>Cancel</RNText>
+            </Pressable>
           </RNView>
-        ) : isQueued && !holdReason && (
-          <RNView style={styles.pendingStatusRow}>
-            <RNText style={styles.pendingStatusText}>{hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}</RNText>
-          </RNView>
+        ) : (
+          <>
+            {holdReason ? <HeldSendRow reason={holdReason} /> : null}
+            {isPending && !holdReason && !hosted && agentMidTurn ? (
+              <RNView style={styles.pendingStatusRow}>
+                <RNText style={styles.pendingStatusText}>Queued · goes in at the agent's next step</RNText>
+              </RNView>
+            ) : isQueued && !holdReason && (
+              <RNView style={styles.pendingStatusRow}>
+                <RNText style={styles.pendingStatusText}>{hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}</RNText>
+              </RNView>
+            )}
+          </>
         )}
         {isFailed && (
           <RNView style={styles.pendingStatusRow}>

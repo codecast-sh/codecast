@@ -12525,10 +12525,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // synced pending_messages row, not a return value. Args mirror the server
   // handler: [conversation_id, content, image_storage_ids, client_id].
   retryPendingMessage: asyncAction(function (this: Draft, convId: string, ref: { messageId?: string; clientId?: string; force?: boolean }) {
-    // A retry ends the hold: the card stops saying "held" on the press.
+    // A retry ends the hold or unconfirmed failure immediately on the draft.
     const status = (this as any).pendingMessageStatus?.[convId];
     for (const row of [status, ...(status?.inflight ?? [])]) {
       if (!row || !((ref.messageId && row.message_id === ref.messageId) || (ref.clientId && row.client_id === ref.clientId))) continue;
+      if (row.status === "failed" || row.status === "undeliverable") row.status = "pending";
       delete row.hold_reason;
       delete row.hold_screen;
     }

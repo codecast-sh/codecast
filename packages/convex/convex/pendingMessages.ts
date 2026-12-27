@@ -1380,7 +1380,10 @@ export async function retryPendingMessageForUser(
   if ((message.kill_generation ?? 0) < (conversation.pending_kill_generation ?? 0)) {
     throw new Error("This message was stopped when the session was killed");
   }
-  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) await wakeHostedConversation(ctx, conversation, "message");
+  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) {
+    await ctx.db.patch(message._id, { user_retried_at: Date.now() });
+    await wakeHostedConversation(ctx, conversation, "message");
+  }
   await ctx.db.patch(conversationId, { has_pending_messages: true });
   return "pending";
 }
@@ -2092,6 +2095,34 @@ async function failUnconfirmed(ctx: { db: any }, msg: any): Promise<void> {
   await clearHasPendingIfQuiet(ctx, msg.conversation_id);
   // A session that sent it is told, so it can check before sending again.
   if (msg.from_conversation_id) await notifyStuckSend(ctx, msg, "unconfirmed");
+}
+
+// When a newer send echoes into the transcript while an earlier paste-verified
+// "injected" row for the same conversation still has no echo, that earlier row
+// was bypassed (e.g. dropped on an interrupt). Fail it visibly as unconfirmed
+// right away instead of leaving it looking queued while the new turn runs.
+// Non-terminal: if a late echo does arrive later, settleEchoedPending still
+// promotes it cleanly to "delivered".
+export async function failBypassedInjectedMessages(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  maxEchoedCreatedAt: number,
+): Promise<number> {
+  const injected = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("status", "injected")
+    )
+    .collect();
+  let failed = 0;
+  for (const row of injected) {
+    if (isFencedPendingMessage(row) || isControlMessage(row.content) || row.echo_message_id) continue;
+    if (typeof row.paste_verified_at !== "number") continue;
+    if (row.paste_verified_at >= maxEchoedCreatedAt) continue;
+    await failUnconfirmed(ctx, row);
+    failed++;
+  }
+  return failed;
 }
 
 // A session with no live process never becomes ready on its own. The daemon resumes a dead

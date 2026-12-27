@@ -30,7 +30,7 @@ import { checkConversationAccess, isConversationOwner, teamVisibleConvTeam } fro
 import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
-import { canSendProductMessage, markPendingDelivered } from "./pendingMessages";
+import { canSendProductMessage, failBypassedInjectedMessages, markPendingDelivered } from "./pendingMessages";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
 import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
 import { recordUsageDays, type UsageTurn } from "./lib/usageDaily";
@@ -1233,7 +1233,12 @@ export const addMessage = mutation({
       covers_until: args.covers_until,
       ...navPromptField({ role: args.role, content: contentToStore, tool_results: safeToolResults, images, subtype: args.subtype }),
     });
-    if (matchingPending) await settleEchoedPending(ctx, matchingPending, messageId);
+    if (matchingPending) {
+      await settleEchoedPending(ctx, matchingPending, messageId);
+      if (isOwnRow(matchingPending, args.conversation_id)) {
+        await failBypassedInjectedMessages(ctx, args.conversation_id, matchingPending.created_at);
+      }
+    }
     const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: args.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
@@ -1785,6 +1790,9 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   const insertedIndexes = new Set<number>();
   let oldRowEdits = 0;
   let lastUserContentStored: string | undefined;
+  // Track the newest own pending row settled by echo in this batch so we can
+  // fail any earlier paste-verified "injected" row it bypassed.
+  let maxEchoedCreatedAt: number | undefined;
 
   // Collect pending_messages ONCE per batch instead of once per user message.
   // This was the dominant per-message read amplifier on the write hot-path —
@@ -1821,7 +1829,14 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     // The delivery the turn takes its sender, client id and words from: one
     // no other message took first, so a client id never lands on two rows.
     const matchingPending = echoed.find((row) => !row.echo_message_id && isOwnRow(row, args.conversation_id));
-    const consumeEchoed = () => { for (const row of echoed) consumedPendingIds.add(row._id); };
+    const consumeEchoed = () => {
+      for (const row of echoed) {
+        consumedPendingIds.add(row._id);
+        if (isOwnRow(row, args.conversation_id)) {
+          maxEchoedCreatedAt = maxEchoedCreatedAt === undefined ? row.created_at : Math.max(maxEchoedCreatedAt, row.created_at);
+        }
+      }
+    };
 
     if (msg.message_uuid) {
       const existing = await ctx.db
@@ -1981,6 +1996,10 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if (msg.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
     if (msg.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
     if (msg.role === "user" && !isCompactionSummaryMessage(contentToStore)) lastUserContentStored = contentToStore;
+  }
+
+  if (maxEchoedCreatedAt !== undefined) {
+    await failBypassedInjectedMessages(ctx, args.conversation_id, maxEchoedCreatedAt);
   }
 
   // Each row's usage, and whether this batch is its first write (inserted, or

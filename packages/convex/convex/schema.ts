@@ -2785,6 +2785,10 @@ export default defineSchema({
     // The person chose "Send anyway" on a held message: the next delivery
     // types it past the dialog check, once.
     delivery_force: v.optional(v.boolean()),
+    // When a person explicitly clicked Resend on a failed/unconfirmed row:
+    // lets the daemon bypass local dedup and reconcile/release a stale receipt
+    // against the transcript.
+    user_retried_at: v.optional(v.number()),
     // Explicit risk-bearing resend provenance. The original delivery remains
     // terminal abandoned-ambiguous; content is copied into a new logical
     // delivery with a new client/delivery id and sequence.

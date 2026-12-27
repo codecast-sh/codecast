@@ -161,19 +161,31 @@ const sentAtOf = new Map<string, number>();
 // A "Send again" message (lateAnswerResend): the words of a refused answer, which no key may ever stand for.
 const lateResends = new Set<string>();
 
-export function setForcedPastDialog(messageId: string, forced: boolean, row?: { created_at: number; client_id?: string }): void {
+// When a person explicitly clicked Resend on a failed/unconfirmed row
+// (pending_messages.user_retried_at): lets injectViaTmux release a stale local
+// receipt once the transcript confirms the message never echoed.
+const userRetriedAtOf = new Map<string, number>();
+
+export function setForcedPastDialog(messageId: string, forced: boolean, row?: { created_at: number; client_id?: string; user_retried_at?: number }): void {
   if (forced) forcedPastDialog.add(messageId);
   else forcedPastDialog.delete(messageId);
   if (!row) return;
   if (isLateAnswerResend(row.client_id)) lateResends.add(messageId);
   else lateResends.delete(messageId);
+  if (typeof row.user_retried_at === "number") userRetriedAtOf.set(messageId, row.user_retried_at);
+  else userRetriedAtOf.delete(messageId);
   sentAtOf.delete(messageId);
   sentAtOf.set(messageId, rowSentAt(row));
   if (sentAtOf.size > 500) {
     const oldest = sentAtOf.keys().next().value!;
     sentAtOf.delete(oldest);
     lateResends.delete(oldest);
+    userRetriedAtOf.delete(oldest);
   }
+}
+
+export function userRetriedAt(messageId: string | undefined): number | undefined {
+  return messageId ? userRetriedAtOf.get(messageId) : undefined;
 }
 
 /**
