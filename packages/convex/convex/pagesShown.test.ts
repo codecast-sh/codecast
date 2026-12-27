@@ -1,0 +1,124 @@
+// The look `cast publish set - --team` takes before it closes a list: which of the account's own pages another decision
+// shows (lib/pagesShown). Such a page would be lost to that decision's readers.
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { internal } from "./_generated/api";
+import { BODY, OPTIONS, type World, world } from "./cardPages.testkit";
+import { SHOWN_BATCH, SHOWN_PAGES } from "./lib/pagesShown";
+
+setDefaultTimeout(120_000);
+
+let files = 0;
+/** An open page of the owner's with the decision it was asked with. */
+async function asked(w: World, how: "report" | "answer" = "report") {
+  const conv = await w.session("team");
+  const { slug } = await w.publish(conv, { access: undefined, source_path: `/w/shown-${++files}.html` });
+  const card = await w.ask(conv, how === "report" ? { report_slug: slug } : { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
+  return { conv, slug, card };
+}
+const look = async (w: World, slugs: string[], next?: string) => (await w.post("/cli/artifacts/shown", { slugs, ...(next ? { next } : {}) })) as { status: number; body: any };
+async function lookAll(w: World, slugs: string[]) {
+  const shown: string[] = [];
+  let calls = 0;
+  for (let next: string | null | undefined; next !== null; calls++) {
+    const { status, body } = await look(w, slugs, next);
+    expect([status, body.error]).toEqual([200, undefined]);
+    shown.push(...body.shown);
+    next = body.next;
+  }
+  return { shown: [...new Set(shown)].sort(), calls };
+}
+/** A decision as another session or account left it, written as a row. */
+const decision = (w: World, of: Record<string, unknown>) => w.t.run(async (ctx: any) => {
+  const conversation_id = await ctx.db.insert("conversations", { user_id: w.mate, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: 1, message_count: 0, status: "active", is_private: true });
+  return ctx.db.insert("session_decisions", { conversation_id, session_id: "s", user_id: w.mate, question: "Which?", options: OPTIONS, blocking: true, status: "answered", created_at: 1, ...of });
+});
+const beside = (slug: string) => ({ options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
+
+test("a page beside an answer of another session's decision is found, and one only its own decisions show is not", async () => {
+  const w = await world();
+  const [mine, answer, shared, report] = [await asked(w), await asked(w, "answer"), await asked(w), await asked(w)];
+  await w.ask(await w.session("private"), beside(shared.slug));
+  await decision(w, { team_id: w.team, report_slug: report.slug });
+  expect((await lookAll(w, [mine.slug, answer.slug, shared.slug, report.slug])).shown).toEqual([shared.slug, report.slug].sort());
+});
+
+test("a page republished from a second session is that session's too, and the look agrees with what a close would find", async () => {
+  const w = await world();
+  for (const changed of [true, false]) {
+    const { slug, card } = await asked(w);
+    const second = await w.session("team");
+    await w.publish(second, { access: undefined, source_path: `/w/shown-${files}.html`, ...(changed ? { content: `${BODY}<p>v2</p>` } : {}) });
+    const later = await w.ask(second, beside(slug));
+    const would = await w.post("/cli/artifacts/audience", { slug, audience: "team", dry_run: true });
+    // Unchanged, the page stays the first session's: a close would not find the second's decision, so the look has to.
+    expect([would.body.decisions, (await lookAll(w, [slug])).shown]).toEqual(changed ? [[card.short_id, later.short_id], []] : [[card.short_id], [slug]]);
+  }
+});
+
+test("the account's own decisions count in any status and with no team", async () => {
+  const w = await world();
+  const pages = [];
+  for (const status of ["checking", "pending", "answered", "dismissed", "withdrawn", "suggested"]) {
+    const { slug } = await asked(w);
+    await decision(w, { user_id: w.owner, status, ...beside(slug) });
+    pages.push(slug);
+  }
+  expect((await lookAll(w, pages)).shown).toEqual(pages.sort());
+});
+
+test("a decision of a team the account is not in is never counted, and no cursor opens that team", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  await decision(w, { user_id: w.outsider, team_id: w.other, ...beside(slug) });
+  await decision(w, { user_id: w.outsider, ...beside(slug) });
+  expect((await lookAll(w, [slug])).shown).toEqual([]);
+  const forged = await look(w, [slug], JSON.stringify({ team: w.other, status: 2, cursor: null }));
+  expect([forged.status === 200 && !forged.body.error, forged.body.shown]).toEqual([false, undefined]);
+  await w.t.run((ctx: any) => ctx.db.insert("team_memberships", { user_id: w.owner, team_id: w.other, role: "member", joined_at: 1 }));
+  expect((await lookAll(w, [slug])).shown).toEqual([slug]);
+});
+
+test("the account is the token's: another's page gets no answer, whatever the request says", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  await decision(w, { team_id: w.team, ...beside(slug) });
+  await w.t.run(async (ctx: any) => {
+    const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
+    await ctx.db.patch(page._id, { user_id: w.mate });
+  });
+  expect((await lookAll(w, [slug, "nosuchpage"])).shown).toEqual([]);
+  const claimed = await w.post("/cli/artifacts/shown", { slugs: [slug], user_id: w.mate });
+  expect(claimed.body.shown).toBeUndefined();
+  const unsigned = await w.post("/cli/artifacts/shown", { slugs: [slug], api_token: "not-a-token" });
+  expect(unsigned.body.shown).toBeUndefined();
+});
+
+test("one call reads a hundred decisions at most, over as many calls as it takes, and refuses too long a list", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  for (let i = 0; i < SHOWN_BATCH + 20; i++) await decision(w, { team_id: w.team, created_at: i + 1 });
+  await decision(w, { team_id: w.team, created_at: 9_999, ...beside(slug) });
+  const first = await look(w, [slug]);
+  expect([first.body.shown, typeof first.body.next]).toEqual([[], "string"]);
+  const all = await lookAll(w, [slug]);
+  expect([all.shown, all.calls]).toEqual([[slug], 2]);
+  const step = await w.t.query(internal.artifacts.shownElsewhere, { user_id: w.owner, slugs: [slug], limit: 50, at: { team: w.team, status: 2, cursor: null } });
+  expect([step.read, step.next?.cursor === null]).toEqual([50, false]);
+  expect((await look(w, Array.from({ length: SHOWN_PAGES + 1 }, (_, i) => `p${i}`))).body.shown).toBeUndefined();
+});
+
+test("a decision that is answered while the look is under way is still found", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  const id = await decision(w, { team_id: w.team, status: "pending", ...beside(slug) });
+  // Past the first round of open ones, the card goes back to its readers: only the last round can meet it.
+  let at: any = { team: w.team, status: 2, cursor: null };
+  await w.t.run((ctx: any) => ctx.db.patch(id, { status: "checking" }));
+  const shown: string[] = [];
+  while (at) {
+    const step: any = await w.t.query(internal.artifacts.shownElsewhere, { user_id: w.owner, slugs: [slug], limit: 100, at });
+    shown.push(...step.shown);
+    at = step.next;
+  }
+  expect(shown).toEqual([slug]);
+});
