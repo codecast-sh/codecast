@@ -6,9 +6,11 @@ import { plainAgentLine } from "./plainText";
 import { parseScheduledTask } from "./roleCard";
 import { withoutStashedRunNote } from "./triggerLifecycle";
 
-/** How long a summary is, in words: two or three lines of the row. The prompt asks for it and the evals hold it. */
-export const GIST_WORDS = 28;
-/** The same length in characters, for a message shown in its own words. */
+/** The most words a summary may run to: three lines of the row beside a long name. The evals hold it. */
+export const GIST_MAX_WORDS = 35;
+/** What the prompt asks for. The model runs up to a third over what it is asked. */
+export const GIST_WORDS = 24;
+/** Two lines of the row in characters, for a message shown in its own words. */
 export const GIST_CHARS = 180;
 
 /** What was sent, out of the envelope it arrived in and without the text codecast adds for the agent: what a summary is written from. */
