@@ -3,7 +3,7 @@
 
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom";
+import { hasModelRoom, pinHasNoLogin, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
@@ -478,7 +478,7 @@ export function resumePinFor(
   device: ContinueDevice | undefined,
   now: number,
 ): string | undefined {
-  if (pooledPinOffStore(conv.cc_account, device?.cc_accounts?.profiles, fleetAccount(device?.cc_accounts, now).profile)) return undefined;
+  if (pinHasNoLogin(conv.cc_account, device?.cc_accounts?.profiles, fleetAccount(device?.cc_accounts, now).profile)) conv = { ...conv, cc_account: undefined };
   // A session moved alone onto an account with room on its model
   // (lib/modelLimitPins.ts) resumes there, not on the fleet's account.
   const held = heldModelPin(conv, device, now);

@@ -93,6 +93,22 @@ describe("fleet store: the store is the account, nothing is pinned", () => {
     }
   }
 
+  test("a pin to a copy that was taken back is dropped at the restart, which shows the account the store carries", async () => {
+    const left = { ...accounts, launch_profile: "pool-b", profiles: [...accounts.profiles, { ...copy, name: "pool-b", email: "b@x.com", pool_share_id: "s-b" }] };
+    const host = { _id: "d1", user_id: "user_1", device_id: "mac", last_seen: now, is_remote: true, cc_accounts: left } as any;
+    expect(resumePinFor({ cc_account: "pool-a" }, host, now)).toBeUndefined();
+    expect(resumePinFor({ cc_account: "pool-a", cc_account_auto: true }, host, now)).toBeUndefined();
+    const restarted = { user_id: "user_1", owner_device_id: "mac", agent_type: "claude_code" } as any;
+    expect(await accountOfSession({ db: makeFakeDb({ devices: [host] }) }, restarted, now)).toBe("b@x.com");
+    // With the last copy gone the session is on the machine's own login.
+    const bare = { ...host, cc_accounts: { active_email: "laptop@x.com", profiles: [] } };
+    expect(resumePinFor({ cc_account: "pool-a" }, bare, now)).toBeUndefined();
+    expect(await accountOfSession({ db: makeFakeDb({ devices: [bare] }) }, restarted, now)).toBe("laptop@x.com");
+    // The person's own saved login stays, and a machine that reports no accounts settles nothing.
+    expect(resumePinFor({ cc_account: "roomy" }, host, now)).toBe("roomy");
+    expect(resumePinFor({ cc_account: "pool-a" }, { ...host, cc_accounts: undefined }, now)).toBe("pool-a");
+  });
+
   test("a person's own account keeps its token launch when no store is in use", () => {
     expect(fleetAccount({ ...offStore("roomy") }, now)).toEqual({ email: "roomy@x.com", profile: "roomy", viaToken: true });
   });

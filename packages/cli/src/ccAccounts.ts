@@ -1750,20 +1750,26 @@ function isPoolCopy(name: string | undefined): boolean {
   return !!name && !!readProfileIndex().profiles[name]?.pool_share_id;
 }
 
+/** A pin with no login of its own here: a pool copy, or a name this machine holds no profile or credential for, such as a
+ *  copy that was taken back or one that stayed on the machine the session moved from. */
+function pinHasNoLogin(pin: string): boolean {
+  return isPoolCopy(pin) || (!readProfileIndex().profiles[pin] && !accountSourcePrefix(pin));
+}
+
 /** The profile the shared store runs sessions on now, or undefined when it carries none. */
 function storeProfile(): string | undefined {
   return fleetStoreLaunches() && fs.existsSync(fleetLaunchFile()) ? readFleetState()?.profile : undefined;
 }
 
 /** Where a launch lands as asked, and the saved profile that actually runs
- *  (`profile`), which the spent check reads. A pool copy has no credential of
- *  its own to source, so a pin to one lands where an unpinned launch does: on
- *  the store, whichever account that carries. */
+ *  (`profile`), which the spent check reads. A pin with no login of its own
+ *  here (pinHasNoLogin) lands where an unpinned launch does: on the store,
+ *  whichever account that carries. */
 function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void): LaunchRoute {
-  if (isPoolCopy(pin)) {
+  if (pin && pinHasNoLogin(pin)) {
     const route = askedLaunchRoute(undefined, warn);
     if (route.profile !== pin) {
-      warn?.(`cc_account "${pin}" is a pooled copy this machine is not running on — launching on ${route.profile ? `"${route.profile}"` : "the machine's own login"}`);
+      warn?.(`cc_account "${pin}" is ${isPoolCopy(pin) ? "a pooled copy this machine is not running on" : "not saved on this machine"} — launching on ${route.profile ? `"${route.profile}"` : "the machine's own login"}`);
     }
     return route;
   }
@@ -1792,8 +1798,8 @@ function launchRouteOnto(name: string): LaunchRoute | null {
  *  account that would run is spent, a launch the machine placed (no pin, or
  *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
  *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent,
- *  unless it names a pool copy the store does not carry: nobody chose the
- *  account that runs then. */
+ *  unless it has no login here and another account runs: nobody chose that
+ *  one. */
 export function launchAccountPrefix(
   pin: string | undefined,
   warn?: (msg: string) => void,
@@ -1808,7 +1814,7 @@ export function launchAccountPrefix(
   const routes = new Map<string, LaunchRoute>();
   const choice = chooseLaunchAccount({
     natural: asked.profile && profiles[asked.profile] ? option(asked.profile) : undefined,
-    personPin: !!pin && opts.pinBy !== "machine" && (!isPoolCopy(pin) || asked.profile === pin),
+    personPin: !!pin && opts.pinBy !== "machine" && (asked.profile === pin || !pinHasNoLogin(pin)),
     others: () => Object.keys(profiles).flatMap((name) => {
       if (name === asked.profile) return [];
       const route = launchRouteOnto(name);
