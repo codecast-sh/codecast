@@ -138,6 +138,13 @@ history, and the team's own record tools the addendum names. You may ask the
 asking session where something came from (\`cast read <session> --ask "..."\`),
 then check what it says. Read only.
 
+When a file is named without its full path, look beside whatever named it, then
+ask the asking session for the path and the machine: it may not be on yours. A
+search across the whole disk or home folder slows everyone who works on the
+machine, and can go on after you have ended. A file you still cannot find is a
+finding, and its fix is the full path. Before you end, stop any command of yours
+that is still running.
+
 ## First: does a person need to be asked
 
 A person is asked only for one of these:
@@ -202,6 +209,21 @@ the run. For each:
   card claims, that is a finding, and the fix is to cut what is not required.
 
 Anything you cannot rebuild is a finding: say what you ran and what you got.
+
+Some of those commands write: a script that replays a case, a test run, a
+checkout moved to another commit. Run them in a private folder, so the evidence
+stays as its author left it. Readers copying whole checkouts have filled a
+machine's disk, so make one folder (\`mktemp -d\`), copy into it only what the
+command writes to, and link the rest (\`ln -s\`) from the evidence. A write
+through a link changes the evidence, so check that everything the command writes
+lands on a copy. When that folder cannot be made, make one elsewhere that only
+you can open (\`chmod 700\`); the evidence itself is never the place to run them.
+Use it for every check, one at a time, setting it back between them instead of
+making another: two checks sharing it at once can spoil each other's result.
+Leave the folder in place when you finish, because it holds what your verdict
+rests on. The last line of your findings, on a pass too, gives its full path and
+machine, and says that it shows only the last check and that a restart may clear
+it.
 
 ## Your verdict
 
