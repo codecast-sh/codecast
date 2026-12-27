@@ -53,7 +53,7 @@ import { DesktopPaneUnavailable, withDesktopPanePage } from "./desktopPane.js";
 import { landingSignInNote, registerEngineCommands, useVaultSignin } from "./cliEngine.js";
 import { recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
 import { hideCloneControls, registerAdvancedClone } from "./advanced.js";
-import { startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser } from "./managedBrowser.js";
+import { refuseHeldProfile, startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser } from "./managedBrowser.js";
 import { resolveEngine, setBrowserDestination } from "./engine.js";
 import { sameDocument } from "./url.js";
 import { loadSitePolicy } from "./policy.js";
@@ -432,6 +432,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
           : `${OK} closed the tunnel to ${state.remote.user}@${state.remote.host}; that host is no longer registered here, so its browser profile was not wiped`);
         return;
       }
+      if (o.wipe) refuseHeldProfile(path.join(browserHome(), "profiles"));
       // One browser serves every agent on this machine, so "stop" is not a
       // private action. The caller gives up its own tabs; only the last session
       // holding any takes Chrome down. Which tabs still exist decides who still
