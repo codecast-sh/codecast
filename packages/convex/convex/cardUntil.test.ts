@@ -25,7 +25,7 @@ async function world(opts: { until?: object; asker?: Record<string, unknown>; ho
   const ids = await t.run(async (ctx: any) => {
     const ana = await ctx.db.insert("users", { name: "Ana", timezone: "America/New_York" });
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: now, invite_code: "x", features: { org: true } } as any);
-    await ctx.db.insert("team_memberships", { user_id: ana, team_id: team, role: "admin", joined_at: now } as any);
+    await ctx.db.insert("team_memberships", { user_id: ana, team_id: team, role: "admin", joined_at: now, visibility: "full" } as any);
     await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now });
     const conv = (extra: Record<string, unknown>) => ctx.db.insert("conversations", { user_id: ana, team_id: team, agent_type: "claude_code", started_at: now, updated_at: now, message_count: 3, is_private: false, status: "active", project_path: "/repo", ...extra } as any);
     const asker = await conv({ session_id: "s-ask", short_id: "jx7ask1", title: "Booking a room", ...opts.asker });
@@ -246,8 +246,12 @@ describe("once the time passes", () => {
     expect((await w.card()).until.told.to).toBe("role");
   });
 
-  test("the role's task leaves the card's words out when its team may not read them", async () => {
-    const w = await world({ until: past(), asker: { ...DEAD, is_private: true }, role: true });
+  test.each([
+    ["private", { is_private: true }],
+    ["shared as a summary only", { team_visibility: "summary" }],
+    ["temporary and expired", { temporary_expired_at: 1 }],
+  ])("the role's task leaves the card's words out when its session is %s", async (_, session) => {
+    const w = await world({ until: past(), asker: { ...DEAD, ...session }, role: true });
     await w.sweep();
     const [filed] = (await w.all("tasks")).filter((x) => String(x.title).includes("has passed"));
     expect(filed.description).toContain("sd-1");
