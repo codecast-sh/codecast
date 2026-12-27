@@ -47,7 +47,7 @@ import { jsonText, parseKeyValue, readInlinePageData, readPageData, runPublishDa
 import { PAGE_DATA_FILE } from "@codecast/shared/contracts/pageData";
 import { captureMotionThumb, renderMotion, splitMotionOutputs, staleRenderNote } from "./publishMotion.js";
 import { captureThumb } from "./publishThumb.js";
-import { runSetAudience, SET_AUDIENCE_NOTE } from "./publishAudience.js";
+import { refuseOtherChanges, runSetAudience, SET_AUDIENCE_NOTE, setsAudience } from "./publishAudience.js";
 import { appInstallLine, declaredApp, localAppIconProblem, parsePageTarget, runPublishApps, runPublishInstall, runPublishUninstall, type GateKeys } from "./publishApps.js";
 import type { PageApp } from "@codecast/shared/contracts/pageApp";
 
@@ -880,12 +880,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
         console.error(fmt.error(PUBLISH_USAGE));
         process.exit(1);
       }
-      // Anywhere else these would be dropped without a word, and a dry run would be the real thing.
-      const settingAudience = target === "set" && !fs.existsSync(target) && (options.team || (options.public && args[0] === "-"));
-      if ((options.team || options.dryRun) && !settingAudience) {
-        console.error(fmt.error("--team and --dry-run go with: cast publish set <page> --team [--dry-run]. Nothing was changed."));
-        process.exit(1);
-      }
+      const settingAudience = setsAudience(target === "set" && !fs.existsSync(target), args[0], options);
       if (target === "ls") {
         const o = options as { all?: boolean; manageUrls?: boolean };
         return o.all ? runLsAll(deps, json, !!o.manageUrls) : runLs(deps, json);
@@ -933,15 +928,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
           return runComments(deps, sub, { resolveId: o.resolve, resolveAll: !!o.resolveAll, json });
         }
         if (settingAudience) {
-          const others = [options.title, options.password, options.passwordStdin, options.emailGate, options.expires, options.editMode, options.session, options.comments, options.new, options.task, options.plan];
-          if (args.length > 1) {
-            console.error(fmt.error("One page at a time, or a list on stdin: cast publish set - --team. Nothing was changed."));
-            process.exit(1);
-          }
-          if (others.some((x) => x !== undefined)) {
-            console.error(fmt.error(`${options.team ? "--team" : "set - --public"} changes who a page opens for and nothing else. Set the other flags in a call of their own. Nothing was changed.`));
-            process.exit(1);
-          }
+          refuseOtherChanges(args, options);
           return runSetAudience(deps, sub, async (page) => (await resolveAppTarget(deps, page)).slug, { ...options, json });
         }
         await readPasswordStdin(options);
