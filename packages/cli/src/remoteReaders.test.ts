@@ -103,4 +103,18 @@ describe("a snapshot push", () => {
     git(clone, "remote", "set-url", "origin", path.join(dir, "gone.git"));
     expect(await restore("e", late)).toEqual({ notRestored: expect.stringContaining("did not answer") });
   });
+
+  test("a restore that fails on this machine says so, and keeps the detail apart for the log", async () => {
+    const clone = path.join(dir, "blocked");
+    execFileSync("git", ["clone", "-q", "-b", "main", bare, clone]);
+    const kept = git(clone, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(clone, "a.txt"), "in the way\n");
+    const blocked = await restoreWipSnapshot(clone, { remote: "origin", conversationId: "e", pausesMs: [] });
+    expect(blocked).toEqual({ notRestored: expect.stringContaining("could not be checked out here"), detail: expect.any(String) });
+    expect(git(clone, "rev-parse", "HEAD")).toBe(kept);
+    git(bare, "update-ref", wipRef("foreign"), "main");
+    expect(await restoreWipSnapshot(clone, { remote: "origin", conversationId: "foreign", pausesMs: [] })).toEqual({ notRestored: expect.stringContaining("could not be read as a snapshot") });
+    const broken = { remote: "origin", conversationId: "e", get pausesMs(): number[] { throw new Error("no space left in /home/someone"); } };
+    expect(await restoreWipSnapshot(clone, broken)).toEqual({ notRestored: "restoring it failed on this machine", detail: "no space left in /home/someone" });
+  });
 });
