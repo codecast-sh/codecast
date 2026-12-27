@@ -63,12 +63,13 @@ describe("a file published by one card after another", () => {
     const first = await w.card("team");
     const other = await w.session("personal");
     const own = await w.publish(other, { content: NEXT, access: undefined });
-    expect(own).toMatchObject({ card_only: true, version: 1 });
+    expect(own).toMatchObject({ card_only: true, version: 1, note: expect.stringMatching(/^New page, closed, because/) });
     expect(own.slug).not.toBe(first.slug);
     expect(await text(w, w.mate, first.slug)).not.toContain("second card");
     expect([await text(w, w.mate, own.slug), (await w.serve(own.slug)).status]).toEqual([null, 403]);
     // Its next version, its decision and its card's publish all stay with that page, for that decision's people.
-    expect((await w.publish(other, { content: `${NEXT}2`, access: undefined })).slug).toBe(own.slug);
+    const again = await w.publish(other, { content: `${NEXT}2`, access: undefined });
+    expect([again.slug, "note" in again]).toEqual([own.slug, false]);
     await w.ask(other, { report_slug: own.slug });
     expect((await w.publish(other, { content: `${NEXT}3` })).slug).toBe(own.slug);
     expect([await text(w, w.mate, own.slug), (await w.page(own.slug)).card_gate.length]).toEqual([null, 1]);
