@@ -6,13 +6,13 @@ A machine keeps its device ID and connection address when its display name chang
 
 A person's computer carries their name and its role: "Ashot Main Mac". Every other machine is `<Team> <Pool> <number>`: "Codecast Worker 5", "Codecast Mac 1", "Union Line 4", "Codecast CI 2". One Mac with several logins adds the login: "Union Mac 1 Intern". A machine keeps its number when its size or current assignment changes; the assignment belongs in its reservation. Avoid task and plan IDs, IP addresses and the name of the laptop that created it.
 
-New machines name themselves. `cast hosts create --like`, the clone button and autoscale all take the pool's next number (`nextHostName` in `packages/cli/src/hosts/create.ts`) as the instance's AWS name, `codecast-worker-9`, and every screen shows that as "Codecast Worker 9" (`deviceDisplayName`). A machine a person renamed still answers to its AWS name in `--device`.
+New machines name themselves. `cast hosts create --like`, the clone button and autoscale all take the next number in the pool of the machine they copy, or of Codecast Worker when that machine has no number, (`nextHostName` in `packages/cli/src/hosts/create.ts`) as the instance's AWS name, `codecast-worker-9`, and every screen shows that as "Codecast Worker 9" (`deviceDisplayName`). A machine a person renamed still answers to its AWS name in `--device`.
 
 ## Where machines show
 
 Settings > Machines lists the computers a person sits at, then one row per pool with its machines behind it (`machinePools` in `packages/shared/contracts/deviceName.ts`). A short-lived CI machine joins the pool of its repository. Machines with sessions waiting are repeated at the top. The page groups by name; nothing else reads a name.
 
-The shared `isInfrastructureMachine` rule recognizes a CI reservation, or a remote machine with line slots or a reservation. Everyday pickers leave those out, along with machines out of service, and keep the session's current machine, an explicit pick and a move target. This changes no ownership, sharing, reservation or routing.
+The shared `isInfrastructureMachine` rule recognizes a CI reservation, or a remote machine with line slots. Everyday pickers leave those out, along with machines out of service, and keep the session's current machine, an explicit pick and a move target. A machine reserved for any other job stays in the pickers with its reservation shown, because naming it is how it takes work. This changes no ownership, sharing, reservation or routing.
 
 ## Scaling
 
