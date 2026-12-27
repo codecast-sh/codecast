@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test, setDefaultTimeout } from "bun:test";
 
 // Seeded-worktree cases read whole trees with the sync program (cloud/syncSide.ts); a loaded machine needs the room.
 setDefaultTimeout(60_000);
@@ -10,7 +10,7 @@ import { createGitCapabilityStore } from "./gitCapability";
 import { keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, releaseSessionWorktree, releaseTree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
 import { sweepLockPath, sweepTrashDetached, TRASH_PREFIX, worktreeRoots, WORKTREES_DIR } from "./workspace/trash";
 import { acquireWorkspace } from "./workspace/lifecycle";
-import { readState, recordWorkspaceSession } from "./workspace/contract";
+import { readState, recordWorkspaceSession, writeState } from "./workspace/contract";
 
 let savedCodecastDir: string | undefined;
 const repos: string[] = [];
@@ -287,8 +287,9 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
   afterEach(() => { if (savedDir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = savedDir; });
 
   /** A repo whose "laptop seed" is a feature commit ahead of origin/main plus a snapshot with an untracked file. */
-  async function seeded(name: string) {
+  async function seeded(name: string, before?: (repo: string) => void) {
     const { repo } = makeRepo();
+    before?.(repo);
     process.env.CODECAST_DIR = path.join(repo, "host-state");
     sh(repo, "git", ["checkout", "-qb", "feat/x"]);
     fs.writeFileSync(path.join(repo, "feature.txt"), "feature\n");
@@ -380,6 +381,60 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     sh(path.join(wt, "lib"), "git", ["init", "-q"]);
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "files that are only here: lib/" });
     fs.rmSync(path.join(wt, "lib"), { recursive: true });
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
+  });
+
+  test("instructions and skills an agent wrote only here keep the worktree and are named; what the start brought does not", async () => {
+    const agent = [".claude/settings.json", ".claude/skills/old/SKILL.md", "CLAUDE.local.md"];
+    const write = (root: string, rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    };
+    const { repo, wt } = await seeded("s9", (root) => agent.forEach((f) => write(root, f, "{\"v\": 1}\n")));
+    const probe = async () => keepReason(await probeWorktree(wt, readState(repo, "s9")));
+    for (const f of agent) expect(fs.readFileSync(path.join(wt, f), "utf8")).toBe("{\"v\": 1}\n");
+    expect(await probe()).toBeNull();
+    // The mirror changes the main checkout's copies later; this worktree's are still what it was given.
+    for (const f of agent) write(repo, f, "{\"v\": 2}\n");
+    expect(await probe()).toBeNull();
+    // What agent programs write for themselves.
+    for (const f of [".claude/settings.json", ".claude/settings.local.json", ".claude/scheduled_tasks.lock", ".claude/todos/1.json", "app/.codex/sessions/1.jsonl", ".claude/skills/old/node_modules/x/a.js"]) write(wt, f, "own\n");
+    expect(await probe()).toBeNull();
+    for (const f of ["AGENTS.md", "app/AGENTS.md", ".claude/skills/new/SKILL.md", ".claude/skills/old/SKILL.md", "CLAUDE.local.md", ".codex/config.toml", ".mcp.json"]) {
+      const was = fs.existsSync(path.join(wt, f)) ? fs.readFileSync(path.join(wt, f), "utf8") : null;
+      write(wt, f, "written here\n");
+      expect(await probe()).toBe(`files that are only here: ${f}`);
+      if (was === null) fs.rmSync(path.join(wt, f)); else write(wt, f, was);
+    }
+    // A worktree from before the record is compared with the main checkout.
+    fs.rmSync(path.join(repo, ".codecast/workspaces/s9/agent-files.json"));
+    expect(await probe()).toBe("files that are only here: .claude/skills/old/SKILL.md, CLAUDE.local.md");
+    for (const f of agent) write(repo, f, "{\"v\": 1}\n");
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
+  });
+
+  test("a clean, merged worktree stays while its agent files cannot be read, or are only there and git ignores them", async () => {
+    const { repo, wt, ref } = await seeded("s10");
+    fs.rmSync(path.join(wt, "wip.txt"));
+    sh(wt, "git", ["reset", "-q", "--hard", "origin/main"]);
+    fs.appendFileSync(path.join(repo, ".git/info/exclude"), ".claude/\n");
+    const state = { ...readState(repo, "s10")!, seedBase: sh(wt, "git", ["rev-parse", "HEAD"]) };
+    writeState(repo, state);
+    sh(repo, "git", ["update-ref", "-d", ref]);
+    const plans = path.join(wt, ".claude/plans");
+    fs.mkdirSync(plans, { recursive: true });
+    fs.writeFileSync(path.join(plans, "next.md"), "plan\n");
+    expect(await probeWorktree(wt, state)).toMatchObject({ dirty: false, contentInBase: true });
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "files that are only here: .claude/plans/next.md" });
+    // Root reads any folder, so the read is made to fail.
+    const read = spyOn(fs, "readdirSync").mockImplementation(((real: typeof fs.readdirSync) => (at: string, ...rest: never[]) => {
+      if (at === plans) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return real(at, ...rest);
+    })(fs.readdirSync) as never);
+    try {
+      expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "cannot tell whether an agent's files are only here" });
+    } finally { read.mockRestore(); }
+    fs.rmSync(path.join(wt, ".claude"), { recursive: true });
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
   });
 
