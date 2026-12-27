@@ -12,7 +12,7 @@ import { isCompactionSummaryMessage, isMachineDeliveredMessage } from "@codecast
 import { latestCompactionSummaryIndex, summaryCoverageEnd } from "./compactionCoverage.js";
 import { CODECAST_IMPORT_NOTICE_PREFIX } from "./parser";
 import { inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
-import { claudeProjectDirName, encodePiCwdSlug } from "./projectPathResolver.js";
+import { encodePiCwdSlug, localClaudeProjectDirName } from "./projectPathResolver.js";
 import { buildCodexImportContext, type CodexImportItem } from "./codexImportContext.js";
 
 const uuidv4 = () => crypto.randomUUID();
@@ -655,7 +655,7 @@ export function generateClaudeCodeJsonl(
 
 /** `projectsDir` is another config dir's projects tree (a provider profile's). */
 export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string, projectsDir?: string): { sessionId: string; filePath: string } {
-  const projectSlug = claudeProjectDirName(projectPath || process.cwd());
+  const projectSlug = localClaudeProjectDirName(projectPath || process.cwd());
   const projectDir = path.join(projectsDir ?? inheritedClaudeProjectsDir(), projectSlug);
   fs.mkdirSync(projectDir, { recursive: true });
   const filePath = path.join(projectDir, `${sessionId}.jsonl`);

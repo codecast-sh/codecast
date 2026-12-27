@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { claudeProjectsDirs, inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
-import { claudeProjectDirName } from "./projectPathResolver.js";
+import { localClaudeProjectDirName } from "./projectPathResolver.js";
 
 // A Claude session that moved folders has a transcript under each, all with its id. The session-file index holds one path
 // per id, whichever its walk met first, so a resume could start the agent on a copy days old and write that over the
@@ -99,7 +99,7 @@ export interface PlaceTranscript { sessionId: string; cwd: string; projectsDirs?
 export function placeNewestTranscript(o: PlaceTranscript): string | null {
   const source = findClaudeTranscript(o.projectsDirs ?? claudeProjectsDirs(), o.sessionId) ?? o.known;
   if (!source) return null;
-  const desired = path.join(o.into ?? inheritedClaudeProjectsDir(), claudeProjectDirName(o.cwd), `${o.sessionId}.jsonl`);
+  const desired = path.join(o.into ?? inheritedClaudeProjectsDir(), localClaudeProjectDirName(o.cwd), `${o.sessionId}.jsonl`);
   if (path.resolve(source) === path.resolve(desired) || keepsNewerCopy(desired, source)) return desired;
   try {
     copyTranscript(source, desired);

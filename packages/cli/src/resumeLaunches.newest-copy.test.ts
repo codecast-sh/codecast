@@ -16,7 +16,7 @@ const DAY = 86_400_000;
 let home: string, app: string, moved: string;
 let server: ReturnType<typeof Bun.serve>;
 let asked: string[];
-let projectPath: string;
+let projectPath: string, sessionId: string;
 
 const transcript = (cwd: string, config = ".claude") => path.join(home, config, "projects", claudeProjectDirName(cwd), `${SESSION}.jsonl`);
 function write(cwd: string, content: string, daysAgo: number, config?: string) {
@@ -32,13 +32,14 @@ beforeEach(() => {
   [app, moved] = ["app", "moved"].map((name) => path.join(home, name));
   for (const dir of [app, moved, path.join(home, "bin"), path.join(home, ".codecast")]) fs.mkdirSync(dir);
   projectPath = app;
+  sessionId = SESSION;
   asked = [];
   server = Bun.serve({
     port: 0,
     async fetch(req) {
       const route = new URL(req.url).pathname;
       asked.push(route);
-      if (route === "/cli/sessions") return Response.json({ conversations: [{ conversation_id: "conv1", session_id: SESSION, title: "t", agent_type: "claude_code", project_path: projectPath }] });
+      if (route === "/cli/sessions") return Response.json({ conversations: [{ conversation_id: "conv1", session_id: sessionId, title: "t", agent_type: "claude_code", project_path: projectPath }] });
       return Response.json(route.startsWith("/api/") ? { status: "success", value: null } : {});
     },
   });
@@ -49,6 +50,7 @@ beforeEach(() => {
     import { claudeProjectDirName } from ${JSON.stringify(slug)};
     const id = process.argv[process.argv.indexOf("--resume") + 1];
     const file = (process.env.CLAUDE_CONFIG_DIR || ${JSON.stringify(path.join(home, ".claude"))}) + "/projects/" + claudeProjectDirName(process.cwd()) + "/" + id + ".jsonl";
+    fs.writeFileSync(${JSON.stringify(path.join(home, "args"))}, process.argv.slice(2).join(" "));
     fs.writeFileSync(${JSON.stringify(path.join(home, "opened"))}, fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "nothing in its own folder");
   `);
   fs.writeFileSync(path.join(home, "bin", "claude"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(home, "bin", "claude.ts")}" "$@"\n`, { mode: 0o755 });
@@ -92,6 +94,17 @@ describe.each([["cast resume", ["resume", SESSION]], ["cast exec --resume", ["ex
     expect(fs.existsSync(transcript(app))).toBe(false);
   }, 60_000);
 
+  test("opens the newest through a symlink to the folder, which Claude names by its real path", async () => {
+    const link = path.join(home, "link");
+    fs.symlinkSync(app, link);
+    projectPath = link;
+    write(app, "old copy", 3);
+    write(moved, "three days on", 0);
+    const r = await cast(args, link);
+    expect(r.opened, r.out).toContain("three days on");
+    expect(fs.existsSync(transcript(link))).toBe(false);
+  }, 60_000);
+
   test.skipIf(process.getuid?.() === 0)("says so and does not start when the newest cannot be copied over an older one", async () => {
     write(app, "old copy", 3);
     write(moved, "three days on", 0);
@@ -116,6 +129,22 @@ test("cast resume in the current folder, when the session's is not here, opens t
   write(app, "old copy", 3);
   write(moved, "three days on", 0);
   expect((await cast(["resume", SESSION], app)).opened).toContain("three days on");
+}, 60_000);
+
+test.each(["here", "gone"])("cast resume of a subagent session keeps its model and effort when its folder is %s", async (where) => {
+  sessionId = "agent-0a1b2c3d";
+  projectPath = where === "here" ? app : path.join(home, "gone");
+  const file = path.join(path.dirname(transcript(projectPath)), `${sessionId}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    { type: "user", sessionId, cwd: projectPath, message: { role: "user", content: "go" } },
+    { type: "assistant", sessionId, cwd: projectPath, message: { role: "assistant", model: "claude-opus-4-8", content: [{ type: "text", text: "ok" }] } },
+    { type: "system", sessionId, cwd: projectPath, content: "<local-command-stdout>Set effort level to high</local-command-stdout>" },
+  ].map((line) => JSON.stringify(line)).join("\n") + "\n");
+  const r = await cast(["resume", sessionId], app);
+  const started = fs.readFileSync(path.join(home, "args"), "utf8");
+  expect(started, r.out).toContain("--model opus");
+  expect(started, r.out).toContain("--effort high");
 }, 60_000);
 
 test("a move takes the newest transcript, also when only an older one names a folder that is here", () => {
