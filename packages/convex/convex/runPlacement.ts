@@ -74,7 +74,7 @@ export async function roundFirstOf(ctx: { db: any }, run: Pick<Doc<"workflow_run
   const first = run.round_first;
   if (!first) return null;
   const user = await ctx.db.get(first.by);
-  const said = user ? personNameFor(user, null) : null;
+  const said = user ? personNameFor(user, { userId: first.by }) : null;
   const name = said?.includes("@") ? null : said; // the page may be open to people who may not read the address
   return { at: first.at, by: [name, first.session && `(${first.session})`].filter(Boolean).join(" ") || "its owner" };
 }
