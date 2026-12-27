@@ -13,7 +13,7 @@ import { isRecordsReservation } from "@codecast/shared/contracts";
 import { codecastPath } from "../codecastDir.js";
 import { writeFileAtomic } from "../fsAtomic.js";
 import { deviceId } from "../remote/device.js";
-import { heldReason } from "./treePolicy.js";
+import { heldReason, readTreePolicy } from "./treePolicy.js";
 
 /** How often the server is asked, after an answer or after a failed try. */
 export const RESERVATION_READ_EVERY_MS = 10 * 60_000;
@@ -99,3 +99,50 @@ export function fetchHold(root: string, commonDir: string | null): "records" | "
  * own words, which the sweep reads (gitPlane.ts nameClashes) and which a caller joining another's fetch gets too.
  */
 export const SPARING_FETCH = { args: ["--no-prune"], config: ["gc.auto=0", "maintenance.auto=false"], env: { LC_ALL: "C" } };
+
+/**
+ * When this version last saw a hold: `at` for the whole machine (a hold on the host, a list it cannot read, a machine
+ * kept for its records), `paths` for a hold on single repositories, by their shared git directory. Every sweep under a
+ * hold renews it, and nothing removes it. No file: this machine was never held, as before.
+ */
+export const holdSeenFile = () => codecastPath("hold-seen.json");
+
+type HoldSeen = { at?: number; paths?: Record<string, number> };
+
+function readHoldSeen(): HoldSeen | null | "unreadable" {
+  let text: string;
+  try {
+    text = fs.readFileSync(holdSeenFile(), "utf-8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
+  }
+  try {
+    const raw = JSON.parse(text);
+    const at = raw?.at;
+    const paths = raw?.paths ?? {};
+    if ((at !== undefined && typeof at !== "number") || typeof paths !== "object" || Array.isArray(paths) || Object.values(paths).some((v) => typeof v !== "number")) return "unreadable";
+    return { ...(at !== undefined ? { at } : {}), paths };
+  } catch {
+    return "unreadable";
+  }
+}
+
+/** Record a hold seen now, for the machine or for the repository whose shared git directory is `commonDir`. A file that cannot be read is left as it is: it already counts as a hold. */
+export function noteHoldSeen(hold: "records" | "held", commonDir: string, now = Date.now()): void {
+  try {
+    const seen = readHoldSeen();
+    if (seen === "unreadable") return;
+    const policy = readTreePolicy();
+    const whole = hold === "records" || "unreadable" in policy || !!policy.hold.host;
+    const next: HoldSeen = whole ? { ...seen, at: now } : { ...seen, paths: { ...seen?.paths, [commonDir]: now } };
+    writeFileAtomic(holdSeenFile(), JSON.stringify(next));
+  } catch { /* the next sweep tries again */ }
+}
+
+/** When a hold over the repository at `commonDir` was last seen: null when never, "unreadable" when that cannot be told. */
+export function lastHoldSeen(commonDir: string): number | null | "unreadable" {
+  const seen = readHoldSeen();
+  if (seen === null || seen === "unreadable") return seen;
+  const times = [seen.at, seen.paths?.[commonDir]].filter((t): t is number => t !== undefined);
+  return times.length ? Math.max(...times) : null;
+}
