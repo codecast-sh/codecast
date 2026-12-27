@@ -136,7 +136,7 @@ export function homeLoginReason(homeRel: string): string | null {
   const rel = homeRel.split(path.sep).join("/").replace(/\/+$/, "");
   const place = HOME_LOGIN_PATHS.find((s) => rel === s || rel.startsWith(`${s}/`)) ?? HOME_LOGIN_PATHS.find((s) => s.startsWith(`${rel}/`));
   if (place) return `${place === rel || rel.startsWith(`${place}/`) ? "is in" : "holds"} ~/${place}, which keeps credentials`;
-  if (isCredentialFilePath(rel) || /(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$/.test(rel)) return "is named like a key or token file";
+  if (isCredentialFilePath(rel) || /(?:^|\/)(?:\.env[^/]*|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/.test(rel)) return "is named like a key or token file";
   return null;
 }
 
@@ -144,7 +144,7 @@ export function homeLoginReason(homeRel: string): string | null {
 // cloud start leaves an untracked one behind unless the project names it.
 export const CREDENTIAL_FILE_NAMES: readonly string[] = [
   ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".pgpass", ".git-credentials", ".credentials.json", "auth.json", "oauth_creds.json", "hosts.yml",
-  ".env", ".env.*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",
+  ".env*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",
   "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk", "credentials*.json", "auth.json.*", "pass.txt", "passwords.txt", "passwords.csv", "*.1password",
 ];
 
