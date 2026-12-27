@@ -9,13 +9,15 @@
 //   the person declining the card, which is not stale;
 // - pending_on_closed_task: it waited while its task was done or dropped, from the close or from its ask when it was
 //   asked onto finished work (sd-6718, asked minutes after ct-110815 was done, is the plan's own example);
+// - time_passed: it waited past the time it gave for an answer (contracts/decisionUntil.ts); a time moved since counts
+//   from the new one;
 // - hidden_waiting: it waits now, its run still parked at its gate, yet every queue hides it (lib/superseded.ts).
 
 import { parseDecisionAnswer } from "./decisionAnswers";
 import { keysAskedFor } from "./keyAccessCard";
 import { stripInjectionNoise } from "./machineMessages";
 
-export const STALE_KINDS = ["reasked", "dismissed_settled", "pending_on_closed_task", "hidden_waiting"] as const;
+export const STALE_KINDS = ["reasked", "dismissed_settled", "pending_on_closed_task", "time_passed", "hidden_waiting"] as const;
 export type StaleKind = (typeof STALE_KINDS)[number];
 
 export type CardFacts = {
@@ -38,6 +40,8 @@ export type CardFacts = {
   /** When the person's own words first reached the record after the ask and before it closed: a prompt they typed into
    *  its asking session (session-asked cards only), or a comment they left on its page. */
   person_said_at?: number;
+  /** The time it was good until, if it gave one. */
+  until_at?: number;
   /** Pending now, its run paused at its gate, and judged superseded so every queue hides it. */
   hidden_now?: boolean;
 };
@@ -132,6 +136,11 @@ export function classifyStaleCards(cards: readonly CardFacts[], now: number): St
       if (end - from > SETTLE_GRACE_MS) push("pending_on_closed_task", from);
     }
 
+    if (c.until_at !== undefined && (c.status === "pending" || c.resolved_at !== undefined)) {
+      const from = Math.max(c.created_at, c.until_at);
+      if (end - from > SETTLE_GRACE_MS) push("time_passed", from);
+    }
+
     if (c.status === "pending" && c.hidden_now) push("hidden_waiting", now);
   }
   return out;
@@ -156,12 +165,13 @@ export function staleDays(stale: readonly StaleCard[], since: number, now: numbe
   const start = new Date(since);
   start.setHours(0, 0, 0, 0);
   for (const d = start; d.getTime() <= now; d.setDate(d.getDate() + 1)) {
-    const row: StaleDay = { day: dayKey(d.getTime()), total: 0, kinds: { reasked: [], dismissed_settled: [], pending_on_closed_task: [], hidden_waiting: [] } };
+    const row: StaleDay = { day: dayKey(d.getTime()), total: 0, kinds: Object.fromEntries(STALE_KINDS.map((k) => [k, []])) as unknown as StaleDay["kinds"] };
     days.push(row);
     byKey.set(row.day, row);
   }
   const cards = new Map<string, Set<string>>();
   for (const s of stale) {
+    if (!STALE_KINDS.includes(s.kind)) continue; // a newer server's
     const name = s.short_id ?? s.id;
     const d = new Date(Math.max(s.from, since));
     d.setHours(0, 0, 0, 0);
