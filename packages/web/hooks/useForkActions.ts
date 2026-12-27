@@ -1,12 +1,56 @@
 import { useCallback, type RefObject } from "react";
-import { agentSupportsFork } from "@codecast/shared/contracts";
+import { agentSupportsFork, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
 import { useInboxStore, type ForkChild, type InboxSession, type OptimisticImage } from "../store/inboxStore";
 import { DispatchNotWiredError } from "../store/mutativeMiddleware";
 import { beginLocalFork, newForkSessionId, seedForkSessionRow, type LocalFork } from "../store/beginLocalFork";
-import { canAnchorForkChips } from "../components/conversation/classify";
+import { clearForkSend, restoreForkSendDraft } from "../lib/forkDraftRecovery";
+import { canAnchorForkChips, stripSystemTags } from "../components/conversation/classify";
 import type { ConversationData } from "../components/conversation/types";
+
+export type ForkDialogTarget = {
+  /** The message whose fork button was clicked (used to key the popup draft). */
+  messageUuid: string;
+  /** The message the server forks from (preceding anchorable reply when forking a user turn). */
+  anchorUuid: string;
+  /** Prefilled draft text when forking a user turn to edit and resend it. */
+  initialDraft?: string;
+  /** Short excerpt of the anchored reply for context in the dialog. */
+  preview?: string;
+};
+
+function cleanPreview(content: string | undefined): string | undefined {
+  if (!content) return undefined;
+  const cleaned = stripSystemTags(stripMentionContext(stripPastedContent(content)))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 220 ? cleaned.slice(0, 220).trimEnd() + "…" : cleaned;
+}
+
+/** Resolve which message to fork from and what the fork composer should start with. */
+export function resolveForkDialogTarget(timeline: any[], messageUuid: string): ForkDialogTarget {
+  const idx = timeline.findIndex((item: any) => item.type === "message" && item.data?.message_uuid === messageUuid);
+  if (idx !== -1) {
+    const msg = timeline[idx].data;
+    if (msg.role === "user") {
+      for (let i = idx - 1; i >= 0; i--) {
+        if (timeline[i].type === "message" && canAnchorForkChips(timeline[i].data)) {
+          return {
+            messageUuid,
+            anchorUuid: timeline[i].data.message_uuid,
+            initialDraft: msg.content || undefined,
+            preview: cleanPreview(timeline[i].data.content),
+          };
+        }
+      }
+      return { messageUuid, anchorUuid: messageUuid, preview: cleanPreview(msg.content) };
+    }
+    return { messageUuid, anchorUuid: messageUuid, preview: cleanPreview(msg.content) };
+  }
+  return { messageUuid, anchorUuid: messageUuid };
+}
 
 export function useForkActions({ conversation, currentUser, hasMoreAbove, convCommand, timelineRef, populateInputRef, addOptimisticMsg, sendInlineMessage }: {
   injectSession: (session: InboxSession) => void;
@@ -45,24 +89,17 @@ export function useForkActions({ conversation, currentUser, hasMoreAbove, convCo
   ), [conversation, currentUser, hasMoreAbove]);
 
   const handleForkFromMessage = useCallback(async (messageUuid: string) => {
-    const tl = timelineRef.current;
-    const idx = tl.findIndex((item: any) => item.type === "message" && item.data?.message_uuid === messageUuid);
-    if (idx !== -1) {
-      const msg = tl[idx].data;
-      if (msg.role === "user") {
-        for (let i = idx - 1; i >= 0; i--) {
-          if (tl[i].type === "message" && canAnchorForkChips(tl[i].data)) {
-            await doFork(tl[i].data.message_uuid);
-            if (msg.content && populateInputRef.current) {
-              setTimeout(() => populateInputRef.current?.(msg.content), 100);
-            }
-            return;
-          }
-        }
-      }
+    const target = resolveForkDialogTarget(timelineRef.current, messageUuid);
+    await doFork(target.anchorUuid);
+    if (target.initialDraft && populateInputRef.current) {
+      setTimeout(() => populateInputRef.current?.(target.initialDraft!), 100);
     }
-    await doFork(messageUuid);
   }, [doFork, populateInputRef, timelineRef]);
+
+  const forkAtAnchor = useCallback(async (anchorUuid: string): Promise<string | null> => {
+    const fork = await doFork(anchorUuid);
+    return fork?.conversationId ?? null;
+  }, [doFork]);
 
   // Gate every fork affordance on the client's fork capability: claude/codex/opencode
   // can branch into a live session carrying the copied history; cursor/gemini/pi can't,
@@ -107,11 +144,12 @@ export function useForkActions({ conversation, currentUser, hasMoreAbove, convCo
       agent_type: src?.agent_type,
     } as any);
     const ready = convCommand(branchId, "forkFromMessage", { message_uuid: messageUuid, session_id: forkSessionId })
-      .then((result: any) => { resolveForkSessionId(forkSessionId, result.conversation_id); return result.conversation_id as string; });
+      .then((result: any) => { clearForkSend(forkSessionId); resolveForkSessionId(forkSessionId, result.conversation_id); return result.conversation_id as string; });
     store.trackSessionCreate(forkSessionId, ready);
     ready.catch((err: any) => {
       // Parked-unwired keeps the stub — see doFork's catch.
       if (err instanceof DispatchNotWiredError && err.parked) return;
+      restoreForkSendDraft(forkSessionId, branchId);
       useInboxStore.getState().discardForkStub(forkSessionId, branchId);
       toastWriteError(err, "Failed to fork");
     });
@@ -152,5 +190,5 @@ export function useForkActions({ conversation, currentUser, hasMoreAbove, convCo
   const forkTailId = useCallback(async () => (await forkFromTail())?.conversationId ?? null, [forkFromTail]);
   const forkTailHandler = canFork ? forkTailId : undefined;
 
-  return { handleForkFromMessage, forkHandler, handleForkFromBranch, handleForkReply: canFork ? handleForkReply : undefined, forkTailHandler };
+  return { handleForkFromMessage, forkHandler, forkAtAnchor: canFork ? forkAtAnchor : undefined, handleForkFromBranch, handleForkReply: canFork ? handleForkReply : undefined, forkTailHandler };
 }
