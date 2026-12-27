@@ -34,7 +34,7 @@ export function DecisionRow({ item, now, onOpen, rankOf }: { item: QueueItem; no
     >
       <View style={[styles.mark, withLead && styles.quiet]}><SessionStatusMark status="needs_you" /></View>
       <View style={styles.body}>
-        <Text style={[styles.question, withLead && styles.questionWithLead]} numberOfLines={2}>{item.question}</Text>
+        <Text style={[styles.question, withLead && styles.questionWithLead]}>{item.question}</Text>
         {/* The asking session leads with the rank of the viewer's priority it serves (web InboxDecisionQueue). */}
         {asker || priorityRank ? (
           <View style={styles.askerLine}>

@@ -52,7 +52,7 @@ on people or data, a send, a spend, a policy) is not a change to ship.
 
 One decision, posted with `cast decide` as your own: a published page
 (`--report`) and the card above it. Every decision has a page. Build it first
-with the decision kit (`cast decide kit`), and the card last, from it.
+with `cast decide kit`, then the card from it.
 
 **The page** has no word limit: pictures of the problem and the fix, carried by
 real cases, in order, each section a heading and picture with a line
@@ -79,14 +79,16 @@ and fits a phone's width.
 
 **A batch** (several sends, nodes or items asked at once) is one decision whose
 page shows every item whole. Its answers allow all, none, or these by name.
-Items a person already asked for go without a card and are listed after.
+Items a person asked for need no card and are listed after.
 
-**The card** is what the person decides from; the page is where they check
-it. Four parts, each said once and kept short:
+**The card** is what the person decides from, in four parts, each said once:
 
-- The question: one short sentence with one clause. For a built change,
-  "Ship" and what it does for people, in their words; any other decision asks
-  its real choice as plainly. Reasons and downsides go in the context.
+- The question, within 120 characters. A fix for something proven wrong takes
+  two sentences: what is wrong, no larger than proven ("some", "can"), then
+  what a yes does. "Some booking pages show people someone else's request. Hide
+  the intro sentence for now?" Any other built change, say a feature or new
+  look, is one sentence, "Ship" and what it does for people; other decisions ask
+  their real choice plainly. Downsides go in the context.
 - The context: markdown, in short labelled parts. The phone folds it after
   about 150 pixels, so the case comes first.
   - What happened: who or what found it, when and how, and why it is a
@@ -99,41 +101,39 @@ it. Four parts, each said once and kept short:
     the downside, called tests.
   - The main downside.
   - Who recommends what: you, and any lead on the ladder who has spoken.
-  Every sentence carries a fact. Anything more goes on the page.
+  Every sentence carries a fact.
 - The answers. For a built change: Ship, No and Revise, each label leading
   with that word and a short clause of what it means here. No leaves things
   as they are; Revise asks what the builder should change. Any other decision
   offers the courses really open, yours first, each said as what it does to
   people, then `::` and the fact that sizes it.
 - The impact (`--impact`), 1 to 5: how much stays stuck or at stake for
-  people until this is answered, then `::` and the fact that sizes it.
+  people until this is answered, then `::` and why.
 
 ## Only what the record holds
 
 When the choice turns on a policy, state its whole position in plain words and
 who set it, never one clause that makes the answer look obvious. Every message,
-name, time and number comes from the record or from something you read or ran,
+name, time and number comes from the record or something you read or ran,
 quoted exactly; quotation marks surround only words someone wrote or said. A
-count never changes between places. A cause is a finding only when something
-isolated it, and so is the claim that something was not the cause; otherwise
-it is your reading and says so. What the record lacks is said once where it
-bears, never filled in. A card or page never shows a person's phone number,
-email or street address; name them and their role. A page people outside the
-team can open, such as one posted with `--public`, may reach anyone, so it
-names and quotes nobody: conversations stay whole, people shown by role, their
-words retold and marked so.
+count never changes between places. A cause, or that something was not the
+cause, is a finding only when something isolated it; otherwise it is your
+reading and says so. Say once what the record lacks; never fill it in. A card
+or page never shows a person's phone number, email or street address; name them
+and their role. A page people outside the team can open, such as one posted
+with `--public`, may reach anyone, so it names and quotes nobody: conversations
+stay whole, people shown by role, their words retold and marked so.
 
 ## Before it reaches anyone
 
 Posting starts two fresh readers, and the card reaches no one until both pass
 on its current version. One reads only the card and page, cold, and stops on
 every word and claim a newcomer would. The other rebuilds every number, quote
-and case from its source and checks that a person is really needed. Their
-findings wake you: fix the page or card with `cast decide edit`, answering each
-finding, and fresh readers start. A fix cuts or restructures before it adds:
-detail a reader wants goes on the page. A disagreement is settled by the
-record, never by asking a person. If a reader finds no person is needed, cancel
-the decision and decide yourself.
+and case from its source and checks that a person is needed. Their findings
+wake you: fix the page or card with `cast decide edit`, answering each finding,
+and fresh readers start. A fix cuts before it adds: detail a reader wants goes
+on the page. A disagreement is settled by the record, never by asking a person.
+If a reader finds no person is needed, cancel the decision and decide yourself.
 
 ## After you post
 
