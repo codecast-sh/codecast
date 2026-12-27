@@ -170,7 +170,7 @@
   "decide": {
     "config": {
       "decide_enabled": true,
-      "decide_version": "6"
+      "decide_version": "7"
     },
     "stdout": "* Decision queue — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,

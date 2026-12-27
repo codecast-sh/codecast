@@ -135,7 +135,7 @@ async function fanOut(ctx: Ctx, row: DecisionRow, comment: CommentRow, actorId: 
     actorId,
     activityAt: comment.created_at,
   });
-  const question = row.question.length > 100 ? `${row.question.slice(0, 97)}...` : row.question;
+  const question = row.question.length > 120 ? `${row.question.slice(0, 117)}...` : row.question;
   const words = comment.content.length > 140 ? `${comment.content.slice(0, 137)}...` : comment.content;
   // The notice carries the words and opens the session that answers for the decision, where the person talks it over;
   // no screen draws a decision's thread.

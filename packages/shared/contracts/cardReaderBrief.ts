@@ -38,7 +38,10 @@ them to understand the card, that is your finding.
    choose, and which answer you would pick and why. If your sentence is not the
    card's question, or you cannot pick, the card has failed. So has a question
    you had to read twice: one with a trade-off, a hedge or a clause folded in.
-   A built change is asked as "Ship" and what it does for people.
+   A fix for something the card proves wrong today takes two sentences: what is
+   wrong, no larger than the card shows, then what a yes does. "Some" and "can"
+   there give the size and are not hedges. Any other built change is asked as
+   "Ship" and what it does for people.
 2. **What the card leaves out.** The context says, in short labelled parts:
    who or what found the problem, when, and why it is a problem (whose rule,
    set by whom, or what harm); the before and after, quoted; how many people
