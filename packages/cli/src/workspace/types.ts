@@ -54,6 +54,12 @@ export interface SetupSpec {
   generate: string[];
   /** Migrations / seed data (e.g., ["bun run db:migrate"]). */
   migrate: string[];
+  /**
+   * Set by the parser alone when the file writes a `copy` key, so a written `copy = []` (copy none) is kept apart
+   * from a missing key (detection's list). mergeManifests reads it and never passes it on, so a resolved manifest,
+   * and every record saved from one, has the same shape as before it existed.
+   */
+  copyWritten?: true;
 }
 
 /** Commands to run when workspace is destroyed. */
