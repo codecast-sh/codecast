@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
+import { noteRequestedLogDelete } from "./lib/recordsKept";
 import { forgetVoice } from "./lib/voiceForget";
 
 // Deleting an account runs in budgeted background passes: an account with a
@@ -77,6 +78,7 @@ async function deleteOwned(
       .withIndex(index, (q: any) => q.eq(field, userId))
       .take(budget);
     for (const row of rows) await ctx.db.delete(row._id);
+    if (table === "daemon_logs") await noteRequestedLogDelete(ctx, userId, rows.length);
     budget -= rows.length;
   }
   return budget;

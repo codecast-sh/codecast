@@ -2332,6 +2332,9 @@ export default defineSchema({
   // query may read it.
   log_prune_state: defineTable({
     cursor: v.number(),
+    // Accounts the sweep has stepped over because their logs are being kept, each with the timestamp of its oldest kept
+    // line: once an account is off the list, the purge starts again from there and then drops the entry.
+    kept: v.optional(v.array(v.object({ user_id: v.id("users"), from: v.number() }))),
     updated_at: v.number(),
   }),
 
