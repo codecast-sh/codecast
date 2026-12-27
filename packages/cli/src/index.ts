@@ -161,7 +161,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { foreignDaemonService, ownsDaemonService, readServiceUnit, unitRunsCommand } from "./daemonService.js";
+import { foreignDaemonService, logOnce, ownsDaemonService, readServiceUnit, unitCommand, unitRunsCommand } from "./daemonService.js";
 import { autostartDisabledByEnv, ensureKeepSessionsDropIn, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { findSystemDaemonUnit, isTemplateInstance } from "./systemdUnits.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
@@ -1066,7 +1066,11 @@ function ownsDaemonInstallation(): boolean {
   if (foreignService()) return false;
   const { executablePath, args } = getExecutableInfo();
   const unit = readServiceUnit();
-  if (unit !== null) return unitRunsCommand(unit, executablePath, args);
+  if (unit !== null) {
+    if (unitRunsCommand(unit, executablePath, args)) return true;
+    logOnce(LOG_FILE, `[cast] v${getVersion()} at ${executablePath} left the running daemon as it is: its service runs another installation, ${unitCommand(unit)}`);
+    return false;
+  }
   if (!getManagedDaemonPlistPath()) return true;
   return daemonLauncherMatchesCommand(fs.readFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, "utf-8"), executablePath, args);
 }
