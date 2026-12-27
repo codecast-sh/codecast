@@ -311,6 +311,8 @@ fileprivate final class ArmedLeg: NSObject {
     private let companion: AnyObject
     private let send: SendFn
     private let cancelOriginal: CancelFn
+    /// The body the caller gave, for a second leg that keeps it.
+    private let body: Data?
     private var first: AnyObject?
     private var second: AnyObject?
     private var onward: NSURLRequest?
@@ -319,7 +321,8 @@ fileprivate final class ArmedLeg: NSObject {
     /// The request is over for the caller, which can come before `begin` has the first token.
     private var over = false
 
-    private init(real: AnyObject, stock: AnyObject, companion: AnyObject, send: @escaping SendFn, cancel: @escaping CancelFn) {
+    private init(body: Data?, real: AnyObject, stock: AnyObject, companion: AnyObject, send: @escaping SendFn, cancel: @escaping CancelFn) {
+        self.body = body
         self.real = real
         self.stock = stock
         self.companion = companion
@@ -329,7 +332,7 @@ fileprivate final class ArmedLeg: NSObject {
 
     /// Sends `request` through the armed instance, with a leg as its delegate; the token is that of the first leg.
     static func begin(request: NSURLRequest, delegate: AnyObject, stock: AnyObject, companion: AnyObject, send: @escaping SendFn, cancel: @escaping CancelFn) -> AnyObject? {
-        let leg = ArmedLeg(real: delegate, stock: stock, companion: companion, send: send, cancel: cancel)
+        let leg = ArmedLeg(body: request.httpBody, real: delegate, stock: stock, companion: companion, send: send, cancel: cancel)
         registry.lock(); defer { registry.unlock() }
         guard let token = send(companion, NSSelectorFromString("sendRequest:withDelegate:"), request, leg) else { return nil }
         leg.lock.lock()
@@ -348,8 +351,17 @@ fileprivate final class ArmedLeg: NSObject {
     }
 
     /// The armed leg was redirected out of the armed origin: `next` is to be sent by the shared handler.
+    ///
+    /// A redirect that keeps the body (307, 308) hands it on as a stream, which can be read once: a second redirect
+    /// would find it empty and never end. `next` starts a task of its own, so it gets the caller's data back. One
+    /// without a stream (a 302 that became a GET) stays without a body.
     func handOver(_ next: NSURLRequest) {
-        lock.lock(); onward = next; lock.unlock()
+        var sent = next
+        if next.httpBodyStream != nil, let body, let whole = next.mutableCopy() as? NSMutableURLRequest {
+            whole.httpBody = body
+            sent = whole
+        }
+        lock.lock(); onward = sent; lock.unlock()
     }
 
     /// The caller cancelled: whichever leg is running stops, and nothing more reaches the caller.
