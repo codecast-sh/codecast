@@ -500,7 +500,7 @@ async function subAction(verb: string, args: string[]): Promise<number> {
     const known = reservations.map((r) => r.host).filter((h) => h.address);
     const hosts = checksOnly ? known : await dialable(known);
     // Said beside the free memory: a reserved host with room reads as the one to name otherwise.
-    const kept = (h: CloudHost) => h.reservedFor ? `  RESERVED, not for other work: ${h.reservedFor}` : reservations.some((r) => r.host === h && !r.told) ? "  reservation unknown: takes no run by itself" : "";
+    const kept = (h: CloudHost) => h.reservedFor ? `  RESERVED, not for other work: ${h.reservedFor}` : h.setupUnfinished ? "  setup not finished: takes no run by itself" : reservations.some((r) => r.host === h && !r.told) ? "  reservation unknown: takes no run by itself" : "";
     const infos = await Promise.all(hosts.map(async (h) => ({ h, r: await probeHostDetail(transportFor(hostRecord(h)), 10_000) })));
     for (const { h, r } of infos) {
       const info = r.info;
