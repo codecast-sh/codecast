@@ -86,7 +86,7 @@ import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, 
 import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
 import { optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { AGENT_TAB_REFUSED, answeredByStamp, carriedByAgent, newAnswerDetail } from "./lib/answerRoute";
+import { answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON, newAnswerDetail, refusalOnRoute } from "./lib/answerRoute";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
@@ -764,7 +764,6 @@ export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
 export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; presence?: string };
 
 export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assistant's question";
-export const HOSTED_ANSWER_IN_PERSON = "The owner answers a hosted assistant's question themself: open the card on the web or the phone and answer it there.";
 
 // A hosted conversation's question is its consent gate
 // (docs/architecture/hosted-assistant.md): only the conversation's owner
@@ -797,14 +796,8 @@ async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy)
 // conversation's question is its owner's, and a Vault Ask first decision is a
 // signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
-// A refusal the recorded tab alone causes says only what to do.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  if (!by.agent_tab) return cardRefusal(ctx, row, by, verdict);
-  return (await cardRefusal(ctx, row, { ...by, agent_tab: undefined }, verdict)) ?? ((await cardRefusal(ctx, row, by, verdict)) ? AGENT_TAB_REFUSED : null);
-}
-
-async function cardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
+  return refusalOnRoute(by, async (by) => (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict)));
 }
 
 // The one place a decision is resolved, for every path (web resolve, CLI

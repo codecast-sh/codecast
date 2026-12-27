@@ -25,6 +25,15 @@ export function agentTabOf(fields: Record<string, any>): boolean {
 /** What a person is told when the recorded tab alone is refused. */
 export const AGENT_TAB_REFUSED = "Answer it in a tab of your own.";
 
+/** What the owner is told when a hosted assistant's question gets an answer that has a route. */
+export const HOSTED_ANSWER_IN_PERSON = "The owner answers a hosted assistant's question themself: open the card on the web or the phone and answer it there.";
+
+/** A card's refusal with the route counted in. One that the recorded tab alone causes says only what to do. */
+export async function refusalOnRoute<B extends AnswerRoute>(by: B, refusalFor: (by: B) => Promise<string | null>): Promise<string | null> {
+  if (!by.agent_tab) return refusalFor(by);
+  return (await refusalFor({ ...by, agent_tab: undefined })) ?? ((await refusalFor(by)) ? AGENT_TAB_REFUSED : null);
+}
+
 /**
  * What follows an answer given over the one on record, or null when it tells the asking session nothing new: the app
  * can send one answer twice (a retry, a replay after a reload). The same answer counts only when it takes the
