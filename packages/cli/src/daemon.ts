@@ -18837,8 +18837,8 @@ export async function awaitTmuxComposerPayload(
 
 type TmuxInjectionOptions = {
   readTranscript?: () => Promise<string>; delivery?: TmuxDeliveryIdentity; journal?: TmuxDeliveryJournal; echoes?: DeliveryEchoLedger; gateBudgetMs?: number; receiptSettleMs?: number;
-  /** Server timestamp of the person's explicit Resend on an unconfirmed message. */
-  userRetriedAt?: number;
+  /** Server timestamp of the person's explicit Resend; fromPlainText marks a plain-text row wrapped into a menu reply. */
+  userRetriedAt?: number; fromPlainText?: boolean;
   /** Probe for an agent getting no CPU; tests stand in for a starved one. */
   agentStarved?: (target: string) => Promise<boolean>;
 };
@@ -18907,9 +18907,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // prepareInjectedContent. Applies to poll free-text answers too: those are
   // usually one line, but nothing stops a user from writing several.
   const bracketed = clientAcceptsBracketedPaste(agentType);
-  // Settle menu answers explicitly (they bypass the normal echo/receipt path).
-  const settleMenuAnswer = async () => {
-    if (opts?.delivery && syncServiceRef) await syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure);
+  // Settle menu answers without blocking the pane lock (like tellContextKept).
+  const settleMenuAnswer = () => {
+    if (opts?.delivery && syncServiceRef) void syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure);
   };
   const poll = parsePollMessage(content);
   if (poll) {
@@ -18968,7 +18968,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
         await tmuxExec(["send-keys", "-t", target, "Enter"]);
       }
       log(`Injected poll free-text answer (declined menu) via tmux to ${target}`);
-      return settleMenuAnswer();
+      // Plain-text rows echo as a user turn (registered above): leave them for echo settlement so an unsubmitted Enter stays unconfirmed.
+      if (!declineText || !opts?.fromPlainText) settleMenuAnswer();
+      return;
     }
 
     // A plan card's answer presses the menu's own line for it, by its words, or says there is none (planMenu.ts).
@@ -19046,9 +19048,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // receipt check below.
   const finished = receipt && syncServiceRef ? await pendingMessageFinished(syncServiceRef, receipt.messageId) : false;
   const retriedAt = opts?.userRetriedAt ?? userRetriedAt(opts?.delivery?.messageId);
-  // Honor each server user_retried_at stamp at most once (persisted in the
-  // receipt journal), never by comparing server and local clocks.
-  const userRetriedReceipt = !!receipt && retriedAt !== undefined && !receiptJournal!.hasHonoredRetry(receipt.messageId, retriedAt);
+  // Honor each server user_retried_at stamp at most once (receipt journal), never via local clocks.
+  const unhonoredRetry = !!receiptJournal && retriedAt !== undefined && !receiptJournal.hasHonoredRetry(opts!.delivery!.messageId, retriedAt);
+  const userRetriedReceipt = !!receipt && unhonoredRetry;
   if (receipt && !finished && receipt.phase !== "paste" && (receiptSettled(receipt, opts?.receiptSettleMs) || userRetriedReceipt)) {
     let transcript: string;
     try {
@@ -19073,13 +19075,10 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return;
     }
   }
-  if (userRetriedReceipt && !finished) {
-    // The person explicitly retried an unconfirmed message and the transcript
-    // holds no echo for the prior paste: mark this retry stamp honored once and
-    // release the stale receipt so this resend writes cleanly.
+  if (unhonoredRetry && !finished) {
+    // Mark honored before pasting (even with no prior receipt) so the same stamp cannot release the newly created receipt.
     receiptJournal!.markRetryHonored(opts!.delivery!.messageId, retriedAt!);
-    receiptJournal!.release(opts!.delivery!.messageId);
-    echoes!.forget(opts!.delivery!.messageId);
+    if (receipt) { receiptJournal!.release(opts!.delivery!.messageId); echoes!.forget(opts!.delivery!.messageId); }
   }
   const delivery = opts?.delivery ? await prepareTmuxDelivery(
     target, opts.delivery, tmuxExec,
@@ -19133,7 +19132,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   const reply = menu && !promptIsOwnText(menu, sanitized) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
   if (reply) {
     log(`Answering "${menu!.question}" in ${target} with the person's message`);
-    return injectViaTmuxInner(target, reply, agentType, opts);
+    return injectViaTmuxInner(target, reply, agentType, { ...opts, fromPlainText: true });
   }
   const ready = await ensureTmuxReady(target, agentType, (pane) => assertPromptAbsent(pane, sanitized, pastDialog), captureLines, pastDialog);
   // A slash command typed into a running turn never runs: Claude Code queues
