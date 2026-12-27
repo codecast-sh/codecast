@@ -104,7 +104,7 @@ import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAcco
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
-import { CHILDREN_HORIZON, listingRule, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
+import { CHILDREN_HORIZON, listedHandoff, listingRule, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
@@ -115,6 +115,7 @@ import {
   canOwnerOrTeamAccess,
   checkConversationAccess,
   conversationAccessMemo,
+  teamReadLevelMemo,
   isConversationTeamVisible,
   createTeamFeedFilter,
   resolveTeamForPath,
@@ -6925,7 +6926,7 @@ export const listFavoriteSessions = query({
     for (const conv of favorites) {
       if (!shouldShowInInbox(conv)) continue;
       // clusterCutoff 0: favorites are deliberately kept — never gap-hide them.
-      const { row } = await enrichInboxSessionRow(ctx, conv, maps, now, false, { adopted: true }, getDoc);
+      const { row } = await enrichInboxSessionRow(ctx, conv, maps, now, false, { adopted: true }, getDoc, listingRule(ctx, userId));
       await stampInboxViewerFields(row, conv, userId, await sessionOwnerRow(ctx, conv._id, userId), getDoc);
       results.push(row);
     }
@@ -6963,7 +6964,7 @@ export const listKilledSessions = query({
     const rows: any[] = [];
     for (const conv of result.page) {
       if (isOrphanOrSubagent(conv) || isRunLog(conv)) continue;
-      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc);
+      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc, listingRule(ctx, userId));
       await stampInboxViewerFields(row, conv, userId, await sessionOwnerRow(ctx, conv._id, userId), getDoc);
       stripInboxLiveness(row);
       rows.push(row);
@@ -6992,7 +6993,7 @@ export const listClosedSessions = query({
     const rows: any[] = [];
     for (const conv of result.page) {
       if (!isClosedSession(conv) || isOrphanOrSubagent(conv) || isRunLog(conv)) continue;
-      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc);
+      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc, listingRule(ctx, userId));
       await stampInboxViewerFields(row, conv, userId, await sessionOwnerRow(ctx, conv._id, userId), getDoc);
       stripInboxLiveness(row);
       rows.push(row);
@@ -8622,9 +8623,12 @@ async function enrichInboxSessionRow(
   // The row's fold flag (belowFoldFor over the caller's scan; false on the
   // paths that never fold — favorites, the completeness crawl, byIds).
   hidden: boolean,
-  skip?: InboxEnrichSkip,
-  getDoc: (id: any) => Promise<any> = (id) => ctx.db.get(id),
+  skip: InboxEnrichSkip | undefined,
+  getDoc: (id: any) => Promise<any>,
+  // Which of its children and handoffs this viewer may be shown (lib/ownedChildRows listingRule).
+  listed: (conv: any) => Promise<boolean>,
 ): Promise<{ row: any; subagentChildren: any[]; dismissed: boolean; stashed: boolean; hidden: boolean }> {
+  const getListed = async (id: any) => { const doc = await getDoc(id); return doc && (await listed(doc)) ? doc : null; };
   let hasPending = !!conv.has_pending_messages;
   let lastMsgRole = conv.last_message_role;
   let lastUserMessage = conv.last_message_preview || null;
@@ -8752,12 +8756,7 @@ async function enrichInboxSessionRow(
       )
       .order("desc")
       .take(CHILDREN_HORIZON);
-    const implChild = children.find(
-      (c: any) => c.parent_message_uuid === "plan-handoff" && !c.is_subagent
-    );
-    if (implChild && (!skip?.listed || (await skip.listed(implChild)))) {
-      implementationSession = { _id: implChild._id.toString(), title: implChild.title };
-    }
+    implementationSession = await listedHandoff(children, listed);
     // Until when a subagent child is genuinely PRODUCING, not merely alive (see
     // subagentIsProducing): a settled parent files as working until then
     // (classifyWorkState's childProducing).
@@ -8765,7 +8764,7 @@ async function enrichInboxSessionRow(
     // With the sessions a person dragged under it (lib/ownedChildRows).
     for (const c of await withAdoptedChildren(ctx, conv._id, children, !!skip?.adopted)) {
       if ((c.is_subagent || (c.parent_conversation_id && !c.parent_message_uuid)) && c.message_count > 0
-        && (!skip?.listed || (await skip.listed(c)))) {
+        && (await listed(c))) {
         subagentChildren.push(c);
       }
     }
@@ -9036,8 +9035,8 @@ async function enrichInboxSessionRow(
     // reads spawned_by, since a handoff run from a human shell has no spawner.
     handed_off_from_conversation_id: conv.handed_off_from_conversation_id?.toString() || null,
     handed_off_to_conversation_id: conv.handed_off_to_conversation_id?.toString() || null,
-    handed_off_from_details: await handoffLinkDetails(getDoc, conv.handed_off_from_conversation_id),
-    handed_off_to_details: await handoffLinkDetails(getDoc, conv.handed_off_to_conversation_id),
+    handed_off_from_details: await handoffLinkDetails(getListed, conv.handed_off_from_conversation_id),
+    handed_off_to_details: await handoffLinkDetails(getListed, conv.handed_off_to_conversation_id),
     agent_team_name: conv.agent_team_name ?? null,
     agent_name: conv.agent_name ?? null,
     parent_message_uuid: conv.parent_message_uuid || null,
@@ -9334,8 +9333,7 @@ export async function scanInboxConversations(
   // My owner row for one conversation, exact whatever the owner window held
   // (see the scan): what every stamp of owned_by_me and assigned_ping reads.
   ownerRowFor: (conv: any) => Promise<any | null>;
-  /** Whether the viewer may be shown this row at all. On the team board a
-   *  teammate's child passes the team's listing rule itself, not its parent's. */
+  /** Whether the viewer may be shown a session linked to a row (listingRule). */
   listed: (conv: any) => Promise<boolean>;
   // Every cap that fired, by name. Never silent (sync-convergence C2).
   truncated: Set<InboxTruncation>;
@@ -9658,7 +9656,9 @@ export async function scanInboxConversations(
   // session (checkConversationAccess, the conversation page's own rule): the
   // audience never names anyone else (waitAudienceOf), and a visibility
   // change or a leave hands the wait on (lib/inboxOwners rerouteEscalatedWait).
-  const canOpen = conversationAccessMemo(ctx, userId);
+  const teamLevel = teamReadLevelMemo(ctx, userId);
+  const canOpen = conversationAccessMemo(ctx, userId, teamLevel);
+  const listed = listingRule(ctx, userId, { ownerRowFor, teamLevel });
   const escalatedReadable = await Promise.all(modelWindows.escalated.map(async (c: any) =>
     byId.has(c._id.toString()) || canOpen(c)));
   // A row only its escalation seats skips the per-row children scan
@@ -9699,9 +9699,8 @@ export async function scanInboxConversations(
   // is the teammate's own triage, not this board's). The caller's own rows are
   // skipped here; they were already gathered by the by_user scans above (which
   // also cover the caller's PRIVATE sessions, correctly visible to themselves).
-  const teamFilter = opts.teamScope ? await createTeamFeedFilter(ctx, opts.teamScope) : null;
-  const listed = listingRule(teamFilter, userId, ownerRowFor);
-  if (teamFilter) {
+  if (opts.teamScope) {
+    const teamFilter = await createTeamFeedFilter(ctx, opts.teamScope);
     // The caller's own triage of teammates' rows (inbox_hides): a stash or
     // dismiss on a row they neither run nor own cannot live on the row, so it
     // lives here, and the board skips it the same way it skips the owner's.
@@ -10037,12 +10036,10 @@ export async function computeInboxSessions(
     // and the scan was the read that hit the system-operation limit.
     // A row only its escalation seats skips it always: a wait put to the
     // viewer files by its own liveness, never a child's.
-    const rowSkip: InboxEnrichSkip = {
-      ...(enrichSkip ?? {}),
-      listed: scan.listed,
-      ...((!opts.show_all && pinnedOverflowIds.has(conv._id.toString())) || escalatedOnlyIds.has(conv._id.toString()) ? { children: true } : {}),
-    };
-    const { row, subagentChildren, dismissed, stashed, hidden } = await enrichInboxSessionRow(ctx, conv, maps, now, belowFoldFor(scan, conv), rowSkip, getDoc);
+    const rowSkip = (!opts.show_all && pinnedOverflowIds.has(conv._id.toString())) || escalatedOnlyIds.has(conv._id.toString())
+      ? { ...(enrichSkip ?? {}), children: true }
+      : enrichSkip;
+    const { row, subagentChildren, dismissed, stashed, hidden } = await enrichInboxSessionRow(ctx, conv, maps, now, belowFoldFor(scan, conv), rowSkip, getDoc, scan.listed);
     if ((dismissed || stashed) && !row.implementation_session) {
       const impl = implHandoffByParent.get(conv._id.toString());
       if (impl) row.implementation_session = { _id: impl._id.toString(), title: impl.title };
@@ -11531,11 +11528,12 @@ export async function collectInboxSessionsPaginated(
 
   const getDoc = makeMemoGet(ctx);
   const mayOpen = conversationAccessMemo(ctx, userId);
+  const listed = listingRule(ctx, userId);
   const rows: any[] = [];
   for (const conv of result.page) {
     if (conv.inbox_dismissed_at || conv.inbox_stashed_at) continue; // dismissed/stashed: own accumulation path
     if (!shouldShowInInbox(conv)) continue;
-    const { row, subagentChildren } = await enrichInboxSessionRow(ctx, conv, maps, now, false, { auq: true }, getDoc);
+    const { row, subagentChildren } = await enrichInboxSessionRow(ctx, conv, maps, now, false, { auq: true }, getDoc, listed);
     await stampInboxViewerFields(row, conv, userId, await sessionOwnerRow(ctx, conv._id, userId), getDoc);
     stripInboxLiveness(row);
     rows.push(row);
@@ -11712,6 +11710,7 @@ export async function escalatedToCaller(ctx: any, conv: any, userId: Id<"users">
 export async function collectInboxSessionsByIds(ctx: any, userId: Id<"users">, ids: string[]) {
   const now = inboxEpoch(Date.now());
   const getDoc = makeMemoGet(ctx);
+  const listed = listingRule(ctx, userId);
   const sessions: any[] = [];
   for (const raw of ids.slice(0, 300)) {
     const id = ctx.db.normalizeId("conversations", raw);
@@ -11728,12 +11727,12 @@ export async function collectInboxSessionsByIds(ctx: any, userId: Id<"users">, i
     const myOwnerRow = await sessionOwnerRow(ctx, conv._id, userId);
     if (conv.user_id.toString() !== userId.toString() && !myOwnerRow && !(await escalatedToCaller(ctx, conv, userId))) continue;
     if (conv.status !== "active" && conv.status !== "completed") continue;
-    sessions.push(await viewerInboxRow(ctx, conv, userId, myOwnerRow, now, getDoc));
+    sessions.push(await viewerInboxRow(ctx, conv, userId, myOwnerRow, now, getDoc, listed));
   }
   return { sessions };
 }
 
-export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">, myOwnerRow: any | null, now: number, getDoc: (id: any) => Promise<any>, listed?: InboxEnrichSkip["listed"]): Promise<any> {
+export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">, myOwnerRow: any | null, now: number, getDoc: (id: any) => Promise<any>, listed: (child: any) => Promise<boolean>): Promise<any> {
   // A child its parent owns comes back as the inbox read sends it, on its
   // parent's card (nestedOnParentCard): the slim child row, not the full one,
   // or the two feeders rewrite the row on every catch-up.
@@ -11744,7 +11743,7 @@ export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">,
     stripInboxLiveness(childRow);
     return childRow;
   }
-  const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { auq: true, adopted: true, listed }, getDoc);
+  const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { auq: true, adopted: true }, getDoc, listed);
   await stampInboxViewerFields(row, conv, viewerId, myOwnerRow, getDoc);
   stripInboxLiveness(row);
   return row;
@@ -13743,6 +13742,7 @@ export const listDismissedSessions = query({
       .order("desc")
       .take(200);
 
+    const listed = listingRule(ctx, userId);
     const results = [];
 
     for (const conv of conversations) {
@@ -13758,12 +13758,7 @@ export const listDismissedSessions = query({
             q.eq("parent_conversation_id", conv._id)
           )
           .take(5);
-        const implChild = children.find(
-          (c) => c.parent_message_uuid === "plan-handoff" && !c.is_subagent
-        );
-        if (implChild) {
-          implementationSession = { _id: implChild._id.toString(), title: implChild.title };
-        }
+        implementationSession = await listedHandoff(children, listed);
       }
 
       results.push({
