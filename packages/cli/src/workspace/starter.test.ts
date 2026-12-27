@@ -106,6 +106,21 @@ describe("acquire", () => {
     });
   }
 
+  test("a copied real folder not yet in the tree is walked: its other files arrive, its starter paths do not", async () => {
+    repo = fresh(makeRepo({ manifest: `[setup]\ncopy = ["cfg"]\n\n[setup.starter]\n"cfg/.env" = ""\n"cfg/sub/.env" = ""\n` }));
+    fs.mkdirSync(path.join(repo.root, "cfg/sub"), { recursive: true });
+    fs.writeFileSync(path.join(repo.root, "cfg/.env"), `A=${PRIVATE}\n`);
+    fs.writeFileSync(path.join(repo.root, "cfg/plain"), "plain\n");
+    fs.writeFileSync(path.join(repo.root, "cfg/sub/.env"), `B=${PRIVATE}\n`);
+    fs.writeFileSync(path.join(repo.root, "cfg/sub/other"), "other\n");
+    const r = await acquireWorkspace(repo.root, "w1", opts);
+    expect(read(r.workspace.path, "cfg/plain")).toBe("plain\n");
+    expect(read(r.workspace.path, "cfg/sub/other")).toBe("other\n");
+    expect(read(r.workspace.path, "cfg/.env")).toBe(emptyStarterText("cfg/.env"));
+    expect(read(r.workspace.path, "cfg/sub/.env")).toBe(emptyStarterText("cfg/sub/.env"));
+    assertClean(r.workspace.path);
+  });
+
   test(".wt-setup-files alone (no copy list) leaves the private files out", async () => {
     repo = fresh(makeRepo({ manifest: STARTER_TABLE, files: { ".wt-setup-files": "./app/.env\napp/.env.local\n" } }));
     const r = await acquireWorkspace(repo.root, "w1", opts);

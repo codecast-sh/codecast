@@ -98,8 +98,9 @@ export function withoutStarters(entries: readonly string[], starters: StarterMap
 }
 
 /**
- * Whether `abs` leads to a starter path under one of `roots`, by any name or link: it is that file, or it resolves to a
- * folder that holds one (a link to `app` exposes `app/.env` through the new tree).
+ * Whether `abs` leads to a starter path under one of `roots`, by any name or link: it is that file, or it is itself a
+ * link to a folder that holds one (a link to `app` exposes `app/.env` through the new tree). A real folder never
+ * matches: it is walked, and only its starter paths stay out.
  */
 export function leadsToStarter(abs: string, roots: ReadonlyArray<string | null | undefined>, starters: StarterMap): boolean {
   const rels = Object.keys(starters);
@@ -107,6 +108,7 @@ export function leadsToStarter(abs: string, roots: ReadonlyArray<string | null |
   let real: string;
   try { real = fs.realpathSync(abs); } catch { return false; }
   const target = fs.statSync(real, { throwIfNoEntry: false });
+  const isLink = !!fs.lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink();
   for (const root of roots) {
     if (!root) continue;
     let realRoot: string;
@@ -117,7 +119,7 @@ export function leadsToStarter(abs: string, roots: ReadonlyArray<string | null |
       const starter = path.join(realRoot, rel);
       const st = fs.statSync(starter, { throwIfNoEntry: false });
       if (st && target && st.dev === target.dev && st.ino === target.ino) return true;
-      if (target?.isDirectory()) {
+      if (isLink && target?.isDirectory()) {
         // The folder the starter sits in, followed through any link on the way, compared with the link's target.
         let parent = path.dirname(starter);
         try { parent = fs.realpathSync(parent); } catch { /* not there: compared as written */ }
