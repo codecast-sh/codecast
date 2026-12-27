@@ -51,7 +51,7 @@ import {
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
-import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
+import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, isPoolProfileName, POOL_PROFILE_PREFIX, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
 import { osUserName } from "./agentEnv.js";
 
@@ -1312,6 +1312,13 @@ export function writeAccountToken(name: string, token: string): string {
   return file;
 }
 
+/** Refuse a person's own token under a pool copy's name with no profile behind it: the server cannot see that token, and
+ *  reads the name as a shared account that left this machine. */
+export function assertOwnTokenName(name: string): void {
+  if (!isPoolProfileName(name) || readProfileIndex().profiles[name]) return;
+  throw new CcAccountError(`Names starting with "${POOL_PROFILE_PREFIX}" are kept for accounts shared with you. Store the token under another name.`);
+}
+
 export function removeAccountToken(name: string): boolean {
   const file = accountTokenFilePath(name);
   const existed = fs.existsSync(file);
@@ -1750,10 +1757,10 @@ function isPoolCopy(name: string | undefined): boolean {
   return !!name && !!readProfileIndex().profiles[name]?.pool_share_id;
 }
 
-/** A pin with no login of its own here: a pool copy, or a name this machine holds no profile or credential for, such as a
- *  copy that was taken back or one that stayed on the machine the session moved from. */
-function pinHasNoLogin(pin: string): boolean {
-  return isPoolCopy(pin) || (!readProfileIndex().profiles[pin] && !accountSourcePrefix(pin));
+/** A pin to a pool copy, on this machine or gone from it: one that was taken back, or that stayed on the machine the
+ *  session moved from, left no profile and no token here and is known by its name. */
+function pinsPoolCopy(pin: string): boolean {
+  return isPoolCopy(pin) || (isPoolProfileName(pin) && !readProfileIndex().profiles[pin] && !accountSourcePrefix(pin));
 }
 
 /** The profile the shared store runs sessions on now, or undefined when it carries none. */
@@ -1762,11 +1769,11 @@ function storeProfile(): string | undefined {
 }
 
 /** Where a launch lands as asked, and the saved profile that actually runs
- *  (`profile`), which the spent check reads. A pin with no login of its own
- *  here (pinHasNoLogin) lands where an unpinned launch does: on the store,
- *  whichever account that carries. */
+ *  (`profile`), which the spent check reads. A pool copy has no credential of
+ *  its own to source, so a pin to one (pinsPoolCopy) lands where an unpinned
+ *  launch does: on the store, whichever account that carries. */
 function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void): LaunchRoute {
-  if (pin && pinHasNoLogin(pin)) {
+  if (pin && pinsPoolCopy(pin)) {
     const route = askedLaunchRoute(undefined, warn);
     if (route.profile !== pin) {
       warn?.(`cc_account "${pin}" is ${isPoolCopy(pin) ? "a pooled copy this machine is not running on" : "not saved on this machine"} — launching on ${route.profile ? `"${route.profile}"` : "the machine's own login"}`);
@@ -1798,8 +1805,8 @@ function launchRouteOnto(name: string): LaunchRoute | null {
  *  account that would run is spent, a launch the machine placed (no pin, or
  *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
  *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent,
- *  unless it has no login here and another account runs: nobody chose that
- *  one. */
+ *  unless it names a pool copy the store does not carry: nobody chose the
+ *  account that runs then. */
 export function launchAccountPrefix(
   pin: string | undefined,
   warn?: (msg: string) => void,
@@ -1814,7 +1821,7 @@ export function launchAccountPrefix(
   const routes = new Map<string, LaunchRoute>();
   const choice = chooseLaunchAccount({
     natural: asked.profile && profiles[asked.profile] ? option(asked.profile) : undefined,
-    personPin: !!pin && opts.pinBy !== "machine" && (asked.profile === pin || !pinHasNoLogin(pin)),
+    personPin: !!pin && opts.pinBy !== "machine" && (asked.profile === pin || !pinsPoolCopy(pin)),
     others: () => Object.keys(profiles).flatMap((name) => {
       if (name === asked.profile) return [];
       const route = launchRouteOnto(name);

@@ -319,10 +319,16 @@ export function accountDisplayName(profiles: ReadonlyArray<{ name: string; email
   return p?.email || profileLabel(p?.name ?? key!.trim());
 }
 
+/** What a pooled copy's profile name starts with on every machine that holds one (accountPool.poolProfileName). */
+export const POOL_PROFILE_PREFIX = "pool-";
+
+/** Whether a profile name is a pooled copy's, which it still is once the copy left the machine and took its profile along. */
+export const isPoolProfileName = (name: string): boolean => name.startsWith(POOL_PROFILE_PREFIX);
+
 /** A profile's name as a person reads it: the daemon id without the
- * account-pool `pool-` prefix. Commands and keys keep the raw id. */
+ * account-pool prefix. Commands and keys keep the raw id. */
 export function profileLabel(name: string): string {
-  return name.replace(/^pool-/, "");
+  return isPoolProfileName(name) ? name.slice(POOL_PROFILE_PREFIX.length) : name;
 }
 
 /** The machine's `last_action` ("switch:<profile>", "manual", ...) as a phrase. */
