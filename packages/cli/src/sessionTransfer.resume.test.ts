@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { hibernationConcurrencyForTests as h, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair } from "./daemon.js";
-import { lookThenClaim, resumeClaim } from "./resumeClaim.js";
+import { lookThenClaim, noteResumeStopped, resumeClaim } from "./resumeClaim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
 const defer = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
@@ -65,7 +65,7 @@ test("a resume launches itself, holding the claim, when the one that took over s
   const own = Promise.resolve(true), failed = Promise.reject(new Error("no pane")) as Promise<boolean>;
   failed.catch(() => {});
   inFlight.set(sessionId, failed);
-  const claim = resumeClaim(sessionId, inFlight, startedAt, () => own, () => 10);
+  const claim = resumeClaim(sessionId, inFlight, startedAt, () => own, () => 10, async () => true);
   let probes = 0;
   try {
     expect(await lookThenClaim(async () => { probes++; return false; }, Boolean, claim)).toBe(false);
@@ -75,6 +75,23 @@ test("a resume launches itself, holding the claim, when the one that took over s
     await waitFor(() => startedAt.get(sessionId)! > 0, { timeoutMs: 1000 });
   } finally { claim.release(); }
 });
+
+for (const gone of ["moved to another machine", "stopped"] as const) {
+  test(`a resume starts nothing when its session was ${gone} while it waited for another`, async () => {
+    const sessionId = `gone-${crypto.randomUUID()}`;
+    const inFlight = new Map<string, Promise<boolean>>();
+    const other = defer(), later = other.promise.then(() => false), own = Promise.resolve(true);
+    noteResumeStopped(sessionId); // a stop from before the wait does not count
+    inFlight.set(sessionId, later);
+    const claim = resumeClaim(sessionId, inFlight, new Map(), () => own, () => 10, async () => gone === "stopped");
+    const look = lookThenClaim(async () => false, Boolean, claim);
+    await new Promise((r) => setTimeout(r, 10));
+    if (gone === "stopped") noteResumeStopped(sessionId);
+    other.resolve();
+    expect(await look).toBe("closed");
+    expect(inFlight.get(sessionId)).toBe(later);
+  });
+}
 
 test("a cancelled transcript transfer is neither repaired nor rebuilt; any other failure is", async () => {
   const sessionId = `transfer-${crypto.randomUUID()}`;

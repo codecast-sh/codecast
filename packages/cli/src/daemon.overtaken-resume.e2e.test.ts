@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { hibernationConcurrencyForTests as h, RESUME_IN_FLIGHT_TIMEOUT_MS, trackSessionPaneForTests } from "./daemon.js";
+import { hibernationConcurrencyForTests as h, killLocalPanesForConversation, resumeOrRepair, RESUME_IN_FLIGHT_TIMEOUT_MS, trackSessionPaneForTests } from "./daemon.js";
 import { resumeStallsForTests as stalls } from "./resumeClaim.js";
 import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
@@ -92,6 +92,30 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(launches(id)).toBe(1);
   }, 90_000);
+
+  test("stopped while it waits for the later one: it starts nothing, and nothing repairs it", async () => {
+    const claude = path.join(bin, "claude"), ready = fs.readFileSync(claude, "utf-8");
+    fs.writeFileSync(claude, `#!/bin/bash\necho "$*" >> '${argsFile}'\nexec sleep 300\n`); // boots forever
+    try {
+      const id = newSession(), stall = stallFirst("beforeLook");
+      let repairs = 0;
+      const first = resumeOrRepair(id, () => resume(id), async () => { repairs++; return true; });
+      await waitFor(stall.reached, { timeoutMs: 20_000 });
+      expireGuard(id);
+      const launching = stallFirst("afterLook");
+      const second = resume(id, "Hostname check waiting");
+      await waitFor(launching.reached, { timeoutMs: 20_000 });
+      stall.open();
+      await new Promise((r) => setTimeout(r, 2_000));
+      launching.open();
+      await waitFor(() => launches(id) === 1, { timeoutMs: 20_000 });
+      expect(await killLocalPanesForConversation(`conv-${id}`, id, "TEST", "ends")).toBe(1);
+      expect(await second).toBe(false);
+      expect(await first).toBe("cancelled");
+      expect(repairs).toBe(0);
+      expect(launches(id)).toBe(1);
+    } finally { fs.writeFileSync(claude, ready); }
+  }, 120_000);
 
   test("after its last look: the guard is held through the launch, so the later one waits", async () => {
     h.setTransferTouchMs(10);
