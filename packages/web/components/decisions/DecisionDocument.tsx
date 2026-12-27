@@ -23,6 +23,8 @@ import "../line/workspace/workspace.css";
 import { OptionPages } from "./OptionPages";
 import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
+import { useAddressedDecisionView } from "../../hooks/useDecisionView";
+import { withView } from "../../lib/decisions/decisionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { HandoffNote } from "./DecisionParties";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./ChangeCardView";
@@ -82,6 +84,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
   // Read before the answer, so the slot this decision held is known once it leaves the list.
   const step = useDecisionStep([decision.short_id, decision._id]);
+  const listView = useAddressedDecisionView();
 
   // Who asked, who may answer, who holds it. A change card leads with the
   // change and its proof, so for one these facts follow the card.
@@ -102,7 +105,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
       <div className={`${priorityCard ? "max-w-6xl" : "max-w-4xl"} mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16`}>
         {nav ?? (pager && (
           <nav className="decision-nav flex items-center gap-3" data-decision-nav>
-            <Link href="/decisions" className={`inline-flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors no-underline${priorityCard ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-nav-all>
+            <Link href={withView("/decisions", listView)} className={`inline-flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors no-underline${priorityCard ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-nav-all>
               <ArrowLeft className="w-3 h-3" /> All decisions
             </Link>
             {/* A priority card's page is built for the phone too: 44px controls there, no key caps. */}

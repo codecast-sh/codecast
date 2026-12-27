@@ -3,6 +3,8 @@
 import { useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { DECISION_SET_PARAM, decisionNav, decisionSetHref, parseDecisionSet, useDecisionListOrder, type DecisionSlot } from "../lib/decisions/decisionSet";
+import { withView } from "../lib/decisions/decisionRows";
+import { useAddressedDecisionView } from "./useDecisionView";
 import { useDecisionQueue } from "./useDecisionQueue";
 
 export type DecisionStep = { pos: { at: number; prev: string | null; next: string | null }; total: number; go: (ref: string | null) => void };
@@ -26,6 +28,7 @@ export function useDecisionStep(ids: readonly (string | undefined)[]): DecisionS
   const router = useRouter();
   const params = useSearchParams();
   const named = parseDecisionSet(params?.get(DECISION_SET_PARAM));
+  const view = useAddressedDecisionView();
   const listOrder = useDecisionListOrder();
   const queueOrder = useQueueOrder();
   const last = useRef<DecisionSlot | null>(null);
@@ -34,7 +37,7 @@ export function useDecisionStep(ids: readonly (string | undefined)[]): DecisionS
   const go = (ref: string | null) => {
     if (!ref) return;
     if (ref.startsWith(SESSION_REF)) router.push(`/conversation/${ref.slice(SESSION_REF.length)}`);
-    else router.replace(src === "named" ? decisionSetHref(ref, named) : `/decisions/${ref}`);
+    else router.replace(withView(src === "named" ? decisionSetHref(ref, named) : `/decisions/${ref}`, view));
   };
   return { pos: { at, prev, next }, total: set.length, go };
 }
