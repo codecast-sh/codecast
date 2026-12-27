@@ -49,7 +49,8 @@ import {
   type GitCapabilityStore,
 } from "./gitCapability.js";
 import { execFileAsync } from "./proc.js";
-import { fetchRemote, waitAtMost } from "./gitFetch.js";
+import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
+import { fetchHold, SPARING_FETCH } from "./workspace/ownReservation.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
@@ -155,8 +156,13 @@ async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
   const run = (async () => {
     try {
       if (!(await git(cwd, ["remote"])).split("\n").includes("origin")) return;
+      // A machine kept for its records fetches nothing; a held one keeps every name and starts none of git's clean-up.
+      // Only the file the git sweep keeps is read here (workspace/ownReservation.ts), never the server.
+      const hold = fetchHold(cwd, await gitCommonDir(cwd));
+      if (hold === "records") return;
+      const how = hold ? { args: SPARING_FETCH.args, opts: { config: SPARING_FETCH.config, env: { ...process.env, ...SPARING_FETCH.env } } } : { args: ["--prune"], opts: {} };
       // A slow download goes on without this release, which then judges from the refs on disk.
-      await waitAtMost(fetchRemote(cwd, ["origin", "--quiet", "--prune"]), 10_000);
+      await waitAtMost(fetchRemote(cwd, ["origin", "--quiet", ...how.args], how.opts), 10_000);
     } catch {
       /* offline or no remote: decide from the refs we already have */
     }

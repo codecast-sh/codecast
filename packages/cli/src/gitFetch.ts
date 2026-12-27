@@ -55,7 +55,14 @@ export interface FetchResult {
   received: boolean;
 }
 interface FetchRecord { pid?: number; startedAt: number; limitMs: number; idleMs?: number }
-interface FetchOptions { env?: NodeJS.ProcessEnv; limitMs?: number; idleMs?: number; fresh?: boolean }
+interface FetchOptions {
+  env?: NodeJS.ProcessEnv;
+  limitMs?: number;
+  idleMs?: number;
+  fresh?: boolean;
+  /** `git -c` settings for this fetch alone (key=value), which go before `fetch`; the repository's config is not written. */
+  config?: string[];
+}
 
 /** The git directory every worktree of `cwd`'s repository shares, or null outside one. */
 export async function gitCommonDir(cwd: string, env?: NodeJS.ProcessEnv): Promise<string | null> {
@@ -89,7 +96,7 @@ async function enqueue(cwd: string, args: string[], opts: FetchOptions, mayAskAg
   if (!dir) return { ok: false, stderr: `not a git repository: ${cwd}`, timedOut: false, received: false };
   // The remotes' URLs too: after a `remote set-url`, the old origin's answer is no answer.
   const urls = await gitLine(cwd, ["config", "--get-regexp", "^remote\\..*\\.url$"], opts.env);
-  const key = JSON.stringify([args, opts.env?.GIT_SSH_COMMAND, urls]);
+  const key = JSON.stringify([args, opts.config ?? [], opts.env?.GIT_SSH_COMMAND, urls]);
   const prior = queued.get(dir);
   if (prior?.key === key && !(opts.fresh && prior.asked)) {
     const begun = prior.asked;
@@ -145,7 +152,7 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
     }
     if (!done) end();
   };
-  const { code, stderr, timedOut } = await runGitGroup(["-C", cwd, "fetch", ...args], {
+  const { code, stderr, timedOut } = await runGitGroup(["-C", cwd, ...(opts.config ?? []).flatMap((c) => ["-c", c]), "fetch", ...args], {
     env: { ...(opts.env ?? process.env), GIT_TERMINAL_PROMPT: "0" },
     timeoutMs: limitMs + 60_000, // should `tend` fail to
     unref: true,
