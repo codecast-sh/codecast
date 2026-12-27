@@ -4481,7 +4481,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         isSearchDimmed ? { opacity: 0.25 } : undefined,
         (isCurrentSearchMatch || isHighlighted) && styles.searchHighlight,
         shareSelectionMode && { paddingLeft: 28 },
-        isFailed ? { opacity: 0.55 } : isPending ? { opacity: 0.8 } : undefined,
+        item._isFailed ? { opacity: 0.55 } : isPending ? { opacity: 0.8 } : undefined,
       ]}>
         {shareSelectionMode && (
           <Pressable
