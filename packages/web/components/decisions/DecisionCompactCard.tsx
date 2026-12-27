@@ -29,6 +29,7 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { hasCanvasFence } from "../HtmlSnippet";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
+import { CardUntil } from "./CardUntil";
 import { CHECKING_LABEL, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
@@ -303,6 +304,7 @@ export function DecisionCompactCardView({
           />
         </div>}
         {decision.status === "pending" && decision.unpassed && <div className="mt-1.5 text-[12px] text-sol-yellow" data-decision-unpassed><b className="font-semibold">{UNPASSED_LABEL}.</b> {unpassedNote(decision.unpassed)}</div>}
+        <CardUntil decision={decision} className="mt-1.5" />
         {decision.card ? (
           // A change card (LE11) is the same card on the queue and on the
           // line: the head (change, cause, goal and this row's facts), the

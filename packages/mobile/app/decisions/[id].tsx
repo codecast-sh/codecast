@@ -8,6 +8,7 @@ import { Text, TextInput } from '@/components/Themed';
 import { Spacing, BorderRadius, themedStyles, useTheme } from '@/constants/Theme';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
+import { UntilNote } from '@/components/decisions/UntilNote';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
 import { PageEmbed } from '@/components/PageEmbed';
 import { decisionWords } from '@codecast/shared/contracts/changeCard';
@@ -151,6 +152,7 @@ export default function DecisionScreen() {
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
           {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          {row ? <UntilNote row={row} /> : null}
           {row?.unpassed ? (
             <>
               <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text>

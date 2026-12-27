@@ -14,6 +14,7 @@ import type { ItemRowState } from "../ListRowShell";
 import { ShortId } from "../ShortId";
 import { ageShort } from "../../lib/lineFlow";
 import { severityBand } from "../../lib/line/decisionFacts";
+import { CardUntilFact } from "./CardUntil";
 import { ParkFacts } from "./SnoozeDecision";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
 import { decisionKindOf, decisionOwner, decisionSourceOf, isEscalated, isTerminalAsk, ownerKey, DECISION_KIND_LABEL, SESSION_SOURCE, type DecisionAxis } from "../../lib/decisions/decisionRows";
@@ -48,6 +49,7 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
       {d.short_id && !ctx.compact && <ShortId id={d.short_id} className="text-xs text-sol-text-dim w-14 flex-shrink-0 cq-hide-compact" />}
       <span className={`flex-1 text-sm truncate ${open ? "text-sol-text" : "text-sol-text-muted"}`}>{d.priority_card ? priorityCardAsk(d.priority_card) : d.question}</span>
       <span className="flex items-center gap-2 flex-shrink-0 text-meta text-sol-text-dim">
+        {open && <CardUntilFact decision={d} now={ctx.now} />}
         {open && <ParkFacts d={d} now={ctx.now} compact={ctx.compact} />}
         {!open && (() => {
           // The answer can be a sentence: capped and truncated, whole in the
