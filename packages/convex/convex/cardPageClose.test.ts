@@ -110,6 +110,16 @@ describe("posting a decision", () => {
     const last = await w.ask(conv, { report_slug: busy.slug, question: "Last?" });
     const { card_gate } = await w.page(busy.slug);
     expect([card_gate.length, card_gate.at(-1)]).toEqual([20, last.id]);
+    // Decisions taken back don't crowd out an answered one that shows the page beside an answer.
+    const beside = await openPage(w, conv, "/w/beside.html");
+    const answered = await w.t.run(async (ctx: any) => {
+      const { _id, _creationTime, ...row } = await ctx.db.get(first.id);
+      const id = await ctx.db.insert("session_decisions", { ...row, short_id: "sd-800", status: "answered", report_slug: undefined, options: [{ ...OPTIONS[0], page_slug: beside.slug }, OPTIONS[1]] });
+      for (let i = 0; i < 120; i++) await ctx.db.insert("session_decisions", { ...row, short_id: `sd-8${i + 1}`, status: "withdrawn", report_slug: undefined });
+      return id;
+    });
+    await w.ask(conv, { report_slug: beside.slug, question: "Beside?" });
+    expect((await w.page(beside.slug)).card_gate).toContain(answered);
   });
 });
 
@@ -177,6 +187,20 @@ describe("when a page can't be closed", () => {
     expect(await w.ask(conv, { report_slug: slug })).toMatchObject({ short_id: expect.stringMatching(/^sd-/), open_pages: [slug] });
     expect((await said(w, conv))[0]).toContain("could not be closed");
   });
+});
+
+test("a page closed before its copies could be cleared counts as closed, and a very long question does not undo the posting", async () => {
+  const w = await world();
+  const conv = await w.session("team");
+  const { slug } = await openPage(w, conv, "/w/a.html", 5 * HOUR);
+  const card = await w.askedBefore(conv, { report_slug: slug, question: "Why? ".repeat(8000) });
+  const open = await w.t.run((ctx: any) => takeCardPages(ctx, card.id, undefined, async (c, _card, page) => {
+    await c.db.patch(page._id, { card_gate: [card.id] });
+    throw new Error("the copies");
+  }));
+  expect(open).toEqual([]);
+  const [line] = await said(w, conv);
+  expect([line.includes("the server closed it"), line.includes("could not be closed"), line.length < 1500]).toEqual([true, false, true]);
 });
 
 describe("what the session is told", () => {
@@ -254,9 +278,28 @@ describe("the readers' key", () => {
       expect(await status(w, slug, `?m=${m}`)).toBe(200);
       await verdict(w, card.short_id, record, last);
       expect(await status(w, slug, `?m=${m}`)).toBe(403);
-      const { decision } = (await w.post("/cli/decide/show", { decision_id: card.short_id })).body;
-      expect([decision.report_url.includes("?"), decision.reader_pages]).toEqual([false, undefined]);
     }
+  });
+
+  test("readers started again after both verdicts get a key that works, and the last round's stays dead", async () => {
+    const w = await world();
+    const { conv, slug, card, m } = await reading(w);
+    const [cold, record] = await seat(w, conv, card.short_id);
+    await verdict(w, card.short_id, cold, "pass");
+    await verdict(w, card.short_id, record, "revise");
+    const { decision } = (await w.post("/cli/decide/show", { decision_id: card.short_id })).body;
+    const next = new URL(decision.report_url).search;
+    expect(await status(w, slug, next)).toBe(403);
+    await seat(w, conv, card.short_id);
+    expect([await status(w, slug, next), await status(w, slug, `?m=${m}`)]).toEqual([200, 403]);
+  });
+
+  test("opens the page as it is now, not its earlier versions", async () => {
+    const w = await world();
+    const { conv, slug, m } = await reading(w);
+    await w.publish(conv, { source_path: "/w/open.html", access: undefined, content: "<h1>Two swatches</h1><p>v2</p>" });
+    expect([await status(w, slug, `?m=${m}`), await status(w, slug, `?m=${m}&v=1`), await status(w, slug, `?m=${m}&diff=1..2`)]).toEqual([200, 403, 403]);
+    expect(JSON.parse((await w.serve(slug, `?m=${m}&meta=1`)).text).versions).toEqual([]);
   });
 
   test("opens nothing two hours on, though no reader ever finished, and at least one hour in it does", async () => {

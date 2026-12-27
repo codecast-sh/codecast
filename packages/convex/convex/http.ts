@@ -1440,7 +1440,7 @@ cliRoute("/cli/decide/comment", (ctx, body) =>
   ctx.runMutation(api.decisionThread.commentForCli, { api_token: body.api_token, decision_id: body.decision_id, text: body.text, client_id: body.client_id, parent_id: body.parent_id, session_id: body.session_id }),
 );
 cliRoute("/cli/decide/show", (ctx, body) =>
-  ctx.runQuery(api.sessionDecisions.showForCli, { api_token: body.api_token, decision_id: body.decision_id }),
+  ctx.runQuery(api.sessionDecisions.showForCli, { api_token: body.api_token, decision_id: body.decision_id, at: Date.now() }),
 );
 // `cast decide stale`: one window of a person's stale cards (staleCards.ts).
 cliRoute("/cli/decide/stale", (ctx, body) =>

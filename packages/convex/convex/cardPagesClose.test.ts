@@ -140,9 +140,11 @@ test("an older command line does not open it again, by publishing the file or as
   for (const from of [conv, other]) for (const content of [`${BODY}<p>v${n++}</p>`, undefined]) {
     // It sends no card_only at all.
     const again = await w.publish(from, { access: undefined, source_path: "/w/team.html", ...(content ? { content } : {}) });
-    expect(again).toMatchObject({ slug, card_only: true });
-    await w.ask(from, { report_slug: slug });
-    expect((await w.serve(slug)).status).toBe(403);
+    expect(again.card_only).toBe(true);
+    // Another session gets a page of its own, closed as well.
+    expect(again.slug === slug).toBe(from === conv);
+    await w.ask(from, { report_slug: again.slug });
+    for (const page of [slug, again.slug]) expect((await w.serve(page)).status).toBe(403);
   }
 });
 

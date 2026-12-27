@@ -64,10 +64,13 @@ export async function mayNamePage(ctx: { db: QueryCtx["db"] }, artifact: Artifac
   return !isMemberGated(artifact) || (await memberGateAdmits(ctx, artifact, userId, reads));
 }
 
-/** A reader key names the hour it was made in and opens nothing once the next hour is over: it lasts one to two hours,
- *  and both readers of one version get the same one. */
+/** A reader key names the round of reading it is for and the hour it was made in, and opens nothing once the next hour is
+ *  over: it lasts one to two hours, and both readers of one round get the same one. */
 const KEY_HOUR_MS = 3_600_000;
-const readerHolder = (card: Card, hour: number) => `${READER_HOLDER}${card._id}-${card.check_version ?? 0}-${hour}`;
+const readerHolder = (card: Card, hour: number, round = card.check_round ?? 0) => `${READER_HOLDER}${card._id}-${card.check_version ?? 0}-${round}-${hour}`;
+
+/** Whether every reader of the card's version has given a verdict. */
+export const readersDone = (card: Pick<Card, "checks">): boolean => READER_ANGLES.every((angle) => card.checks?.some((c) => c.angle === angle));
 
 /** Whether a card's own reader key opens this page now: on a page the card was filed on, while a reader still owes a
  *  verdict on the version of the card the key was made for, and for two hours at the most. Session threads can be
@@ -77,7 +80,7 @@ export async function readerKeyAdmits(ctx: { db: QueryCtx["db"] }, artifact: Art
   if (!id || artifact.team_gate || !artifact.card_gate) return false;
   const card = await ctx.db.get(id);
   if (card?.status !== "checking" || !cardFilesPage(card, artifact)) return false;
-  if (READER_ANGLES.every((angle) => card.checks?.some((c) => c.angle === angle))) return false;
+  if (readersDone(card)) return false;
   const hour = Math.floor(now / KEY_HOUR_MS);
   return holder === readerHolder(card, hour) || holder === readerHolder(card, hour - 1);
 }
@@ -85,7 +88,8 @@ export async function readerKeyAdmits(ctx: { db: QueryCtx["db"] }, artifact: Art
 /** The page a publish from `source_path` updates, or null for a new one. A closed page is never handed on: whoever its
  *  cards admit would read what a later one says, and the later card's people the versions before it. So a card's publish
  *  (`card`, with or without --public) reuses a closed page only within the session that filed it, and a plain publish
- *  takes its own session's closed page, else the first ordinary one, else the closed one there is, which stays closed. */
+ *  takes its own session's closed page, else the first ordinary one. With only another session's closed page at the
+ *  path it is a new page, closed too (closedAtPath); without a session, by hand, it updates that closed one. */
 export async function pageToUpdate(
   ctx: { db: QueryCtx["db"] },
   args: { user_id: Id<"users">; source_path: string; session?: Id<"conversations">; card: boolean },
@@ -99,7 +103,15 @@ export async function pageToUpdate(
     }
   }
   const atPath = await ctx.db.query("artifacts").withIndex("by_user_path", (q) => q.eq("user_id", args.user_id).eq("source_path", args.source_path)).collect();
-  return atPath.find((page) => !page.card_gate) ?? (args.card ? null : (atPath[0] ?? null));
+  const open = atPath.find((page) => !page.card_gate);
+  if (open || args.card) return open ?? null;
+  return (args.session ? atPath.find((page) => page.session_conversation_id === args.session) : atPath[0]) ?? null;
+}
+
+/** Whether a new page made by a plain publish from this file starts closed: every page made from it so far is, and a cast
+ *  that says nothing of access must not put the file out again. It opens for its owner until a decision takes it up. */
+export async function closedAtPath(ctx: { db: QueryCtx["db"] }, user_id: Id<"users">, source_path: string): Promise<boolean> {
+  return !!(await ctx.db.query("artifacts").withIndex("by_user_path", (q) => q.eq("user_id", user_id).eq("source_path", source_path)).first())?.card_gate;
 }
 
 /** The gate tokens for a page as `holder` would hold them: k for the password wall, e for the email wall, m for the
@@ -150,17 +162,13 @@ export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): 
 /** The cards that filed this page, oldest first: every card whose report it is, and the cards of the sessions that
  *  published its kept versions, which name it as an answer's page. A card of any other session that shows it as an
  *  answer's page is not looked for: no index leads there, and `cast publish set --team` says so. `unfound` counts the
- *  earlier sessions whose decisions could not be looked at. `room` bounds the decisions read, newest first, for a
- *  caller that does this beside other work: what it reads is taken off, and the cards past it are left out. */
+ *  earlier sessions whose decisions could not be looked at. `room` bounds the decisions read, open and answered ones
+ *  first and the newest of each, for a caller that does this beside other work: the cards past it are left out. */
 export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact, room?: { cards: number }): Promise<{ cards: Card[]; unfound: number }> {
   let unfound = 0;
-  const read = async (rows: { order: (o: "desc") => { take: (n: number) => Promise<Card[]> }; collect: () => Promise<Card[]> }): Promise<Card[]> => {
-    if (!room) return await rows.collect();
-    const some = room.cards > 0 ? await rows.order("desc").take(Math.min(MAX_CARDS, room.cards)) : [];
-    room.cards -= some.length;
-    return some;
-  };
-  const found = await read(ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug)));
+  const reports = ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug));
+  const found = room ? await reports.order("desc").take(Math.min(MAX_CARDS, room.cards)) : await reports.collect();
+  if (room) room.cards -= found.length;
   const sessions = new Set<Id<"conversations">>(page.session_conversation_id ? [page.session_conversation_id] : []);
   const versions = await ctx.db.query("artifact_versions").withIndex("by_artifact", (q) => q.eq("artifact_id", page._id)).collect();
   for (const short of new Set([page, ...versions].map((x) => x.session_short_id))) {
@@ -170,7 +178,15 @@ export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact, r
     if (!rows.length && short !== page.session_short_id) unfound++;
     for (const row of rows) if (row.user_id === page.user_id) sessions.add(row._id);
   }
-  for (const id of sessions) found.push(...(await read(ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", id)))));
+  for (const id of sessions) {
+    if (!room) found.push(...(await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", id)).collect()));
+    else for (const status of ["checking", "pending", "answered", "dismissed", "suggested", "withdrawn"] as const) {
+      if (room.cards <= 0) break;
+      const some = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", id).eq("status", status)).order("desc").take(room.cards);
+      room.cards -= some.length;
+      found.push(...some);
+    }
+  }
   const cards = new Map(found.filter((card) => cardFilesPage(card, page)).map((card) => [String(card._id), card]));
   return { cards: [...cards.values()].sort((a, b) => a._creationTime - b._creationTime), unfound };
 }
@@ -210,8 +226,11 @@ export async function readerPages(ctx: Ctx, card: Card, now: number = Date.now()
   let keyed = false;
   const address = async (slug: string): Promise<string> => {
     const page = await pageBySlug(ctx, slug);
-    const holder = readerHolder(card, Math.floor(now / KEY_HOUR_MS));
-    const m = page && !isExpired(page) && (await readerKeyAdmits(ctx, page, holder, now)) ? await mTokenFor(page, holder) : null;
+    // Once every verdict is in, readers started again are a new round: their key opens from the moment they are named
+    // (decisionReaders.registerReadersCore), and the last round's never does again.
+    const holder = readerHolder(card, Math.floor(now / KEY_HOUR_MS), (card.check_round ?? 0) + (readersDone(card) ? 1 : 0));
+    const ours = page?.card_gate && !page.team_gate && !isExpired(page, now) && card.status === "checking" && cardFilesPage(card, page);
+    const m = ours ? await mTokenFor(page, holder) : null;
     if (!m) return artifactUrl(slug);
     keyed = true;
     return `${artifactUrl(slug)}?${new URLSearchParams({ m })}`;
@@ -224,8 +243,8 @@ export async function readerPages(ctx: Ctx, card: Card, now: number = Date.now()
 
 /** What `cast decide show` gives the card's own person while its readers are at work: the keyed addresses, and the same
  *  ones where a cast from before `reader_pages` looks for the page, since it hands its readers `report_url`. */
-export async function readerView<S extends { report_url?: string; options: Array<{ label: string; page_url?: string }> }>(ctx: Ctx, card: Card, shaped: S) {
-  const pages = card.status === "checking" ? await readerPages(ctx, card) : undefined;
+export async function readerView<S extends { report_url?: string; options: Array<{ label: string; page_url?: string }> }>(ctx: Ctx, card: Card, shaped: S, now?: number) {
+  const pages = card.status === "checking" ? await readerPages(ctx, card, now) : undefined;
   if (!pages) return {};
   const options = shaped.options.map((o) => (o.page_url ? { ...o, page_url: pages.options.find((p) => p.label === o.label)?.url ?? o.page_url } : o));
   return { report_url: pages.report_url, options, reader_pages: pages };
