@@ -1250,6 +1250,12 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true },
     feeds: ["workflow_runs.shippingRuns"],
   },
+  // What the Deploys page asks for once a minute while it is on screen (lib/deploys/readings): a workspace's runs' signs
+  // of life (shipStatus.shipPulse) and a repository's merge queue (shipStatus.shipQueue). Not persisted: a reading speaks of
+  // now for five minutes, so one from before a reload is nearly always too old to draw. No `feeds` entry, as livePresence.
+  shipReadings: {
+    sync: { isDelta: true },
+  },
   // The flows view's collections (live flows, session flows) live beside this file.
   ...FLOW_SYNC_COLLECTIONS,
   // Everything that entered a workspace's line, one row per event (convex
@@ -2599,6 +2605,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   deployLines: "local",
   shippingRuns: "shared",
   shippingShippers: "shared",
+  shipReadings: "local",
   liveFlows: "shared",
   sessionFlows: "shared",
   flowMaps: "shared",

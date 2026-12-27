@@ -4,17 +4,23 @@ import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { ShipPulse } from "@codecast/shared/contracts/shipStatus";
 import { onLocalClock } from "../lib/deploys/status";
+import { keepReading, pulseId, type ShipReadingRow } from "../lib/deploys/readings";
 import { deployScopeArgs, type StrictWorkspaceKey } from "../lib/workspaceScope";
+import { useInboxStore } from "../store/inboxStore";
 import { useAskEachMinute } from "./useAskEachMinute";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 
 const api = _api as any;
 
-/** `failed`: the last ask was refused or lost (a backend without the query yet). */
-export function useShipPulse(workspace: StrictWorkspaceKey | null | undefined): { pulse: ShipPulse | null; failed: boolean } {
+/** `pulse`: the last reading, however old. `failed`: the last ask was refused or lost (a backend without the query yet). */
+export function useShipPulse(workspace: StrictWorkspaceKey | null | undefined): { pulse: ShipPulse | null; asking: boolean; failed: boolean } {
   const convex = useConvex();
   const settled = useServerAuthSettled();
-  const { got, failed } = useAskEachMinute<ShipPulse>(workspace && settled && convex ? workspace : null, () =>
-    convex.query(api.shipStatus.shipPulse, deployScopeArgs(workspace!)).then((p: ShipPulse | null) => p && onLocalClock(p, Date.now())));
-  return { pulse: got, failed };
+  const state = useAskEachMinute(workspace && settled && convex ? workspace : null, async () => {
+    const read: ShipPulse | null = await convex.query(api.shipStatus.shipPulse, deployScopeArgs(workspace!));
+    if (read) keepReading({ _id: pulseId(workspace!), pulse: onLocalClock(read, Date.now()) });
+    return !!read;
+  });
+  const pulse = useInboxStore((s) => (workspace ? (s.shipReadings as Record<string, ShipReadingRow> | undefined)?.[pulseId(workspace)]?.pulse ?? null : null));
+  return { pulse, ...state };
 }

@@ -2,14 +2,15 @@
 // What a Shipping card says under its track (deploys.md DP21): who acts next and what happens then, and behind Details,
 // the stations it went through with how long each took and the signs of life it was judged by. And where a change on main
 // has got to on each service it touches, each with the deploy that proves it.
-import { createContext, useContext, useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import type { ShippingRun } from "@codecast/shared/contracts/deployTargets";
 import type { DeployReach, ReachState, TargetReach } from "@codecast/shared/contracts/deployReach";
 import type { ShipPulseRun } from "@codecast/shared/contracts/shipStatus";
 import { ago } from "../../lib/deploys/board";
-import { holdWords, stationTimes, type ChangeStatus, type Owner, type ProofState, type ServiceProof } from "../../lib/deploys/status";
+import { holdWords, stationTimes, type ChangeStatus, type Owner, type ProofState } from "../../lib/deploys/status";
+import { ServiceProofs } from "../../lib/deploys/serviceProofs";
 import { ageShort } from "../../lib/lineFlow";
 import { useDeployReachRead } from "../../hooks/useDeployReach";
 import { EntityIdPill } from "../EntityIdPill";
@@ -40,7 +41,7 @@ const since = (now: number, at: number) => (now - at < 60_000 ? "just now" : `${
 const dur = (ms: number) => (ms < 60_000 ? "under 1m" : ageShort(ms));
 
 /** The stations a run went through and what its last signs of life were, behind one press. */
-export function RunDetails({ run, life, now }: { run: ShippingRun; life: ShipPulseRun | null; now: number }) {
+export function RunDetails({ run, life, reading = false, now }: { run: ShippingRun; life: ShipPulseRun | null; reading?: boolean; now: number }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   return (
@@ -48,12 +49,12 @@ export function RunDetails({ run, life, now }: { run: ShippingRun; life: ShipPul
       <button type="button" className="dpp-drill-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} data-change-details={run._id}>
         <ChevronRight className="dpp-chev" aria-hidden />Details<span className="sr-only"> of {run.task_title ?? run.task_short_id ?? "this change"}</span>
       </button>
-      {open ? <div id={id} className="dpp-drill-body"><RunDetailsBody run={run} life={life} now={now} /></div> : null}
+      {open ? <div id={id} className="dpp-drill-body"><RunDetailsBody run={run} life={life} reading={reading} now={now} /></div> : null}
     </div>
   );
 }
 
-function RunDetailsBody({ run, life, now }: { run: ShippingRun; life: ShipPulseRun | null; now: number }) {
+function RunDetailsBody({ run, life, reading, now }: { run: ShippingRun; life: ShipPulseRun | null; reading: boolean; now: number }) {
   const stations = stationTimes(run, now);
   const line = life?.line;
   return (
@@ -76,7 +77,7 @@ function RunDetailsBody({ run, life, now }: { run: ShippingRun; life: ShipPulseR
         {life?.session?.note ? <><dt>Its own note</dt><dd data-change-note>“{life.session.note.text}” written {since(now, life.session.note.at)}, not checked</dd></> : null}
         {life?.machine ? <><dt>Machine</dt><dd>{life.machine.name}, {life.machine.online ? "online" : `offline, last seen ${since(now, life.machine.last_seen)}`}</dd></> : null}
         {line?.state === "waits" ? <><dt>Merge line</dt><dd>last asked for its turn {since(now, line.asked_at)}</dd></> : null}
-        {run.status === "running" && !life ? <><dt>Activity</dt><dd>Could not be read</dd></> : null}
+        {run.status === "running" && !life ? <><dt>Activity</dt><dd>{reading ? "Reading…" : "Could not be read"}</dd></> : null}
       </dl>
       <Link href={`/workflows/runs/${run._id}`} className="dpp-log">Open the run</Link>
     </>
@@ -95,10 +96,6 @@ const REACH: Record<ReachState, { word: string; tone: string }> = {
   rolled_back: { word: "Rolled back", tone: "orange" },
   waiting: { word: "Not live yet", tone: "muted" },
 };
-
-/** What proves each service's version, by `repository#target` (lib/deploys/status serviceProof): the page has the targets,
- *  the rows below only their names. */
-export const ServiceProofs = createContext<ReadonlyMap<string, ServiceProof>>(new Map());
 
 /** A deploy that went live says "Live" only where the service answered with its version. */
 const DEPLOYED: Record<ProofState, { word: string; tone: string; note: string }> = {

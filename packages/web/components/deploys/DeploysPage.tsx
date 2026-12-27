@@ -18,7 +18,7 @@ import { useShipping } from "../../hooks/useSyncShipping";
 import { useMergeQueues } from "../../hooks/useMergeQueues";
 import { useShipPulse } from "../../hooks/useShipPulse";
 import { serviceProof, type ProofState } from "../../lib/deploys/status";
-import { ServiceProofs } from "./ChangeFacts";
+import { ServiceProofs } from "../../lib/deploys/serviceProofs";
 import { isGoing, orderTargets, productionOf, recordTargets, targetNow, targetTone, type DeployTargetRow, type TargetTone } from "../../lib/deploys/targets";
 import { projectsOf, projectsOn, toggleProject, type ProjectTone } from "../../lib/deploys/projects";
 import { useSyncRepoIcons } from "../../hooks/useSyncRepoIcons";
@@ -90,7 +90,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   // Web goes live before the backend that answers it: a failed read with nothing stored reads as unavailable.
   const shipping = useShipping(workspace);
   // Asked only while something runs: a page with nothing shipping reads no signs of life.
-  const { pulse, failed: pulseFailed } = useShipPulse(shipping.shipping?.runs.some((r) => r.status === "running") ? workspace : null);
+  const { pulse, asking: pulseAsked, failed: pulseFailed } = useShipPulse(shipping.shipping?.runs.some((r) => r.status === "running") ? workspace : null);
   // Each deploy card shown reads its own commits' lines from the store; the board says which are shown, and one feeder
   // per card keeps them current.
   const [lineIds, setLineIds] = useState<string[]>([]);
@@ -145,7 +145,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   const personalPrs = useOpenPullRequestsIn(shownRepos, shownRepos.every((r) => prFeeds[r]?.live));
   const personalPrsFailed = shownRepos.some((r) => prFeeds[r]?.failed);
   // Where each running change stands in its repository's own merge queue, asked only while something runs.
-  const queues = useMergeQueues(!runs?.some((r) => r.status === "running") ? [] : personal ? shownRepos : picked ? [picked.repository] : []);
+  const { queues, asking: queuesAsked } = useMergeQueues(!runs?.some((r) => r.status === "running") ? [] : personal ? shownRepos : picked ? [picked.repository] : []);
   // The targets the linked change is on are outlined, the rest dimmed: a run's change reads across every target it goes to.
   const onFocus = useMemo(() => focusTargets(allTargets, deploys, focus, reach), [allTargets, deploys, focus, reach]);
   const press = useDeployPress(teamId, deploys, productions);
@@ -193,7 +193,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
           <DeploysBoard
             key={drawn.length === 1 ? drawn[0]._id : "projects"} target={drawn[0]} projects={drawn.length > 1 ? drawn : undefined} personal production={undefined} deploys={deploys}
             heading={shown.length === 1 ? shown[0].name : shown.length === projects.length ? "All projects" : `${shown.length} projects`}
-            shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} pulseFailed={pulseFailed} queues={queues} prs={personalPrs} prsFailed={personalPrsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
+            shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} pulseFailed={pulseFailed} queues={queues} asking={{ pulse: pulseAsked, queue: queuesAsked }} prs={personalPrs} prsFailed={personalPrsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
             me={me ? String(me) : null} now={now} priorities={false} focus={focus} reach={reach} openDeploy={initialDeploy ?? null}
             show={show} mine={false} onShow={pickShow} onMine={pickMine} onClearFocus={clearFocus}
             onPress={press.open} onRollback={press.openRollback} onPause={() => {}} onLift={() => {}}
@@ -237,7 +237,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
       {picked ? (
         <ServiceProofs.Provider value={proofs}><DeploysBoard
           key={picked._id} target={picked} production={productionOf(productions, picked)} deploys={deploys}
-          shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} pulseFailed={pulseFailed} queues={queues} prs={prs} prsFailed={prsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
+          shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} pulseFailed={pulseFailed} queues={queues} asking={{ pulse: pulseAsked, queue: queuesAsked }} prs={prs} prsFailed={prsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
           me={me ? String(me) : null} now={now} priorities={priorities} focus={focus} reach={reach} openDeploy={initialDeploy ?? null}
           show={show} mine={mine} onShow={pickShow} onMine={pickMine} onClearFocus={clearFocus}
           onPress={press.open} onRollback={press.openRollback} onPause={() => press.openPause(picked, allTargets)} onLift={() => press.lift(picked)}

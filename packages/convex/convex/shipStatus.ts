@@ -32,7 +32,7 @@ export const shipQueue = action({
   args: { repository: v.string() },
   handler: async (ctx, args): Promise<MergeQueueRead> => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { state: "unread", at: Date.now(), why: "Sign in to read it" };
+    if (!userId) return { state: "no_access", at: Date.now(), why: "Sign in to read it" };
     return readMergeQueue(ctx, userId, args.repository);
   },
 });
