@@ -15,9 +15,9 @@ test("reads the waiting cards once and one window a day, then counts each card o
   };
   const report = await readStaleCards(call, since, "@ashot", now);
   expect(calls).toEqual([
-    { user: "@ashot", from: 0, to: 0, pending: true },
-    { user: "@ashot", from: since, to: since + DAY },
-    { user: "@ashot", from: since + DAY, to: now },
+    { user: "@ashot", from: 0, to: 0, pending: true, time_passed: true },
+    { user: "@ashot", from: since, to: since + DAY, time_passed: true },
+    { user: "@ashot", from: since + DAY, to: now, time_passed: true },
   ]);
   expect(report.days.map((d) => d.total)).toEqual([1, 1, 1]);
   expect(report.read).toBe(5);
