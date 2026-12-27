@@ -122,6 +122,8 @@ export function holdHostRecords(reason: string, run: (script: string) => string,
 export const HELD_CONFIG = { auto_update: false } as const;
 
 export interface HostHold {
+  /** The host had no codecast identity when setup began, so nothing runs there that must be left alone. */
+  isNew: boolean;
   /** Once cast is installed, before the account's config lands and before Claude first runs. */
   beforeConfig(): void;
   /** After every step that writes the host's settings, right before its daemon is started. */
@@ -138,6 +140,7 @@ export function startHostHold(platform: "linux" | "darwin", run: (script: string
   if (!reason) return null;
   const isNew = run(platform === "darwin" ? HOLD_NEW_MAC_DAEMON_SCRIPT : HOLD_NEW_DAEMON_SCRIPT).includes("DAEMON-OFF");
   return {
+    isNew,
     beforeConfig: () => holdHostRecords(reason, run, { config: false }),
     beforeDaemon: () => {
       try { holdHostRecords(reason, run); } catch (err) {
