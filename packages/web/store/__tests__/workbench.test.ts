@@ -696,6 +696,11 @@ describe("each page's view", () => {
     switchToWorkbench(captureWorkbench(createWorkspace(), { path: "/decisions", views: captureViews({ decision_view: { tab: "open" } }) }), nav, "/decisions");
     expect(pushed).toEqual(["/decisions"]);
 
+    // The bare Decisions page is Mine, so a layout saved on Team names Team.
+    pushed.length = 0;
+    switchToWorkbench(captureWorkbench(createWorkspace(), { path: "/decisions", views: captureViews({ decision_view: { tab: "team" } }) }), nav, "/decisions");
+    expect(pushed).toEqual(["/decisions?tab=team"]);
+
     for (const page of ["/team/activity", "/feed", "/deploys", "/prompts"]) {
       pushed.length = 0;
       switchToWorkbench(captureWorkbench(createWorkspace(), { path: page, views: captureViews({ activity_view: { group: "project" }, page_filters: { deploys: "env=prod" } }) }), nav, page);
