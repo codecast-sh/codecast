@@ -7,15 +7,15 @@ const mac = { ...base, device_id: "mac", platform: "darwin", is_remote: false, r
 const cloud = { ...base, device_id: "cloud" };
 const line = { ...base, device_id: "line", line_host: true };
 const ci = { ...base, device_id: "ci", reserved_for: "ci: codecast pool" };
-const union = { ...base, device_id: "union", reserved_for: "Union line" };
+const union = { ...base, device_id: "union", reserved_for: "Nightly backups" };
 const roster = [mac, cloud, line, ci, union];
 
-test("everyday choices exclude dedicated workers across teams, keeping personal reservations", () => {
-  expect(listedMachines(roster, null, now).map(d => d.device_id)).toEqual(["mac", "cloud"]);
+test("everyday choices exclude CI and line workers; a machine reserved for another job can still be named", () => {
+  expect(listedMachines(roster, null, now).map(d => d.device_id)).toEqual(["mac", "cloud", "union"]);
 });
 
 test("a session's current and moving workers remain visible", () => {
-  expect(listedMachines(roster, ["line", "ci"], now).map(d => d.device_id)).toEqual(["mac", "cloud", "line", "ci"]);
+  expect(listedMachines(roster, ["line", "ci"], now).map(d => d.device_id)).toEqual(["mac", "cloud", "line", "ci", "union"]);
 });
 
 test("machine names do not decide whether a host is infrastructure", () => {
