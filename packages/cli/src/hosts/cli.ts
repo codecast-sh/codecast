@@ -1072,7 +1072,7 @@ export function buildHostsCommand(parent: Command): Command {
       if (!fs.existsSync(host.keyPath)) die(`SSH key not found: ${host.keyPath}`);
       const s = inspectHost(host);
       if (s.state === "missing") die(`${instanceId} was not found in ${o.region}`);
-      upsertHost({ ...previous, ...host, platform: s.platform, user: o.user ?? previous?.user ?? (s.platform === "darwin" ? "ec2-user" : "ubuntu"), address: s.address });
+      upsertHost({ ...previous, ...host, platform: s.platform, user: o.user ?? previous?.user ?? (s.platform === "darwin" ? "ec2-user" : "ubuntu"), address: s.address, ...(o.provision && !previous ? { setupUnfinished: true } : {}) });
       console.log(`${OK} registered ${instanceId} (${s.platform === "darwin" ? "Mac" : "Linux"}, ${s.state})`);
       if (o.provision) await hosts.parseAsync(provisionArgv(instanceId, o), { from: "user" });
     });
@@ -1147,7 +1147,7 @@ export function buildHostsCommand(parent: Command): Command {
             patchHost(up.id, { user: remote.user });
           }
           const report = await provisionMacHost(remote, { skipDaemon: !o.daemon, gitIdentity: o.gitIdentity }, (m) => console.log(fmt.muted(`  ${m}`)));
-          patchHost(up.id, { deviceId: report.deviceId, platform: "darwin", idleStopMinutes: 0 });
+          patchHost(up.id, { deviceId: report.deviceId, platform: "darwin", idleStopMinutes: 0, ...(o.daemon ? { setupUnfinished: undefined } : {}) });
           console.log(`${OK} Mac ready: ${report.version}, device ${report.deviceId}`);
           await settleMacDesktop(up, remote, report);
           await reportHostNow(up.id);
@@ -1164,6 +1164,7 @@ export function buildHostsCommand(parent: Command): Command {
           // A shared host's browser runs as its own login, and any user on the box can reach its debugging port.
           onBaseInstalled: () => { patchHost(up.id, { idleStopMinutes: idle, watchdogVersion: IDLE_WATCHDOG_VERSION, ...(shared ? { shared: true, browserSync: false } : {}) }); },
         }, (m) => console.log(fmt.muted(`  ${m}`)));
+        if (o.daemon) patchHost(up.id, { setupUnfinished: undefined });
         await reportHostNow(up.id);
         console.log(`${OK} ${h.id} is a full remote service`);
         console.log(`  chrome:   ${report.chrome.trim()}`);
