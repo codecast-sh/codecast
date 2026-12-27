@@ -12,7 +12,9 @@
 # No room is not a verdict, so it waits for one (ct-113748): an exit that says
 # no machine had room yet (75: a queue stayed full; 124: the pass outlived the
 # wait; 2 naming every machine tried) is asked again after a pause, and so is
-# a cast check something killed. 70 (a watcher died, bun or tsc missing) and
+# a cast check something killed. The pause counts from the start of the ask: one
+# that waited its minutes in the queue asks again at once, since a slot that
+# frees while nobody asks for it goes to whoever is next in line (ct-119430). 70 (a watcher died, bun or tsc missing) and
 # any exit not named here get one more ask only: waiting does not install a
 # tool. A watcher that ran out of heap is asked again as cast check's
 # hint says, with the raised cap and --fresh. Asks stop at FLOW_CHECK_WAIT_S, inside
@@ -187,8 +189,16 @@ say_waiting() {
   cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
 }
 
+# The pause before the next ask: what is left of pause_s since the last one began, and at least a second of it.
+pause_left() {
+  local rest=$((pause_s - (SECONDS - asked_at)))
+  [ "$rest" -lt 1 ] && rest=$((pause_s > 0))
+  echo "$rest"
+}
+
 tries=1
 infra_asked=0
+asked_at=$SECONDS
 ask "$@"
 code=$?
 while :; do
@@ -198,10 +208,11 @@ while :; do
   if no_room_yet "$code"; then
     [ "$code" -gt 128 ] && last_killed=1 && killed=$((killed + 1))
     grep -q '^cast: no fit: ' "$err" && out_of_time
-    [ "$(left)" -le "$pause_s" ] && out_of_time
+    pause="$(pause_left)"
+    [ "$(left)" -le "$pause" ] && out_of_time
     why="no room yet"
     [ "$last_killed" -eq 1 ] && why="it was killed"
-    echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
+    echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause}s, $(($(left) / 60)) min left to wait" >&2
     [ "$last_killed" -eq 1 ] || [ -n "$waiting_since" ] || waiting_since=$SECONDS
     say_waiting
     # The mark is renamed into place, so whoever takes it reads it whole. One that cannot be written only means the
@@ -210,7 +221,7 @@ while :; do
     if [ -n "${FLOW_CHECK_QUEUED:-}" ] && ! still_running; then
       if { printf 'typecheck\n%s\n' "$passed" > "$FLOW_CHECK_QUEUED.new" && mv -f "$FLOW_CHECK_QUEUED.new" "$FLOW_CHECK_QUEUED"; } 2>/dev/null; then marked=1; else rm -f "$FLOW_CHECK_QUEUED.new"; fi
     fi
-    sleep "$pause_s"
+    sleep "$pause"
     if [ -n "$marked" ] && ! rm "$FLOW_CHECK_QUEUED" 2>/dev/null && [ ! -e "$FLOW_CHECK_QUEUED" ]; then
       stop "stopped while it waited for a machine with room"
     fi
@@ -236,6 +247,7 @@ while :; do
     exit "$code"
   fi
   tries=$((tries + 1))
+  asked_at=$SECONDS
   kept="${passed# }"
   kept="${kept% }"
   if [ "$known" -eq 1 ] && [ "${#pending[@]}" -eq 0 ]; then
