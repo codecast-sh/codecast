@@ -132,7 +132,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
-import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary, prStatusOverlay, rememberSessionId, stampPrStatus } from "./lib/access";
+import { activeTeamMembershipFor, canAccessConversation, childrenForReader, isExpiredTemporary, prStatusOverlay, rememberSessionId, stampPrStatus } from "./lib/access";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
@@ -1215,7 +1215,8 @@ function matchChildByPrompt(
 }
 
 async function findChildConversations(
-  ctx: { db: any },
+  ctx: QueryCtx,
+  viewerId: Id<"users"> | null,
   conversationId: Id<"conversations">,
   messages: Array<{ message_uuid?: string; tool_calls?: Array<{ name: string; input: string }> }>,
 ): Promise<{
@@ -1226,11 +1227,11 @@ async function findChildConversations(
   const map: Record<string, string> = {};
 
   const CHILDREN_LIMIT = 2000;
-  const allChildren = await ctx.db
+  const allChildren = await childrenForReader(ctx, viewerId, await ctx.db
     .query("conversations")
     .withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", conversationId))
     .order("desc")
-    .take(CHILDREN_LIMIT);
+    .take(CHILDREN_LIMIT));
 
   const subagentChildren = allChildren.filter((c: any) => c.is_subagent || !c.parent_message_uuid);
   const PREVIEW_LIMIT = 24;
@@ -2569,7 +2570,7 @@ export const getConversationWithMeta = query({
       || "New Session";
 
     const { children: childConversations, map: childByParentUuid, agentNameEntries } =
-      await findChildConversations(ctx, conversation._id, []);
+      await findChildConversations(ctx, authUserId, conversation._id, []);
 
     const parentConversationId = await resolveSpawnParentId(ctx, conversation);
 
@@ -2785,7 +2786,7 @@ export const getConversationMessages = query({
 
     const { children: childConversations, map: childConversationMap, agentNameEntries } =
       messages.length > 0
-        ? await findChildConversations(ctx, args.conversation_id, messages)
+        ? await findChildConversations(ctx, authUserId, args.conversation_id, messages)
         : { children: [], map: {}, agentNameEntries: [] };
 
     return {
