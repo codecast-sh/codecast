@@ -47,14 +47,20 @@ export function nextUntil(current: DecisionUntil | undefined, input: UntilInput 
   };
 }
 
+/** The time of a card asked again. Asked without one it keeps the time it had, unless that has passed: it is a new ask,
+ *  and must not arrive already late. */
+export function reaskedUntil(current: DecisionUntil | undefined, input: UntilInput | undefined, now: number): DecisionUntil | undefined {
+  return input === undefined && untilPassed(current, now) ? undefined : nextUntil(current, input);
+}
+
 /** Whether the sentence differs. It is wording, so a card whose sentence changes is read again; its time alone is not. */
 export function untilReworded(current: DecisionUntil | undefined, next: DecisionUntil | undefined): boolean {
   return (current?.then ?? "") !== (next?.then ?? "");
 }
 
-/** Whether an answer is now due sooner than the person last saw: an earlier time, or a first one on a card without. */
+/** Whether an answer is now due sooner than the person last saw: an earlier time, or a first one the card shows. */
 export function untilSooner(current: DecisionUntil | undefined, next: DecisionUntil | undefined): boolean {
-  return !!next && (!current || next.at < current.at);
+  return !!next && (current ? next.at < current.at : !!next.then);
 }
 
 export const untilPassed = (until: Pick<DecisionUntil, "at"> | null | undefined, now: number): boolean => !!until && until.at <= now;
@@ -92,12 +98,12 @@ export type UntilWords = {
   short: string;
 };
 
-/** What a card says about its time, or null when it says nothing. Before the time, a card shows it only with the sentence
- *  on what happens without an answer; without one the time is there to notice that it passed. */
+/** What a card says about its time, or null when it says nothing. Before the time, a card shows it with the sentence on
+ *  what happens without an answer, or once it was moved, which is never unseen; a bare first time only notices that it passed. */
 export function untilWords(until: DecisionUntil | null | undefined, now: number, timeZone?: string): UntilWords | null {
   if (!until) return null;
   const passed = untilPassed(until, now);
-  if (!passed && !until.then) return null;
+  if (!passed && !until.then && until.moved_from === undefined) return null;
   const extra = {
     ...(until.moved_from !== undefined ? { moved: `Moved from ${untilTime(until.moved_from, timeZone)}` } : {}),
     ...(until.then ? { then: until.then } : {}),
