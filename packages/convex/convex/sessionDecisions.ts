@@ -72,7 +72,7 @@ import { RUN_OPTION, RUN_OPTIONS, parseRunCommand } from "@codecast/shared/contr
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
-import { invalidUntil, nextUntil, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
+import { invalidUntil, nextUntil, reaskedUntil, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
 import { tellSooner, untilInput } from "./lib/cardUntil";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
@@ -1346,7 +1346,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       default_option: args.default_option,
       impact: args.impact ?? existing.impact,
       impact_reason: args.impact !== undefined ? args.impact_reason : existing.impact_reason,
-      until: nextUntil(existing.until, args.until),
+      until: reaskedUntil(existing.until, args.until, now),
       kind,
       category,
       category_proposed: args.category,
@@ -1365,13 +1365,13 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       project_path: conversation.project_path,
     });
     if (checked && await runOfStation(ctx, conversation)) await stopReplacedReaders(ctx, existing);
-    await tellSooner(ctx, existing, nextUntil(existing.until, args.until), now);
     const open_pages = await bindCardPages(ctx, existing._id);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
     if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
     if (updated) await refreshHolder(ctx, updated, now);
     if (!checked) await escalateIfWaitedOn(ctx, existing._id, now);
+    await tellSooner(ctx, existing, now);
     return {
       id: existing._id,
       short_id: existing.short_id,
@@ -1634,13 +1634,13 @@ export const edit = mutation({
       updated_at: now,
     });
     if (reread && await runOfStation(ctx, await ctx.db.get(row.conversation_id))) await stopReplacedReaders(ctx, row);
-    await tellSooner(ctx, row, until, now);
     const open_pages = await bindCardPages(ctx, row._id);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
       const updated = await ctx.db.get(row._id);
       if (updated) await refreshHolder(ctx, updated, now);
     }
+    await tellSooner(ctx, row, now);
     return {
       id: row._id,
       short_id: row.short_id,
@@ -2500,7 +2500,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // what replaced it. Unfiltered: a superseded decision's own page opens and says what replaced it (line-versions.md LV3).
 async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>, originMemo?: OriginMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
+  return { decision: { ...live, until: row.until ?? null, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
