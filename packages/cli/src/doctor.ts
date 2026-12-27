@@ -480,7 +480,8 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
       const slugsOf = (subset: typeof rows) => [...new Set(subset.map((r) => r.slug))].join(", ");
       const stale = rows.filter((r) => r.state === "stale");
       const missing = rows.filter((r) => r.state === "missing");
-      if (stale.length === 0 && missing.length === 0) {
+      const unkeyed = rows.filter((r) => r.state === "unkeyed");
+      if (stale.length === 0 && missing.length === 0 && unkeyed.length === 0) {
         return {
           ok: true,
           detail: `${rows.length} section(s) in ${files.length} file(s) match cast v${deps.version} (${guidanceMode()})`,
@@ -493,7 +494,12 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
         stale.length ? `${slugsOf(stale)} written by ${stamps}, not v${deps.version}` : "",
         missing.length ? `${slugsOf(missing)} enabled but absent` : "",
       ].filter(Boolean);
-      return { ok: false, warn: true, detail: `${parts.join("; ")} — run \`cast install --all\`` };
+      const details = [
+        parts.length ? `${parts.join("; ")} — run \`cast install --all\`` : "",
+        // Not --all: that would also turn on what the person turned off.
+        unkeyed.length ? `${slugsOf(unkeyed)} installed with no on/off key in config.json — run \`cast install <name>\` for each to keep it, with --disable to remove it` : "",
+      ].filter(Boolean);
+      return { ok: false, warn: true, detail: details.join("; ") };
     },
   });
 

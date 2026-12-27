@@ -22,10 +22,10 @@
  *    binaries; unpushed commits ride along as ancestors of its parent. Nothing is
  *    reconstructed from tool calls, so bash-mediated and hand edits are included —
  *    the tree is ground truth, an edit log is a story about it.
- * 3. SECRETS CANNOT TRAVEL. `git add -A` respects .gitignore, so a gitignored
- *    .env is excluded by git itself. This is stronger than a deny list: there is
- *    no list to keep current and no bug that could add one. A secret written to
- *    a file git does not ignore (`cast vault get x > creds.json`) is caught
+ * 3. SECRETS STAY. `git add -A` respects .gitignore, and an .env file git does
+ *    not track is left out whether or not anyone ignored it (isEnvFilePath).
+ *    Nothing is pushed unless the remote asks a stranger to sign in
+ *    (remoteReaders.ts). A secret written to another file git does not ignore (`cast vault get x > creds.json`) is caught
  *    before the push instead: knownValuesInPush reads every file the push would
  *    upload for the daemon's known values (the Vault's among them), and the
  *    daemon holds the push back while one is there.
@@ -47,6 +47,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { runWipPush } from "./wipPush.js";
+import { remoteReaders } from "./remoteReaders.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -54,7 +55,7 @@ const execFileAsync = promisify(execFile);
  * `ls-remote --heads` does not list it. Not refs/heads/* — see property 4. */
 export const WIP_REF_PREFIX = "refs/codecast/wip";
 
-export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine.";
+export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine. Snapshots stay on that machine when the repository is public or codecast cannot confirm it is private.";
 
 export const BRANCH_TRAILER = "codecast-branch";
 
@@ -70,6 +71,13 @@ export interface WipSnapshot {
   /** Tree hash — cheap identity for "has anything changed since last time". */
   tree: string;
 }
+
+/**
+ * An environment file (`.env`, `.env.local`, `.envrc`, …) or something in a
+ * folder named like one. A snapshot that may be pushed carries only those HEAD
+ * tracks, whether or not anyone ignored the rest.
+ */
+export const isEnvFilePath = (rel: string): boolean => /(?:^|\/)\.env[^/]*(?:\/|$)/i.test(rel);
 
 /** Where a session's snapshot lives on the remote. */
 export function wipRef(conversationId: string): string {
@@ -295,6 +303,10 @@ async function isPartialClone(cwd: string): Promise<boolean> {
  * out of the remote's GC. An older push still running cannot undo a newer one:
  * the remote refuses an update whose ref moved after the push read it.
  *
+ * Never to a repository that can be read without signing in, nor to one whose
+ * server does not say (`staysLocal`): the hidden ref is readable by everyone
+ * who can fetch the repo.
+ *
  * `cannotFinish`: it ran out its limit and was ended with its children, or the
  * clone lacks objects the push needs. Trying again soon fails the same way.
  */
@@ -308,9 +320,15 @@ export async function pushWipSnapshot(
      * that works for this repo (gitIdentity.gitEnvFor). */
     env?: NodeJS.ProcessEnv;
     timeoutMs?: number;
+    /** The question asked of the remote's server, for tests. */
+    fetchImpl?: typeof fetch;
   },
-): Promise<{ ok: boolean; error?: string; permanent?: boolean; cannotFinish?: boolean }> {
+): Promise<{ ok: boolean; error?: string; permanent?: boolean; cannotFinish?: boolean; staysLocal?: boolean }> {
   if (!opts.conversationIds.length) return { ok: true };
+  const readers = await remoteReaders(cwd, opts.remote, opts.fetchImpl);
+  if (readers !== "signed_in") {
+    return { ok: false, staysLocal: true, error: readers === "anyone" ? "anyone can read this repository without signing in" : "could not tell whether this repository can be read without signing in" };
+  }
   // With no fetching on demand, the push must learn what origin has by asking:
   // the refs origin lists may all be newer than this clone, and git would then
   // pack history whose blobs the clone never had. Nor may it send a thin pack:
@@ -433,6 +451,24 @@ export interface RestoreResult {
   applyError?: string;
 }
 
+/** A snapshot that is there, or may be, and was left where it is: the clone is untouched. */
+export interface NotRestored extends Partial<Record<keyof RestoreResult, undefined>> {
+  notRestored: string;
+  /** What went wrong, for this machine's log only: it can name a path. */
+  detail?: string;
+}
+
+/** Asks again after each pause while `unclear`, so one lost answer does not decide. */
+async function askAgain<T>(ask: () => Promise<T>, unclear: (answer: T) => boolean, pausesMs: readonly number[]): Promise<T> {
+  let answer = await ask();
+  for (const ms of pausesMs) {
+    if (!unclear(answer)) break;
+    await new Promise((done) => setTimeout(done, ms));
+    answer = await ask();
+  }
+  return answer;
+}
+
 /**
  * Reproduce the source's working tree in `cwd` from its pushed snapshot.
  *
@@ -453,27 +489,53 @@ export interface RestoreResult {
  * natively — git already does this better than a patch can.
  *
  * Returns null when no snapshot exists for the session (the normal case for a
- * source on an older CLI): the caller keeps the plain clone.
+ * source on an older CLI), or when anyone can read the repository: only a
+ * remote that asks for a sign-in gets new ones (pushWipSnapshot), so one found
+ * there is old, and restoring it would put the clone behind work pushed since.
+ * The caller keeps the plain clone.
+ *
+ * Without a clear answer from the remote, asked a few times, or when a step
+ * here fails, it says so (`notRestored`), so the caller can tell the person.
+ * It never throws.
  */
-export async function restoreWipSnapshot(
-  cwd: string,
-  opts: { remote: string; conversationId: string },
-): Promise<RestoreResult | null> {
+export async function restoreWipSnapshot(cwd: string, opts: RestoreOptions): Promise<RestoreResult | NotRestored | null> {
+  try {
+    return await restoreFromRemote(cwd, opts);
+  } catch (e) {
+    return { notRestored: "restoring it failed on this machine", detail: (e as Error)?.message ?? String(e) };
+  }
+}
+
+type RestoreOptions = { remote: string; conversationId: string; /** The question asked of the remote's server, and the pauses before it is asked again, for tests. */ fetchImpl?: typeof fetch; pausesMs?: readonly number[] };
+
+async function restoreFromRemote(cwd: string, opts: RestoreOptions): Promise<RestoreResult | NotRestored | null> {
   const ref = wipRef(opts.conversationId);
+  const pauses = opts.pausesMs ?? [2_000, 5_000];
+  const listed = await askAgain(() => gitTry(cwd, ["ls-remote", opts.remote, ref]), (a) => a === null, pauses);
+  if (listed === null) return { notRestored: "the remote did not answer, so whether it holds a snapshot of that work is not known" };
+  if (!listed.trim()) return null;
+  const readers = await askAgain(() => remoteReaders(cwd, opts.remote, opts.fetchImpl), (a) => a === "unknown", pauses);
+  if (readers === "anyone") return null;
+  if (readers !== "signed_in") return { notRestored: `the remote holds a snapshot of it at ${ref}, but did not say whether it still takes new ones, so this one may be old` };
   // Fetch into the same ref name locally so the object is reachable and named.
-  if ((await gitTry(cwd, ["fetch", "--force", opts.remote, `${ref}:${ref}`])) === null) return null;
+  if ((await askAgain(() => gitTry(cwd, ["fetch", "--force", opts.remote, `${ref}:${ref}`]), (a) => a === null, pauses)) === null) {
+    return { notRestored: `the remote holds a snapshot of it at ${ref}, but it could not be fetched` };
+  }
 
   const sha = await gitTry(cwd, ["rev-parse", ref]);
-  if (!sha) return null;
 
-  const message = (await gitTry(cwd, ["show", "-s", "--format=%B", sha])) ?? "";
-  const branch = parseSnapshotTrailer(message, BRANCH_TRAILER);
+  const message = sha && (await gitTry(cwd, ["show", "-s", "--format=%B", sha]));
+  const branch = message && parseSnapshotTrailer(message, BRANCH_TRAILER);
   const base = await gitTry(cwd, ["rev-parse", `${sha}^`]);
-  if (!branch || !base) return null; // foreign/non-snapshot ref — leave the clone alone
+  if (!sha || !branch || !base) return { notRestored: `what the remote holds at ${ref} could not be read as a snapshot` }; // leave the clone alone
 
   // -B: create or reset the branch to the source's HEAD. Safe because this is a
   // fresh reparent checkout, not a tree anyone is working in.
-  if ((await gitTry(cwd, ["checkout", "-B", branch, base])) === null) return null;
+  try {
+    await git(cwd, ["checkout", "-B", branch, base]);
+  } catch (e) {
+    return { notRestored: `the remote holds a snapshot of it at ${ref}, but its branch could not be checked out here`, detail: (e as Error)?.message ?? String(e) };
+  }
 
   // Same tree as base = the source was clean. Nothing to reproduce, and skipping
   // the rewrite keeps a clean checkout untouched.

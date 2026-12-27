@@ -21,6 +21,7 @@ import {
   credentialContentReason, homeRelative, kindForPath, parseGitConfigList, parseJsonLoose, portableText, projectClaudeMcp, renderGitconfig, type GitConfigPair, type MirrorKind,
 } from "./transform.js";
 import { isFolderGone } from "./heldProjects.js";
+import { isKeyAt, isListedKey, KEY_FILE_REASON } from "./keyFiles.js";
 import type { TouchLedger } from "./ledger.js";
 
 import {
@@ -42,6 +43,8 @@ export interface MirrorEntry {
   bytes: Buffer;
   /** The managed root it belongs to (first path segment(s)), for size reports. */
   root: string;
+  /** Where the file is once links are resolved, home-relative. */
+  real?: string;
 }
 
 export interface SkippedEntry {
@@ -66,6 +69,7 @@ export interface CollectOptions {
 }
 
 export interface Inventory {
+  /** What travels. A key that stays (keyFiles.ts) is in `skipped`, with KEY_FILE_REASON. */
   entries: MirrorEntry[];
   skipped: SkippedEntry[];
   excludesApplied: string[];
@@ -199,7 +203,8 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
       bytes = await fd.readFile();
     } finally { await fd.close(); }
     if (script && !isPortableScript(bytes, home)) { totalBytes -= stat.size; skip(rel, "not a portable text script"); return; }
-    const credential = !shell && !isActiveConfig(kind) && credentialContentReason(bytes);
+    // Whether a key travels is decided by its path at the end of the walk, whatever is in it.
+    const credential = !shell && !isKeyAt(rel, homeRelative(real, realHome) ?? rel) && !isActiveConfig(kind) && credentialContentReason(bytes);
     if (credential) { totalBytes -= stat.size; skip(rel, credential); return; }
     const hooks = await portableHooks(bytes, path.join(home, rel), home, kind);
     bytes = hooks.bytes;
@@ -207,7 +212,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     const text = portableText(bytes);
     if (text !== null) warnings.push(...commandCompatibilityWarnings(text, rel));
     totalBytes += bytes.length - stat.size;
-    const entry = { path: rel, kind, mode: fileMode(stat), bytes, root: rootOf(rel) };
+    const entry = { path: rel, kind, mode: fileMode(stat), bytes, root: rootOf(rel), real: homeRelative(real, realHome) ?? rel };
     entries.set(rel, entry);
     if (shell) shellEnv.add(rel);
     referenceQueue.push(entry);
@@ -324,6 +329,13 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     }
   }
 
+
+  // Here, so the push and the setup report (cloud/env) agree on what stays. What a key names was followed like any other file's references.
+  for (const { path: rel, real = rel } of [...entries.values()]) {
+    if (!isKeyAt(rel, real) || isListedKey(rel, real, includes)) continue;
+    entries.delete(rel);
+    skipped.push({ path: rel, reason: KEY_FILE_REASON });
+  }
 
   const list = [...entries.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const total = list.reduce((n, e) => n + e.bytes.length, 0);

@@ -434,6 +434,8 @@ export interface SubmitInput {
   maxUploadMb?: number;
   queueWaitS?: number;
   quiet?: boolean;
+  /** Why the run may use a host reserved for one job, kept on its record. */
+  reservedWhy?: string;
   io?: Out;
   id?: string;
   timings?: Record<string, number>;
@@ -492,6 +494,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     sha: snap.sha,
     base: snap.base,
     dirty: snap.dirty,
+    ...(input.reservedWhy ? { reservedWhy: input.reservedWhy } : {}),
     createdAt: Date.now(),
     timings,
     uploadBytes: est.bytes,

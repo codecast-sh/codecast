@@ -93,7 +93,9 @@ import { secretValueTables } from "./secretValuesSchema";
 import { accessLogTables } from "./accessLogSchema";
 import { sessionRecapTables } from "./sessionRecapsSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
+import { messageGistTables } from "./messageGistsSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
+import { pageClearTables } from "./pageClearsSchema";
 import { agentTaskTables } from "./agentTasksSchema";
 import { decisionValidator, intentSourceValidator, milestoneValidator, questionValidator, scoreValidator } from "./lib/initiativeValidators";
 import { orgTables } from "./orgSchema";
@@ -186,6 +188,7 @@ export default defineSchema({
   ...momentsTables,
   ...liveArtifactTables,
   ...pageStateTables,
+  ...pageClearTables,
   ...dataQueryTables,
   ...deployTables,
   ...lineTrialTables,
@@ -201,6 +204,7 @@ export default defineSchema({
   ...accessLogTables,
   ...sessionRecapTables,
   ...teamReadKeyTables,
+  ...messageGistTables,
   ...dataDeletionTables,
   // Triggers (`cast trigger`): the triggers, their edit history and precheck skips.
   ...agentTaskTables,
@@ -7622,6 +7626,10 @@ export default defineSchema({
     // open it. Set by the server whenever the page's workspace or publishing
     // device answers to such a team; never cleared while the team is regulated.
     team_gate: v.optional(v.id("teams")),
+    // Card gate: the page was published with a decision card, so only its owner
+    // and the team of one of these cards may open it (lib/cardPages). Empty
+    // until the card is posted. Cleared when the owner opens the page on purpose.
+    card_gate: v.optional(v.array(v.id("session_decisions"))),
     thumb_storage_id: v.optional(v.id("_storage")),
     // Who created the CURRENT version when it came from a link/team editor
     // (absent for owner publishes). Carried into artifact_versions when the

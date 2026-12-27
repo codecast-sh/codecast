@@ -25,7 +25,8 @@ import { readyHostHome, type ReadyHostHomeReport } from "../prepare.js";
 import { refreshRemoteCheckout } from "../transfer.js";
 import { describeHostSetup, runHostSetup, resolveHostSpec } from "../hostSetup.js";
 import { sshHostSide } from "../liveSync.js";
-import { registerProjectContext } from "../mirror/projectRefresh.js";
+import { keyCheckouts } from "../mirror/keyFiles.js";
+import { readProjectRegistrations, registerProjectContext, type ProjectRegistration } from "../mirror/projectRefresh.js";
 import type { SnapshotResult } from "../syncSide.js";
 import { parityKey, type ParityLedger } from "./parity.js";
 import { GIT_PUSH } from "../../gitPush.js";
@@ -50,6 +51,8 @@ export interface ApplyDeps {
   sameBytes?: (rels: string[]) => Set<string>;
   /** The config mirror push that carries each repository's project context. */
   pushMirror?: () => Promise<unknown>;
+  /** The project folders this laptop mirrors to the host, and where each is there. */
+  projects?: () => ProjectRegistration[];
   /** Re-establish the ssh connection after a transport failure. */
   reconnect?: () => Promise<void>;
   /** Called after each step, so the report on disk is never behind by more than one step. */
@@ -495,20 +498,26 @@ export function settleHome(ledger: ParityLedger, plan: EnvPlan, home: ReadyHostH
 }
 
 function verify(ledger: ParityLedger, plan: EnvPlan, landed: Array<{ repo: RepoPlan; remote: string }>, deps: ApplyDeps, mirrorErrors = new Map<string, string>()): void {
-  const configFiles = plan.mirror.entries.map((e) => e.path);
+  const hostHome = remoteHome(deps.host);
+  const projects = (deps.projects ?? (() => readProjectRegistrations(deps.host, undefined, deps.cloudId)))().filter((p) => !p.retired && fs.existsSync(p.sourceRoot));
+  // Each file with where the push puts it on the host.
+  const config = plan.mirror.entries.flatMap((e) => {
+    const checkouts = keyCheckouts(e, projects, deps.home, hostHome);
+    return (checkouts.length ? checkouts.map((c) => c.dest) : [e.path]).map((dest) => ({ root: e.root, dest }));
+  });
   const loginFiles = Object.keys(plan.loginPaths).map((p) => p.replace(/^~\//, ""));
   const agentPaths = landed.flatMap(({ repo, remote }) => (repo.agentKey ? (repo.snapshot.agentPaths ?? []).map((p) => path.posix.join(remote, p)) : []));
   const folderPaths = plan.folders.filter((f) => ledger.get(f.key)?.status === "carried").map((f) => ledger.get(f.key)!.detail!).filter(Boolean);
   let probe: ProbeOutput;
   try {
-    probe = (deps.probe ?? ((i) => probeHost(deps.host, i)))({ files: [...configFiles, ...loginFiles], paths: [...agentPaths, ...folderPaths] });
+    probe = (deps.probe ?? ((i) => probeHost(deps.host, i)))({ files: [...config.map((c) => c.dest), ...loginFiles], paths: [...agentPaths, ...folderPaths] });
   } catch (e) {
     ledger.scope.push(`the host could not be checked after the carry: ${(e as Error).message}`);
     return;
   }
   // Config: an item is a root; any of its files missing fails it, naming them.
   const missingByRoot = new Map<string, string[]>();
-  for (const e of plan.mirror.entries) if (probe.missing.has(e.path)) missingByRoot.set(e.root, [...(missingByRoot.get(e.root) ?? []), e.path]);
+  for (const { root, dest } of config) if (probe.missing.has(dest)) missingByRoot.set(root, [...(missingByRoot.get(root) ?? []), dest]);
   for (const [root, files] of missingByRoot) {
     const key = parityKey("config", `~/${root}`);
     if (ledger.get(key)?.status === "carried") ledger.settle(key, "failed", { reason: `${files.length} file${files.length === 1 ? "" : "s"} not on the host after the mirror: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ", …" : ""}` });
@@ -517,7 +526,6 @@ function verify(ledger: ParityLedger, plan: EnvPlan, landed: Array<{ repo: RepoP
     const key = parityKey("login", id);
     if (probe.missing.has(remotePath.replace(/^~\//, "")) && ledger.get(key)?.status === "carried") ledger.settle(key, "failed", { reason: `${remotePath} is not on the host` });
   }
-  const hostHome = remoteHome(deps.host);
   const claimed = new Set<string>();
   for (const { repo, remote } of landed) {
     const rel = path.posix.relative(hostHome, remote);

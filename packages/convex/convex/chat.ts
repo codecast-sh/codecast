@@ -101,6 +101,7 @@ import { onRoomLine, roomTakesTurns, type RoundResult } from "./chatRounds";
 import { openaiFetch } from "./lib/openai";
 import { upsertRead, touchThreadReads } from "./lib/chatReadState";
 import { notifyChat, threadParticipants, channelAudience, presentMembers } from "./lib/chatNotify";
+import { storageBlob } from "./lib/storageUrl";
 
 type ReadCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 
@@ -3001,7 +3002,7 @@ export const transcribeVoiceNote = internalAction({
     let content = "";
     if (process.env.OPENAI_API_KEY) {
       try {
-        const audio = await ctx.storage.get(args.storage_id);
+        const audio = await storageBlob(ctx, args.storage_id);
         if (audio) {
           const form = new FormData();
           // The extension is what the API reads the container off; the walkie

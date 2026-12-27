@@ -62,8 +62,8 @@ describe("files shared in Slack", () => {
     }
   });
   test("a file link names its Slack file id; a link elsewhere is not one", () => {
-    const link = "📎 [image.png](https://union-app.slack.com/files/U05J1KXRSHX/F0C5UMXCA1Y/image.png)";
-    expect(slackFileLinkLines(`oh i know him\n\n${link}`)).toEqual([{ line: link, file_id: "F0C5UMXCA1Y" }]);
+    const link = "📎 [image.png](https://union-app.slack.com/files/U0EXAMPLE01/F0EXAMPLE01/image.png)";
+    expect(slackFileLinkLines(`here is the picture\n\n${link}`)).toEqual([{ line: link, file_id: "F0EXAMPLE01" }]);
     expect(slackFileLinkLines("📎 [x](https://example.com/files/U1/F1/x)")).toEqual([]);
   });
 });

@@ -629,20 +629,20 @@ describe("decideAutoSwitch", () => {
   });
 
   test("a pegged model week benches an account only for sessions on that model", () => {
-    // 2026-10-04: an Opus fleet hopped joannagerkin (97% of its week) ->
+    // 2026-10-04: an Opus fleet hopped pool-extra (97% of its week) ->
     // apetrosian (99%) -> ..., each spent within minutes, while claude2 sat at
     // 1% of its week with only its Fable week pegged.
     const day = 86_400_000;
     const at = Date.parse("2026-10-04T14:28:00Z");
     const profiles = [
       {
-        name: "jordanbelman357",
-        email: "jordan@x.com",
+        name: "examplelogin",
+        email: "login@x.com",
         usage: { fetched_at: at - 60_000, session: { percent: 100, resets_at: at + 3600_000 }, weekly: { percent: 37, resets_at: at + 6 * day } },
       },
       {
-        name: "joannagerkin",
-        email: "joanna@x.com",
+        name: "pool-extra",
+        email: "extra@x.com",
         usage: {
           fetched_at: at - 60_000,
           session: { percent: 0 },
@@ -662,9 +662,9 @@ describe("decideAutoSwitch", () => {
       },
     ];
     const decide = (models: string[]) =>
-      decideAutoSwitch({ now: at, parkedAt: at - 120_000, activeEmail: "jordan@x.com", profiles, attempts: [], models });
+      decideAutoSwitch({ now: at, parkedAt: at - 120_000, activeEmail: "login@x.com", profiles, attempts: [], models });
     expect(decide(["claude-opus-5-5"])).toEqual({ action: "switch", profile: "claude2" });
-    expect(decide(["claude-fable-5-1"])).toEqual({ action: "switch", profile: "joannagerkin" });
+    expect(decide(["claude-fable-5-1"])).toEqual({ action: "switch", profile: "pool-extra" });
   });
 
   test("only a snapshot newer than the attempt plus the settle margin counts as evidence", () => {

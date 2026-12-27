@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { type CloudAgentSetupBlock, syncHoldOf, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { PRESENCE_BUCKET_MS } from "@codecast/convex/convex/presenceState";
 import { useInboxStore } from "../store/inboxStore";
 
@@ -110,6 +111,8 @@ export interface DaemonHealthInput {
   daemon_loop_freeze_1h_ms?: number | null;
   daemon_loop_freeze_max_ms?: number | null;
   daemon_loop_freeze_top?: string | null;
+  /** Why this machine sends no transcripts for now (syncHoldOf). */
+  daemon_sync_hold?: string | null;
   /** Set when the two stamps above were floored to a grid before they reached
    *  us, so the restart rule can compare them on that same grid. The device
    *  roster floors last_seen to the minute (bucketTs in convex/presenceState.ts)
@@ -133,7 +136,7 @@ export type DaemonHealth =
   | { kind: "overloaded"; freezeMs: number; hourMs?: number; maxMs?: number; topCause?: string }
   // `pending` is the logical op count; `messages`/`conversations` are the honest
   // backlog depth so the chip can say "syncing N messages across M convos".
-  | { kind: "sync_stalled"; pending: number; messages: number; conversations: number; stalledMs: number }
+  | { kind: "sync_stalled"; pending: number; messages: number; conversations: number; stalledMs: number; reason?: string }
   // The same backlog, but ops are completing: the daemon is draining it in
   // order and the old head is how far behind it is, not a symptom. `behindMs`
   // is the head's age, `noProgressMs` how long since the last success.
@@ -178,6 +181,7 @@ export interface DaemonDeviceRow {
   pending_sync_messages?: number | null;
   pending_sync_conversations?: number | null;
   sync_no_progress_ms?: number | null;
+  cloud_agent_blocks?: CloudAgentSetupBlock[];
   // A cloud host (`cast browser --remote`, a remote Mac) rather than a machine
   // the user sits at.
   is_remote?: boolean | null;
@@ -212,6 +216,7 @@ export function deviceHealthInput(d: DaemonDeviceRow): DaemonHealthInput {
     daemon_pending_sync_messages: d.pending_sync_messages,
     daemon_pending_sync_conversations: d.pending_sync_conversations,
     daemon_sync_no_progress_ms: d.sync_no_progress_ms,
+    daemon_sync_hold: syncHoldOf(d),
   };
 }
 
@@ -276,12 +281,14 @@ export function computeDaemonHealth(
   // can act on.
   const pending = user?.daemon_pending_sync_count ?? 0;
   const oldest = user?.daemon_oldest_pending_ms ?? 0;
+  const backlog = {
+    pending,
+    messages: user?.daemon_pending_sync_messages ?? 0,
+    conversations: user?.daemon_pending_sync_conversations ?? 0,
+  };
+  // The daemon says itself why it sends nothing, with or without a backlog yet.
+  if (user?.daemon_sync_hold) return { kind: "sync_stalled", ...backlog, stalledMs: oldest, reason: user.daemon_sync_hold };
   if (pending > 0 && oldest >= SYNC_STALL_AFTER_MS) {
-    const backlog = {
-      pending,
-      messages: user?.daemon_pending_sync_messages ?? 0,
-      conversations: user?.daemon_pending_sync_conversations ?? 0,
-    };
     // The head's age alone cannot tell a stall from a long backlog drained in
     // order: both keep an old head for minutes. The daemon also reports how
     // long it has completed nothing; a success inside the stall window means
@@ -404,7 +411,7 @@ export function useDaemonHealth(deviceId: string | null | undefined, opts?: { gr
     const row = deviceId
       ? (s.machineRoster as DaemonDeviceRow[]).find((d) => d.device_id === deviceId)
       : undefined;
-    return row ? ROSTER_SIG_FIELDS.map((f) => (row[f] === true ? "1" : sigCell(row[f]))).join("|") : "";
+    return row ? ROSTER_SIG_FIELDS.map((f) => (row[f] === true ? "1" : sigCell(row[f]))).concat(sigCell(syncHoldOf(row))).join("|") : "";
   });
   const row = useMemo<DaemonDeviceRow | null>(() => {
     if (!rosterSig) return null;
@@ -418,6 +425,7 @@ export function useDaemonHealth(deviceId: string | null | undefined, opts?: { gr
       loop_freeze_1h_ms: num(10), loop_freeze_max_ms: num(11),
       loop_freeze_top: v[12] || undefined,
       sync_no_progress_ms: num(13),
+      cloud_agent_blocks: v[14] ? [{ provider: VAULT_LIST_BLOCK, kind: "access", reason: v[14] }] : undefined,
     };
   }, [rosterSig]);
   const { now, wokeAt } = useSyncExternalStore(subscribeClock, getClock, getServerClock);

@@ -367,3 +367,9 @@ describe("sessionErrorFor", () => {
     expect(sessionErrorFor("the work tree is dirty", false, ["work"])).toBe("the work tree is dirty");
   });
 });
+
+test("a start refused for a pooled copy this machine is not running on names neither account to anyone else", () => {
+  const text = `Not started: account "${POOLED}" is a pooled copy, and this machine runs on "${NAME}" now. Start without --account, or move the machine first: cast accounts use ${POOLED}`;
+  expect(sessionErrorFor(text, false)).toBe(ACCOUNT_ERROR_TEXT);
+  expect(sessionErrorFor(text, true)).toBe(text);
+});

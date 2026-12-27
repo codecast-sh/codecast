@@ -1,12 +1,12 @@
 // A park on one model's week ("You've hit your Fable limit") when most of the
 // fleet runs another model. Moving the fleet for it is wrong: one Fable session
 // hopped an Opus fleet across three accounts every few minutes (2026-11-21:
-// studiomgmt → personal226 → symmetrylabs → studiomgmt), because six of seven
+// pool-one → pool-two → pool-three → pool-one), because six of seven
 // accounts report no Fable meter and each looked open. Model-scoped weeks are
 // per account, though, so the parked session alone can move: it is pinned to
 // an account whose meter PROVES room on that model and restarted there, and
 // the fleet stays where it is (2026-11-22: six accounts at Fable 100%,
-// adanovagreen at 22%, and auto-switch did nothing).
+// pool-four at 22%, and auto-switch did nothing).
 //
 // The pin is a per-session account (`cc_account`, the profile's launch
 // credential sourced at process start), so it needs a restart and a profile
@@ -32,12 +32,13 @@ type PinProfile = {
   setup_token?: { expires_at: number };
   token?: { expires_at: number };
   reserved_for?: string | null;
+  pool_share_id?: string;
 };
 
 /** Where a session parked on `family`'s week can go: a profile on its machine
  *  that is not the account it parked on, has not been tried for this session
- *  this week, can launch a pinned session, and proves room on `family`. Most
- *  room first. */
+ *  this week, can launch a pinned session (a pooled copy cannot: it runs only
+ *  on the machine's fleet store), and proves room on `family`. Most room first. */
 export function modelPinTarget<P extends PinProfile>(
   profiles: readonly P[],
   family: string,
@@ -46,7 +47,7 @@ export function modelPinTarget<P extends PinProfile>(
   now: number,
 ): P | undefined {
   const fits = fallbackProfiles(profiles, parkedOnEmail, now, [family]).filter(
-    (p) => !tried.includes(p.name) && profileHasToken(p, now) && hasModelRoom(p.usage, family, now),
+    (p) => !p.pool_share_id && !tried.includes(p.name) && profileHasToken(p, now) && hasModelRoom(p.usage, family, now),
   );
   return fits.sort((a, b) => modelRoomPercent(a.usage, family, now)! - modelRoomPercent(b.usage, family, now)!)[0];
 }

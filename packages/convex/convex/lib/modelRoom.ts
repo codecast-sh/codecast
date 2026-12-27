@@ -1,13 +1,14 @@
 // Proven room on one model's week: the pure reading behind model-room pins
 // (lib/modelLimitPins.ts) and the resume rule that keeps them
-// (ccAccountsShared.resumePinFor). A leaf: shared contracts only.
+// (ccAccountsShared.resumePinFor), and when a pin to a pooled copy no longer
+// holds. A leaf: shared contracts only.
 
-import { isUsageExhausted, isWindowRolled, livePercent, labeledUsageWindows, type CcUsage } from "@codecast/shared/contracts";
+import { isPoolProfileName, isUsageExhausted, isWindowRolled, livePercent, labeledUsageWindows, type CcUsage } from "@codecast/shared/contracts";
 
 /** Whether any model could make the existing usage check refuse this account.
  * If even counting EVERY model window leaves room, the fleet's models cannot
  * change the answer. Avoid reading hot transcript rows just to approve such
- * a target: Anthesis's Dec 21 switch failed during unrelated transcript writes.
+ * a target: a Dec 21 switch failed during unrelated transcript writes.
  * Potentially spent targets still need the usual majority-model check. */
 export function usageMayBlockAnyModel(usage: CcUsage | undefined | null, now: number): boolean {
   const models = usage ? labeledUsageWindows(usage).map((w) => w.name) : [];
@@ -39,3 +40,17 @@ export function hasModelRoom(usage: CcUsage | undefined | null, family: string, 
   return percent !== null && percent < 100 && !isUsageExhausted(usage, now, [family]);
 }
 
+/** Whether a pin names a pooled copy its machine is not running on (`runsOn`: fleetAccount's profile). A pooled copy runs
+ *  only on the machine's fleet store, so the resume lands on whatever the store carries, or on the machine's own login
+ *  when it carries nothing: it is judged as an unpinned session's, and the row names no account the session is not on. A
+ *  copy that was taken back, or stayed on the machine the session came from, is missing from the reported `profiles` and
+ *  known by its name. Any other missing name stays: the machine may hold a token for it that it does not report. */
+export function pooledPinOffStore(
+  pin: string | null | undefined,
+  profiles: ReadonlyArray<{ name: string; pool_share_id?: string }> | null | undefined,
+  runsOn: string | undefined,
+): boolean {
+  if (!pin || pin === runsOn || !profiles) return false;
+  const profile = profiles.find((p) => p.name === pin);
+  return profile ? !!profile.pool_share_id : isPoolProfileName(pin);
+}

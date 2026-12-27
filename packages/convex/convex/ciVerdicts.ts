@@ -19,6 +19,7 @@ import { recordCiRun, type CiRun } from "./ingest";
 import { poolOf } from "./ciLeases";
 import { isRunOfKind } from "./ciStatus";
 import { noteRunnerMainRun } from "./mainRedRunner";
+import { storageUrl } from "./lib/storageUrl";
 
 /**
  * A finished runner verdict on the pool's branch, as the github-ci source takes it: the same red-main alert and
@@ -173,7 +174,7 @@ export const log = query({
     const run = runs.find((r) => r.jobs?.some((j) => j.name === args.job));
     if (!run) throw new Error(runs.length ? `No job "${args.job}" in the runner's verdict on ${args.sha} (jobs: ${runs.flatMap((r) => (r.jobs ?? []).map((j) => j.name)).join(", ")}).` : `No runner verdict on ${args.sha}.`);
     const job = run.jobs!.find((j) => j.name === args.job)!;
-    const url = job.log_storage_id ? await ctx.storage.getUrl(job.log_storage_id) : null;
+    const url = await storageUrl(ctx, job.log_storage_id);
     return { sha: run.sha, name: run.name, job: job.name, url, encoding: "gzip" as const };
   },
 });

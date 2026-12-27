@@ -71,6 +71,12 @@ describe("a fixed pin never moves", () => {
     expect(resumePinFor({ ...parked }, device, now)).not.toBe("work");
     expect(resumePinFor({ ...parked, cc_pin_fixed: true }, device, now)).toBe("work");
     expect(resumePinFor({ cc_account: "work", cc_pin_fixed: true }, device, now)).toBe("work");
+    // A pooled copy its machine is not running on, or that left it: an ordinary pin lets go, a trigger's stays and the run stops there.
+    const pooled = { ...device, cc_accounts: { ...device.cc_accounts, profiles: [...device.cc_accounts.profiles, { name: "pool-shared", pool_share_id: "s1" }] } } as typeof device;
+    for (const cc_account of ["pool-shared", "pool-gone"]) {
+      expect(resumePinFor({ cc_account }, pooled, now)).not.toBe(cc_account);
+      expect(resumePinFor({ cc_account, cc_pin_fixed: true }, pooled, now)).toBe(cc_account);
+    }
   });
 
   test("the resume answer says the pin is fixed and leaves the row's account alone", async () => {

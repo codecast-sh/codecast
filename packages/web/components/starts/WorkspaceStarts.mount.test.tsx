@@ -36,7 +36,7 @@ mock.module("../../hooks/useRecentProjectsFeed", () => ({
 }));
 const { ComposeStartRow, RailWorkspaceStarts } = await import("./WorkspaceStarts");
 
-const LB = "/u/a/GitHub/littlebird";
+const ML = "/u/a/GitHub/meadowlark";
 const CC = "/u/a/code/codecast";
 const STUB = "stub-starts-1";
 
@@ -48,9 +48,9 @@ const real = { openCompose: initial.openCompose, updateClientUI: initial.updateC
 
 function seed(ui: Record<string, unknown>) {
   useInboxStore.setState({
-    teams: [{ _id: "tLB", name: "Littlebird" }, { _id: "tCC", name: "Codecast" }],
-    recentProjects: [{ path: LB, team_id: "tLB" }, { path: CC, team_id: "tCC" }] as any,
-    machineRoster: [{ device_id: "studio", label: "Mac Studio", local_project_roots: [LB, CC] }] as any,
+    teams: [{ _id: "tML", name: "Meadowlark" }, { _id: "tCC", name: "Codecast" }],
+    recentProjects: [{ path: ML, team_id: "tML" }, { path: CC, team_id: "tCC" }] as any,
+    machineRoster: [{ device_id: "studio", label: "Mac Studio", local_project_roots: [ML, CC] }] as any,
     clientState: { ...useInboxStore.getState().clientState, ui: { modern_style: true, ...ui } } as any,
     sessions: { [STUB]: { _id: STUB, project_path: CC, target_device_id: "studio", agent_type: "claude_code" } } as any,
     drafts: {},
@@ -88,9 +88,9 @@ describe("the rail's workspace starts", () => {
     useInboxStore.setState({ openCompose: ((_q: unknown, ctx: unknown) => { opened.push(ctx); }) as typeof real.openCompose });
     await mount(<RailWorkspaceStarts />);
     const buttons = [...host.querySelectorAll<HTMLButtonElement>("[data-rail-starts] [data-start]")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["New session in Littlebird", "New session in Codecast"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["New session in Meadowlark", "New session in Codecast"]);
     await act(() => buttons[0].click());
-    expect(opened).toEqual([{ projectPath: LB, gitRoot: LB, launch: {} }]);
+    expect(opened).toEqual([{ projectPath: ML, gitRoot: ML, launch: {} }]);
   });
 
   test("reads the recent folders once, also before any are known, and never subscribes to them", async () => {
@@ -137,14 +137,14 @@ describe("the rail's workspace starts", () => {
   test("a machine's heartbeat redraws nothing, switch on or off; a change to its folders does", async () => {
     let commits = 0;
     const beat = (patch: Record<string, unknown>) => act(() => useInboxStore.setState({
-      machineRoster: [{ device_id: "studio", label: "Mac Studio", local_project_roots: [LB, CC], ...patch }] as any,
+      machineRoster: [{ device_id: "studio", label: "Mac Studio", local_project_roots: [ML, CC], ...patch }] as any,
     }));
     const counted = <Profiler id="rail" onRender={() => { commits++; }}><RailWorkspaceStarts /></Profiler>;
     seed({});
     await mount(counted);
     commits = 0;
     for (let i = 0; i < 5; i++) await beat({ last_seen: i, online: i % 2 === 0 });
-    await beat({ local_project_roots: [LB] });
+    await beat({ local_project_roots: [ML] });
     expect(commits).toBe(0);
     await act(() => root!.unmount());
 
@@ -154,9 +154,9 @@ describe("the rail's workspace starts", () => {
     for (let i = 0; i < 5; i++) await beat({ last_seen: i, online: i % 2 === 0 });
     expect(commits).toBe(0);
     expect(host.querySelectorAll("[data-rail-starts] [data-start]")).toHaveLength(2);
-    await beat({ local_project_roots: [LB] });
+    await beat({ local_project_roots: [ML] });
     expect(commits).toBeGreaterThan(0);
-    expect([...host.querySelectorAll("[data-rail-starts] [data-start]")].map((b) => b.getAttribute("data-start"))).toEqual(["tLB"]);
+    expect([...host.querySelectorAll("[data-rail-starts] [data-start]")].map((b) => b.getAttribute("data-start"))).toEqual(["tML"]);
   });
 
   test("drawn under Modern with the switch on; nothing without the switch, or outside Modern", async () => {
@@ -179,30 +179,30 @@ describe("the rail's workspace starts", () => {
 describe("the composer's start row", () => {
   test("marks the workspace of the folder and switches on a press", async () => {
     await mount(<ComposeStartRow conversationId={STUB} />);
-    expect(chips().map((c) => [c.textContent, c.getAttribute("aria-checked")])).toEqual([["Littlebird", "false"], ["Codecast", "true"]]);
+    expect(chips().map((c) => [c.textContent, c.getAttribute("aria-checked")])).toEqual([["Meadowlark", "false"], ["Codecast", "true"]]);
     await act(() => chips()[0].click());
-    expect(row().project_path).toBe(LB);
+    expect(row().project_path).toBe(ML);
     expect(row()._start_picked).toBe(true);
     expect(chips()[0].getAttribute("aria-checked")).toBe("true");
   });
 
   test("follows the workspace the prompt names, until the person picks one", async () => {
     await mount(<ComposeStartRow conversationId={STUB} />);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird" } } as any }));
-    expect(row().project_path).toBe(LB);
-    expect(host.querySelector('[data-start="tLB"] [data-start-guessed]')).not.toBeNull();
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in meadowlark" } } as any }));
+    expect(row().project_path).toBe(ML);
+    expect(host.querySelector('[data-start="tML"] [data-start-guessed]')).not.toBeNull();
     // A hand pick ends the following.
     await act(() => chips()[1].click());
     expect(row().project_path).toBe(CC);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird, again" } } as any }));
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "meadowlark, again" } } as any }));
     expect(row().project_path).toBe(CC);
     expect(host.querySelector("[data-start-guessed]")).toBeNull();
   });
 
   test("a folder the person moved back stays put through a reopened composer and more typing", async () => {
     await mount(<ComposeStartRow conversationId={STUB} />);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird" } } as any }));
-    expect(row().project_path).toBe(LB);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in meadowlark" } } as any }));
+    expect(row().project_path).toBe(ML);
     // The person moves it back in the project picker.
     await act(() => useInboxStore.getState().updateSessionProject(STUB, CC));
     expect(row().project_path).toBe(CC);
@@ -211,15 +211,15 @@ describe("the composer's start row", () => {
     await act(() => root!.unmount());
     await mount(<ComposeStartRow conversationId={STUB} />);
     expect(row().project_path).toBe(CC);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird, on phones" } } as any }));
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in meadowlark, on phones" } } as any }));
     expect(row().project_path).toBe(CC);
     expect(host.querySelector("[data-start-guessed]")).toBeNull();
   });
 
   test("a guess is undone when the prompt stops naming the workspace, and never after the person chose", async () => {
     await mount(<ComposeStartRow conversationId={STUB} />);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in littlebird" } } as any }));
-    expect(row().project_path).toBe(LB);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps in meadowlark" } } as any }));
+    expect(row().project_path).toBe(ML);
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "the leave banner overlaps" } } as any }));
     expect(row().project_path).toBe(CC);
     expect(row()._start_picked).toBeUndefined();
@@ -227,11 +227,11 @@ describe("the composer's start row", () => {
     expect(chips().map((c) => c.getAttribute("aria-checked"))).toEqual(["false", "true"]);
     // Named again, it follows again; once the person takes that folder as
     // their own (the chip), losing the name moves nothing.
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird banner" } } as any }));
-    expect(row().project_path).toBe(LB);
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "meadowlark banner" } } as any }));
+    expect(row().project_path).toBe(ML);
     await act(() => chips()[0].click());
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "banner" } } as any }));
-    expect(row().project_path).toBe(LB);
+    expect(row().project_path).toBe(ML);
   });
 
   test("a session that already exists is never moved by its prompt, and draws no row", async () => {
@@ -240,7 +240,7 @@ describe("the composer's start row", () => {
     const moves: unknown[] = [];
     useInboxStore.setState({ updateSessionProject: ((...a: unknown[]) => { moves.push(a); }) as typeof real.updateSessionProject });
     await mount(<ComposeStartRow conversationId={REAL} />);
-    await act(() => useInboxStore.setState({ drafts: { [REAL]: { draft_message: "the leave banner overlaps in littlebird" } } as any }));
+    await act(() => useInboxStore.setState({ drafts: { [REAL]: { draft_message: "the leave banner overlaps in meadowlark" } } as any }));
     expect(moves).toEqual([]);
     expect((useInboxStore.getState().sessions[REAL] as any).project_path).toBe(CC);
     expect(host.querySelector("[data-compose-starts]")).toBeNull();
@@ -248,42 +248,42 @@ describe("the composer's start row", () => {
 
   test("the guessed mark holds through a reopened composer", async () => {
     await mount(<ComposeStartRow conversationId={STUB} />);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird sync" } } as any }));
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "meadowlark sync" } } as any }));
     await act(() => root!.unmount());
     await mount(<ComposeStartRow conversationId={STUB} />);
-    expect(row().project_path).toBe(LB);
+    expect(row().project_path).toBe(ML);
     expect(row()._start_picked).toBeUndefined();
-    expect(host.querySelector('[data-start="tLB"] [data-start-guessed]')).not.toBeNull();
+    expect(host.querySelector('[data-start="tML"] [data-start-guessed]')).not.toBeNull();
   });
 
   test("a guess moves the folder only: the machine, agent, model and effort the person set stay", async () => {
-    seed({ modern_experimental: true, workspace_starts: { tLB: { project: LB, device: "laptop", agent: "codex", model: "gpt-5", effort: "low" } } });
+    seed({ modern_experimental: true, workspace_starts: { tML: { project: ML, device: "laptop", agent: "codex", model: "gpt-5", effort: "low" } } });
     useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, project_path: CC, target_device_id: "cloud", picked_device_id: "cloud", agent_type: "claude_code", model: "claude-fable-5-2", effort: "high" } } as any });
     await mount(<ComposeStartRow conversationId={STUB} />);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "littlebird: the sync drops rows" } } as any }));
-    expect(row()).toMatchObject({ project_path: LB, picked_device_id: "cloud", target_device_id: "cloud", agent_type: "claude_code", model: "claude-fable-5-2", effort: "high" });
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "meadowlark: the sync drops rows" } } as any }));
+    expect(row()).toMatchObject({ project_path: ML, picked_device_id: "cloud", target_device_id: "cloud", agent_type: "claude_code", model: "claude-fable-5-2", effort: "high" });
     // The chip is the person asking for that workspace's saved start, all of it.
     await act(() => chips()[0].click());
-    expect(row()).toMatchObject({ project_path: LB, picked_device_id: "laptop", agent_type: "codex", model: "gpt-5", effort: "low" });
+    expect(row()).toMatchObject({ project_path: ML, picked_device_id: "laptop", agent_type: "codex", model: "gpt-5", effort: "low" });
   });
 
   test("a screenshot framed over an app opens on that app's workspace; the prompt's own words win over it", async () => {
-    useInboxStore.getState().stampStubStart(STUB, { hint: "Littlebird" });
+    useInboxStore.getState().stampStubStart(STUB, { hint: "Meadowlark" });
     await mount(<ComposeStartRow conversationId={STUB} />);
-    expect(row().project_path).toBe(LB);
-    expect(host.querySelector('[data-start="tLB"] [data-start-guessed]')).not.toBeNull();
+    expect(row().project_path).toBe(ML);
+    expect(host.querySelector('[data-start="tML"] [data-start-guessed]')).not.toBeNull();
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "this is how codecast should draw it" } } as any }));
     expect(row().project_path).toBe(CC);
     // The prompt stops naming one: the screenshot's app is what is left to go by.
     await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "this is how it should draw" } } as any }));
-    expect(row().project_path).toBe(LB);
-    expect(host.querySelector('[data-start="tLB"] [data-start-guessed]')).not.toBeNull();
+    expect(row().project_path).toBe(ML);
+    expect(host.querySelector('[data-start="tML"] [data-start-guessed]')).not.toBeNull();
   });
 
   test("a start opened by name is not moved by the prompt", async () => {
     useInboxStore.getState().stampStubStart(STUB, { picked: true });
     await mount(<ComposeStartRow conversationId={STUB} />);
-    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "something in littlebird" } } as any }));
+    await act(() => useInboxStore.setState({ drafts: { [STUB]: { draft_message: "something in meadowlark" } } as any }));
     expect(row().project_path).toBe(CC);
   });
 

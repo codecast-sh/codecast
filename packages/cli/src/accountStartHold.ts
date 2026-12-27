@@ -190,7 +190,7 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
   const problem = startAccountProblem(saved);
   if (problem) {
     sync?.setSessionError(conversationId, `Not started: ${shownProblem(saved, problem)}`).catch(() => {});
-    throw new BlankStartHoldError("claude", shownProblem(saved, problem), "it is sent within 5 minutes of signing in");
+    throw new BlankStartHoldError("claude", shownProblem(saved, problem), "it is sent within 5 minutes of the account being ready here");
   }
   const config = daemon.readConfig();
   const { promise: done, resolve: settle } = Promise.withResolvers<void>();

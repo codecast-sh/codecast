@@ -97,6 +97,8 @@ export interface ClaudeSdkBackendDeps {
   resumeCwd: (conversationId: string, sessionId: string, cwd: string) => Promise<{ cwd: string } | { refused: string }>;
   /** Has the agent written a transcript for this session? A session nobody typed into has none, and starts fresh. */
   transcriptExists: (sessionId: string, cwd: string, agent: "claude" | "grok") => boolean;
+  /** Puts the newest of the session's transcripts where a Claude resumed in `cwd` reads it; throws when it would resume an older one. */
+  placeTranscript: (conversationId: string, sessionId: string, cwd: string, claudeProfile?: SdkLaunchSpec["claudeProfile"]) => Promise<void>;
   /** Does the session's transcript already hold this prompt, written since `since` (ms)? Guards a resend of a message already sent. */
   /** Whether Claude already recorded the user line it was sent under `uuid` (a retried delivery after a host death or daemon restart). */
   transcriptHas: (sessionId: string, uuid: string) => Promise<boolean>;
@@ -322,6 +324,7 @@ export class ClaudeSdkBackend {
   }
 
   private async launch(conversationId: string, spec: SdkLaunchSpec, shellPrefix: string): Promise<SdkHostClient> {
+    if (spec.resume && spec.agent !== "grok") await this.deps.placeTranscript(conversationId, spec.sessionId, spec.cwd, spec.claudeProfile);
     const client = await launchSdkHost(spec, { memoryError: (message, agentAlive) => this.deps.memoryError?.(conversationId, message, agentAlive), castArgv: this.deps.castArgv(), shellPrefix, dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login

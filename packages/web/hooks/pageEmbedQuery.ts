@@ -23,7 +23,7 @@ export type PageInfo = {
   /** The gate tokens the serve route reads, for a gated page this viewer may open. */
   k?: string | null;
   e?: string | null;
-  /** The member token of a team-gated page (regulated data), for its team's signed-in members. */
+  /** The member token of a page closed to named accounts: a regulated team's, or a decision card's. */
   m?: string | null;
 };
 

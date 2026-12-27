@@ -21,6 +21,14 @@
   .cq-hide-compact { display: none !important; }
 }
 
+/* In a narrow pane the summary of a quiet row (quietRow.tsx) takes the row's
+   whole width, under its name, time and control. */
+[data-quiet-row] { container-type: inline-size; }
+@container (max-width: 640px) {
+  [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
+  [data-quiet-row] > [data-cc-row-head] > [data-message-gist] { order: 80; flex: 1 0 100%; }
+}
+
 /* Capabilities Installed: list + reader. Viewport `lg:` would fire inside a
    280px split pane because the window is still wide — the reader column then
    takes 28rem and crushes the list. The query container is the tab itself. */
@@ -5944,25 +5952,11 @@ html[lang="zh-CN"] {
   font-weight: 500;
 }
 
-/* A message from another session: a quiet block on a hairline, its label
-   and the sender's name in muted ink. The pin on a session row's state line
-   is a mark, so it reads in dim ink too. */
-.minimal-style [data-cc-conversation] [data-cc-session-msg] {
+/* An opened message from another session sits on a hairline. The pin on a
+   session row's state line is a mark, so it reads in dim ink. */
+.minimal-style [data-cc-conversation] [data-cc-session-msg] [data-quiet-row-body] {
   border-left-color: var(--cc-panel-rule);
   background: var(--sol-bg-alt);
-}
-.minimal-style [data-cc-conversation] [data-cc-session-msg] > div:first-child :is(svg, span) {
-  color: var(--sol-text-muted);
-  font-family: var(--font-ui);
-  font-size: var(--t-sub);
-  font-weight: 400;
-  letter-spacing: 0;
-  text-transform: none;
-}
-.minimal-style [data-cc-conversation] [data-cc-session-msg] > div:first-child span[class*="border"] {
-  padding: 0;
-  border: 0;
-  background: transparent;
 }
 .minimal-style [data-sv-rail] [data-sv-state] > svg {
   color: var(--sol-text-dim);
@@ -7906,6 +7900,34 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   box-shadow: none;
   border-left-width: 2px;
   border-left-color: var(--sol-class-yellow) !important;
+}
+
+/* A message from another session or a trigger firing (quietRow.tsx): a summary
+   to read and a labelled control, so it keeps its own outline and may take a
+   second line. The control stands for the chevron. */
+.modern-style [data-sv-feed] [data-quiet-row] { margin: 4px 0; }
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] {
+  align-items: flex-start;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--sol-border);
+  background: var(--cc-m-tint);
+}
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::before,
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::after { content: none; }
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-quiet-row-toggle] { order: 70; }
+/* The time and the control sit at the right edge, with or without a summary between. */
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-cc-row-meta] { margin-left: auto; }
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] {
+  flex: 1 1 0;
+  white-space: normal;
+  color: var(--sol-text);
+}
+
+/* In a narrow pane (the base rule is beside the other container queries at the top). */
+@container (max-width: 640px) {
+  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
+  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] { order: 80; flex: 1 0 100%; }
 }
 
 /* ---- MODERN · HEADER -------------------------------------------------------

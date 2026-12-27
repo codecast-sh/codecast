@@ -5,6 +5,7 @@ import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
@@ -8686,6 +8687,7 @@ async function enrichInboxSessionRow(
     daemonAlive,
     activity: conv.activity,
     agentType: conv.agent_type,
+    runsInParent: runsInParentProcess(conv),
     now,
   });
   let isIdle = activity.isIdle;
@@ -10808,6 +10810,7 @@ export function deriveLivenessAt(
   const facts = {
     status: conv.status,
     agent_type: conv.agent_type,
+    runs_in_parent: runsInParentProcess(conv),
     updated_at: conv.updated_at,
     message_count: conv.message_count ?? 0,
     has_pending_messages: !!conv.has_pending_messages,

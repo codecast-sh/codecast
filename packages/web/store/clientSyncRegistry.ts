@@ -3,11 +3,13 @@ import { CHAT_REPLICATION, CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.ch
 import { FLOW_SYNC_COLLECTIONS } from "./clientSyncRegistry.flows";
 import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
+import { SHIP_SYNC_COLLECTIONS } from "./clientSyncRegistry.ship";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
+import { MESSAGE_GIST_SYNC_COLLECTIONS } from "./clientSyncRegistry.messageGists";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -353,6 +355,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...MESSAGE_GIST_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
@@ -1230,26 +1233,8 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["rows"] },
     feeds: ["deployRefs.deployLines"],
   },
-  // A team's Ship runs on their way to main (workflow_runs.shippingRuns `runs`),
-  // one row per run with its workspace: the Deploys page's Shipping column. Each
-  // answer is the team's whole set (hooks/useSyncShipping prunes the rest).
-  shippingRuns: {
-    persistence: { kind: "collection", key: "shippingRuns" },
-    hydration: { phase: "deferred" },
-    indexes: "_id, workspace",
-    sync: { isDelta: true, deepFields: ["node_statuses", "pr", "ci_verdict", "review_verdict", "merge"] },
-    feeds: ["workflow_runs.shippingRuns"],
-  },
-  // Who pressed Ship on each of a team's recent change runs, merged ones
-  // included (workflow_runs.shippingRuns `shippers`), keyed by the run's id:
-  // what the Deploys page credits a commit to. Fed beside shippingRuns.
-  shippingShippers: {
-    persistence: { kind: "collection", key: "shippingShippers" },
-    hydration: { phase: "deferred" },
-    indexes: "_id, workspace",
-    sync: { isDelta: true },
-    feeds: ["workflow_runs.shippingRuns"],
-  },
+  // The Deploys page's Ship runs, and what it asks for once a minute, live beside this file.
+  ...SHIP_SYNC_COLLECTIONS,
   // The flows view's collections (live flows, session flows) live beside this file.
   ...FLOW_SYNC_COLLECTIONS,
   // Everything that entered a workspace's line, one row per event (convex
@@ -2530,6 +2515,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   sideAnswers: "shared",
   messageLinks: "shared",
   sessionRecaps: "shared",
+  messageGists: "shared",
   taskEvidence: "shared",
   prGuides: "shared",
   projectExpectations: "shared",
@@ -2599,6 +2585,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   deployLines: "local",
   shippingRuns: "shared",
   shippingShippers: "shared",
+  shipReadings: "local",
   liveFlows: "shared",
   sessionFlows: "shared",
   flowMaps: "shared",

@@ -212,10 +212,6 @@ describe("code_paths", () => {
 // or it drifts red unnoticed (bun test strips types). A program counts when one
 // of the packages the typecheck job filters to runs it from its own script.
 describe("typecheck", () => {
-  // A known gap, not a second toolchain: packages/mobile is not typechecked in
-  // CI. `cast check mobile` is its only check. Drop it from this list when the
-  // job's matrix gains it.
-  const NOT_IN_TYPECHECK_JOB = ["mobile"];
   const checkToml = Bun.TOML.parse(
     readFileSync(new URL("../../.codecast/check.toml", import.meta.url), "utf8"),
   ) as { projects: Record<string, string> };
@@ -226,7 +222,7 @@ describe("typecheck", () => {
   test("covers every program in .codecast/check.toml exactly once, on a push and on a pull request", () => {
     // Several jobs on GitHub, on a push too: one job checked every program in a row, 575-782s after any Convex change.
     expect(matrixSets.map((groups) => groups.length)).toEqual([1, 3]);
-    const expected = Object.keys(checkToml.projects).filter((p) => !NOT_IN_TYPECHECK_JOB.includes(p)).sort();
+    const expected = Object.keys(checkToml.projects).sort();
     for (const groups of matrixSets) {
       expect(groups.flatMap((g) => g.programs.split(" ")).sort()).toEqual(expected);
       expect(new Set(groups.map((g) => g.key)).size).toBe(groups.length);

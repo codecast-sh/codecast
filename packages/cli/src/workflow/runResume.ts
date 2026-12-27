@@ -23,8 +23,14 @@ export function runnerPidFile(runId: string): string {
   return codecastPath("workflow-runs", `${runId.replace(/[^\w-]/g, "")}.pid`);
 }
 
-/** The tmux session a run's runner lives in on this machine. */
-export const runPaneName = (runId: string): string => `wf-${runId.slice(-6)}`;
+/**
+ * The tmux session a run's runner lives in on this machine, named after the
+ * whole id: the end of one is part date and part checksum, so runs made close
+ * together can share it.
+ */
+export const runPaneName = (runId: string): string => `wf-${runId}`;
+/** The name before it held the whole id. A run started then is still in it. */
+export const shortRunPaneName = (runId: string): string => `wf-${runId.slice(-6)}`;
 
 /** Where a run pane records how its runner ended: the first lines of its stderr, then its exit code. */
 export function runnerLaunchLog(runId: string): string {
@@ -114,6 +120,31 @@ export function paneReplaceable(pane: (RunPane & { createdS: number }) | null, n
   if (!pane) return true;
   if (!leftAtShell(pane)) return false;
   return nowS - pane.createdS >= PANE_CLAIM_GRACE_S;
+}
+
+/** A tmux session that stands where a run's pane would: the run's own (its start command names the run), or a stranger's. */
+export interface RunWindow { session: string; own: boolean; pane: RunPane & { createdS: number } }
+
+/**
+ * The run's own window on this machine, under its name or the older short one,
+ * else a stranger's that holds its name, else null. A stranger's under the
+ * short name is no matter: nothing starts there any more.
+ */
+export function findRunWindow(runId: string, tmux: (args: string[]) => string): RunWindow | null {
+  const at = (session: string): RunWindow | null => {
+    try {
+      // list-panes, not display-message: display-message answers for a missing session with empty output and exit 0.
+      // A printable separator: the routed tmux path prints a tab as "_", which read a dead runner's shell as "bash_1791761667", never replaceable.
+      const [created, command, runner, own] = tmux(["list-panes", "-s", "-t", `=${session}`, "-F", `#{session_created}|${RUN_PANE_FORMAT}|#{m:*${runId}*,#{pane_start_command}}`]).trim().split("\n")[0].split("|");
+      return { session, own: own === "1", pane: { ...parseRunPane(command ?? "", runner), createdS: Number(created) || 0 } };
+    } catch {
+      return null;
+    }
+  };
+  const named = at(runPaneName(runId));
+  if (named?.own) return named;
+  const short = at(shortRunPaneName(runId));
+  return short?.own ? short : named;
 }
 
 /** How long a run pane may sit at a bare shell before the daemon closes it. */

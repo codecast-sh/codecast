@@ -159,12 +159,77 @@ test("a teammate's input into a session makes its read of a restricted secret as
   expect(asked.needs_approval).toBeTruthy();
   const decision = asked.approvals[0].decision;
   const row = await s.t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === decision));
-  expect(row.question).toMatch(/holds input from Ben, without access/);
+  expect(row.question).toBe("Allow a restricted key? The session gave no reason.");
+  expect(row.context_md).toStartWith("**Risk:** Some text in this session came from people or agents who may not use this key");
+  expect(row.context_md).toContain("**Who may not use it but has text here:** Ben.");
   // Ben co-owns the session, still cannot open it for himself.
   await s.t.run((ctx: any) => ctx.db.insert("session_owners", { conversation_id: s.conv, kind: "user", user_id: s.ben, added_at: Date.now() } as any).catch?.(() => {}));
   await expect(answer(s.t, s.as, s.ben, decision, 0)).rejects.toThrow();
   await answer(s.t, s.as, s.ana, decision, 0);
   expect((await read(s.t, ["stripe-live"])).secrets[0].payload.value).toBe(LIVE);
+});
+
+test("two restricted keys asked for with one reason get two cards; a rewrite keeps who has text in the session", async () => {
+  const s = await setup();
+  await restricted(s);
+  await s.as(s.ana).action(api.secrets.create, { name: "other-key", kind: "key", payload: { value: "other-value-123456" }, team_id: s.acme, access: { team: "none", grants: [] } });
+  await s.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(s.conv), s.ben, { content: "hello" }));
+  const why = "Check that the two keys still open.";
+  const [first, second] = [await read(s.t, ["stripe-live"], { why }), await read(s.t, ["other-key"], { why })];
+  expect(second.error).toBeUndefined();
+  expect(second.needs_approval.decision).not.toBe(first.needs_approval.decision);
+  // Both open cards carry the same title; approving one opens its own key alone.
+  await answer(s.t, s.as, s.ana, second.needs_approval.decision, 0);
+  expect((await read(s.t, ["other-key"])).secrets).toHaveLength(1);
+  expect((await read(s.t, ["stripe-live"])).needs_approval.decision).toBe(first.needs_approval.decision);
+  await read(s.t, ["stripe-live"], { why: "Refund order 456 for Ana." });
+  const row = await s.t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === first.needs_approval.decision));
+  expect(row.question).toBe("Allow a restricted key? “Refund order 456 for Ana.” (the session's words)");
+  expect(row.context_md).toContain("has text here:** Ben.");
+});
+
+test("a credential pasted into the reason reaches neither the card nor the stored approval", async () => {
+  const s = await setup();
+  await restricted(s);
+  await s.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(s.conv), s.ben, { content: "hello" }));
+  const pasted = "sk_" + "live_" + "abcdefghij0123456789ABCD";
+  await read(s.t, ["stripe-live"], { why: `Check the old key ${pasted} still works.` });
+  const kept = await s.t.run(async (ctx: any) => [await ctx.db.query("secret_approvals").collect(), await ctx.db.query("session_decisions").collect()]);
+  expect(kept[1][0].question).toContain("Check the old key");
+  expect(JSON.stringify(kept)).not.toContain(pasted);
+});
+
+test("a card filed in the old words is rewritten with its reason kept", async () => {
+  const s = await setup();
+  await restricted(s);
+  await s.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(s.conv), s.ben, { content: "hello" }));
+  const asked = await read(s.t, ["stripe-live"], { why: "x" });
+  const { row, refreshed } = await s.t.run(async (ctx: any) => {
+    const { refreshApprovalDecision } = await import("./lib/secretApprovals");
+    const approval = await ctx.db.query("secret_approvals").first();
+    await ctx.db.patch(approval._id, { purpose: undefined, why: undefined });
+    await ctx.db.patch(approval.decision_id, { question: "Wire up billing asks to use stripe-live · holds input from Ben, without access", context_md: "Why: refund order 123\n\nand check it\n\nstripe-live (sec-1) is restricted." });
+    return { refreshed: await refreshApprovalDecision(ctx, approval.decision_id), row: await ctx.db.get(approval.decision_id) };
+  });
+  expect(refreshed).toBe(true);
+  expect(asked.needs_approval.decision).toBe(row.short_id);
+  expect(row.question).toBe("Allow a restricted key? “refund order 123 and check it” (the session's words)");
+});
+
+test("the card never carries the key's note: only a viewer who may use the key reads it, in the detail", async () => {
+  const s = await setup();
+  await restricted(s);
+  await s.as(s.ana).mutation(api.secrets.updateMeta, { ref: "stripe-live", note: "Opens the live **payments** account" });
+  await s.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(s.conv), s.ben, { content: "hello" }));
+  const asked = await read(s.t, ["stripe-live"], { why: "Refund order 123 for Ana." });
+  const ref = { decision_id: asked.needs_approval.decision };
+  const mine = await s.as(s.ana).query(api.sessionDecisions.getWithDoc, ref);
+  expect(mine.doc.content).toBe("**What stripe-live opens, as its Vault record puts it:** “Opens the live payments account”");
+  expect(JSON.stringify(mine.decision)).not.toContain("payments");
+  // Ben may read Ana's session, so he reads the card, without the note.
+  const his = await s.as(s.ben).query(api.sessionDecisions.getWithDoc, ref);
+  expect(his.decision.question).toContain("restricted key");
+  expect(JSON.stringify(his)).not.toContain("payments");
 });
 
 test("an access ask goes to the managers; the asker cannot give it; a session give opens that session alone", async () => {

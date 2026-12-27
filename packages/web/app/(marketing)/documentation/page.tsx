@@ -831,7 +831,7 @@ export default function DocsPage() {
           </P>
           <CmdTable>
             <CmdRow cmd="cast status" desc="Whether the daemon is running and what it has synced" />
-            <CmdRow cmd="cast restart" desc="Restart it (also picks up an update)" />
+            <CmdRow cmd="cast restart" desc="Restart it (also installs an update, unless automatic updates are off)" />
             <CmdRow cmd="cast logs -f" desc="Follow its log" />
             <CmdRow cmd="cast auth" desc="Sign this machine in through the browser" />
             <CmdRow cmd="cast update" desc="Install the latest version" />

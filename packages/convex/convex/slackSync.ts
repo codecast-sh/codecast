@@ -74,9 +74,9 @@ import {
   outboundSkipReason,
   slackLinkForChannel,
 } from "./lib/slackOutbound";
-import {
-  type BackfillWindow, DIRECTION_FLOW, DIRECTION_SENTENCE, LINK_DEFAULTS, mergeLinkOptions, nextSlackMembers, slackMemberWriter, tokenCanReact, tokenHasScope } from "./lib/slackMirror";
+import { type BackfillWindow, DIRECTION_FLOW, DIRECTION_SENTENCE, LINK_DEFAULTS, mergeLinkOptions, nextSlackMembers, slackMemberWriter, tokenCanReact, tokenHasScope } from "./lib/slackMirror";
 import { BOT_SCOPES, USER_SCOPES, tokenCanPost, tokenHasDmScopes, webBaseUrl } from "./lib/slackOAuth";
+import { storageUrl } from "./lib/storageUrl";
 
 type ReadCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 type Link = Doc<"slack_channel_links">;
@@ -2981,7 +2981,7 @@ export const pushContext = internalQuery({
     }
     const attachmentUrls: Array<{ url: string; name: string | null; mime: string | null }> = [];
     for (const a of message.attachments ?? []) {
-      const url = await ctx.storage.getUrl(a.storage_id);
+      const url = await storageUrl(ctx, a.storage_id);
       if (url) attachmentUrls.push({ url, name: a.name ?? null, mime: a.mime ?? null });
     }
     return {

@@ -359,8 +359,19 @@ export type KnownValueSources = {
   /** Decrypted codecast credentials (config.json's auth_token is encrypted at rest). */
   codecastSecrets?: () => Array<string | undefined>;
   /** Named values held in memory and refreshed off the network: the Vault (secrets/redactionSource.ts). */
-  vault?: { values: () => KnownValue[]; refresh: () => Promise<boolean> };
+  vault?: {
+    values: () => KnownValue[];
+    refresh: () => Promise<boolean>;
+    /** Whether a poll has said what the values are; absent counts as yes. */
+    settled?: () => boolean;
+    /** Why the last poll said nothing, in plain words; null once one has. */
+    lastError?: () => string | null;
+  };
   log?: (line: string) => void;
+  /** A line worth finding later, off this machine too; `log` when absent. */
+  warn?: (line: string) => void;
+  /** The wait's timings, shorter in tests. */
+  settle?: { retryMs?: number; warnMs?: number; warnAgainMs?: number };
 };
 
 function readSmall(file: string): string | null {
@@ -415,6 +426,17 @@ const RELIST_CONCURRENCY = 1;
 const SLOW_DIR_READ_MS = 500;
 const SLOW_DIR_BACKOFF_MS = 5 * 60_000;
 
+// A daemon starts with no Vault values and gets them with its first poll, a few
+// seconds in on most starts. Transcript text waits for that poll, however long
+// it takes: polls go on, a little further apart each time, and the log says so.
+const SETTLE_RETRY_MS = 3_000;
+const SETTLE_RETRY_MAX_MS = 30_000;
+const SETTLE_WARN_MS = 60_000;
+const SETTLE_WARN_AGAIN_MS = 10 * 60_000;
+
+/** A start still waiting for its first Vault poll: since when, and why the last try did not land. */
+export type VaultWait = { since: number; error: string | null };
+
 export class KnownValueStore {
   private cwds = new Set<string>();
   private watched = new Set<string>();
@@ -443,7 +465,47 @@ export class KnownValueStore {
   // The last build threw and left the matcher before it: the next poll builds again, changed or not.
   private buildFailed = false;
 
+  // Set by start(): resolves once the first Vault poll's values are in force.
+  private settling: Promise<void> = Promise.resolve();
+  private waitingSince: number | null = null;
+
   constructor(private readonly src: KnownValueSources) {}
+
+  /** Resolves once the first Vault poll after a start has its values in force. */
+  whenVaultSettled(): Promise<void> {
+    return this.settling;
+  }
+
+  /** The wait for that poll, or null when it is over. */
+  vaultWait(): VaultWait | null {
+    if (this.waitingSince === null) return null;
+    return { since: this.waitingSince, error: this.buildFailed ? "the list arrived but could not be loaded" : this.src.vault?.lastError?.() ?? null };
+  }
+
+  // A store stopped mid-wait never settles: what waited stays unsent, and the next start waits again.
+  private async settleVault(): Promise<void> {
+    const since = (this.waitingSince = Date.now());
+    const { warnMs = SETTLE_WARN_MS, warnAgainMs = SETTLE_WARN_AGAIN_MS, retryMs = SETTLE_RETRY_MS } = this.src.settle ?? {};
+    const waited = () => `${Math.round((Date.now() - since) / 1000)}s`;
+    const warn = this.src.warn ?? this.src.log;
+    let warned = false;
+    const say = () => {
+      if (this.stopped) return;
+      warned = true;
+      warn?.(`[KNOWN-VALUES] syncing has waited ${waited()} for the Vault list; last error: ${this.vaultWait()?.error ?? "no answer yet"}`);
+      timer = setTimeout(say, warnAgainMs);
+    };
+    let timer = setTimeout(say, warnMs);
+    for (let delay = retryMs; ; delay = Math.min(delay * 2, SETTLE_RETRY_MAX_MS)) {
+      await this.refreshVault();
+      if (this.stopped) { clearTimeout(timer); return new Promise(() => {}); }
+      if (!this.buildFailed && (this.src.vault?.settled?.() ?? true)) break;
+      await new Promise((r) => setTimeout(r, delay));
+    }
+    clearTimeout(timer);
+    this.waitingSince = null;
+    if (warned) warn?.(`[KNOWN-VALUES] Vault list loaded after ${waited()}; syncing goes on`);
+  }
 
   /** Files this store reads: credential files, codecast config, and session .env files. No directory is listed here. */
   files(): Array<{ file: string; collect: Collector }> {
@@ -590,7 +652,7 @@ export class KnownValueStore {
   start(intervalMs = 60_000): void {
     this.stopped = false;
     this.rebuild();
-    this.refreshVault();
+    this.settling = this.settleVault();
     this.timer = setInterval(() => {
       for (const cwd of this.src.cwds?.() ?? []) if (cwd) this.addCwd(cwd);
       // Only a cwd new since the last tick is listed on the loop; the async
@@ -655,6 +717,17 @@ export const rebuildKnownValues = () => store?.rebuild();
 export function trackKnownValueCwd(cwd: string | undefined | null): void {
   store?.trackCwd(cwd);
 }
+
+/** Resolves once this start's Vault values are in force (settleVault). At once in a process with no store. */
+export function whenVaultSettled(): Promise<void> {
+  return store?.whenVaultSettled() ?? Promise.resolve();
+}
+
+/** This start's wait for them, or null when there is none. */
+export const vaultWait = (): VaultWait | null => store?.vaultWait() ?? null;
+
+/** whenVaultSettled, asked now. */
+export const vaultSettled = (): boolean => vaultWait() === null;
 
 /** Poll the Vault now and rebuild when its values moved; resolves once that landed. No-op outside the daemon. */
 export function refreshKnownVault(): Promise<void> {

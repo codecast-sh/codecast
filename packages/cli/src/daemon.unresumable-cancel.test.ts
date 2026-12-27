@@ -56,7 +56,7 @@ describe("delivery into a session that can never resume", () => {
     expect(branch).toBeGreaterThan(-1);
     const body = source.slice(branch, source.indexOf("} else {", branch));
     // The cancel itself is lateAnswer.ts's cancelUndeliverable (tested there), which cancels after any notice is stored.
-    expect(body).toContain("cancelUndeliverable(syncService, msg, err)");
+    expect(body).toContain("cancelUndeliverable(ownLines(syncService), msg, err)");
     expect(body).not.toContain("scheduleMessageRetry(");
   });
 });

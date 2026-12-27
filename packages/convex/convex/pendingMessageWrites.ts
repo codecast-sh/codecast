@@ -294,6 +294,13 @@ export function isAlreadyRepended(
     && msg.delivery_hold_screen === hold?.screen && (!force || msg.delivery_force === true);
 }
 
+/** The hold a queued row carries, for a repend that must keep it. The daemon that wrote it
+ *  tries again by its own clock; dropping it here only made that daemon write it back. */
+export function heldAs(msg: { status: string } & PendingRowFields): { reason: string; screen?: string } | undefined {
+  if (msg.status !== "pending" || !msg.delivery_disposition_reason) return undefined;
+  return { reason: msg.delivery_disposition_reason, screen: msg.delivery_hold_screen };
+}
+
 export type WakeScheduler = { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> };
 
 /** The one wake rule for a hosted conversation: a row became pending, so the

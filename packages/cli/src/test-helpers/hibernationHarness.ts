@@ -59,7 +59,7 @@ export function createHibernationHarness() {
     tmuxPaneCwd: forbidden("cwd"), releaseSessionWorktree: forbidden("gc"),
     classifyLivePaneFor: forbidden("classify"), detectSessionAgentType: forbidden("agent-type"),
     injectViaTmuxInner: async (...args: unknown[]) => { record("inject")(...args); },
-    readConversationCache: () => ({}),
+    readConversationCache: () => ({}), vaultSettled: () => true,
     // No hook status files in this world: the status is what the daemon last sent.
     agentStatusOnDisk: () => undefined,
     productionHibernationIo: Object.fromEntries([

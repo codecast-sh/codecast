@@ -1,5 +1,5 @@
 // CI deliveries drain per repository. A busy repository's CI sends a check_run
-// per job per commit (littlebird: ~72 per PR head, 418 for one commit on main)
+// per job per commit (meadowlark: ~72 per PR head, 418 for one commit on main)
 // and one scheduled job per delivery held the scheduler's slots for many
 // minutes, delaying every other scheduled write in prod. A delivery now joins
 // its repository's queue, the first one schedules a drain, and the drain folds

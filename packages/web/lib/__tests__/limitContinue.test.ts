@@ -4,17 +4,17 @@ import { limitRecoveryAction } from "../limitRecovery";
 import { leftPinnedLine, switchedLine } from "../limitContinue";
 
 const profiles = [
-  { name: "pool-mike-2", email: "mike@apetrosian.com" },
-  { name: "work", email: "peter@apetrosian.com" },
+  { name: "pool-mike-2", email: "mike@example.com" },
+  { name: "work", email: "peter@example.com" },
   { name: "nameless" },
 ];
 
 describe("accountDisplayName", () => {
   test("a pool profile reads as its email, never its pool- id", () => {
-    expect(accountDisplayName(profiles, "pool-mike-2")).toBe("mike@apetrosian.com");
+    expect(accountDisplayName(profiles, "pool-mike-2")).toBe("mike@example.com");
   });
   test("an email key resolves to itself, case-insensitively", () => {
-    expect(accountDisplayName(profiles, "Peter@apetrosian.com")).toBe("peter@apetrosian.com");
+    expect(accountDisplayName(profiles, "Peter@example.com")).toBe("peter@example.com");
   });
   test("a profile with no email falls back to its name; an unknown key shows as given", () => {
     expect(accountDisplayName(profiles, "nameless")).toBe("nameless");
@@ -30,16 +30,16 @@ describe("recovery copy never shows a pool- id", () => {
   test("the recovery card's target is the switch decision's email", () => {
     const action = limitRecoveryAction({
       parkedAt: 1000, lastAction: "switch:pool-mike-2", lastActionAt: 2000,
-      decision: { kind: "switch", at: 2000, target_name: "pool-mike-2", target_email: "mike@apetrosian.com" },
+      decision: { kind: "switch", at: 2000, target_name: "pool-mike-2", target_email: "mike@example.com" },
     });
-    expect(action?.target).toBe("mike@apetrosian.com");
+    expect(action?.target).toBe("mike@example.com");
   });
   test("describeDecision names the email", () => {
-    expect(describeDecision({ kind: "switch", at: 1, target_name: "pool-mike-2", target_email: "mike@apetrosian.com" })).toContain("switched to mike@apetrosian.com");
+    expect(describeDecision({ kind: "switch", at: 1, target_name: "pool-mike-2", target_email: "mike@example.com" })).toContain("switched to mike@example.com");
     expect(describeDecision({ kind: "switch", at: 1, target_name: "pool-claude3-2" })).not.toContain("pool-");
   });
   test("a last action resolves its profile id", () => {
-    expect(describeLastAction("switch:pool-mike-2", profiles)).toBe("switched to mike@apetrosian.com");
+    expect(describeLastAction("switch:pool-mike-2", profiles)).toBe("switched to mike@example.com");
   });
 });
 

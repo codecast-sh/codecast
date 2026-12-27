@@ -18,7 +18,7 @@ import { callAnchorHref, callFrameHref, parseCallMomentParam } from "../contract
 import { CALL_TIME_SOURCE, formatCallTime, parseCallTime } from "../contracts/callRecordings";
 import { parseReplayRef, replayRefId, type ReplayRef } from "../contracts/replayPlayer";
 import { parseReplayT, replayTParam } from "../replay/events";
-export { entityRefsInText } from "./refsInText";
+export { entityRefsInText, splitAtEntityRefs } from "./refsInText";
 
 export type EntityType = "task" | "plan" | "session" | "doc" | "project" | "initiative" | "proposal" | "trigger" | "decision" | "pr" | "commit" | "call" | "source" | "replay" | "issue" | "metric" | "role" | "person" | "deploy" | "secret" | "flow" | "priority";
 

@@ -240,3 +240,19 @@ describe("the owners model on a classic card", () => {
   });
 });
 
+// A quiet row can still store is_unresponsive: true from before the rule
+// exempted a subagent inside its parent's process (rowUnresponsive).
+describe("one status dot, whatever unresponsive flag the row stored", () => {
+  const quiet = { is_idle: true, agent_status: null, last_role_is_user: true, updated_at: NOW - 24 * 60 * MIN } as unknown as Partial<InboxSession>;
+  const dots = (html: string) => [...html.matchAll(/title="(Session unresponsive|Message pending|Live|Idle|Working)"/g)].map((m) => m[1]);
+  for (const [where, over, props] of [
+    ["the full card", {}, {}],
+    ["a subagent row", { is_subagent: true, parent_conversation_id: "c-lead" }, { underParent: true }],
+  ] as Array<[string, Partial<InboxSession>, Props]>) {
+    test(where, () => {
+      const finished = { ...quiet, ...over, session_id: "agent-ab12", runs_in_parent: true };
+      for (const is_unresponsive of [true, false]) expect(dots(render({ ...finished, is_unresponsive }, props))).toEqual(["Idle"]);
+      expect(dots(render({ ...quiet, ...over, session_id: "0b6e2c1a-uuid", runs_in_parent: false, is_unresponsive: true }, props))).toEqual(["Session unresponsive"]);
+    });
+  }
+});

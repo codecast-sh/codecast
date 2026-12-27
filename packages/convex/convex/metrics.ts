@@ -430,8 +430,9 @@ export const pollDue = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
-    // The CI pool's alert shares this minute rather than the pool's own tick, whose death it must notice.
+    // The CI pool's alerts share this minute rather than the pool's own tick, whose death they must notice.
     await ctx.scheduler.runAfter(0, internal.ciUnclaimed.check, {});
+    await ctx.scheduler.runAfter(0, internal.ciUnclaimed.checkLooks, {});
     // The lower bound matters: an absent next_check_at (a paused watch) sorts
     // before every number, and would otherwise fill the claim forever.
     const due = await ctx.db

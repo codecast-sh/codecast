@@ -68,7 +68,7 @@ import {
   BLOCKED_FLAG_CLEAR,
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
+import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";
@@ -2540,7 +2540,10 @@ export const listAccountProfiles = query({
     const reads = new PoolReads(ctx);
     reads.knowDevices(userId, ownDevices);
     const masks = await poolMasks(ctx, userId);
-    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => masks.profile(p, d.device_id)));
+    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => ({
+      ...masks.profile(p, d.device_id),
+      ...(lineHostsRefuse(p.email) ? { line_refused: true } : {}),
+    })));
     return {
       devices: shown
         .map((d) => ({
@@ -2556,7 +2559,7 @@ export const listAccountProfiles = query({
           active_since: d.cc_accounts?.active_since,
           // The profile sessions launch on when a token switch moved the fleet
           // off the keychain login (fleetAccount); absent = the login.
-          launch_profile: masks.name(d.cc_accounts?.launch_profile, d.device_id),
+          launch_profile: masks.name(fleetAccount(d.cc_accounts, now).profile, d.device_id),
           fleet_store: d.cc_accounts?.fleet_store,
           waiting_for_restart: d.cc_accounts?.waiting_for_restart,
           // When the machine last said so. A dead machine writes nothing to run

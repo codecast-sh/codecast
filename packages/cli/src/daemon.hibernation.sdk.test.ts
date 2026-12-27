@@ -62,6 +62,7 @@ function fixture(world: FakeWorld) {
     resumeModelEffort: () => ({ model: [], effort: [] }),
     resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
+    placeTranscript: async () => {},
   };
   const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true });
   setClaudeSdkBackendForTests(backend);

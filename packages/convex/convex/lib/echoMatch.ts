@@ -5,6 +5,7 @@ import type { Id } from "../_generated/dataModel";
 import { canonicalSlashCommand, stripPastedContent } from "@codecast/shared/contracts";
 import { redactSecrets } from "../redact";
 import { ATTACHMENT_FILE_RE } from "../sessionImages";
+import { storageUrl, type StorageUrlCtx } from "./storageUrl";
 
 // Storage ids embedded in an injected-image echo. The daemon delivers an image
 // as `[Image /tmp/codecast/images/<storageId>.png]` (downloadImage names the
@@ -77,14 +78,14 @@ export function resolveEchoImages(
 // missing thumbnail — so each candidate is resolved against storage first and
 // silently dropped if it doesn't exist.
 export async function verifiedEchoImages(
-  ctx: { storage: { getUrl: (id: Id<"_storage">) => Promise<string | null> } },
+  ctx: StorageUrlCtx,
   echoContent: string,
 ): Promise<Array<{ media_type: string; storage_id: Id<"_storage"> }>> {
   const kept: Array<{ media_type: string; storage_id: Id<"_storage"> }> = [];
   for (const ref of injectedImageRefs(echoContent)) {
     const id = ref.storage_id as Id<"_storage">;
     try {
-      if (await ctx.storage.getUrl(id)) kept.push({ media_type: ref.media_type, storage_id: id });
+      if (await storageUrl(ctx, id)) kept.push({ media_type: ref.media_type, storage_id: id });
     } catch {
       // Malformed id — not ours, ignore.
     }

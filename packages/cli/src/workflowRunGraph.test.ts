@@ -50,8 +50,9 @@ test("an ingest carries the graph once; a backend that refuses the arg still get
     expect(bodies.map((b) => !!b.graph)).toEqual([true, false]);
     expect(bodies[0].graph.hash).toBeTruthy();
     // Delivered (the backend took the run): the graph is not sent again.
-    await postWorkflowIngest(url, "t", dir, { external_run_id: "wf_old", status: "completed" });
+    await postWorkflowIngest(url, "t", dir, { external_run_id: "wf_old", status: "completed", agents: [{ result_preview: "SESSION_SECRET=aB3xK9mP2qR7sT1vW5yZ" }] });
     expect(bodies.map((b) => !!b.graph)).toEqual([true, false, false]);
+    expect(bodies[2].agents).toEqual([{ result_preview: "SESSION_SECRET=[redacted:secret-assignment]" }]);
   } finally {
     server.stop(true);
   }

@@ -23,7 +23,8 @@ import { verifyApiToken } from "./apiTokens";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { createDocAs } from "./docs";
 import { viewerSeesPage } from "./artifacts";
-import { isGated } from "./lib/artifactGates";
+import { isGated, isMemberGated } from "./lib/artifactGates";
+import { memberGateAdmits } from "./lib/cardPages";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
 
 type PinRow = Doc<"call_stage_pins">;
@@ -38,6 +39,7 @@ async function roomPins(ctx: { db: any }, roomKey: string): Promise<PinRow[]> {
 
 /** The title a pinned page shows this person: a locked page names itself only to those who see it in their pages. */
 async function pageTitleFor(ctx: { db: MutationCtx["db"] | QueryCtx["db"] }, userId: Id<"users">, page: Doc<"artifacts">): Promise<string | undefined> {
+  if (isMemberGated(page)) return (await memberGateAdmits(ctx, page, userId)) ? page.title : undefined;
   return !isGated(page) || (await viewerSeesPage(ctx as any, userId, page)) ? page.title : undefined;
 }
 
@@ -65,7 +67,8 @@ async function resolveTarget(
   if (target.kind === "page") {
     const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", target.slug)).first();
     if (!page) throw new Error(`No published page a/${target.slug}`);
-    return { target, title: await pageTitleFor(ctx, userId, page) };
+    // Said to the whole room, so a closed page is not named there.
+    return { target, title: isMemberGated(page) ? undefined : await pageTitleFor(ctx, userId, page) };
   }
   return { target };
 }

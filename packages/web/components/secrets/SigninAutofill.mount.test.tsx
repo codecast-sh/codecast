@@ -20,7 +20,7 @@ mock.module("convex/react", () => ({
   useMutation: () => async (args: unknown) => (sets.push(args), { ok: true }),
   useQueries: (queries: Record<string, unknown>) => Object.fromEntries(Object.keys(queries).map((k) => [k, grant])),
 }));
-const laptops = [
+let laptops = [
   { device_id: "main", label: "Ashot Main Mac", online: true },
   { device_id: "second", label: "Ashot Second Mac", online: true },
 ];
@@ -48,6 +48,19 @@ test("off: the review names who signs in as you and on which laptop; its confirm
   await press(second!);
   await press([...review.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Turn on"))!);
   expect(sets).toEqual([{ team_id: "team-1", device_id: "second" }]);
+  await act(async () => root.unmount());
+});
+
+test("the review's laptops keep their order when another one beats last", async () => {
+  const root = createRoot(document.getElementById("root")!);
+  const draw = () => act(async () => root.render(<SigninAutofill team={team} asked={40} />));
+  const order = () => [...document.querySelectorAll("[data-switch-review] button")].map((b) => b.textContent).filter((x) => x?.startsWith("Ashot"));
+  await draw();
+  await press(trigger());
+  expect(order()).toEqual(["Ashot Main Mac", "Ashot Second Mac"]);
+  laptops = [...laptops].reverse();
+  await draw();
+  expect(order()).toEqual(["Ashot Main Mac", "Ashot Second Mac"]);
   await act(async () => root.unmount());
 });
 

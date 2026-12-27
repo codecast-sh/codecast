@@ -5,6 +5,7 @@
 // `cast send` to the session that armed it was refused with "Sender session not found" for most of its life
 // (ct-116046). The transcript sync still creates the row when this could not, and finds this one when it did.
 import type { Config } from "./config/types.js";
+import { whenVaultSettled } from "./knownValueRedaction.js";
 import { isSessionRefusal } from "./retryQueue.js";
 import { launchScopeRefusal, markLaunched } from "./syncScope.js";
 import type { CreateConversationParams, SyncService } from "./syncService.js";
@@ -39,6 +40,7 @@ export function triggerRunRegistrar(deps: {
     }
     // Codecast started it, so its transcript syncs whatever folders are selected, like any other launch.
     markLaunched({ sessionId });
+    await whenVaultSettled(); // before the working tree is read below
     try {
       return await deps.syncService.createConversation({
         userId: config.user_id,

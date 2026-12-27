@@ -95,7 +95,7 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
     );
   }
 
-  const { best } = limitContinueTarget(device, now, true);
+  const { best } = limitContinueTarget(device, now, true, undefined, session.agent_type);
   const canContinue = !!best?.email && !!device?.online && !device.is_remote;
   return (
     <Bar

@@ -35,6 +35,7 @@ import { callNames } from "./lib/callSpeakers";
 import { publicWeekCard, weeklyCardAllowed, type WeekCardStats } from "@codecast/shared/contracts/weeklyCard";
 import { runWorkflowOf } from "./lib/runGraph";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
+import { storageUrl } from "./lib/storageUrl";
 
 export { SHARE_TOKEN_SHAPE, type ShareTable };
 
@@ -246,7 +247,7 @@ export const sharedCallAudioSource = internalQuery({
   handler: async (ctx, args): Promise<string | null> => {
     const t = await byShareToken(ctx, "transcripts", args.share_token);
     if (!t?.recording_storage_id || (await callTeamRetired(ctx, t))) return null;
-    return await ctx.storage.getUrl(t.recording_storage_id);
+    return await storageUrl(ctx, t.recording_storage_id);
   },
 });
 

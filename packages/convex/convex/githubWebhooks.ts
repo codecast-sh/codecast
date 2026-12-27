@@ -1335,7 +1335,7 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
 
 // ── CI deliveries, drained per repository ──
 //
-// A busy repository's CI sends a check_run per job per commit (littlebird: ~72
+// A busy repository's CI sends a check_run per job per commit (meadowlark: ~72
 // per PR head, 418 for one commit on main), plus workflow_run and check_suite
 // deliveries for each. One scheduled job per delivery filled the scheduler's
 // slots for many minutes at a stretch and every other scheduled write in prod

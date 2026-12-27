@@ -135,7 +135,7 @@ describe("applyDispatchFailure", () => {
 // The 2026-11-08 refusal: a team admin pressed Resume on a session he could not
 // command. The failure toast said it once in words; the composer's own catch
 // then toasted the raw Convex error, request id and stack included.
-const RAW_REFUSAL = "[CONVEX M(dispatch:dispatch)] [Request ID: a9f72e9a176de6fcb] Server Error Uncaught Error: convCommand resumeSession conv=jx7dj9yx961j5yvpz3dvww81xs8st1c4 user=kd7djmsfo6zcy30egdgy4jdard83mq64: Uncaught Error: Not authorized at requireSessionCommandTarget (../../convex/daemonCommandUtils.ts:221:9) at async resumeConversationSession (../../convex/daemonCommandUtils.ts:313:19) at async handler (../../convex/users.ts:1201:11) at convCommand (../../convex/dispatch.ts:3254:4)\n  Called by client";
+const RAW_REFUSAL = "[CONVEX M(dispatch:dispatch)] [Request ID: a9f72e9a176de6fcb] Server Error Uncaught Error: convCommand resumeSession conv=jx700000000000000000000000000001 user=kd70000000000000000000000000003m: Uncaught Error: Not authorized at requireSessionCommandTarget (../../convex/daemonCommandUtils.ts:221:9) at async resumeConversationSession (../../convex/daemonCommandUtils.ts:313:19) at async handler (../../convex/users.ts:1201:11) at convCommand (../../convex/dispatch.ts:3254:4)\n  Called by client";
 
 describe("one friendly message per refused write", () => {
   beforeEach(() => {

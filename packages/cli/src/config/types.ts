@@ -331,7 +331,10 @@ export interface Config extends CloudSessionSyncSettings {
   // excluded_paths): `.claude/skills/private-*,.codex/prompts/**`.
   cloud_mirror_exclude?: string;
   // Comma-separated extra $HOME-relative files/dirs to ship verbatim. The
-  // denylist (credentials, sessions, caches, ~/.ssh, …) still wins.
+  // denylist (credentials, sessions, caches, ~/.ssh, …) still wins. A file named
+  // like a key, or under a folder named exactly secrets, credentials, tokens or
+  // keys, travels only by its own path here, never by its folder or a glob.
+  // Not complete credential detection: `design-tokens` or `secrets.d` is not covered.
   cloud_mirror_include?: string;
   // Comma-separated repo-relative paths or globs for syncing a working folder
   // with a cloud host (cloud/syncSide.ts), on top of each repo's [sync] table:

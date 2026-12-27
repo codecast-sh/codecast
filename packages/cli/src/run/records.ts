@@ -20,6 +20,8 @@ export interface RunRecord {
   sha: string;
   base: string;
   dirty: boolean;
+  /** Why it went to a host reserved for one job (CAST_RUN_RESERVED). */
+  reservedWhy?: string;
   createdAt: number;
   timings: Record<string, number>;
   uploadBytes?: number;

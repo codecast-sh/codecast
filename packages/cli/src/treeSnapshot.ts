@@ -38,6 +38,7 @@ import {
   WIP_SNAPSHOT_SUBJECT,
   git,
   gitTry,
+  isEnvFilePath,
   parseSnapshotTrailer,
   snapshotAdd,
   snapshotSlots,
@@ -189,6 +190,8 @@ function queueSignal(stateDir: string, queue: boolean): AbortSignal | undefined 
  *   because .gitignore or .git/info/exclude named it later, so a scratch file
  *   staged before anyone excluded it rode every snapshot after, and every ship
  *   froze it as a change (Nov 14-15: 23 scratch files in two ships).
+ * - Environment files (isEnvFilePath), ignored or not: a snapshot may be pushed.
+ *   Unless `envFiles` keeps them, for a snapshot that is read here and not sent.
  * - Gitlinks. `add -A` records a directory holding a `.git` (a worktree or
  *   clone nested under an untracked dir) as an embedded repo, and from then on
  *   every `add -A` runs a dirty check inside that checkout: a status of its
@@ -204,7 +207,7 @@ function queueSignal(stateDir: string, queue: boolean): AbortSignal | undefined 
  * checkout's root, so a caller inside a subdirectory still cleans the whole
  * index and every path is root-relative.
  */
-async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, opts: { ignored: boolean }): Promise<void> {
+async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, opts: { ignored: boolean; envFiles: boolean }): Promise<void> {
   // Only additions to HEAD can be removed. Compare the private index with
   // the tree in Git, so a clean checkout never needs an ignore lookup or a
   // list of all its tracked files. A rename's destination is also an addition.
@@ -218,6 +221,7 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const name = fields[i + 1];
     if (fields[i].startsWith(":000000 160000 ")) drop.push(name);
+    else if (!opts.envFiles && isEnvFilePath(name)) drop.push(name);
     else if (opts.ignored) files.push(name);
   }
   if (files.length) {
@@ -254,11 +258,12 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * snapshot nothing waits on (a turn's end). A prompt's must hold the tree from
  * before the agent writes, a person waits on a rewind's, and the sweep has its
  * own limit; those wait only for their own checkout.
+ * `opts.envFiles`: keep untracked .env files (the ship, which commits what the person chose).
  * `opts.restart`: begin a new chain, so nothing taken before is behind this one.
  */
 export async function createTurnSnapshot(
   cwd: string,
-  opts: { paths?: string[]; exclude?: string[]; queue?: boolean; restart?: boolean } = {},
+  opts: { paths?: string[]; exclude?: string[]; queue?: boolean; restart?: boolean; envFiles?: boolean } = {},
 ): Promise<TurnSnapshot | null> {
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
@@ -277,8 +282,9 @@ export async function createTurnSnapshot(
     if (!top) return null;
     const idx = await ensureIndex(cwd, stateDir);
     const env = { ...process.env, GIT_INDEX_FILE: idx };
+    const envFiles = opts.envFiles === true;
     const excludes = (opts.exclude ?? []).map((p) => `:(exclude)${p}`);
-    await dropUnwanted(top, head, env, { ignored: true });
+    await dropUnwanted(top, head, env, { ignored: true, envFiles });
     if (opts.paths?.length) {
       // `add -A` on a pathspec stages adds, edits and deletions of just those
       // paths, but it refuses the whole call for a path that matches nothing
@@ -291,7 +297,7 @@ export async function createTurnSnapshot(
     } else {
       await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env);
     }
-    await dropUnwanted(top, head, env, { ignored: false });
+    await dropUnwanted(top, head, env, { ignored: false, envFiles });
     const tree = await git(cwd, ["write-tree"], env);
     const branch = (await gitTry(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "HEAD";
     const headTree = await git(cwd, ["rev-parse", `${head}^{tree}`]);
@@ -341,7 +347,8 @@ export async function createTurnSnapshot(
 
 /**
  * The snapshot to push for `snap`: itself, or the first of a new chain when an
- * earlier snapshot behind it holds a file the ignore rules now cover. A push
+ * earlier snapshot behind it holds an untracked .env file or one the ignore
+ * rules now cover. A push
  * sends the whole chain, and dropUnwanted cleans only the newest tree: an .env
  * captured before anyone ignored it would still go out inside the older one.
  * So would a token written into a tracked .env that was untracked and ignored
@@ -362,7 +369,8 @@ export async function snapshotToPush(cwd: string, snap: TurnSnapshot): Promise<T
   if (top && captured === "") return snap;
   if (top && captured) {
     const input = [...new Set(captured.split("\0").filter(Boolean))].map((name) => "./" + name).join("\0");
-    const ignored = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, input);
+    const matched = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, input);
+    const ignored = matched === null ? null : [matched, ...input.split("\0").filter(isEnvFilePath)].filter(Boolean).join("\0");
     if (ignored === "") return snap;
     const listed = ignored && await gitTry(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", snap.base]);
     if (ignored && listed) {

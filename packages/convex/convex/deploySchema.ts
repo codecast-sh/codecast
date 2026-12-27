@@ -225,6 +225,15 @@ export const deployTables = {
     unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
     // The branch's tip when the pool controller last looked (ciPool.ts watchMain): what landed since is queued from here.
     seen_head: v.optional(v.string()),
+    // How those looks go (ciPool.recordLook), for the alert when none has worked for a while (ciUnclaimed.checkLooks):
+    // the last one that worked, when recording began, the last failure since one worked, and the standing alert with
+    // the time it counted from. `told` is absent once a look works again and that was said.
+    look: v.optional(v.object({
+      ok_at: v.optional(v.number()),
+      from: v.number(),
+      error: v.optional(v.object({ text: v.string(), at: v.number() })),
+      told: v.optional(v.object({ at: v.number(), since: v.number() })),
+    })),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),

@@ -1,6 +1,7 @@
 import { governor } from "./loadGovernor.js";
 import { exec } from "./proc.js";
 import { reportMemoryKill } from "./memoryScope.js";
+import { ownLines } from "./ownMessages.js";
 import { codecastPath } from "./codecastDir.js";
 import { promisify } from "util";
 import * as fs from "fs";
@@ -9,6 +10,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
+import { placeTranscriptOrProblem } from "./transcriptCopies.js";
 import { lostRunAgent, markTriggerRun, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
 import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey, type RunReceipt } from "./triggerPane.js";
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
@@ -356,7 +358,8 @@ export class TaskScheduler {
       return false;
     }
     const cwd = task.project_path || process.env.HOME || "/tmp";
-    const shortId = task._id.toString().slice(-6);
+    // The whole id: triggers made close together can share its end, and the second run would end the first one's window.
+    const taskId = task._id.toString();
 
     let definition: AgentDefinitionSpec | undefined;
     if (task.agent_definition) {
@@ -391,13 +394,16 @@ export class TaskScheduler {
     const { agentBin, extraAgentArgs, runSessionUuid } = launched.launch;
     for (const warning of launched.launch.warnings) this.log(`Task "${task.title}": ${warning}`, "warn");
     const agentType = launched.launch.agent;
-    const tmuxSession = `ct-${agentType}-${shortId}`;
+    const tmuxSession = `ct-${agentType}-${taskId}`;
 
+    const parked = agentType === "claude" ? task.parked_run_session_uuid : undefined;
+    const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
+    if (problem) return this.syncService.failTaskRun(task._id, this.daemonId, problem).then(() => false);
     // Write prompt to temp file to avoid shell quoting issues with newlines
-    const promptFile = `/tmp/codecast-task-${shortId}.txt`;
+    const promptFile = `/tmp/codecast-task-${taskId}.txt`;
     fs.writeFileSync(promptFile, prompt);
 
-    const scriptFile = `/tmp/codecast-task-${shortId}.sh`;
+    const scriptFile = `/tmp/codecast-task-${taskId}.sh`;
     const scriptBody = buildRunScript({
       agentType: launched.scriptKind,
       agentBin,
@@ -451,7 +457,7 @@ export class TaskScheduler {
       { config: this.config, log: this.log, memoryError: (message, agentAlive) => {
         this.log(message, "warn");
         const id = liveRunTasks.get(runSessionUuid ?? promptKey)?.conversationId;
-        if (id) void reportMemoryKill(this.syncService, id, message, agentAlive).catch(() => {});
+        if (id) void reportMemoryKill(ownLines(this.syncService), id, message, agentAlive).catch(() => {});
       } },
     );
     if (!spawn.ok) {

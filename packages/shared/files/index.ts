@@ -30,6 +30,17 @@ export const UPLOADABLE_IMAGE_TYPES = new Set([
   "image/bmp",
 ]);
 
+/** The picture formats a browser draws and nothing in them can run, told from the bytes: PNG, JPEG, WebP and GIF. Null for all else. */
+export function pictureTypeOf(data: Uint8Array): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {
+  const at = (offset: number, ...bytes: number[]) => data.length >= offset + bytes.length && bytes.every((b, i) => data[offset + i] === b);
+  const ascii = (offset: number, text: string) => at(offset, ...Array.from(text, (c) => c.charCodeAt(0)));
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (ascii(0, "GIF87a") || ascii(0, "GIF89a")) return "image/gif";
+  if (ascii(0, "RIFF") && ascii(8, "WEBP")) return "image/webp";
+  return null;
+}
+
 /** Extension -> media type. Lowercase, no leading dot. */
 const MEDIA_TYPES: Record<string, string> = {
   png: "image/png",

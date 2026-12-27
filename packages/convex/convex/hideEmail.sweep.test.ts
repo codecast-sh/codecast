@@ -77,7 +77,8 @@ const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmai
 // pinned to. The sync log hides the pin from everyone but the session's person, and the lists name the copy by her name.
 // The profile and account a session runs on, as its person's change is staged for the sync log. The log hands them to that
 // person alone and a pooled login to those who read it (syncLog OWNER_ONLY_CARGO_FIELDS, through projectAction).
-const SESSION_OWNER_ONLY = /^(sync_actions\.patch|sync_outbox\.cargo\.patch)\.(cc_account|cc_account_model_pin|claude_profile|codex_account|codex_profile|opencode_profile)(\.|=|$)/;
+// A start error that names the account is staged the same way, and projectAction gives everyone else a fixed text for it.
+const SESSION_OWNER_ONLY = /^(sync_actions\.patch|sync_outbox\.cargo\.patch)\.(cc_account|cc_account_model_pin|claude_profile|codex_account|codex_profile|opencode_profile|session_error)(\.|=|$)/;
 
 // A start error that names the session's account is stored on its row as the machine wrote it, and the lifecycle trail keeps
 // the value a write replaced. The trail has no public reader (conversationEvents is an internal query, run by an operator);

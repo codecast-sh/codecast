@@ -10,7 +10,8 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { emitNotification } from "../notificationRouter";
 import { withdrawCore } from "../sessionDecisions";
-import { bumpRedaction, joinNames, recordSecretEvent, refreshApprovalDecision } from "./secretApprovals";
+import { joinNames } from "@codecast/shared/contracts/keyAccessCard";
+import { bumpRedaction, recordSecretEvent, refreshApprovalDecision } from "./secretApprovals";
 import { peopleWith, teamAdmins, teamOfWorkspace } from "./secretAccess";
 import { closeAsks, dropAccessAsks } from "./secretAccessAsks";
 import { eventIn, valueWindows, type ValueWindow } from "./secretFeed";

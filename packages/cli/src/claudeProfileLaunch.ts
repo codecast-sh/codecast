@@ -232,16 +232,6 @@ export function claudeTranscriptAt(cwdSlug: string, sessionId: string): string {
   return paths.find((p) => fs.existsSync(p)) ?? paths[0];
 }
 
-/** Whether a resume should keep the copy already in the profile's dir: one as
- *  new as `source`, so a stale copy elsewhere never overwrites it. */
-export function keepsProfileCopy(profile: ClaudeProfileLaunch | null, copy: string, source: string): boolean {
-  try {
-    return !!profile && fs.statSync(copy).mtimeMs >= fs.statSync(source).mtimeMs;
-  } catch {
-    return false;
-  }
-}
-
 /** The profile a start_session command names, if it names one. */
 export function requestedClaudeProfile(args: { claude_profile?: unknown; model?: unknown }): ClaudeProfileChoice | null {
   if (typeof args.claude_profile !== "string") return null;

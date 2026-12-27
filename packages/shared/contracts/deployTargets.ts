@@ -10,7 +10,9 @@
 // it read the same shape.
 import { parseDuration } from "../time";
 import { parseRelease } from "../changes/classify";
+import type { LeasePlace } from "./leasePlace";
 import type { SessionPriorityRef } from "./priorities";
+import type { ShipAsk, ShipHold, ShipReview } from "./shipStatus";
 
 /** Where a target's command runs. */
 export const DEPLOY_TARGET_RUNS = ["here", "push"] as const;
@@ -583,11 +585,18 @@ export type ShippingRun = {
   current_node_id: string | null;
   current_node_label: string | null;
   /** `started_at`: when the run last entered the station, which dates the brief a session it waits on was sent. */
-  node_statuses: Array<{ node_id: string; status: "pending" | "running" | "completed" | "failed"; started_at?: number }>;
+  node_statuses: Array<{ node_id: string; status: "pending" | "running" | "completed" | "failed"; started_at?: number; completed_at?: number; /** A session works this station (its own word says little of the stage). */ driven?: boolean; label?: string }>;
   pr: { repository: string; number: number; first_head_sha: string; head_sha: string; at: number } | null;
   fail_reason: string | null;
   /** The session the run waits on at a station it works (its fix), `blocked` while that session waits on a person. */
-  waiting_on_session?: { node_id: string; conversation_id: string; since: number; blocked?: boolean } | null;
+  waiting_on_session?: { node_id: string; conversation_id: string; since: number; blocked?: boolean; note?: string } | null;
+  /** Its place in the repository's merge line, while it holds the turn or waits for it (leasePlace.ts). */
+  lease_place?: LeasePlace | null;
+  /** What its task was made to wait for on purpose, still open; and who can answer the decision it waits on. */
+  holds?: ShipHold[];
+  ask?: ShipAsk | null;
+  /** The latest review verdict on its task since it began; null when none. */
+  review?: ShipReview | null;
   /** The CI station's verdict and the reviewer's, as their stations reported them; the merge once it landed. */
   ci_verdict?: { green: boolean; head_sha: string; at: number } | null;
   /** `head_sha`: the head the reviewer read; a verdict binds to it (verdictOnHead). */
