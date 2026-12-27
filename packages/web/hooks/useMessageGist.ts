@@ -46,8 +46,8 @@ function ask(client: Client, conversationId: string, messageId: string) {
 }
 
 /** What a message says, in a sentence or two: the summary the server wrote for
- *  it, else its first sentence. A body that already fits a line is its own
- *  summary and asks for nothing, and so does a row that names no message (the
+ *  it, else its first sentence. A body short enough for the row is shown whole
+ *  and asks for nothing, and so does a row that names no message (the
  *  site's films, a message still being sent).
  *  Relative imports only: the phone uses this too. */
 export function useMessageGist(body: string, rowId?: string, conversationId?: string): string {

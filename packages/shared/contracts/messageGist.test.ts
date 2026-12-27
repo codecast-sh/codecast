@@ -1,12 +1,18 @@
 import { expect, test } from "bun:test";
 import { GIST_CHARS, gistFallback, gistSource, needsGist } from "./messageGist";
 
-test("the line is the first sentence, without its markup", () => {
-  expect(gistFallback("**Proof is ready** in `./run`. Two failures are confirmed.\n\n- more")).toBe("Proof is ready in ./run.");
+const REST = " The rest is detail for whoever opens it.".repeat(5);
+
+test("a long message reads as its first sentence, without its markup", () => {
+  expect(gistFallback(`**Proof is ready** in \`./run\`. Two failures are confirmed.${REST}`)).toBe("Proof is ready in ./run.");
+});
+
+test("a short message reads whole, so an ask after its first sentence shows", () => {
+  expect(gistFallback("**CI is green** on the export branch. Do not merge it until I write back.")).toBe("CI is green on the export branch. Do not merge it until I write back.");
 });
 
 test("a path or a version does not end the sentence", () => {
-  expect(gistFallback("Release 1.1.674 is live on every host. Nothing else changed.")).toBe("Release 1.1.674 is live on every host.");
+  expect(gistFallback(`Release 1.1.674 is live on every host.${REST}`)).toBe("Release 1.1.674 is live on every host.");
 });
 
 test("a long opening is cut at a word", () => {
