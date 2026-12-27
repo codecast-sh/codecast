@@ -124,11 +124,16 @@ fi
 echo ""
 
 # Wait until most Macs seen in the last 30 minutes run at least $1, for up to
-# $2 minutes. True when they do.
+# $2 minutes. True when they do. A vault that gives no key ends the wait with
+# its message: too few Macs is then not the reason, and waiting changes nothing.
 await_fleet() {
-  local version="$1" minutes="$2" out total current
+  local version="$1" minutes="$2" out total current asked
   for _ in $(seq 1 "$minutes"); do
-    out=$(./packages/convex/run.sh devices:fleetAdoption "{\"version\":\"$version\"}" 2>/dev/null | tr -d "\n")
+    out=$(./packages/convex/run.sh devices:fleetAdoption "{\"version\":\"$version\"}" 2>/dev/null | tr -d "\n") || out=""
+    if [[ -z "$out" ]] && ! asked=$(. ./scripts/convex-prod-env.sh; ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} true 2>&1); then
+      echo "   ✗ Cannot count the Macs on CLI v$version, the vault gave no key: $asked" >&2
+      return 1
+    fi
     total=$(echo "$out" | sed -n 's/.*"total": *\([0-9]*\).*/\1/p')
     current=$(echo "$out" | sed -n 's/.*"current": *\([0-9]*\).*/\1/p')
     if [[ -n "$total" && "$total" -gt 0 && $((current * 10)) -ge $((total * 9)) ]]; then
@@ -208,8 +213,8 @@ if $FORCE_DESKTOP || ! git diff --quiet "$DESKTOP_BASE" HEAD -- packages/electro
     cast desktop-force-update "$DESKTOP_VERSION"
     echo "   ✓ Desktop v$DESKTOP_VERSION published; fleet floor set"
   else
-    echo "   ! Desktop v$DESKTOP_VERSION published, floor NOT set: too few Macs run CLI v$FLOOR_CLI."
-    echo "     Set it once they do: cast desktop-force-update $DESKTOP_VERSION"
+    echo "   ! Desktop v$DESKTOP_VERSION published, floor NOT set (see above)."
+    echo "     Set it once most Macs run CLI v$FLOOR_CLI: cast desktop-force-update $DESKTOP_VERSION"
   fi
 else
   echo "   Desktop unchanged since v$(node -p "require('./packages/electron/package.json').version") - skipping"
