@@ -93,10 +93,14 @@ describe("where a publish binds its extractors", () => {
         expect((at as { worktree: string }).worktree).toEndWith(`cd ${repo}`);
       }
       expect(await publishRoot(dir)).toEqual({ error: expect.stringContaining("inside the product's repository") });
+      // A bare clone has no checkout of its own: its worktree is where people work, and a publish binds there.
+      git(dir, "clone", "-q", "--bare", repo, path.join(dir, "bare.git"));
+      git(path.join(dir, "bare.git"), "worktree", "add", "-q", path.join(dir, "bare-main"));
+      expect(await publishRoot(path.join(dir, "bare-main"))).toEqual({ root: path.join(dir, "bare-main") });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 180_000);
 });
 
 describe("a file that names its source", () => {

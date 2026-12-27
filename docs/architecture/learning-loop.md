@@ -199,7 +199,8 @@ same door errors and deploys use, `POST /cli/ingest/<key>`):
   blob sha, and names this machine and checkout as the ones that run them.
   The checkout is the repository's own: a publish from a worktree is
   refused, since the worktree goes when its work ends and every moment
-  after it would fail. Its daemon
+  after it would fail. A bare repository has no checkout of its own, so
+  its worktrees are where it publishes from. Its daemon
   claims due moments every minute (`/cli/moments/claim`), runs each extractor
   in the checkout the way a line station runs a script (its own process, the
   checkout as working directory, the event on stdin, a timeout), and hands
