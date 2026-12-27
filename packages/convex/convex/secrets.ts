@@ -19,7 +19,7 @@
 // sentence that says what to do next.
 
 import { v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query } from "./functions";
+import { action, internalMutation, internalAction, internalQuery, mutation, query } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -36,7 +36,7 @@ import { notifyAsked } from "./lib/secretAskNotice";
 import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
-import { pageRedactionFeed, type PagedRedactionFeed } from "./lib/redactionPages";
+import { pageRedactionFeed, readPart, type PagedRedactionFeed, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
@@ -74,7 +74,7 @@ import {
 import { DAEMON_COMMAND_TTL_MS, formatVaultDeclined, formatVaultReady, isHostedAgentType } from "@codecast/shared/contracts";
 import { isManaged, vaultRows } from "./lib/managedSecret";
 import { captureAccessFor, runVouchFor, scopedBy, vouchFor } from "./lib/secretCapture";
-import { approvedForUser, feedRow, hasValue, liveVersions, reachedUser, valueRefOf, valueVersion, type FeedRow, type ValueRef } from "./lib/secretFeed";
+import { approvedForUser, feedRefValidator, feedRow, hasValue, liveVersions, openValues, reachedUser, stillInFeed, valueRefOf, valueVersion, type FeedRef, type FeedRow, type ValueRef } from "./lib/secretFeed";
 import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
 import { atLeast, isExposed, isRestricted, type VaultRole } from "@codecast/shared/contracts/secretAccess";
 
@@ -1474,42 +1474,55 @@ export const recordRedactionSync = internalMutation({
   },
 });
 
-/**
- * Every value the caller can read, current and kept (redactionRows), flattened for the daemon's
- * known-value redaction (memory only), with the version it matches. Not an
- * agent's read (no use is counted), but each value's first copy to this user
- * is recorded before it leaves (recordRedactionSync). Paged (lib/redactionPages.ts).
- */
+/** What the caller's feed holds, as refs (redactionRows). Access is judged again, and each value's first copy to this user recorded (recordRedactionSync), before any value is opened. */
+async function planFeed(ctx: any, api_token: string): Promise<RedactionPlan | { error: string }> {
+  const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token });
+  if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
+  const got: { version: string; rows: FeedRow[] } = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
+  const unsent = got.rows.filter((r) => r.unsent).map((r) => r.id);
+  const byRole = got.rows.filter((r) => r.byRole).map((r) => r.id);
+  const dropped = new Set<string>(unsent.length || byRole.length ? await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, unsent, by_role: byRole }) : []);
+  // A row judged away keeps only the kept versions that reached this user; its current value stays.
+  const rows = got.rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, workspace: r.workspace, values: dropped.has(String(r.id)) ? r.values.filter((_, i) => r.ifDropped.includes(i)) : r.values }));
+  return { user_id: userId, version: got.version, rows };
+}
+
+/** The daemon's known-value feed (memory only), for the /cli/vault/redaction-values route: the plan, then its values
+ *  a part at a time (redactionPart), each its own call (lib/redactionPages.ts). Not an agent's read (no use is counted). */
+export const redactionPlan = internalAction({
+  args: { api_token: v.string() },
+  handler: async (ctx, args): Promise<RedactionPlan | { error: string }> => planFeed(ctx, args.api_token),
+});
+
+export const redactionHeld = internalQuery({
+  args: { user_id: v.id("users"), refs: v.array(feedRefValidator) },
+  handler: async (ctx, args) => stillInFeed(ctx, args.user_id, args.refs as FeedRef[]),
+});
+
+export const redactionPart = internalAction({
+  args: { user_id: v.id("users"), refs: v.array(feedRefValidator) },
+  handler: async (ctx, args): Promise<RedactionPart> =>
+    readPart(args.refs as FeedRef[], async (refs) => {
+      const held: boolean[] = await ctx.runQuery(internal.secrets.redactionHeld, { user_id: args.user_id, refs });
+      return loadCiphertexts(ctx, refs.map((r, i) => (held[i] ? r : {})));
+    }, openValues),
+});
+
+/** The whole feed as one reply, for a caller of the function itself: past 16 MiB only the route answers. */
 export const redactionValues = action({
   args: { api_token: v.string() },
   handler: async (ctx, args): Promise<PagedRedactionFeed | { error: string }> => {
-    const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
-    if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
-    const got = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
+    const plan = await planFeed(ctx, args.api_token);
+    if ("error" in plan) return plan;
+    const encs = await loadCiphertexts(ctx, plan.rows.flatMap((row) => row.values));
     const values: { name: string; value: string }[] = [];
-    const encs = await loadCiphertexts(ctx, got.rows.flatMap((row) => row.values));
-    // Judged again, and each first copy recorded, before any value leaves.
-    const unsent = got.rows.filter((r) => r.unsent).map((r) => r.id);
-    const byRole = got.rows.filter((r) => r.byRole).map((r) => r.id);
-    const dropped = new Set<string>(unsent.length || byRole.length ? await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, unsent, by_role: byRole }) : []);
     let at = 0;
-    for (const row of got.rows) {
+    for (const row of plan.rows) {
       const found = new Set<string>();
-      let opened = false;
-      // A row judged away keeps only the kept versions that reached this user; its current value stays.
-      const keep = dropped.has(String(row.id)) ? new Set(row.ifDropped) : null;
-      const encsOf = encs.slice(at, (at += row.values.length));
-      for (const [i, enc] of encsOf.entries()) {
-        if (keep && !keep.has(i)) continue;
-        const payload = enc ? await decryptSecret(enc, row.workspace) : null;
-        if (!payload) continue;
-        opened = true;
-        for (const value of redactionValuesOf(row.kind, payload)) found.add(value);
-      }
-      if (!opened) continue;
+      for (const enc of encs.slice(at, (at += row.values.length))) for (const value of await openValues(row, enc)) found.add(value);
       for (const value of found) values.push({ name: row.name, value });
     }
-    return pageRedactionFeed({ version: got.version, values });
+    return pageRedactionFeed({ version: plan.version, values });
   },
 });
 
