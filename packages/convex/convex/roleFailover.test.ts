@@ -431,3 +431,41 @@ for (const [way, back] of waysBack) {
     expect((await sweep(w.t, late)).outcomes).toEqual([expect.objectContaining({ reason: "pane_refused", moved: true })]);
   });
 }
+
+// Counted from the last move, a refusal stays the reason until it is handled:
+// counted from the stuck line, it was gone on the next sweep, the line cleared,
+// and the sweep after that told the owner again.
+for (const freezing of [true, false]) {
+  test(`a refused pane with no other machine tells the owner once in an hour of sweeps (${freezing ? "freezing" : "quick"} host)`, async () => {
+    const w = await world({ macQuietMs: MIN, cloudHost: false });
+    await w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: w.now - MIN }));
+    for (let at = w.now; at <= w.now + 60 * MIN; at += 5 * MIN) {
+      await patchMac(w, { last_seen: at, loop_freeze_1h_ms: freezing ? LOOP_FREEZE_ALERT_MS : 0 });
+      await sweep(w.t, at);
+    }
+    const after = await roleAndConv(w);
+    expect(after.conv.owner_device_id).toBe("jason-mac");
+    expect(after.role.failover).toMatchObject({ reason: "pane_refused", from: { device_id: "jason-mac" } });
+    expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+  });
+}
+
+const settled: [string, string, (w: Awaited<ReturnType<typeof world>>) => Promise<unknown>][] = [
+  ["Move back", "jason-mac", async (w) => { await shareMac(w); await w.asAshot.mutation(anyApi.roleFailover.moveBack, { role_id: String(w.role._id) }); }],
+  ["Keep here", "cloud-1", (w) => w.asAshot.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) })],
+];
+for (const [way, host, settle] of settled) {
+  test(`after ${way}, a refusal from before the move does not move the session once the hour is over`, async () => {
+    const w = await world({ macQuietMs: MIN });
+    // A second always-on machine, so the session could leave either host.
+    await w.t.run((ctx: any) => ctx.db.insert("devices", { user_id: w.seed.ashot, device_id: "cloud-2", label: "cloud-2", platform: "linux", is_remote: true, last_seen: w.now - 20_000 }));
+    await w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: w.now - MIN }));
+    expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason: "pane_refused", moved: true, to: "cloud-1" })]);
+    await settle(w);
+    expect((await roleAndConv(w)).conv.pane_refused_at).toBe(w.now - MIN);
+    const late = w.now + ROLE_FAILOVER_COOLDOWN_MS + MIN;
+    await w.t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen: late }); });
+    expect((await sweep(w.t, late)).outcomes).toEqual([]);
+    expect((await roleAndConv(w)).conv.owner_device_id).toBe(host);
+  });
+}
