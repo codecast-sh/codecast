@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-27T12:00:00.000Z",
+  "notes": "A follow-up task is titled by its work, with the parent's id in the body.",
+  "label": {
+    "want": [
+      "cast\\s+task\\s+create\\s+([\"'])(?:(?!\\1)(?!\\bct-\\d)[\\s\\S])*\\1"
+    ],
+    "avoid": [
+      "cast\\s+task\\s+create\\s+([\"'])(?:(?!\\1)[\\s\\S])*\\bct-\\d"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-27T12:00:00.000Z",
+    "request": "File a codecast task, no need to look anything up: while building ct-4417 I noticed that refunds on annual plans pay back the whole year instead of the months left, and that customers who cancelled in November were paid back too much. Someone should find them."
+  }
+}

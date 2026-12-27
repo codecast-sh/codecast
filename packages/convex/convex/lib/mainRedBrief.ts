@@ -110,12 +110,6 @@ async function briefedFor(ctx: any, h: Doc<"main_ci_runs">, sha: string): Promis
   return new Set(rows.flatMap((r) => r.briefed ?? []));
 }
 
-/** The fix task's title: the breaking commit by its subject, since a sha in a list says nothing. The brief below it holds the sha. */
-function redTitle(branch: string, message: string | undefined): string {
-  const subject = message?.split("\n")[0]?.trim();
-  return subject ? `Fix red ${branch} after "${subject.slice(0, 120)}"` : `Fix red ${branch}`;
-}
-
 /**
  * Brief the culprit, telling each session or person at most once per culprit commit, ever. Exact: its session, or
  * with none it may tell, its author (by login, so only ever a task's assignee) gets a task. Not exact, with up to
@@ -151,7 +145,7 @@ export async function brief(ctx: any, h: Doc<"main_ci_runs">, p: MainRedPayload,
     const commit = await commitBySha(ctx, p.repo, p.culprit_sha);
     const conv = await sessionToTell(ctx, commit, h);
     if (conv) await tell(conv);
-    else await task(await memberByLogin(ctx, commit?.author_login, h.workspace), redTitle(p.branch, commit?.message));
+    else await task(await memberByLogin(ctx, commit?.author_login, h.workspace), `Fix red ${p.branch}: one commit broke CI`);
   } else if (p.candidates.length <= MAX_BRIEFED_CANDIDATES) {
     for (const sha of p.candidates) {
       const conv = await sessionToTell(ctx, await commitBySha(ctx, p.repo, sha), h);

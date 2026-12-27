@@ -50,7 +50,7 @@ describe("red main", () => {
     const tasks = await w.t.run(async (ctx) => await ctx.db.query("tasks").collect());
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ assignee: String(w.bo), priority: "high" });
-    expect(tasks[0].title).toBe('Fix red main after "change 2"');
+    expect(tasks[0].title).toBe("Fix red main: one commit broke CI");
     expect(tasks[0].description).toContain("parser > reads");
   });
 
