@@ -106,6 +106,17 @@ enum ProxyCookies {
         other && (provisional || (loading && !byLink))
     }
 
+    /// Whether two cookies take the same place in the store: setting one replaces the other,
+    /// and deleting one deletes whichever of them is there.
+    static func samePlace(_ a: HTTPCookie, _ b: HTTPCookie) -> Bool { a.name == b.name && a.path == b.path && a.domain == b.domain }
+
+    /// The old cookies to delete when `new` ones go in: only those `new` does not replace. The
+    /// store does not promise to finish a delete before a set that follows it, so deleting the
+    /// old one of the same place could take the new one away.
+    static func stale(_ old: [HTTPCookie], replacedBy new: [HTTPCookie]) -> [HTTPCookie] {
+        old.filter { cookie in !new.contains { samePlace($0, cookie) } }
+    }
+
     /// The cookies of the app's store that have to go. A proxy can set cookies on the
     /// app's own requests too, a sliding renewal for one, and those come straight from the
     /// network, past the rules the handed-over ones were held to.
@@ -116,7 +127,7 @@ enum ProxyCookies {
     static func unwanted(_ cookies: [HTTPCookie], pageHost: String, held: [HTTPCookie], all: Bool) -> [HTTPCookie] {
         let page = pageHost.lowercased()
         return cookies.filter { cookie in
-            if all { return !held.contains { $0.name == cookie.name && $0.path == cookie.path && $0.domain == cookie.domain } }
+            if all { return !held.contains { samePlace($0, cookie) } }
             let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
             return domain != page && page.hasSuffix("." + domain)
         }
@@ -158,7 +169,7 @@ struct ProxyState {
     /// Codecast's own rule (macHost.js: one retry, then the message), never a loop here.
     var shouldReportRefusal: Bool { ready && !asking && !stopped }
 
-    /// The answer was cookies: they replace the held ones, whose list is returned for deletion.
+    /// The answer was cookies: they replace the held ones. The ones they do not take the place of are returned for deletion.
     /// Nothing loads until `stored` says they are in the store.
     mutating func install(_ cookies: [HTTPCookie]) -> [HTTPCookie] {
         let old = held
@@ -167,7 +178,7 @@ struct ProxyState {
         installing = true
         ready = false
         stopped = false
-        return old
+        return ProxyCookies.stale(old, replacedBy: cookies)
     }
 
     /// The cookies of the install `turn` are in the store: true when the page may load now,

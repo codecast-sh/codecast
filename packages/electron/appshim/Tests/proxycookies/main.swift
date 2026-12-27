@@ -110,7 +110,12 @@ expect(s.beginAsk(), "a retry runs")
 expect(!s.shouldReportRefusal, "more refusals while the retry runs are the same refusal")
 s.endAsk()
 expect(s.shouldReportRefusal, "after the retry's answer a new refusal is reported, and Codecast's rule (one retry, then the message) answers it")
-expect(s.install([installed]).count == 1, "a new cookie replaces the old, which is handed back for deletion")
+expect(s.install([installed]).isEmpty, "a new cookie of the same name takes the old one's place: a delete could take the new one away")
+expect(s.stored(s.turn), "and it loads the page")
+let renamed = ProxyCookies.cookie(from: good(["name": "CAS2"]), host: host, now: now)!
+let elsewhere = ProxyCookies.cookie(from: good(["path": "/cli"]), host: host, now: now)!
+expect(s.install([renamed, elsewhere]).map(\.name) == ["CAS"], "an old cookie that no new one replaces is handed back for deletion")
+expect(s.install([installed]).count == 2, "so are two, one of the same name for another path")
 expect(s.stored(s.turn), "and loads the page")
 expect(s.drop(stopping: true).count == 1 && s.held.isEmpty, "a stop hands back the cookie and holds none")
 expect(s.stopped && !s.ready && !s.shouldReportRefusal, "stopped: no report")
