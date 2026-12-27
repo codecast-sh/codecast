@@ -46,8 +46,10 @@ async function world(opts: { until?: object; asker?: Record<string, unknown>; ho
   const edit = (args: object) => t.mutation(api.sessionDecisions.edit, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask", ...args }) as Promise<any>;
   const sweep = () => t.mutation(api.hiddenCards.tellHiddenCards, {}) as Promise<any>;
   const sent = async () => (await all("pending_messages")).filter((m) => String(m.client_id ?? "").startsWith("card-until:"));
+  // The daemon hands a queued message to its session.
+  const arrive = () => t.run(async (ctx: any) => { for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(m._id, { status: "delivered", delivered_at: Date.now() }); });
   const notices = async () => (await all("notifications")).filter((n) => n.type === "decision_time_moved");
-  return { t, now, ...ids, cardId: ids.card, card, all, edit, sweep, sent, notices };
+  return { t, now, ...ids, cardId: ids.card, card, all, edit, sweep, sent, arrive, notices };
 }
 const DEAD = { inbox_killed_at: 1 };
 
@@ -63,6 +65,11 @@ describe("an ask", () => {
     expect((await row()).until).toEqual({ at, then });
     await ask();
     expect((await row()).until).toEqual({ at, then });
+    // Asked again once it has passed: a new ask, never one that arrives late.
+    await w.t.run((ctx: any) => ctx.db.patch(asked.id, { until: { at: w.now - HOUR, then, told: { to: "asker", at: w.now } } }));
+    await ask();
+    expect((await row()).until).toBeUndefined();
+    await ask({ at, then });
     const shown = await w.t.mutation(api.sessionDecisions.listForSession, { api_token: TOKEN, session_id: "s-ask" }) as any;
     expect(shown.decisions.find((d: any) => d.id === asked.id).until).toEqual({ at, then });
   });
@@ -91,12 +98,15 @@ describe("an edit", () => {
 
   test("a first time on a card already with its person tells them, and a card nobody was asked yet tells nobody", async () => {
     const w = await world();
-    await w.edit({ until: { at: w.now + HOUR } });
+    await w.edit({ until: { at: w.now + HOUR, then } });
     expect((await w.notices())[0].message).not.toContain("moved from");
-    expect((await w.card()).status).toBe("pending");
+    // Without the sentence the card shows nothing yet, so there is nothing to tell.
+    const bare = await world();
+    expect((await bare.edit({ until: { at: bare.now + HOUR } })).status).toBe("pending");
+    expect(await bare.notices()).toHaveLength(0);
     const unasked = await world({ card: { status: "checking" } });
     await unasked.t.run(async (ctx: any) => { for (const i of await ctx.db.query("decision_inbox").collect()) await ctx.db.delete(i._id); });
-    await unasked.edit({ until: { at: unasked.now + HOUR } });
+    await unasked.edit({ until: { at: unasked.now + HOUR, then } });
     expect(await unasked.notices()).toHaveLength(0);
   });
 
@@ -105,6 +115,22 @@ describe("an edit", () => {
     const w = await world({ until: { at, then } });
     expect(await w.edit({ until: { at, then: "Nothing changes." }, check: true })).toMatchObject({ status: "checking", reread: true });
     expect(await w.card()).toMatchObject({ status: "checking", check_version: 2, until: { at, then: "Nothing changes." } });
+  });
+
+  test("an earlier time with changed words tells the person the new question and that it is being read", async () => {
+    const at = Date.now() + 5 * HOUR;
+    const w = await world({ until: { at, then } });
+    expect((await w.edit({ question: "Which room and day?", until: { at: at - HOUR }, check: true })).status).toBe("checking");
+    const [note] = await w.notices();
+    expect(note.message).toContain('"Which room and day?"');
+    expect(note.message).toContain("back in the queue once they are read");
+  });
+
+  test("a time taken off reaches a page that already holds the card", async () => {
+    const w = await world({ until: { at: Date.now() + HOUR } });
+    await w.edit({ until: null });
+    const page = await w.t.withIdentity({ subject: `${w.ana}|s` }).query(api.sessionDecisions.getWithDoc, { decision_id: "sd-1" }) as any;
+    expect(page.decision.until).toBeNull();
   });
 
   test("taking a bare time off moves nothing else; a time already past is refused", async () => {
@@ -128,6 +154,12 @@ describe("once the time passes", () => {
     expect(line.content).toContain('happens without an answer: "The booking lapses."');
     expect(line.content).toContain("cast decide edit sd-1 --until");
     expect(line.content).toContain("nobody chose anything");
+    // Sent is not heard: the card claims nothing until the message arrived, and is not sent it twice.
+    expect((await w.card()).until.told).toBeUndefined();
+    await w.sweep();
+    expect((await w.card()).until.told).toBeUndefined();
+    await w.arrive();
+    await w.sweep();
     expect(await w.card()).toMatchObject({ status: "pending", until: { told: { to: "asker" } } });
     expect((await w.sweep()).passed).toEqual([]);
     expect(await w.sent()).toHaveLength(1);
@@ -137,6 +169,9 @@ describe("once the time passes", () => {
   test("a new time that passes is told about again", async () => {
     const w = await world({ until: past() });
     await w.sweep();
+    await w.arrive();
+    await w.sweep();
+    expect((await w.card()).until.told.to).toBe("asker");
     await w.edit({ until: { at: Date.now() + HOUR } });
     expect((await w.card()).until.told).toBeUndefined();
     expect((await w.sweep()).passed).toEqual([]);
@@ -151,7 +186,18 @@ describe("once the time passes", () => {
     const [line] = await w.sent();
     expect(String(line.conversation_id)).toBe(String(w.holder));
     expect(line.content).toContain("--session jx7ask1");
+    await w.arrive();
+    await w.sweep();
     expect((await w.card()).until.told.to).toBe("holder");
+  });
+
+  test("a message that never arrived (the asker's machine is off) passes the card on after its window", async () => {
+    const w = await world({ until: past(), role: true });
+    await w.sweep();
+    await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(m._id, { created_at: Date.now() - 3 * HOUR }); });
+    expect((await w.sweep()).passed).toEqual(["sd-1"]);
+    expect((await w.card()).until.told.to).toBe("role");
+    expect(await w.sent()).toHaveLength(1);
   });
 
   test("no session left: the role that answers for the flow gets a task, once", async () => {
@@ -160,7 +206,17 @@ describe("once the time passes", () => {
     await w.sweep();
     const filed = (await w.all("tasks")).filter((x) => String(x.title).includes("has passed"));
     expect(filed).toHaveLength(1);
+    expect(filed[0].description).toContain("Which room?");
     expect((await w.card()).until.told.to).toBe("role");
+  });
+
+  test("the role's task leaves the card's words out when its team may not read them", async () => {
+    const w = await world({ until: past(), asker: { ...DEAD, is_private: true }, role: true });
+    await w.sweep();
+    const [filed] = (await w.all("tasks")).filter((x) => String(x.title).includes("has passed"));
+    expect(filed.description).toContain("sd-1");
+    expect(filed.description).not.toContain("Which room?");
+    expect(filed.description).not.toContain(then);
   });
 
   test("nobody to tell: the card claims nothing and the next sweep tries again", async () => {
