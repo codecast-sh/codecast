@@ -89,6 +89,17 @@ describe("codecast's change-flow Check", () => {
     expect(verify([75, 0]).stderr).toContain("cast check exited 75 with no verdict (no room yet); asking again");
   }, 15_000);
 
+  // ct-119430: a check that had waited 3 minutes in the queue slept a minute between asks, and the machine's one free
+  // slot went to somebody else in that minute (Dec 27, 02:22:48 UTC).
+  test("an ask that waited its time in the queue asks again at once, and one answered at once still pauses", () => {
+    const waited = verify([75, 0], { elsewhere: true, env: { FLOW_CHECK_PAUSE_S: "3", FAKE_CAST_SLEEP: "3" } });
+    expect([waited.exit, waited.asks.length]).toEqual([0, 2]);
+    expect(waited.stderr).toContain("asking again in 1s");
+    const quick = verify([75, 0], { elsewhere: true, env: { FLOW_CHECK_PAUSE_S: "3" } });
+    expect([quick.exit, quick.asks.length]).toEqual([0, 2]);
+    expect(quick.stderr).toMatch(/asking again in [23]s/);
+  }, 20_000);
+
   // ct-112332: each ask named all six projects, so cast check stopped this tree's idle watchers that had passed to make
   // room for the rest, and rebuilt them on the next ask. Every project passed at some point and the hour still ran out.
   test("a project that passed stays passed: the next ask names only the projects still without a verdict", () => {
