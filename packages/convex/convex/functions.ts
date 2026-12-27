@@ -30,6 +30,7 @@ import { makeWellFormedDb } from "./lib/wellFormed";
 import { makeRemoteAddressDb } from "./lib/remoteAddressDb";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
 import { makeDecisionParkWakeDb } from "./lib/decisionParkWake";
+import { makeDecisionSearchDb } from "./lib/decisionSearch";
 
 const SYNC_ACK = Symbol.for("codecast.syncAckCollector");
 
@@ -46,10 +47,11 @@ function withChangeLog(ctx: any): any {
   // and parked_wake_kind follows run, task and binding writes (lib/parkedWake.ts).
   // How long a session's queue has waited follows its messages (lib/queueWait.ts).
   // A lead brought back releases the children its close adopted (lib/adoptionRelease.ts), and a task, plan or
-  // decision finishing brings back the decisions parked on it (lib/decisionParkWake.ts).
+  // decision finishing brings back the decisions parked on it (lib/decisionParkWake.ts). A decision's words keep its
+  // search_text in step (lib/decisionSearch.ts).
   // Outermost of all: every layer beneath sees only well-formed strings (lib/wellFormed.ts)
   // and remote addresses without userinfo (lib/remoteAddressDb.ts).
-  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
+  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionSearchDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
   wrapped[SYNC_ACK] = collector;
   return wrapped;
 }

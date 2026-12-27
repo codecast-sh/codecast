@@ -13,6 +13,8 @@ import { GenericListView, type ItemRowState, type ListGroup, type ListTab } from
 import { useInboxStore, type SessionDecisionItem } from "../../store/inboxStore";
 import { useDecisionParties } from "../../hooks/useDecisionParties";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useT } from "../../hooks/useI18n";
+import { decisionSearchText } from "../../lib/decisions/decisionSearchText";
 import type { DecisionViewState } from "../../hooks/useDecisionView";
 import { currentViewId, isViewDirty, prefsForSaving, VIEW_ID_KEY } from "../../lib/savedViews";
 import {
@@ -34,7 +36,6 @@ const COUNTED_FILTERS = ["owner", "area", "kind", "source", "category", "blockin
 type CountedFilter = (typeof COUNTED_FILTERS)[number];
 const decisionItemId = (d: SessionDecisionItem) => d._id;
 const decisionComposeRef = (d: SessionDecisionItem) => d.short_id ?? null;
-const decisionSearchText = (d: SessionDecisionItem) => `${d.short_id ?? ""} ${d.question} ${d.session_title ?? ""}`;
 const categoryLabel = (c: string) => (c === "unknown" ? "No category" : c[0].toUpperCase() + c.slice(1));
 
 export type DecisionListProps = {
@@ -61,15 +62,20 @@ export type DecisionListProps = {
   compact?: boolean;
   /** Hand the rows' order to the decision page's ‹ › (lib/decisions/decisionSet). */
   publishOrder?: boolean;
+  /** A search the server also answers (the Answered view's): the typed words go to it, and the rows it found match. */
+  search?: { onChange: (typed: string) => void; alsoMatches: (d: SessionDecisionItem) => boolean; pending: (typed: string) => boolean };
+  /** Rows the server holds past what the store has (the Answered view's older answers): the list's Load more reads them. */
+  older?: { hasMore: boolean; load: () => void; loading: boolean };
 };
 
 /** A priority card is acted on only through the card (isPriorityCard), and a terminal ask only in its session: neither
  *  joins a selection, so no bulk verb reaches it. */
 const selectableDecision = (d: SessionDecisionItem) => !isPriorityCard(d) && !isTerminalAsk(d);
 
-export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
+export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder, search, older }: DecisionListProps) {
   const { view, set, prefs, replace } = state;
   const now = useCoarseNow(60_000);
+  const t = useT();
   const { me, people, roles, parties: owners, partyOf: ownerOf } = useDecisionParties();
   // The areas' names, looked up by the ids the rows name (a row may come from another workspace than the active one).
   const areaIds = useMemo(() => [...new Set([...rows.mine, ...rows.workspace].map((d) => d.area_project_id).filter((p): p is string => !!p))].sort(), [rows]);
@@ -190,10 +196,16 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
       getItemRoute={routeOf}
       getComposeRef={decisionComposeRef}
       getSearchText={decisionSearchText}
+      onSearchChange={search?.onChange}
+      alsoMatches={search?.alsoMatches}
+      searchPending={search?.pending}
+      hasMore={older?.hasMore}
+      onLoadMore={older?.load}
+      isLoadingMore={older?.loading}
       paletteTargetType="decision"
       paletteShortcuts={[{ action: "task.assign", mode: "assign", label: "assign" }]}
       emptyIcon={<Inbox className="w-8 h-8 opacity-30" />}
-      emptyMessage={emptyMessage ?? (view.tab === "mine" ? "Nothing waits on you" : view.tab === "answered" ? "Nothing answered this week" : "No open decisions")}
+      emptyMessage={emptyMessage ?? (view.tab === "mine" ? t("Nothing waits on you") : view.tab === "answered" ? t("Nothing answered yet") : t("No open decisions"))}
       activeItemId={activeItemId}
       headerExtra={headerExtra}
       displayExtra={displayExtra}
