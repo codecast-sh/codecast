@@ -127,8 +127,9 @@ describe("cast repo lease", () => {
     };
     const loose = lostServer();
     const said: string[] = [];
+    // At 5ms a tick 10ms late counts as a frozen machine, which a busy CI host makes; repoLease.test.ts holds that clause on a fake clock.
     expect(await runUnderLease({ post: loose.post, repository: "o/r", holder: "x", log: (l) => said.push(l), renewMs: 5, cmd: ["sh", "-c", "sleep 0.3; exit 4"] })).toBe(4);
-    expect(said.filter((l) => l.includes("was LOST")).map((l) => l.replace(/\d+s ago/, "0s ago"))).toEqual(["!! the lease on o/r was LOST while `sh -c sleep 0.3; exit 4` runs (the merge of PR #9 on host-2 holds it; the server last answered a renewal 0s ago, and a lease not renewed for ten minutes goes to the next in line): another merge or deploy may now run beside it"]);
+    expect(said.filter((l) => l.includes("was LOST")).map((l) => l.replace(/\d+s ago/, "0s ago").replace(/, and this machine ran none of its renewals for \d+s \(asleep or frozen\)/, ""))).toEqual(["!! the lease on o/r was LOST while `sh -c sleep 0.3; exit 4` runs (the merge of PR #9 on host-2 holds it; the server last answered a renewal 0s ago, and a lease not renewed for ten minutes goes to the next in line): another merge or deploy may now run beside it"]);
     const strict = lostServer();
     const started = Date.now();
     expect(await runUnderLease({ post: strict.post, repository: "o/r", holder: "x", log: () => {}, renewMs: 5, strict: true, cmd: ["sleep", "30"] })).toBe(143);
