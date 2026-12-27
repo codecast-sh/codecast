@@ -80,10 +80,27 @@ describe("a snapshot push", () => {
     const fresh = state();
     // The clone still reads from the folder; what its address answers is what the push asks too.
     git(clone, "remote", "set-url", "--push", "origin", "https://git.test/team/app");
-    for (const readers of [PUBLIC, answer(404)]) {
-      expect(await restoreWipSnapshot(clone, { remote: "origin", conversationId: "e", fetchImpl: readers })).toBeNull();
-      expect(state()).toEqual(fresh);
-    }
+    expect(await restoreWipSnapshot(clone, { remote: "origin", conversationId: "e", fetchImpl: PUBLIC })).toBeNull();
+    expect(state()).toEqual(fresh);
     expect(await restoreWipSnapshot(clone, { remote: "origin", conversationId: "e", fetchImpl: answer(401) })).toMatchObject({ appliedWork: true });
+  });
+
+  test("a remote that gives no clear answer is asked again; still none, the clone stays and the caller is told", async () => {
+    const clone = path.join(dir, "unclear");
+    execFileSync("git", ["clone", "-q", "-b", "main", bare, clone]);
+    git(clone, "remote", "set-url", "--push", "origin", "https://git.test/team/app");
+    const before = [git(clone, "rev-parse", "HEAD"), git(clone, "status", "--porcelain")];
+    const restore = (conversationId: string, fetchImpl: typeof fetch) => restoreWipSnapshot(clone, { remote: "origin", conversationId, fetchImpl, pausesMs: [1, 1] });
+    let asked = 0;
+    const silent = (async () => { asked++; throw new Error("offline"); }) as unknown as typeof fetch;
+    expect(await restore("e", silent)).toEqual({ notRestored: expect.stringContaining(wipRef("e")) });
+    expect(asked).toBe(3);
+    expect(await restore("none", silent)).toBeNull(); // nothing is there, so nothing is missing
+    expect([git(clone, "rev-parse", "HEAD"), git(clone, "status", "--porcelain")]).toEqual(before);
+    let first = true;
+    const late = (async () => { if (first) { first = false; throw new Error("offline"); } return new Response("", { status: 401 }); }) as unknown as typeof fetch;
+    expect(await restore("e", late)).toMatchObject({ appliedWork: true });
+    git(clone, "remote", "set-url", "origin", path.join(dir, "gone.git"));
+    expect(await restore("e", late)).toEqual({ notRestored: expect.stringContaining("did not answer") });
   });
 });
