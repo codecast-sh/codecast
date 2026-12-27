@@ -95,7 +95,7 @@ export function decisionPushContent(
   }
   return {
     title: `${label}: ${cards.length} decisions`,
-    body: cards.map((d, i) => `${i + 1}. ${clip(d.question, 100)}`).join("\n"),
+    body: cards.map((d, i) => `${i + 1}. ${clip(d.question, 120)}`).join("\n"),
     link: "/decisions",
   };
 }
