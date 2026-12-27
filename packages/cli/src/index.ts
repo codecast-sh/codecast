@@ -4108,6 +4108,8 @@ program
     "renamed session. Works on any session you can see in the feed (your own,\n" +
     "or one shared with a team you're in). With one argument, renames the\n" +
     "CURRENT session.\n\n" +
+    "The title is read alone in a list: say what the work is, with no task or\n" +
+    "session ids in it.\n\n" +
     "Examples:\n" +
     "  cast rename jx7c6zk \"Decide: dedupe policy for cold sends\"\n" +
     "  cast rename \"Fix flaky auth test\"     # current session"
@@ -16036,7 +16038,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--channel <#name|id>", "The team channel a chat_message trigger watches (required with --on chat_message; cast chat channels lists them). Checked when saved")
   .option("--page <slug|url|path>", "The published page a page_state trigger watches (required with --on page_state; cast publish watch is the short form). Checked when saved")
   .option("--collection <names>", "With --page: only these state collections, comma-separated (default: every one you can read)")
-  .option("--title <title>", stdinText("Short title (defaults to first 60 chars of prompt)"))
+  .option("--title <title>", stdinText("Short title: what it does in plain words, no ids (defaults to first 60 chars of prompt)"))
   // Accepted so old snippets still parse; it captures nothing.
   .addOption(new Option("--context <mode>").hideHelp())
   .option("--safe", "Read-only: a spawned run gets write tools removed and state-changing commands blocked. A run that continues an existing session inherits that session's rules instead.")
@@ -17631,7 +17633,7 @@ const work = program
 work
   .command("create")
   .description("Create a new work item")
-  .argument("<title>", stdinText("Task title, or one title per line for a bulk decomposition"))
+  .argument("<title>", stdinText("Task title: the work in plain words, ids in the description. One title per line for a bulk decomposition"))
   .option("--team <name|id|personal>", "Workspace to file it in: a team, or personal (default: the session's team, else the directory's mapping)")
   .option("-d, --description <text>", stdinText("Description"))
   .option("-t, --type <type>", "Type: task, feature, bug, chore", choiceOption(["task", "feature", "bug", "chore"]), "task")
@@ -20841,6 +20843,7 @@ plan
     const runtime = getAgentRuntime();
     const startTime = Date.now();
 
+    let planTitle = "";
     const scheduleResume = (reason: string) => {
       if (!reschedule) return;
       const resumePrompt = `Run this command to continue autopilot orchestration: cast plan autopilot ${planId} --max-runtime 2h`;
@@ -20850,7 +20853,7 @@ plan
         "--in", "5m",
         "--mode", "apply",
         "--project", getRealCwd(),
-        "--title", `autopilot-resume:${planId}`,
+        "--title", `Resume autopilot: ${planTitle || "a plan"}`,
         "--max-runtime", "15m",
       ];
       const castBin = process.argv[1];
@@ -20891,6 +20894,7 @@ plan
     const runCycle = async () => {
       const plan = await cliPost("/cli/plans/get", { short_id: planId });
       if (!plan) { console.error("Plan not found"); return false; }
+      planTitle = inlineForeignText(plan.title);
 
       const allTasks = plan.tasks || [];
       const done = allTasks.filter((t: any) => t.status === "done").length;

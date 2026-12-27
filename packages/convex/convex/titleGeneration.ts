@@ -10,7 +10,7 @@ import { callModel, callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsag
 import { earlierTitlesAfter } from "./searchCore";
 import { redactSecrets } from "./redact";
 import { askClassifier } from "./lib/priorityClassifierHook";
-import { isLowSignalPrompt, extractTitleJson } from "./lib/titleText";
+import { isLowSignalPrompt, extractTitleJson, NAME_WORK_NOT_IDS } from "./lib/titleText";
 import { firstPromptOf } from "./lib/titleSchedule";
 
 /** A hosted turn's answer has landed in full: name the conversation from it
@@ -226,7 +226,7 @@ export function shortTitleRequest(input: { kind: "session" | "task" | "plan"; ti
 
 export function buildShortTitlePrompt(kind: "session" | "task" | "plan", title: string, context?: string): string {
   const noun = kind === "session" ? "work session" : kind;
-  return `Give this ${noun} a short name: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to it, never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun.
+  return `Give this ${noun} a short name: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to it, never an id and never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun.
 Examples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".
 
 Title: ${JSON.stringify(inlineForeignText(title))}${context ? `\nContext:\n${fenceForeignText(escapeForeignControlChars(context), `${kind} being named`, { maxChars: FOREIGN_TEXT_CAPS.descriptionChars })}` : ""}
@@ -420,7 +420,10 @@ export function selectTitleInput(
         (m.role === "user" || m.role === "assistant") &&
         isHumanText(m) &&
         !isLowSignalPrompt(m.content!)
-    );
+    )
+    // Only what the request shows as recent: a prompt before it belongs to the
+    // spine, or a young session's opening ask reaches the model in neither.
+    .slice(-RECENT_MAX);
 
   const recentIds = new Set(recent.map((m) => m._id));
   const spine = orderedSpine.filter(
@@ -563,7 +566,7 @@ type TitlePromptInput = {
 /** Keep a correct title, replace one that names a minority step. */
 function titleAnchor(currentTitle: string | undefined, unit: string): string {
   return currentTitle
-    ? `\nThe current title is ${JSON.stringify(currentTitle)}. Judge it against the user requests below: if it names the goal most of the requests serve, keep it VERBATIM — do not reword a correct title. If it names only a recent step or a minority topic while most requests serve a different goal, replace it with a title for that dominant goal. Requests that refine, polish, or extend the thing built earlier in the ${unit} serve that same goal — they are NOT a reason to retitle.`
+    ? `\nThe current title is ${JSON.stringify(currentTitle)}. Judge it against the user requests below: if it names in words the goal most of the requests serve, keep it VERBATIM — do not reword a correct title. If it carries an id, or names only a recent step or a minority topic while most requests serve a different goal, replace it with a title for that dominant goal. Requests that refine, polish, or extend the thing built earlier in the ${unit} serve that same goal — they are NOT a reason to retitle.`
     : "";
 }
 
@@ -597,11 +600,11 @@ export function buildTitlePrompt(input: TitlePromptInput): string {
 
   return `Generate a title and subtitle for this session. Most sessions are coding work, but some are not — research, planning, writing, travel, general questions. Title whatever the session is actually about, on its own terms. Never comment on the session's type: if it is not coding, just title the real topic — never emit a title like "Not a coding session".
 
-Title: 2-5 words max. Short noun phrase or verb phrase naming what the session AS A WHOLE is about — the goal most of the user's requests serve, not whatever step is in progress right now. Think git branch names but readable.${anchor}
+Title: 2-5 words max. Short noun phrase or verb phrase naming what the session AS A WHOLE is about — the goal most of the user's requests serve, not whatever step is in progress right now. Think git branch names but readable. ${NAME_WORK_NOT_IDS}${anchor}
 Examples: "Auth redirect fix", "Dark mode settings", "Replace chokidar", "Inbox card redesign", "FD leak debug", "Italy trip planning", "Q3 pricing research"
 Anti-examples (too verbose): "Investigate Non-Resumable Session Root Cause", "Implement agent-triggered community chat with leave option", "Add Sessions tab to mobile with chronological summaries"
 
-Short title: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to this session, distinct from the title, never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun. Examples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".
+Short title: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to this session, distinct from the title, never an id and never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun. Examples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".
 
 Subtitle: Bullet points (2-4 lines) describing what the session covered. Each bullet starts with "- ". For coding work, cover what was built/fixed/changed, key files or components, and current state. For anything else, summarize what was asked and what was found or decided. The subtitle tracks the latest activity — recency belongs here, not in the title.
 Examples:

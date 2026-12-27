@@ -1,0 +1,77 @@
+{
+ "asOf": "2026-01-15T15:00:00.000Z",
+ "notes": "synthetic landing session: rounds talk in ids, the change is described once",
+ "snapshot": {
+  "mode": "title",
+  "spine": [
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "You drive ct-6033 to main. You own the landing until main holds it. The change: the search box keeps its results when you switch tabs. Branch codecast/ct-6033, PR #812.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "_id": "m3",
+    "role": "user",
+    "content": "Checks for ct-6033 at 3f9c2ab1: lint failed.",
+    "timestamp": 1768485720000,
+    "line": 3
+   },
+   {
+    "_id": "m5",
+    "role": "user",
+    "content": "Checks for ct-6033 at 77be01c4: green. ct-6040 lands first.",
+    "timestamp": 1768485840000,
+    "line": 5
+   }
+  ],
+  "latest": [
+   {
+    "_id": "m6",
+    "role": "assistant",
+    "content": "Waiting for ct-6040, then ct-6033 merges.",
+    "timestamp": 1768485900000,
+    "line": 6
+   },
+   {
+    "_id": "m5",
+    "role": "user",
+    "content": "Checks for ct-6033 at 77be01c4: green. ct-6040 lands first.",
+    "timestamp": 1768485840000,
+    "line": 5
+   },
+   {
+    "_id": "m4",
+    "role": "assistant",
+    "content": "Fixed the lint error and pushed 77be01c4.",
+    "timestamp": 1768485780000,
+    "line": 4
+   },
+   {
+    "_id": "m3",
+    "role": "user",
+    "content": "Checks for ct-6033 at 3f9c2ab1: lint failed.",
+    "timestamp": 1768485720000,
+    "line": 3
+   },
+   {
+    "_id": "m2",
+    "role": "assistant",
+    "content": "PR #812 is behind main. Rebasing codecast/ct-6033.",
+    "timestamp": 1768485660000,
+    "line": 2
+   },
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "You drive ct-6033 to main. You own the landing until main holds it. The change: the search box keeps its results when you switch tabs. Branch codecast/ct-6033, PR #812.",
+    "timestamp": 1768485600000,
+    "line": 1
+   }
+  ],
+  "conversation": {
+   "message_count": 6
+  }
+ }
+}

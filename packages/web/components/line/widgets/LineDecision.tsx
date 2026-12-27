@@ -158,7 +158,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
   // The answer the run recommends: a role's on the ladder first, else its own card's verdict, read against the problem now.
   const verdict = trialCard ? (cardAsRead(trialCard)?.recommend ?? proposalAsRead(trialCard.proposal, trialCard.evidence)?.recommend)?.verdict : card?.recommend?.verdict;
   const recommended = a.rec ?? recommendedOption(verdict, decision.options, trialCard?.options) ?? undefined;
-  // The asking session is the run's presenting step (its title is that step's name, "Card words · ct-N"), not the agent
+  // The asking session is the run's presenting step (its title is that step's name, "Card words · <task name>"), not the agent
   // that built the fix: a run's decision, and a trial's (whose answer carries no run), name it by what it is.
   const fixRun = (!!decision.workflow_run_id && !!taskId) || trial || !!trialCard;
   const askerLabel = fixRun ? "The session presenting this fix" : undefined;

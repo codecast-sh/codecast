@@ -110,7 +110,7 @@ export async function spawnSessionCore(
     agentType?: "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
     projectPath?: string;
     gitRoot?: string;
-    // A name the caller already knows (a line station: "Prove · ct-42"). Kept
+    // A name the caller already knows (a line station: "Prove · Advisor matching"). Kept
     // as given: neither the titler nor the daemon's announced title replaces it.
     title?: string;
     model?: string;
@@ -202,11 +202,11 @@ export async function spawnSessionCore(
     session_id: sessionId,
     project_path: opts.projectPath,
     git_root: opts.gitRoot,
-    // Without a name of its own, the brief (or the session it continues)
+    // Without a name of its own, the session it continues (or the brief)
     // names it from its first frame, queued or not, until the titler runs.
     ...(opts.title
       ? { title: opts.title, title_is_custom: true, skip_title_generation: true }
-      : provisionalTitle(opts.brief ?? opts.prompt, opts.handoffFrom?.title)),
+      : provisionalTitle(opts.handoffFrom?.title, opts.brief ?? opts.prompt)),
     started_at: now,
     updated_at: now,
     message_count: 0,

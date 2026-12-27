@@ -17,7 +17,8 @@ import {
   titleRequest,
 } from "./titleGeneration";
 import { maybeScheduleTitleGeneration, shouldGenerateTitle, firstPromptOf } from "./lib/titleSchedule";
-import { extractTitleJson, isLowSignalPrompt } from "./lib/titleText";
+import { extractTitleJson, isLowSignalPrompt, NAME_WORK_NOT_IDS } from "./lib/titleText";
+import { buildTaskSummaryPrompt } from "./agentTasks";
 import { isRefusalProse } from "./lib/summaryProse";
 
 describe("extractTitleJson", () => {
@@ -138,7 +139,25 @@ describe("buildTitleMessageContext", () => {
   });
 });
 
+// Regression (a worker briefed by task id was titled "ct-4417 build"): the last
+// 20 rows were all held as recent while the request shows 4, so a young
+// session's opening ask reached the model in neither section.
+describe("a young session's opening ask", () => {
+  test("reaches the model once later messages push it out of the recent window", () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({ _id: `m${i}`, role: i % 2 ? "assistant" : "user", content: `message ${i}.`, timestamp: 1000 + i }));
+    const { prompt } = titleRequest(selectTitleInput({ spine: pickSpineRows(rows), latest: [...rows].reverse() }, { message_count: 12 }));
+    for (const i of [0, 2, 4, 6, 8, 9, 10, 11]) expect(prompt.split(`message ${i}.`).length).toBe(2);
+  });
+});
+
 describe("buildTitlePrompt", () => {
+  test("asks for the work in words, never its id, in every prompt that writes a name from agents' words", () => {
+    expect(buildTitlePrompt({ messageText: "User: hi", messageCount: 2 })).toContain(NAME_WORK_NOT_IDS);
+    expect(buildTitlePrompt({ messageText: "User: hi", messageCount: 9, currentTitle: "ct-9 build" })).toContain("If it carries an id");
+    expect(buildTaskSummaryPrompt({ prompt: "check ct-9", scheduleLine: "every day" })).toContain(NAME_WORK_NOT_IDS);
+    expect(shortTitleRequest({ kind: "task", title: "Fix ct-9" }).prompt).toContain("never an id");
+  });
+
   test("anchors on the current title when one exists", () => {
     const prompt = buildTitlePrompt({
       messageText: "User: hi",
