@@ -55,7 +55,6 @@ import {
   envNameProblem,
   payloadFingerprint,
   pickSecretByName,
-  redactionValuesOf,
   REDACTION_RULES_VERSION,
   secretEnvProblem,
   secretNameProblem,
@@ -216,7 +215,7 @@ export const ciphertexts = internalQuery({
 // keeps each read far under Convex's 16 MiB cap.
 const CIPHER_BATCH = 8;
 // Batches read this many at a time. A workspace with a few hundred secrets
-// holds thousands of value refs; one query after another took redactionValues
+// holds thousands of value refs; one query after another took the redaction feed
 // to 30 s under load, past the daemon's timeout, so every daemon refetched it
 // each minute and held two action slots for the whole wait (2026-12-14).
 const CIPHER_READS_IN_FLIGHT = 8;
