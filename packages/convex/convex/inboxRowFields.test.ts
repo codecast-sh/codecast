@@ -43,6 +43,7 @@ async function seed() {
     }
     for (const u of [ada, bo, coOwner, outsider]) await ctx.db.insert("api_tokens", { user_id: u, token_hash: await hashToken(`tok-${u}`), name: "cli", created_at: now, last_used_at: now } as any);
     for (const id of [summary, full]) await ctx.db.insert("session_owners", { conversation_id: id, user_id: coOwner, added_by: ada, added_at: now } as any);
+    await session("expired child", { parent_conversation_id: full, is_subagent: true, temporary_expired_at: now });
     // Sessions Co runs, one per list that holds a person's own, each linked to sessions Ada never shared.
     const own: Record<string, any> = {};
     for (const [list, extra] of Object.entries({
@@ -146,6 +147,7 @@ test("which children a reader is shown", async () => {
     expect([name, String(row.implementation_session._id), row.handed_off_from_details.title]).toEqual([name, String(s.ids.privateHandoff), "private source"]);
   }
   expect(rowOf(mine.crawl, s.ids.privateChild).title).toBe("private child");
+  expect(readsWith(mine, '"title":"expired')).toEqual([]);
   expect(rowOf(mine[BOARDS[0]], s.ids.privateChild).settle_ask.text).toBe("words of private child");
 });
 

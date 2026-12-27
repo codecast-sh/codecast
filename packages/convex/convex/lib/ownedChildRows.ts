@@ -97,8 +97,9 @@ export function listingRule(
   // No owner_user_id and no owning team means no owner rows at all (syncPrimaryOwnerCache).
   const ownerRowFor = known.ownerRowFor ?? (async (c: any) =>
     c.owner_user_id || mayBeTeamOwned(c) ? sessionOwnerRow(ctx, c._id, viewerId, c) : null);
-  return async (c) => String(c.user_id) === String(viewerId) || String(c.owner_user_id) === String(viewerId)
-    || (!isExpiredTemporary(c) && ((await teamLevel(c)) !== "none" || !!(await ownerRowFor(c))));
+  return async (c) => !isExpiredTemporary(c) && (
+    String(c.user_id) === String(viewerId) || String(c.owner_user_id) === String(viewerId)
+    || (await teamLevel(c)) !== "none" || !!(await ownerRowFor(c)));
 }
 
 /** The plan handoff a row points to: the first of `children` its viewer may be shown. */

@@ -6921,11 +6921,12 @@ export const listFavoriteSessions = query({
       : EMPTY_INBOX_MAPS;
 
     const getDoc = makeMemoGet(ctx);
+    const listed = listingRule(ctx, userId);
     const results: any[] = [];
     for (const conv of favorites) {
       if (!shouldShowInInbox(conv)) continue;
       // clusterCutoff 0: favorites are deliberately kept — never gap-hide them.
-      const { row } = await enrichInboxSessionRow(ctx, conv, maps, now, false, { adopted: true }, getDoc, listingRule(ctx, userId));
+      const { row } = await enrichInboxSessionRow(ctx, conv, maps, now, false, { adopted: true }, getDoc, listed);
       await stampInboxViewerFields(row, conv, userId, await sessionOwnerRow(ctx, conv._id, userId), getDoc);
       results.push(row);
     }
@@ -6960,10 +6961,11 @@ export const listKilledSessions = query({
       .order("desc")
       .paginate(args.paginationOpts);
     const getDoc = makeMemoGet(ctx);
+    const listed = listingRule(ctx, userId);
     const rows: any[] = [];
     for (const conv of result.page) {
       if (isOrphanOrSubagent(conv) || isRunLog(conv)) continue;
-      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc, listingRule(ctx, userId));
+      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc, listed);
       await stampInboxViewerFields(row, conv, userId, await sessionOwnerRow(ctx, conv._id, userId), getDoc);
       stripInboxLiveness(row);
       rows.push(row);
@@ -6989,10 +6991,11 @@ export const listClosedSessions = query({
       .order("desc")
       .paginate(args.paginationOpts);
     const getDoc = makeMemoGet(ctx);
+    const listed = listingRule(ctx, userId);
     const rows: any[] = [];
     for (const conv of result.page) {
       if (!isClosedSession(conv) || isOrphanOrSubagent(conv) || isRunLog(conv)) continue;
-      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc, listingRule(ctx, userId));
+      const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { adopted: true }, getDoc, listed);
       await stampInboxViewerFields(row, conv, userId, await sessionOwnerRow(ctx, conv._id, userId), getDoc);
       stripInboxLiveness(row);
       rows.push(row);
