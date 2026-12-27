@@ -200,8 +200,9 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
     const seat = { angle, conversation_id: started.conversationId };
     if (at >= 0) seats[at] = seat;
     else seats.push(seat);
+    // Seated as it starts: when the next start is refused, this one is still known for a reader.
+    await ctx.db.patch(card._id, { readers: [...seats] });
   }
-  await ctx.db.patch(card._id, { readers: seats });
 }
 
 async function stopReading(ctx: any, reader: Conv): Promise<void> {

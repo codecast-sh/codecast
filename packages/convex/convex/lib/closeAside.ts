@@ -40,10 +40,11 @@ export async function readersAtWork(ctx: { db: any }, askerId: unknown): Promise
   return new Set(cards.flatMap((c) => owing(c).map((r) => String(r.conversation_id))));
 }
 
-/** The readers that have given their verdict on a session's cards: they have nothing left to do and end with it. */
-export async function readersDone(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
+/** Every reader a session's cards name, whatever became of the card: seated on it, or with a verdict on it. None is a
+ *  worker of the session's, so one that is not still reading (readersAtWork) ends with its station. */
+export async function readersNamed(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
   const cards: Doc<"session_decisions">[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerId)).collect();
-  return new Set(cards.flatMap((c) => (c.checks ?? []).map((k) => String(k.conversation_id))));
+  return new Set(cards.flatMap((c) => [...(c.readers ?? []), ...(c.checks ?? [])].map((r) => String(r.conversation_id))));
 }
 
 async function stopReaders(ctx: { scheduler?: any }, seats: Array<{ conversation_id: Doc<"conversations">["_id"] }>, unlessSeatedOn?: Doc<"session_decisions">["_id"]): Promise<void> {
@@ -51,27 +52,28 @@ async function stopReaders(ctx: { scheduler?: any }, seats: Array<{ conversation
 }
 
 /** A card resolved while it was still being read, its asker already stopped: the readers that stop spared have nothing
- *  left to read and nobody left to stop them. A live asker's readers end with it. */
+ *  left to read and nobody left to stop them. While its asker lives they wait for its end: a station's takes every reader its
+ *  cards name (readersNamed), and a kill takes all its nested sessions. */
 export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: Doc<"session_decisions">): Promise<void> {
   if (!owing(row).length || !(await ctx.db.get(row.conversation_id))?.inbox_killed_at) return;
   await stopReaders(ctx, owing(row));
 }
 
-/** A station's card that became a new version, as it stood before: the readers it had are done, whether they answered
- *  or not, unless one is seated on the new version by the time the stop runs. The new version no longer names them, so
+/** A station's card whose seats were given to others, as it stood before: the readers it had are done, whether they
+ *  answered or not, unless one is seated on the card again by the time the stop runs. The card no longer names them, so
  *  the station's end could not tell them from the sessions it leaves running (outlivesStation). */
-export async function stopReplacedReaders(ctx: { scheduler?: any }, before: Doc<"session_decisions">): Promise<void> {
+export async function stopReplacedReaders(ctx: { scheduler?: any }, before: Pick<Doc<"session_decisions">, "_id" | "readers" | "checks">): Promise<void> {
   await stopReaders(ctx, [...(before.readers ?? []), ...(before.checks ?? [])], before._id);
 }
 
 /** The nested sessions a station's end leaves running when its run stops the
  *  station's own session (killConversation's `spare`): each that has a process
  *  of its own, by the rule a close uses (goesDownWithLead), and the readers
- *  still at work on its card. A reader that has given its verdict ends with it. */
+ *  still at work on its card. Any other reader its cards name ends with it. */
 export async function outlivesStation(ctx: { db: any }, hand: any): Promise<Set<string>> {
-  const [group, atWork, done] = await Promise.all([nestedGroupOf(ctx, hand), readersAtWork(ctx, hand._id), readersDone(ctx, hand._id)]);
+  const [group, atWork, named] = await Promise.all([nestedGroupOf(ctx, hand), readersAtWork(ctx, hand._id), readersNamed(ctx, hand._id)]);
   const own = group.filter((c) => !goesDownWithLead(c)).map((c) => String(c._id));
-  return new Set([...atWork, ...own.filter((id) => !done.has(id))]);
+  return new Set([...atWork, ...own.filter((id) => !named.has(id))]);
 }
 
 /** Whether a hide of a lead takes this member of its nested group down (the
