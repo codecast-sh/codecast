@@ -157,7 +157,7 @@ describe("machine pools", () => {
     const { computers, pools } = machinePools([
       m("w10", "Codecast Worker 10"), m("w2", "Codecast Worker 2"),
       m("new", "", { cloud_host: { name: "codecast-worker-11" } }),
-      m("mac", "Ashot Main Mac", { is_remote: false, platform: "darwin" }),
+      m("mac", "Ashot Main Mac", { is_remote: false, platform: "darwin", label: "macOS - MacBook-Pro" }),
       m("i", "Union Mac 1 Intern", { is_remote: false }), m("a", "Union Mac 1 Admin", { is_remote: false }),
     ]);
     expect(computers.map((d) => d.device_id)).toEqual(["mac"]);
@@ -167,7 +167,7 @@ describe("machine pools", () => {
   it("a short-lived CI machine joins its repository's pool, and a lone numbered laptop stays a computer", () => {
     const { computers, pools } = machinePools([
       m("ci1", "Codecast CI 1", { reserved_for: "ci: acme/app pool (pl-1)" }), m("spot", "", { reserved_for: "ci: acme/app pool" }),
-      m("other", "", { reserved_for: "ci: acme/site pool" }), m("box", ""), m("mbp", "MacBook Pro 2", { is_remote: false }),
+      m("other", "", { reserved_for: "ci: acme/site pool" }), m("box", ""), m("mbp", "MacBook Pro 2", { is_remote: false, platform: "darwin", label: "macOS - MacBook-Pro-2" }),
     ]);
     expect(computers.map((d) => d.device_id)).toEqual(["mbp"]);
     expect(Object.fromEntries(pools.map((p) => [p.name, p.machines.map((d) => d.device_id).sort()]))).toEqual({ CI: ["other"], Cloud: ["box"], "Codecast CI": ["ci1", "spot"] });
