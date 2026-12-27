@@ -34,35 +34,39 @@ export function dropRecordFile(file: string, kind: string): void {
   } catch { /* stays where it is */ }
 }
 
-/** The names under `dir` that `file` was kept under. */
-const keptNamesOf = (dir: string, file: string): string[] => {
+/** The folder's names, read the first time they are asked for and not again. */
+const namesOnce = (dir: string): (() => string[]) => {
+  let names: string[] | undefined;
+  return () => (names ??= (() => { try { return fs.readdirSync(dir); } catch { return []; } })());
+};
+
+/** The names among `names` of `dir` that `file` was kept under. */
+const keptNamesOf = (dir: string, names: string[], file: string): string[] => {
   const prefix = `${path.basename(file)}.`;
-  try {
-    return fs.readdirSync(dir).filter((n) => n.startsWith(prefix)).map((n) => path.join(dir, n));
-  } catch {
-    return [];
-  }
+  return names.filter((n) => n.startsWith(prefix)).map((n) => path.join(dir, n));
 };
 
 /**
  * While the host is held, give each of `files` a second name (a hard link) under keptDir(kind), for records a process
  * running older code deletes at its end: the name keeps the file as it is now, or as it grows when it is appended to.
- * A file one of the kept names already points at gets no other, so asking again for an unchanged file adds nothing.
+ * A file one of the kept names already points at gets no other, so asking again for an unchanged file adds nothing; the
+ * folder, which can hold many thousands of names, is read only for a file with a second name somewhere, once per call.
  * Nothing in kept is replaced. Links work within one file system only; what gets no name is said in one line of `log`,
  * by file name and error code, and the rest goes on. Returns the files that got no name and have none.
  */
 export function keepSecondNames(files: string[], kind: string, log: (line: string) => void): string[] {
   const missed: string[] = [];
   const failed: string[] = [];
+  const dir = keptDir(kind);
+  const names = namesOnce(dir);
   for (const file of files) {
     try {
       if (mayDelete(file)) continue;
       const st = fs.statSync(file, { throwIfNoEntry: false });
       if (!st) { missed.push(file); continue; }
       if (!st.isFile() || !st.size) continue;
-      const dir = keptDir(kind);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      if (keptNamesOf(dir, file).some((n) => { const k = fs.statSync(n, { throwIfNoEntry: false }); return k?.ino === st.ino && k.dev === st.dev; })) continue;
+      if (st.nlink > 1 && keptNamesOf(dir, names(), file).some((n) => { const k = fs.statSync(n, { throwIfNoEntry: false }); return k?.ino === st.ino && k.dev === st.dev; })) continue;
       for (;;) {
         try {
           fs.linkSync(file, path.join(dir, keptName(file)));
@@ -89,7 +93,9 @@ export function keepRecordText(file: string, text: string, kind: string, log: (l
   try {
     if (mayDelete(file)) return;
     const dir = keptDir(kind);
-    if (keptNamesOf(dir, file).some((n) => { try { return fs.readFileSync(n, "utf-8") === text; } catch { return false; } })) return;
+    const size = Buffer.byteLength(text);
+    const same = (n: string) => { try { return fs.statSync(n).size === size && fs.readFileSync(n, "utf-8") === text; } catch { return false; } };
+    if (keptNamesOf(dir, namesOnce(dir)(), file).some(same)) return;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dir, keptName(file)), text, { flag: "wx", mode: 0o600 });
   } catch (err) {
