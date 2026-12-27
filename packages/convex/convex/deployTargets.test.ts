@@ -653,7 +653,7 @@ describe("rolling production back (DP19)", () => {
     const { t, ctx, r } = await rolledBack(["api/b.ts"]);
     expect(r).toMatchObject({ ending: "revert", commits: 1, migrations: [] });
     const task = t.tasks.find((x) => x.short_id === r.task);
-    expect(task.title).toBe(`Revert what rollback ${r.deploy} took off production`);
+    expect(task.title).toBe("Revert what the production rollback took off");
     expect(task.description).toContain(`${sha(2).slice(0, 10)} change 2`);
     expect(String(task.assignee)).toBe("role_rc");
     expect(t.deploy_pauses[0]).toMatchObject({ rollback: r.deploy, until: { kind: "revert", shas: [sha(2)] }, by: { kind: "person", name: "Ana" } });
@@ -663,7 +663,7 @@ describe("rolling production back (DP19)", () => {
   test("a range holding a migration is ended by a fix forward, never a revert", async () => {
     const { t, r } = await rolledBack(["api/b.ts", "backend/drizzle/0007_add_col.sql"]);
     expect(r).toMatchObject({ ending: "fix_forward", migrations: ["backend/drizzle/0007_add_col.sql"] });
-    expect(t.tasks.find((x) => x.short_id === r.task).title).toBe(`Fix forward what rollback ${r.deploy} took off production`);
+    expect(t.tasks.find((x) => x.short_id === r.task).title).toBe("Fix forward what the production rollback took off");
   });
 
   test("the pause lifts itself once the commit naming its task is green on main, not when it merges", async () => {

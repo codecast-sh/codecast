@@ -3,7 +3,7 @@
 // (shared/contracts/shipPlan.test.ts); this pins what feeds it.
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { gatherShipFacts, shipParent, startShipCore } from "./ship";
+import { gatherShipFacts, shipParent, shipTitle, startShipCore } from "./ship";
 import { resolveShipPlan } from "@codecast/shared/contracts/shipPlan";
 
 const OWNER = "users_owner" as any;
@@ -132,4 +132,11 @@ describe("shipParent", () => {
     expect(await shipParent(ctx, OWNER, await get("conversations_orphan"))).toBeNull();
     expect(await shipParent(ctx, "users_other" as any, await get("conversations_top"))).toBeNull();
   });
+});
+
+test("a ship session is named by the change in words, never its id", () => {
+  const at = (kind: string, row: object) => shipTitle({ facts: { target: { kind, id: "x" }, label: "ct-7 Fix login" } as any, task: null, work: null, pr: null, ...row });
+  expect(at("task", { task: { title: "Fix login" } })).toBe("Ship · Fix login");
+  expect(at("pull_request", { pr: { title: "Fix login" } })).toBe("Ship · Fix login");
+  expect(at("conversation", { work: {} })).toBe("Ship");
 });
