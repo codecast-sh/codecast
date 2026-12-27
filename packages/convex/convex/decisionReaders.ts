@@ -14,7 +14,7 @@ import { runOfStation } from "./lib/trialDecision";
 import { syncDecisionInbox } from "./lib/decisionInbox";
 import { noticeAreaOwner } from "./decisionRouting";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
-import { askerCanAct, READER_ANGLES, READER_VERDICTS, type HeldDelivery } from "./lib/cardReaders";
+import { askerCanAct, limitWaitOver, READER_ANGLES, READER_VERDICTS, type HeldDelivery } from "./lib/cardReaders";
 import { refreshHolder, tellHearingRole } from "./sessionDecisions";
 
 type DecisionRow = Doc<"session_decisions">;
@@ -96,7 +96,7 @@ export async function registerReadersCore(
     if (String((conv as any).parent_conversation_id ?? "") !== String(row.conversation_id)) return { error: `${r.session} is not a reader this session started (cast spawn --subagent)` };
     readers.push({ angle: r.angle, conversation_id: conv._id });
   }
-  await ctx.db.patch(row._id, { readers, checks: [], read_rescue: undefined, updated_at: Date.now() });
+  await ctx.db.patch(row._id, { readers, checks: [], read_rescue: undefined, ...limitWaitOver(row), updated_at: Date.now() });
   if (ofStation) await stopReplacedReaders(ctx, row);
   return { id: row._id, short_id: row.short_id, check_version: row.check_version, readers: readers.length };
 }
@@ -126,7 +126,7 @@ export async function tellAskerRefused(ctx: Ctx, cardId: Id<"session_decisions">
   const asker = await ctx.db.get(row.conversation_id);
   if (!asker || !(await askerCanAct(ctx, row, asker))) return;
   const last = checks[checks.length - 1].conversation_id;
-  await ctx.db.patch(row._id, { read_rescue: { ...(row.read_rescue ?? { starts: 0 }), told: { to: "asker", id: String(asker._id), at: now } } });
+  await ctx.db.patch(row._id, { read_rescue: { ...(row.read_rescue ?? { starts: 0 }), told: { to: "asker", id: String(asker._id), at: now } }, ...limitWaitOver(row) });
   await enqueuePendingMessage(ctx, asker, row.user_id, {
     content: formatSessionMessage((await ctx.db.get(last))?.short_id ?? String(last), notPassedText(row, checks)),
     client_id: `decision-read:${row._id}:${row.check_version}`,

@@ -3,7 +3,9 @@
 // days. This sweep moves each one, in this order:
 //   - a reader that can no longer give a verdict is replaced on the same version, three times at most, spaced out so a
 //     spent account or a sleeping machine has time to come back. One waiting on a person's answer keeps its seat for a
-//     night, and then the card goes on without it;
+//     night, and then the card goes on without it. A start counts within the daily limit of the asker's role, like the
+//     asker's own; with no room for all it owes, none starts and no try is used: the card waits for midnight UTC, and
+//     its asker and that role's session are told so, once a day (holdAtLimit);
 //   - a card its readers finished without passing goes to a session that can fix or withdraw it: its asker, else the live
 //     session holding its task, else the role that owns the flow's machinery, as a task. Each has a while to act;
 //   - when none of them moved it, its person sees it, marked as not passed by its readers (`unpassed`).
@@ -15,20 +17,22 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { formatSessionMessage, isClosedSession, normalizeSubagentCaps } from "@codecast/shared/contracts";
 import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
-import { isTerminalTaskStatus } from "@codecast/shared/tasks";
+import { formatWaitTime, isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
 import { readerPages } from "./lib/cardPages";
-import { askerCanAct, openDecisions } from "./lib/cardReaders";
+import { askerCanAct, limitWaitOver, openDecisions } from "./lib/cardReaders";
+import { everyMemberMayRead } from "./lib/decisionAccess";
 import { liveRoleByHandle } from "./lib/orgAccess";
+import { utcDay } from "./lib/orgCaps";
 import { ownDevice } from "./lib/ownDevice";
 import { boundSessionsOf } from "./lib/taskOwner";
 import { runWorkflowOf } from "./lib/runGraph";
 import { killConversation } from "./conversations";
 import { findingsText, notPassedText, releaseToPeople } from "./decisionReaders";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueuePendingMessage } from "./pendingMessages";
-import { spawnSessionCore } from "./spawn";
-import { createTaskAs } from "./tasks";
+import { enqueuePendingMessage, reachableRole } from "./pendingMessages";
+import { gateStart, recordStart, roleOfStart, spawnSessionCore, startRefusal } from "./spawn";
+import { createTaskAs, insertTaskComment } from "./tasks";
 
 type Card = Doc<"session_decisions">;
 type Conv = Doc<"conversations">;
@@ -49,14 +53,15 @@ export const READERS_NAMED_MS = 10 * MINUTE;
 export const RESTART_AFTER_MS = [0, HOUR, 6 * HOUR] as const;
 /** How long each owner has to edit or withdraw the card before the next is told. */
 export const OWNER_WINDOW_MS = { asker: 2 * HOUR, holder: 2 * HOUR, role: 24 * HOUR } as const;
-/** The most cards moved in one pass, by what the move does. A start is up to two sessions. */
-export const PER_PASS = { start: 2, tell: 3, show: 5 } as const;
+/** The most cards moved in one pass, by what the move does. A start is up to two sessions; a limit tells up to two. */
+export const PER_PASS = { start: 2, limit: 5, tell: 3, show: 5 } as const;
 const CARDS_READ = 200;
 
 type Owner = { to: "asker" | "holder"; session: Conv } | { to: "role"; role: Doc<"org_roles"> };
 export type Step =
   | { kind: "wait"; why: string }
-  | { kind: "start"; angles: ReaderAngle[] }
+  | { kind: "start"; angles: ReaderAngle[]; role?: Doc<"org_roles">; refused?: string }
+  | { kind: "limit"; role: Doc<"org_roles"> }
   | { kind: "tell"; owner: Owner }
   | { kind: "show"; why: "unread" | "refused" };
 
@@ -119,8 +124,22 @@ async function stillTheirs(ctx: any, card: Card, told: NonNullable<NonNullable<C
   return !!task && !isTerminalTaskStatus(task.status);
 }
 
+/** What one sweep holds across its cards: the sessions it already starts for each role, and each role's use today. */
+type Pass = { planned: Map<string, number>; reads: Map<string, Promise<number>> };
+
+/** A card's readers are due: whether the asker's role has room for all of them today. Any other refusal (the role is
+ *  paused, retired or starts nothing on its own, or its whole daily limit is below what this card needs) has no reset
+ *  time, so it stays a start: one the gate refuses, which uses a try like any start that fails. Judged on every pass, so
+ *  the next try that is due starts once a person has changed it. */
+async function startStep(ctx: any, asker: Conv, angles: ReaderAngle[], pass?: Pass): Promise<Step> {
+  const role: Doc<"org_roles"> | undefined = (await roleOfStart(ctx, asker))?.role;
+  if (!role) return { kind: "start", angles };
+  const refusal = await startRefusal(ctx, role, { count: angles.length, planned: pass?.planned.get(String(role._id)), reads: pass?.reads });
+  return refusal?.limit ? { kind: "limit", role } : { kind: "start", angles, role, ...(refusal ? { refused: refusal.message } : {}) };
+}
+
 /** What moves a checking card on, or why it waits. */
-export async function nextStep(ctx: any, card: Card, now: number): Promise<Step> {
+export async function nextStep(ctx: any, card: Card, now: number, pass?: Pass): Promise<Step> {
   const checks = card.checks ?? [];
   const rescue = card.read_rescue ?? { starts: 0 };
   const refused = checks.some((c) => c.verdict !== "pass");
@@ -138,8 +157,9 @@ export async function nextStep(ctx: any, card: Card, now: number): Promise<Step>
     }
     const unanswered = states.has("unanswered");
     if (unanswered ? states.has("reading") : !gone.length) return { kind: "wait", why: "being read" };
-    if (!unanswered && rescue.starts < RESTART_AFTER_MS.length && (await ctx.db.get(card.conversation_id))) {
-      return now - (rescue.started_at ?? 0) >= RESTART_AFTER_MS[rescue.starts] ? { kind: "start", angles: gone } : { kind: "wait", why: "its readers start again later" };
+    const asker: Conv | null = unanswered || rescue.starts >= RESTART_AFTER_MS.length ? null : await ctx.db.get(card.conversation_id);
+    if (asker) {
+      return now - (rescue.started_at ?? 0) >= RESTART_AFTER_MS[rescue.starts] ? startStep(ctx, asker, gone, pass) : { kind: "wait", why: "its readers start again later" };
     }
     if (!refused) return { kind: "show", why: "unread" };
   }
@@ -174,8 +194,9 @@ async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): 
 async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: number): Promise<void> {
   const rescue = card.read_rescue ?? { starts: 0 };
   // Counted before anything can refuse the start, so a card whose starts always fail still moves on.
-  await ctx.db.patch(card._id, { read_rescue: { ...rescue, starts: rescue.starts + 1, started_at: now } });
+  await ctx.db.patch(card._id, { read_rescue: { ...rescue, starts: rescue.starts + 1, started_at: now }, ...limitWaitOver(card) });
   const asker: Conv = await ctx.db.get(card.conversation_id);
+  const start = await gateStart(ctx, asker, angles.length);
   // The asker's machine has its checkout. Later tries go wherever the routing sends them, in case that machine is why.
   const home = rescue.starts === 0 && asker.owner_device_id ? await ownDevice(ctx, asker.user_id, asker.owner_device_id) : null;
   const seats = [...(card.readers ?? [])];
@@ -189,19 +210,50 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
       subagentFields: { parent_conversation_id: asker._id, is_subagent: true },
       spawnerConversationId: asker._id,
       fleet: { device: null, caps: normalizeSubagentCaps(undefined) },
+      roleStarted: start?.roleStarted,
       queueable: true,
     });
-    // What a machine without the asker's folder finds or clones its checkout by.
-    if (asker.git_remote_url) await ctx.db.patch(started.conversationId, { git_remote_url: asker.git_remote_url });
     const at = seats.findIndex((s) => s.angle === angle);
     const old: Conv | null = at >= 0 ? await ctx.db.get(seats[at].conversation_id) : null;
-    // A silent reader that wakes later would read a card someone else is reading.
-    if (old) await stopReading(ctx, old);
     const seat = { angle, conversation_id: started.conversationId };
     if (at >= 0) seats[at] = seat;
     else seats.push(seat);
     // Seated as it starts: when the next start is refused, this one is still known for a reader.
     await ctx.db.patch(card._id, { readers: [...seats] });
+    if (start) await recordStart(ctx, start, started.conversationId);
+    // What a machine without the asker's folder finds or clones its checkout by.
+    if (asker.git_remote_url) await ctx.db.patch(started.conversationId, { git_remote_url: asker.git_remote_url });
+    // A silent reader that wakes later would read a card someone else is reading.
+    if (old) await stopReading(ctx, old);
+  }
+}
+
+/** The next midnight UTC, when every role's daily limit starts over. */
+const limitResets = (now: number) => Date.parse(`${utcDay(now)}T00:00:00Z`) + 24 * HOUR;
+
+/** Marks a card as waiting for the daily limit of its asker's role, and tells its asker and that role's session, once
+ *  per card and UTC day. The people it asks are told nothing. */
+async function holdAtLimit(ctx: any, card: Card, role: Doc<"org_roles">, now: number): Promise<void> {
+  const day = utcDay(now);
+  const resets = limitResets(now);
+  await ctx.db.patch(card._id, { read_limit_day: day, read_waits_until: resets });
+  if (card.read_limit_day === day) return;
+  const asker: Conv | null = await ctx.db.get(card.conversation_id);
+  const lead: Conv | undefined = (await reachableRole(ctx, role._id))?.standing;
+  const told = [asker && (await askerCanAct(ctx, card, asker)) ? asker : null, lead && String(lead._id) !== String(asker?._id) ? lead : null];
+  for (const to of told) {
+    if (!to) continue;
+    const zone = (await ctx.db.get(to.user_id))?.timezone || "UTC";
+    const handle = card.short_id ?? String(card._id);
+    const body = [
+      `Card ${handle} waits for its readers: the daily limit of its lead, @${role.handle}, has no room left to start them, so nobody has been asked yet. The limit resets at ${formatWaitTime(resets, { absolute: true, timeZone: zone })}, and its readers start by themselves after that.`,
+      "If it is urgent, tell the person directly in chat that the card cannot be shown yet, with the question and the time an answer is needed by.",
+    ].join("\n\n");
+    await enqueuePendingMessage(ctx, to, to.user_id, {
+      content: formatSessionMessage("unknown", body, { name: "codecast", intent: "inform" }),
+      client_id: `reader-limit:${card._id}:${day}:${to._id}`,
+      human: false,
+    });
   }
 }
 
@@ -260,17 +312,21 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
   });
 }
 
-/** Move one card on. Judged again here: its readers, its asker or its person may have acted since the sweep read it. */
+/** Move one card on. Judged again here: its readers, its asker or its person may have acted since the sweep read it.
+ *  `picked` is what the sweep picked it for. Only a card picked to start readers starts them: one picked for something
+ *  else that is due a start by now (midnight UTC came between) waits for the next pass, which counts its starts. */
 export const move = internalMutation({
-  args: { decision_id: v.id("session_decisions") },
+  args: { decision_id: v.id("session_decisions"), picked: v.optional(v.string()) },
   handler: async (ctx, args): Promise<string> => {
     const card: Card | null = await ctx.db.get(args.decision_id);
     if (!card || card.status !== "checking") return "gone";
     const now = Date.now();
     const step = await nextStep(ctx, card, now);
+    if (step.kind === "start" && args.picked && args.picked !== "start") return "wait";
     // A refused start or send keeps what was recorded before it, so the card goes on to its next step in time.
     try {
       if (step.kind === "start") await startReaders(ctx, card, step.angles, now);
+      else if (step.kind === "limit") await holdAtLimit(ctx, card, step.role, now);
       else if (step.kind === "tell") await tellOwner(ctx, card, step.owner, now);
       else if (step.kind === "show") await releaseToPeople(ctx, card, now, { why: step.why, at: now });
     } catch (e) {
@@ -282,25 +338,102 @@ export const move = internalMutation({
   },
 });
 
-/** One pass over the checking cards, oldest first. `dry` lists what each waits on or would get, and moves nothing. */
+/** How a step reads in a sweep's list. */
+function stepWords(step: Step): string {
+  if (step.kind === "wait") return `wait: ${step.why}`;
+  if (step.kind === "limit") return `wait: daily limit of @${step.role.handle}`;
+  if (step.kind === "tell") return `tell ${step.owner.to}`;
+  return step.kind === "show" ? `show: ${step.why}` : "start";
+}
+
+type Planned = { card: Card; step: Step; /** This pass moves it. */ picked: boolean; /** Sessions it starts. */ starts: number };
+
+/** What a pass over the checking cards does with each, oldest first. Reads only, so a list of it and the pass
+ *  itself (`sweep`) are one plan. `everyStart` counts each start that is due and fits today,
+ *  not only the few a pass picks. */
+async function planPass(ctx: any, now: number, everyStart = false): Promise<Planned[]> {
+  const cards: Card[] = await ctx.db.query("session_decisions").withIndex("by_status_created", (q: any) => q.eq("status", "checking")).take(CARDS_READ);
+  const left: Record<string, number> = { ...PER_PASS };
+  const pass: Pass = { planned: new Map(), reads: new Map() };
+  const out: Planned[] = [];
+  for (const card of cards) {
+    const step = await nextStep(ctx, card, now, pass);
+    const held = step.kind === "limit" && card.read_limit_day === utcDay(now) && (card.read_waits_until ?? 0) > now;
+    const picked = step.kind !== "wait" && !held && left[step.kind]-- > 0;
+    const starts = step.kind === "start" && !step.refused && (picked || everyStart) ? step.angles.length : 0;
+    if (step.kind === "start" && step.role && starts) pass.planned.set(String(step.role._id), (pass.planned.get(String(step.role._id)) ?? 0) + starts);
+    out.push({ card, step, picked, starts });
+  }
+  return out;
+}
+
+const roleOf = (step: Step) => (step.kind === "start" || step.kind === "limit" ? step.role : undefined);
+
+function startsByRole(plan: Planned[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const p of plan) {
+    const role = roleOf(p.step);
+    const key = role ? `@${role.handle}` : "no role";
+    if (p.starts) out[key] = (out[key] ?? 0) + p.starts;
+  }
+  return out;
+}
+
+/** One pass over the checking cards: what each waits on or gets, and the sessions started per role. `dry` moves nothing
+ *  and counts every start that is due and fits today. */
 export const sweep = internalMutation({
   args: { dry: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
-    const now = Date.now();
-    const cards: Card[] = await ctx.db.query("session_decisions").withIndex("by_status_created", (q) => q.eq("status", "checking")).take(CARDS_READ);
-    const left: Record<string, number> = { ...PER_PASS };
-    const out: Array<{ card: string; step: string; sessions?: number; moved: boolean }> = [];
-    for (const card of cards) {
-      const step = await nextStep(ctx, card, now);
-      const moved = !args.dry && step.kind !== "wait" && left[step.kind]-- > 0;
-      if (moved) await ctx.scheduler.runAfter(0, internal.cardRescue.move, { decision_id: card._id });
-      out.push({
-        card: card.short_id ?? String(card._id),
-        step: step.kind === "wait" ? `wait: ${step.why}` : step.kind === "tell" ? `tell ${step.owner.to}` : step.kind === "show" ? `show: ${step.why}` : "start",
-        ...(step.kind === "start" ? { sessions: step.angles.length } : {}),
-        moved,
-      });
+    const plan = await planPass(ctx, Date.now(), args.dry);
+    if (!args.dry) {
+      for (const { card, step, picked } of plan) {
+        if (step.kind !== "limit" && card.read_waits_until) await ctx.db.patch(card._id, limitWaitOver(card));
+        if (picked) await ctx.scheduler.runAfter(0, internal.cardRescue.move, { decision_id: card._id, picked: step.kind });
+      }
     }
-    return out;
+    return {
+      cards: plan.map(({ card, step, picked }) => ({
+        card: card.short_id ?? String(card._id),
+        step: stepWords(step),
+        ...(step.kind === "start" ? { sessions: step.angles.length, ...(step.refused ? { refused: step.refused } : {}) } : {}),
+        moved: !args.dry && picked,
+      })),
+      starts: startsByRole(plan),
+    };
+  },
+});
+
+const REPORT_HEAD = "Dry run of the stuck card sweep";
+
+/** Writes what a pass would do now as one comment on `task`, once: later runs find the comment and do nothing, and two at
+ *  once conflict on the comments they read, so one of them runs again and finds it. The task has to be the only one of its
+ *  short id in any workspace, and a team's. Lists, by id, the cards every member of that team may read; a pass covers
+ *  every workspace, so all other cards are two totals. Handles go without their @, which would call on people. */
+export const reportOnce = internalMutation({
+  args: { task: v.string() },
+  handler: async (ctx, args): Promise<"posted" | "already" | "no task"> => {
+    const [task, second] = await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", args.task)).take(2);
+    const workspace = task?.workspace;
+    if (!task || second || !workspace?.startsWith("team:")) {
+      console.error(`[cardRescue] no report: ${args.task} is ${!task ? "missing" : second ? "ambiguous" : "not a team's"}`);
+      return "no task";
+    }
+    const comments = await ctx.db.query("task_comments").withIndex("by_task_id", (q) => q.eq("task_id", task._id)).collect();
+    if (comments.some((c) => c.author === "codecast" && !c.author_user_id && c.text.startsWith(REPORT_HEAD))) return "already";
+    const now = Date.now();
+    const listed: Planned[] = [];
+    const rest: Planned[] = [];
+    for (const p of await planPass(ctx, now)) ((await everyMemberMayRead(ctx, p.card, workspace)) ? listed : rest).push(p);
+    const rows = listed.map(({ card, step, picked }) =>
+      `| ${card.short_id ?? String(card._id)} | ${stepWords(step).replace("@", "")}${step.kind === "start" && step.refused ? " (refused)" : ""} | ${step.kind === "start" ? step.angles.length : 0} | ${roleOf(step)?.handle ?? "none"} | ${picked ? "yes" : "no"} |`);
+    const starts = Object.entries(startsByRole(listed)).map(([role, n]) => `${role.replace("@", "")} ${n}`).join(", ");
+    const text = [
+      `${REPORT_HEAD}, ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC. Nothing was started, moved or sent.`,
+      rows.length ? ["| Card | Step | Sessions | Role | In this pass |", "|---|---|---|---|---|", ...rows].join("\n") : "No card this team may read is with its readers.",
+      `Sessions this pass would start, per role: ${starts || "none"}.`,
+      `Other cards, not listed: ${rest.filter((p) => p.picked).length} would move, ${rest.reduce((n, p) => n + p.starts, 0)} sessions would start.`,
+    ].join("\n\n");
+    await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "progress" });
+    return "posted";
   },
 });
