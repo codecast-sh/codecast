@@ -14,6 +14,12 @@
 // transition, and then never calls the completion. So nothing here trusts a completion
 // alone: a dismiss is verified a moment later and asked again, and a wait for a
 // transition has a timer behind it.
+//
+// A present can also start late. iOS 26 loads Quick Look before it shows anything: for about a
+// second the viewer is neither presented nor being presented, exactly like one UIKit declined.
+// So a viewer that was asked for counts as on its way until it arrives or its time is up. While it
+// is on its way it is not gone, no other one is presented, and a dismiss waits for it. One that
+// comes after its time shows its cover only and leaves by itself.
 
 import QuickLook
 import UIKit
@@ -31,6 +37,12 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
     private let item: ViewerItem
     private var cover: UIView?
     private var wasInBackground = false
+    /// It has been on its way up at least once.
+    var arrived = false
+    /// Nobody wants it any more: what still arrives is covered from its first frame.
+    private(set) var unwanted = false
+    /// Nobody waits for it any more either: it takes itself down when it arrives.
+    private(set) var givenUp = false
     /// The person closed it, or it went some other way without us asking.
     var onDisappear: (() -> Void)?
 
@@ -68,12 +80,56 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
         FileViewerLinks.allows(url)
     }
 
+    /// Asked for, and nothing of it seen yet: it may still come.
+    var isOnItsWay: Bool { !arrived && !givenUp && !isInHierarchy }
+
+    func hide() {
+        unwanted = true
+        addCover()
+    }
+
+    func giveUp() {
+        givenUp = true
+        hide()
+        leave(tries: 0)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        arrived = true
+        if unwanted || cover != nil { raiseCover() }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if unwanted || cover != nil { raiseCover() }
+        if givenUp { leave(tries: 0) }
+    }
+
+    /// UIKit can drop a dismiss, so it is asked again until the viewer is gone.
+    private func leave(tries: Int) {
+        guard let below = presentingViewController, tries < 20 else { return }
+        below.dismiss(animated: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.leave(tries: tries + 1) }
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil { onDisappear?() }
     }
 
-    @objc private func appResigned() {
+    @objc private func appResigned() { addCover() }
+
+    /// The cover on top of everything, also of what came up since it was made.
+    private func raiseCover() {
+        guard let cover else { return addCover() }
+        let host: UIView = view.window ?? view
+        cover.frame = host.bounds
+        cover.subviews.first?.center = CGPoint(x: cover.bounds.midX, y: cover.bounds.midY)
+        host.addSubview(cover)
+    }
+
+    private func addCover() {
         guard cover == nil else { return }
         let host: UIView = view.window ?? view
         let shade = UIView(frame: host.bounds)
@@ -97,7 +153,7 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
 
     @objc private func appActive() {
         // Away in the background: the cover stays until the viewer is gone.
-        guard !wasInBackground else { return }
+        guard !wasInBackground, !unwanted else { return }
         removeCover()
     }
 
@@ -125,6 +181,9 @@ enum FileViewerPresenter {
     private static var report: ((ViewerEvent) -> Void)?
     private static var dismissing = false
     private static var attempt = 0
+    /// How long a viewer may take to arrive, counted in looks and not by the clock: an app in the background makes none.
+    private static let look = 0.1
+    private static let looks = 50
 
     /// Whether Quick Look can show the file at `url`.
     static func canPreview(_ url: URL) -> Bool {
@@ -134,14 +193,14 @@ enum FileViewerPresenter {
     /// No viewer, or one that is no longer part of the app's screens.
     static func isGone() -> Bool {
         guard let current else { return true }
-        return !current.isInHierarchy
+        return !current.isInHierarchy && !current.isOnItsWay
     }
 
     /// Presents the viewer over the app's top screen. Answers at once with `presentBusy` (the top screen
-    /// is coming or going) or `presentRefused` (UIKit declined, or there is no screen), else later with
-    /// `presentCompleted`. The machine retries both of the first two after a wait.
+    /// is coming or going) or `presentRefused` (there is no screen), else later with `presentCompleted`, or
+    /// `presentRefused` when the viewer never came. The machine retries both of the first two after a wait.
     static func present(_ url: URL, title: String, privacy: Bool, report answer: @escaping (ViewerEvent) -> Void) {
-        if let stale = current, !stale.isInHierarchy { forget(stale) }
+        if let stale = current, isGone() { forget(stale) }
         guard current == nil else { return answer(.presentRefused) }
         guard let root = rootController() else { return answer(.presentRefused) }
         if transitioning(root) != nil { return answer(.presentBusy) }
@@ -152,17 +211,34 @@ enum FileViewerPresenter {
             guard let controller else { return }
             gone(controller)
         }
-        top(of: root).present(controller, animated: true) {
+        let host = top(of: root)
+        host.present(controller, animated: true) {
             // A viewer that was already reported gone has nothing more to say.
             guard current === controller else { return }
             let onScreen = controller.isInHierarchy && controller.view.window != nil
-            if !onScreen { forget(controller) }
+            if !onScreen { drop(controller) }
             answer(.presentCompleted(onScreen: onScreen))
         }
-        // UIKit declines a presentation it cannot make without calling the completion.
-        if !controller.isInHierarchy {
-            forget(controller)
-            answer(.presentRefused)
+        if controller.isInHierarchy { controller.arrived = true } else { awaitArrival(controller, over: host, looks: looks) }
+    }
+
+    /// Looks for a viewer that has not shown up yet until it arrives. Over when its time is up, or when another
+    /// screen came up in its place: UIKit declined it, which it does without calling the completion.
+    private static func awaitArrival(_ controller: ViewerController, over host: UIViewController, looks left: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + look) {
+            guard current === controller else { return }
+            if !controller.isOnItsWay {
+                controller.arrived = true
+                // Asked to go before it came: now there is something to take down. One that came and went is over too.
+                if controller.unwanted { startDismiss(controller) }
+                return
+            }
+            let taken = host.presentedViewController.map { $0 !== controller } ?? false
+            if left > 0 && !taken { return awaitArrival(controller, over: host, looks: left - 1) }
+            let answer = report
+            let event: ViewerEvent = controller.unwanted ? .dismissed : .presentRefused
+            abandon(controller)
+            answer?(event)
         }
     }
 
@@ -186,10 +262,16 @@ enum FileViewerPresenter {
     static func dismiss(report answer: @escaping (ViewerEvent) -> Void) {
         guard let controller = current else { return answer(.dismissed) }
         report = answer
+        // Not there yet: `awaitArrival` takes it down when it comes, and nothing of the document shows until then.
+        if controller.isOnItsWay { return controller.hide() }
         if !controller.isInHierarchy {
             forget(controller)
             return answer(.dismissed)
         }
+        startDismiss(controller)
+    }
+
+    private static func startDismiss(_ controller: ViewerController) {
         guard !dismissing else { return }
         dismissing = true
         step(controller, tries: 0)
@@ -197,7 +279,7 @@ enum FileViewerPresenter {
 
     /// The open is over: no cover, no viewer to keep track of.
     static func release() {
-        if let current { forget(current) }
+        if let current { drop(current) }
         dismissing = false
     }
 
@@ -241,6 +323,21 @@ enum FileViewerPresenter {
         forget(controller)
         dismissing = false
         answer?(.dismissed)
+    }
+
+    /// Lets go of a viewer, whatever state it is in: one that is there or may still come leaves by itself.
+    private static func drop(_ controller: ViewerController) {
+        if controller.isInHierarchy || controller.isOnItsWay { abandon(controller) } else { forget(controller) }
+    }
+
+    /// Nobody waits for this viewer any more. It keeps its cover and leaves by itself, now or when it comes.
+    private static func abandon(_ controller: ViewerController) {
+        controller.giveUp()
+        controller.onDisappear = nil
+        if current === controller {
+            current = nil
+            report = nil
+        }
     }
 
     private static func forget(_ controller: ViewerController) {

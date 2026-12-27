@@ -7,6 +7,8 @@
 //   I4 a viewer that is up while the count moved is being closed
 //   I5 whatever UIKit does (even always busy, always refusing) the open is answered in the end
 //   I6 an open that is still waiting to show anything is not left waiting once the count moved
+// A present that was asked for (presentOut) can take a second to show anything (iOS 26 loads Quick Look first), so
+// every event of the app can come while it is out. A dismiss asked for in that time waits for the viewer to arrive.
 //   I7 after the JS side restarted (abandoned): nothing downloading or waiting is left, and with the lock
 //      on nothing is presented or left up. After the session ended (signedOut): the same, lock or not,
 //      and nothing is ever presented again
@@ -51,12 +53,13 @@ func apply(_ fx: [ViewerEffect], _ w: inout World, _ q: inout [ViewerEvent]) {
             w.presentOut = true
         case .waitTransition: w.waitOut = true
         case .dismiss:
-            if w.viewer == .none { w.cover = false; q.append(.dismissed) } else { w.dismissReq = true }
+            if w.viewer == .none && !w.presentOut { w.cover = false; q.append(.dismissed) } else { w.dismissReq = true }
         case .finishClosed, .finishFailed:
             w.finishes += 1
             if case .finishFailed(let r) = e { w.answer = r } else { w.answer = "closed" }
             if w.finishes > 1 { w.bad = "I2 two answers" }
             if w.viewer != .none { w.bad = "I3 answered with the viewer still there" }
+            if w.presentOut { w.bad = "I3 answered with a viewer still on its way" }
             if w.cover { w.bad = "I3 answered with the cover still on" }
         }
     }
@@ -82,8 +85,8 @@ func reconcile(_ w: inout World) {
 struct Act { let name: String; let enabled: (World) -> Bool; let run: (inout World) -> Void }
 
 let acts: [Act] = [
-    Act(name: "presentBusy", enabled: { $0.presentOut }, run: { $0.presentOut = false; send(.presentBusy, &$0) }),
-    Act(name: "presentRefused", enabled: { $0.presentOut }, run: { $0.presentOut = false; send(.presentRefused, &$0) }),
+    Act(name: "presentBusy", enabled: { $0.presentOut && !$0.dismissReq }, run: { $0.presentOut = false; send(.presentBusy, &$0) }),
+    Act(name: "presentRefused", enabled: { $0.presentOut }, run: { let unwanted = $0.dismissReq; $0.presentOut = false; $0.dismissReq = false; send(unwanted ? .dismissed : .presentRefused, &$0) }),
     Act(name: "presentStarted", enabled: { $0.presentOut }, run: { $0.presentOut = false; $0.viewer = .presenting; $0.cover = $0.m.privacy }),
     Act(name: "presentDone(on)", enabled: { !$0.presentOut && $0.viewer == .presenting }, run: { $0.viewer = .up; send(.presentCompleted(onScreen: true), &$0) }),
     Act(name: "presentDone(off)", enabled: { !$0.presentOut && $0.viewer == .presenting }, run: { $0.viewer = .none; $0.cover = false; send(.presentCompleted(onScreen: false), &$0) }),
@@ -92,15 +95,15 @@ let acts: [Act] = [
     Act(name: "dismissDropped", enabled: { !$0.presentOut && $0.dismissReq }, run: { $0.dismissReq = false }),
     Act(name: "userDone", enabled: { !$0.presentOut && $0.viewer == .up }, run: { $0.viewer = .none; $0.cover = false; send(.dismissed, &$0) }),
     Act(name: "vanishes", enabled: { !$0.presentOut && $0.viewer != .none }, run: { $0.viewer = .none; $0.cover = false }),
-    Act(name: "background", enabled: { !$0.presentOut }, run: { $0.counter += 1; $0.active = false; send(.background, &$0) }),
-    Act(name: "active", enabled: { !$0.presentOut && !$0.active }, run: { $0.active = true; reconcile(&$0); send(.active, &$0) }),
-    Act(name: "inactive", enabled: { !$0.presentOut && $0.active }, run: { $0.active = false; send(.inactive, &$0) }),
+    Act(name: "background", enabled: { _ in true }, run: { $0.counter += 1; $0.active = false; send(.background, &$0) }),
+    Act(name: "active", enabled: { !$0.active }, run: { $0.active = true; reconcile(&$0); send(.active, &$0) }),
+    Act(name: "inactive", enabled: { $0.active }, run: { $0.active = false; send(.inactive, &$0) }),
     Act(name: "bytesDone", enabled: { !$0.presentOut && $0.downloadRunning }, run: { $0.downloadRunning = false; send(.downloadArrived(problem: nil), &$0) }),
     Act(name: "bytesDamaged", enabled: { !$0.presentOut && $0.downloadRunning }, run: { $0.downloadRunning = false; send(.downloadArrived(problem: "damaged"), &$0) }),
     Act(name: "bytesFail", enabled: { !$0.presentOut && $0.downloadRunning }, run: { $0.downloadRunning = false; send(.downloadFailed("offline"), &$0) }),
-    Act(name: "cancel", enabled: { !$0.presentOut }, run: { send(.cancel, &$0) }),
-    Act(name: "abandoned", enabled: { !$0.presentOut }, run: { $0.abandoned = true; send(.abandoned, &$0) }),
-    Act(name: "signedOut", enabled: { !$0.presentOut }, run: { $0.signedOut = true; send(.signedOut, &$0) }),
+    Act(name: "cancel", enabled: { _ in true }, run: { send(.cancel, &$0) }),
+    Act(name: "abandoned", enabled: { _ in true }, run: { $0.abandoned = true; send(.abandoned, &$0) }),
+    Act(name: "signedOut", enabled: { _ in true }, run: { $0.signedOut = true; send(.signedOut, &$0) }),
 ]
 
 // The settle tail: what a fair world does when nothing else happens.
@@ -111,7 +114,7 @@ func settle(_ w0: World, hostile: String? = nil) -> (World, [String]) {
     for _ in 0..<60 {
         if w.bad != nil || (w.m.phase == .done) { break }
         var pick: String? = nil
-        if w.presentOut { pick = hostile ?? "presentStarted" }
+        if w.presentOut { pick = w.dismissReq && hostile != nil ? "presentRefused" : hostile ?? "presentStarted" }
         else if w.viewer == .presenting { pick = "presentDone(on)" }
         else if w.waitOut { pick = "transitionEnds" }
         else if w.dismissReq && w.viewer == .up { pick = "dismissDone" }
