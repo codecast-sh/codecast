@@ -5,13 +5,15 @@
 // main yet. Deploys: Next deploy and every deploy, one card kind, each listing what it carried by session, PR, SHA,
 // task, branch or priority, every commit credited to the session that pressed Ship. Drawn from props alone
 // (lib/deploys/board.ts derives everything), so a fixture renders it; only an opened deploy's detail reads the store.
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, GitBranch, Loader2, Pause, RotateCcw, X } from "lucide-react";
 import { splitQueue, type CommitCiState, type ShippingRun, type ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import type { CheckoutRow } from "@codecast/shared/contracts/checkouts";
 import type { DeployReach } from "@codecast/shared/contracts/deployReach";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
+import type { MergeQueues } from "../../hooks/useMergeQueues";
+import type { ShipPulse } from "@codecast/shared/contracts/shipStatus";
 import { entityRoute } from "@codecast/shared/entities";
 import { deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
 import {
@@ -27,6 +29,8 @@ import { ageShort } from "../../lib/lineFlow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDeployDetail, useSyncDeployDetail } from "../../hooks/useDeployDetail";
 import { changeGroups, devPushWords, hasChangeNames, originWords, shownNames, type ChangeGroup } from "./deployRecord";
+import { CommitReach, ReachList, ServiceProofs } from "./ChangeFacts";
+import { serviceProof } from "../../lib/deploys/status";
 import { ShippingColumn } from "./ShippingColumn";
 import { RepoTag } from "./RepoFace";
 import { EntityIdPill } from "../EntityIdPill";
@@ -69,6 +73,11 @@ export type DeploysBoardProps = {
   shipping: { runs: ReadonlyArray<ShippingRun>; shippers: ReadonlyArray<ShippingShipper> } | null;
   /** The Ship runs could not be read (a backend without the query yet): Shipping says so; nothing is credited. */
   shippingError?: boolean;
+  /** The runs' last signs of life (hooks/useShipPulse), and that they could not be read. */
+  pulse?: ShipPulse | null;
+  pulseFailed?: boolean;
+  /** Each repository's merge queue as last read (hooks/useMergeQueues). */
+  queues?: MergeQueues | null;
   /** The target repository's pull requests the store holds (Shipping draws the open ones no run carries); null while unread. */
   prs: ReadonlyArray<OpenPr> | null;
   /** The open pull requests could not be read: Shipping says so, and a link is placed without them. */
@@ -173,6 +182,7 @@ export function DeploysBoard(p: DeploysBoardProps) {
   const back = mixed ? null : rollbackTarget(n.history, n.live);
   const backPaused = rollbackOffer(back, t, production, p.deploys);
   const waiting = t.queue.commits;
+  const proof = mixed || t.record_only ? null : serviceProof(t, n, now);
   const showShipping = !t.record_only || !!p.personal;
   return (
     <section className="dpp-main" data-deploy-pane={mixed ? "projects" : t.name}>
@@ -188,6 +198,7 @@ export function DeploysBoard(p: DeploysBoardProps) {
           {n.live ? (
             <span className="dpp-v"><code>{short(n.live.sha)}</code>{n.live.version && !(n.live.sha ?? "").startsWith(n.live.version.slice(0, 7)) ? <span className="dpp-ver">{n.live.version}</span> : null}<span className="dpp-dp">{n.live.short_id}</span><span className="dpp-age">{ago(now, n.live.live_at ?? n.live.created_at)}</span></span>
           ) : <span className="dpp-v dpp-dim">no live version known</span>}
+          {proof ? <span className="dpp-proof" data-proof={proof.state} data-service-proof={t.name}>{proof.words}{proof.source ? <span className="dpp-dim">{proof.source}</span> : null}</span> : null}
           {t.dev_push ? <span className="dpp-devpush" data-deploy-dev-push={t.name}>{devPushWords(t.dev_push, now)}</span> : null}
           </>}
         </div>
@@ -213,12 +224,13 @@ export function DeploysBoard(p: DeploysBoardProps) {
 
       {pause ? <Paused p={pause} canLift={!!production?.can_lift} now={now} onLift={p.onLift} /> : null}
       {focus && spot ? <FocusChip focus={focus} repository={t.repository} spot={spot} onClear={p.onClearFocus} /> : null}
+      {focus && !mixed && p.reach ? <ReachList reach={p.reach} repository={t.repository} now={now} /> : null}
 
       {/* Shipping on the left, Deploys on the right once the page is wide (deploys.css), each its own scroll; narrower, Deploys comes first. */}
       <div className="dpp-body">
         {showShipping ? (
           <div className="dpp-col" data-deploy-col="before">
-            <ShippingColumn runs={runs} shippers={shippers ?? []} error={!!p.shippingError} prs={p.prs} prsFailed={!!p.prsFailed} checkouts={p.checkouts} repositories={repositories} tagIn={tagged ? t.workspace : null} now={now} me={me} meLogin={p.meLogin} mine={mine} focus={focus} onMain={board.onMain} landedPrs={board.landedPrs} />
+            <ShippingColumn runs={runs} shippers={shippers ?? []} error={!!p.shippingError} pulse={p.pulse} pulseFailed={p.pulseFailed} queues={p.queues} prs={p.prs} prsFailed={!!p.prsFailed} checkouts={p.checkouts} repositories={repositories} tagIn={tagged ? t.workspace : null} now={now} me={me} meLogin={p.meLogin} mine={mine} focus={focus} onMain={board.onMain} landedPrs={board.landedPrs} />
           </div>
         ) : null}
         <div className="dpp-col" data-deploy-col="after">
@@ -291,7 +303,7 @@ function DeploysColumn(p: Omit<DeploysBoardProps, "shipping"> & { n: ReturnType<
               </span>
               <span className="dpp-card-end"><DeployButton t={t} production={production} n={n} onPress={p.onPress} /></span>
             </div>
-            {next ? <CarriedList carried={next} view={show} mine={mine} isMine={isMine} newer={your.newer} self="next" focus={focus} repository={t.repository} me={p.me} /> : null}
+            {next ? <CarriedList carried={next} view={show} mine={mine} isMine={isMine} newer={your.newer} self="next" focus={focus} repository={t.repository} me={p.me} now={now} /> : null}
           </li>
         ) : null}
         {shown.slice(0, limit).map((c) => {
@@ -368,7 +380,7 @@ function DeployCard({ card, view, mine, me, focus, now, target: t, production, d
     <li className="dpp-card" id={`deploy-${lead.short_id}`} data-kind={stale ? "stale" : lead.status === "requested" && !going ? "asked" : lead.status} data-live={isLive ? "" : undefined} data-quiet={quiet ? "" : undefined}
       data-focus={focused && (focus?.kind === "deploy" || !rowHit) ? "" : undefined} data-deploy-card={lead.short_id || lead._id}>
       <div className="dpp-card-head">
-        <StatePill status={lead.status} live={isLive} sha={lead.sha} stale={stale} />
+        <StatePill status={lead.status} live={isLive} sha={lead.sha} stale={stale} service={`${t.repository}#${t.name}`} />
         {tag ? <RepoTag workspace={t.workspace} repository={t.repository} /> : null}
         <button type="button" className="dpp-card-title" aria-expanded={opened === lead.short_id} onClick={() => toggle(lead)} data-deploy-open={lead.short_id}>{lead.short_id || "…"}</button>
         <span className="dpp-meta">
@@ -381,6 +393,7 @@ function DeployCard({ card, view, mine, me, focus, now, target: t, production, d
               <span key={d._id}>{i ? ", " : ""}{d.status === "live" ? "went out" : d.status} earlier as <button type="button" className="dpp-attempt" aria-expanded={opened === d.short_id} onClick={() => toggle(d)} data-deploy-open={d.short_id}>{d.short_id}</button></span>
             ))}</span>
           ) : null}
+          {lead.live_at && lead.live_at - lead.created_at >= 60_000 ? <span className="dpp-fact" title="From being asked for to live" data-deploy-took>took {ageShort(lead.live_at - lead.created_at)}</span> : null}
           {going ? <span className="dpp-fact" data-deploy-sending>{plural(c.commits.length + c.more, "commit")}</span> : null}
           {step ? <span className="dpp-fact" data-deploy-step>{step}</span> : null}
           {lead.after?.open && lead.status !== "failed" ? <AfterMark after={lead.after} /> : null}
@@ -396,7 +409,7 @@ function DeployCard({ card, view, mine, me, focus, now, target: t, production, d
       {openOne ? <DeployDetail d={openOne} now={now} /> : null}
       {quiet ? null
         : empty ? <p className="dpp-none">{lead.status === "live" ? (rebuiltOnly(lead) ? "Rebuilt, nothing new" : "Nothing recorded") : "Nothing recorded yet"}</p>
-        : <CarriedList carried={c} view={view} mine={mine} isMine={isMine} newer={newer} self={lead.short_id} focus={focus} repository={t.repository} me={me} />}
+        : <CarriedList carried={c} view={view} mine={mine} isMine={isMine} newer={newer} self={lead.short_id} focus={focus} repository={t.repository} me={me} now={now} />}
     </li>
   );
 }
@@ -408,7 +421,8 @@ function rowsHold(c: Carried, view: BoardView, isMine: (id: string) => boolean, 
 }
 
 /** What a card carried, as the switch lists it: own rows first with a blue dot, + and − in their own columns. */
-function CarriedList({ carried: c, view, mine, isMine, newer, self, focus, repository, me }: {
+function CarriedList({ carried: c, view, mine, isMine, newer, self, focus, repository, me, now }: {
+  now: number;
   carried: Carried; view: BoardView; mine: boolean; isMine: (id: string) => boolean; newer: ReadonlyMap<string, CardId>; self: CardId; focus: DeployFocus | null; repository: string; me: string | null;
 }) {
   const all = rowsFor(c, view, isMine, me);
@@ -430,7 +444,7 @@ function CarriedList({ carried: c, view, mine, isMine, newer, self, focus, repos
         {(open ? rows : rows.slice(0, shown)).map((r) => (
           <li key={r.key} className="dpp-row" data-counted={counted ? "" : undefined} data-mine={r.mine ? "" : undefined} id={r.key === placeRow ? NEXT_FOCUS_ROW : undefined} data-focus={hit(r) ? "" : undefined} data-deploy-row={r.key}>
             <span className="dpp-gutter">{r.mine && !mine ? <i className="dpp-you" title="Yours" aria-label="yours" /> : null}</span>
-            <RowItem r={r} c={c} view={view} newer={newer} self={self} repository={repository} />
+            <RowItem r={r} c={c} view={view} newer={newer} self={self} repository={repository} now={now} />
             {counted ? <Lines add={r.insertions} del={r.deletions} /> : null}
           </li>
         ))}
@@ -442,7 +456,7 @@ function CarriedList({ carried: c, view, mine, isMine, newer, self, focus, repos
 }
 
 /** One row's item: the app's own pill for the session, task, priority, PR or commit (whole title, wrapping as prose), or a branch's. */
-function RowItem({ r, c, view, newer, self, repository }: { r: BoardRow; c: Carried; view: BoardView; newer: ReadonlyMap<string, CardId>; self: CardId; repository: string }) {
+function RowItem({ r, c, view, newer, self, repository, now }: { now: number; r: BoardRow; c: Carried; view: BoardView; newer: ReadonlyMap<string, CardId>; self: CardId; repository: string }) {
   if (view === "sessions") {
     if (!r.session) return <span className="dpp-row-main dpp-dim">{plural(r.commits ?? 0, "commit")} not from a session</span>;
     const later = newer.get(r.session);
@@ -461,7 +475,7 @@ function RowItem({ r, c, view, newer, self, repository }: { r: BoardRow; c: Carr
   // Every PR a deploy carried is merged: the board shows it at full colour, not a settled reference's dim.
   if (view === "prs" && r.pr) return <span className="dpp-row-main" data-deploy-pr={r.pr}><EntityIdPill type="pr" id={`${repository}#${r.pr}`} label={`#${r.pr} ${r.label}`} certain wide bare undimmed /></span>;
   if (view === "prs") return <span className="dpp-row-main"><span className="dpp-dim">No PR ·</span> {r.label}</span>;
-  return <span className="dpp-row-main"><EntityIdPill type="commit" id={`${repository}@${r.sha!.slice(0, 10)}`} label={`${short(r.sha)} ${r.label}`} certain wide bare /> <CiMark repository={repository} sha={r.sha} compact /></span>;
+  return <span className="dpp-row-main"><EntityIdPill type="commit" id={`${repository}@${r.sha!.slice(0, 10)}`} label={`${short(r.sha)} ${r.label}`} certain wide bare /> <CiMark repository={repository} sha={r.sha} compact /> <CommitReach repository={repository} sha={r.sha!} now={now} /></span>;
 }
 
 /** A branch as an object: green like a pull request, wrapping as prose, opening where branchHref says. */
@@ -481,11 +495,14 @@ function Lines({ add, del }: { add?: number; del?: number }) {
 }
 
 /** A deploy's state, first in its card's head; Next deploy has none. */
-function StatePill({ status, live, sha, stale = false }: { status: TeamDeployRow["status"]; live: boolean; sha: string | null | undefined; stale?: boolean }) {
+function StatePill({ status, live, sha, stale = false, service }: { status: TeamDeployRow["status"]; live: boolean; sha: string | null | undefined; stale?: boolean; service: string }) {
+  // Its record alone says it is the newest one live; "Live now" waits for the service itself to answer with its version.
+  const proof = useContext(ServiceProofs).get(service);
+  const unproved = live && !!proof && proof.state !== "confirmed";
   // A deploy asked for with no commit yet carries nothing out: it is not "going out" (a stale request would say so forever).
-  const [word, tone] = live ? ["Live now", "green"] : stale ? ["Never went out", "idle"] : status === "running" || (status === "requested" && sha) ? ["Going out", "yellow"] : status === "requested" ? ["Asked for", "idle"] : status === "failed" ? ["Failed", "red"] : status === "cancelled" ? ["Cancelled", "idle"] : ["Deployed", "done"];
+  const [word, tone] = unproved ? ["Latest deployed", "done"] : live ? ["Live now", "green"] : stale ? ["Never went out", "idle"] : status === "running" || (status === "requested" && sha) ? ["Going out", "yellow"] : status === "requested" ? ["Asked for", "idle"] : status === "failed" ? ["Failed", "red"] : status === "cancelled" ? ["Cancelled", "idle"] : ["Deployed", "done"];
   return (
-    <span className="dpp-pill" data-tone={tone} data-deploy-state={word}>
+    <span className="dpp-pill" data-tone={tone} data-deploy-state={word} title={live && proof ? proof.words : undefined}>
       {tone === "yellow" ? <Loader2 className="animate-spin" aria-hidden /> : tone === "green" || tone === "done" ? <Check strokeWidth={3} aria-hidden /> : tone === "red" ? <X strokeWidth={3} aria-hidden /> : null}{word}
     </span>
   );
