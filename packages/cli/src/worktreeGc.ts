@@ -111,11 +111,13 @@ export type WorktreeProbe = {
   /**
    * Seeded worktrees only: the host changed something since the laptop seed
    * (a commit past the seed base, or a tree that differs from the snapshot).
-   * null = not seeded, or the seed ref is gone / git failed (today's rules apply).
+   * null = not seeded, or the seed ref is gone (today's rules apply), or `unread`.
    */
   hostOnlyWork?: boolean | null;
-  /** The files behind that work which no snapshot carries, so they are only here. null = an agent's files could not be read. */
-  onlyHere?: string[] | null;
+  /** The files behind that work which no snapshot carries, so they are only here. */
+  onlyHere?: string[];
+  /** What could not be found out, since the worktree or an agent's files could not be read. git status does not show a file git ignores, so it settles nothing then. */
+  unread?: string;
 };
 
 /** Why a worktree must be kept, or null when it may go. Pure over git output. */
@@ -126,7 +128,7 @@ export function keepReason(probe: WorktreeProbe): string | null {
     if (!only.length) return "changes since the laptop seed";
     return `files that are only here: ${only.slice(0, 3).join(", ")}${only.length > 3 ? ` and ${only.length - 3} more` : ""}`;
   }
-  if (probe.onlyHere === null) return "cannot tell whether an agent's files are only here";
+  if (probe.unread) return `cannot tell ${probe.unread}`;
   if (probe.dirty) return "uncommitted changes";
   // Why: a squash or rebase merge rewrites the commits, so the branch still
   // counts as ahead while its content is already on the base (ct-49542).
@@ -235,7 +237,7 @@ export async function probeWorktree(
   // Read apart from the rest: git may ignore an agent's file, so a worktree that looks clean says nothing about it.
   const agents = await agentFilesHere(worktreePath);
   if (agents?.length) return { dirty, aheadOfOrigin, contentInBase, hostOnlyWork: true, onlyHere: [...(work.onlyHere ?? []), ...agents] };
-  return { dirty, aheadOfOrigin, contentInBase, ...(agents || work.hostOnlyWork ? work : { hostOnlyWork: null, onlyHere: null }) };
+  return { dirty, aheadOfOrigin, contentInBase, ...(agents || work.hostOnlyWork || work.unread ? work : { hostOnlyWork: null, unread: "whether an agent's files are only here" }) };
 }
 
 /** What a snapshot leaves out that is no work: folders the host rebuilds, what the project excludes, and what a process leaves behind without content of its own. */
@@ -249,13 +251,18 @@ const holdsNothing = (s: Skipped) => s.reason === "rebuilt" || s.reason === "nev
  * agent's instructions or skill) is work too. A file the start copied beside
  * the seed is none while it is as it came. One the seed itself holds and the
  * read leaves out keeps the worktree, since the two trees differ by it. null
- * when the ref is gone or git fails: the caller falls through to the
- * dirty/ahead rules, which keep the worktree.
+ * when the ref is gone, as after a merge: the caller goes by the dirty/ahead
+ * rules then. A read that fails is `unread`.
  */
-async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedBase: string): Promise<Pick<WorktreeProbe, "hostOnlyWork" | "onlyHere">> {
+async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedBase: string): Promise<Pick<WorktreeProbe, "hostOnlyWork" | "onlyHere" | "unread">> {
   try {
     if ((await git(worktreePath, ["rev-parse", "HEAD"])) !== seedBase) return { hostOnlyWork: true };
-    const seedTree = await git(worktreePath, ["rev-parse", `${startPoint}^{tree}`]);
+    const seedTree = await git(worktreePath, ["rev-parse", "--verify", "--quiet", `${startPoint}^{tree}`]).catch((err: { code?: unknown }) => {
+      // 1 is git saying there is none. Any other end (128 for a damaged repository, none for a timeout) says nothing about it.
+      if (err.code === 1) return null;
+      throw err;
+    });
+    if (!seedTree) return { hostOnlyWork: null };
     const { tree, skipped } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath, skippedLimit: Number.MAX_SAFE_INTEGER });
     const owner = worktreeOwner(worktreePath);
     const inputs = owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs");
@@ -278,8 +285,9 @@ async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedB
     if (tree === seedTree) return { hostOnlyWork: false };
     const differ = (await git(worktreePath, ["diff", "--name-only", "--no-renames", "-z", seedTree, tree])).split("\0").filter(Boolean);
     return { hostOnlyWork: !differ.every(asCopied) };
-  } catch {
-    return { hostOnlyWork: null };
+  } catch (err) {
+    const why = (err instanceof Error ? err.message : String(err)).trim().split("\n")[0]!;
+    return { hostOnlyWork: null, unread: `what is only here: ${why}` };
   }
 }
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test, setDefaultTimeout
 
 // Seeded-worktree cases read whole trees with the sync program (cloud/syncSide.ts); a loaded machine needs the room.
 setDefaultTimeout(60_000);
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import { createGitCapabilityStore } from "./gitCapability";
 import { keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, releaseSessionWorktree, releaseTree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
 import { sweepLockPath, sweepTrashDetached, TRASH_PREFIX, worktreeRoots, WORKTREES_DIR } from "./workspace/trash";
 import { acquireWorkspace } from "./workspace/lifecycle";
+import * as syncSide from "./cloud/syncSide";
 import { readState, recordWorkspaceSession, writeState } from "./workspace/contract";
 
 let savedCodecastDir: string | undefined;
@@ -446,6 +447,43 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     sh(wt, "git", ["reset", "-q"]);
     sh(repo, "git", ["update-ref", ref, seed]);
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "changes since the laptop seed" });
+  });
+
+  /** A seeded worktree that git calls clean and merged, with a new file git ignores. */
+  async function cleanWithIgnoredFile(name: string) {
+    const made = await seeded(name);
+    fs.rmSync(path.join(made.wt, "wip.txt"));
+    sh(made.wt, "git", ["reset", "-q", "--hard", "origin/main"]);
+    fs.appendFileSync(path.join(made.repo, ".git/info/exclude"), "*.mp4\n");
+    fs.writeFileSync(path.join(made.wt, "clip.mp4"), "new\n");
+    writeState(made.repo, { ...readState(made.repo, name)!, seedBase: sh(made.wt, "git", ["rev-parse", "HEAD"]) });
+    return made;
+  }
+
+  test("a clean, merged worktree stays and says why while its snapshot fails", async () => {
+    const { repo, wt } = await cleanWithIgnoredFile("s11");
+    const read = spyOn(syncSide, "runSide").mockImplementation(async () => { throw new Error("no space left on device\nmore"); });
+    try {
+      expect(await probeWorktree(wt, readState(repo, "s11"))).toMatchObject({ dirty: false, contentInBase: true });
+      expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "cannot tell what is only here: no space left on device" });
+    } finally { read.mockRestore(); }
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "files that are only here: clip.mp4" });
+  });
+
+  test("a seed ref that is gone keeps no worktree that git calls clean and merged", async () => {
+    const { repo, wt, ref } = await cleanWithIgnoredFile("s12");
+    sh(repo, "git", ["update-ref", "-d", ref]);
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
+  });
+
+  test("a seed git cannot read is no seed that is gone: the worktree stays", async () => {
+    const { repo, wt, ref } = await cleanWithIgnoredFile("s13");
+    const seed = sh(repo, "git", ["rev-parse", ref]);
+    const object = path.join(repo, ".git/objects", seed.slice(0, 2), seed.slice(2));
+    fs.chmodSync(object, 0o644);
+    fs.writeFileSync(object, "damaged");
+    expect(spawnSync("git", ["-C", wt, "rev-parse", "--verify", "--quiet", `${ref}^{tree}`]).status).toBe(128);
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: expect.stringMatching(/^cannot tell what is only here: /) });
   });
 
   test("a submodule at its recorded commit is no work; one with changes is", async () => {
