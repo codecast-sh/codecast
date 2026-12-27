@@ -90,7 +90,7 @@ import { internal } from "./_generated/api";
 import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
 import { latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
-import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, stampRunConversation, tasksOriginatedBy } from "./lib/agentTaskRows";
+import { cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation, tasksOriginatedBy } from "./lib/agentTaskRows";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand } from "./daemonCommandUtils";
 import { normalizePaneUrl } from "@codecast/shared/contracts/browserPaneOffer";
@@ -12003,7 +12003,8 @@ async function resurfaceHiddenSession(
   userId: Id<"users">,
 ): Promise<{ wasHidden: boolean; rearmed: number }> {
   const wasHidden = !!(conv.inbox_dismissed_at || (await stashedAtWithRide(ctx, conv)) || conv.inbox_killed_at);
-  if (!wasHidden) return { wasHidden: false, rearmed: 0 };
+  // Shown again by a machine's message, with triggers a person stopped still down.
+  if (!wasHidden) return { wasHidden: false, rearmed: conv.stop_record ? await rearmStoppedTriggers(ctx, conv, { by: userId }) : 0 };
 
   await ctx.db.patch(conv._id, {
     inbox_dismissed_at: undefined,
@@ -12011,16 +12012,11 @@ async function resurfaceHiddenSession(
     inbox_stash_ride: undefined,
     inbox_killed_at: undefined,
   });
-  // The un-kill mirror (same as the web restore path in dispatch): bring back
-  // the schedules the kill canceled, stamped tasks only. Scan the runner's,
-  // plus the caller's when a second-party owner is restoring.
-  let rearmed = 0;
-  if (conv.inbox_dismissed_at) {
-    rearmed = await reactivateTasksCanceledOnKill(ctx, conv.user_id, conv._id);
-    if (conv.user_id.toString() !== userId.toString()) {
-      rearmed += await reactivateTasksCanceledOnKill(ctx, userId, conv._id);
-    }
-  }
+  // The un-kill mirror (same as the web restore path in dispatch). A plain
+  // stash took nothing.
+  const rearmed = conv.inbox_dismissed_at || conv.inbox_killed_at || conv.stop_record
+    ? await rearmStoppedTriggers(ctx, conv, { by: userId })
+    : 0;
   return { wasHidden, rearmed };
 }
 
@@ -13942,7 +13938,9 @@ export async function resolveRestartTarget(
     // actually set, so an ordinary restart of a live session writes nothing.
     // Read the pre-patch state first: the re-arm below is decided on what the
     // row looked like when the user hit Restart, not on what the patch left.
-    const wasRetired = !!(conv.inbox_dismissed_at || conv.inbox_killed_at);
+    // A stop record left on a row that stands means a machine woke it while
+    // triggers a person stopped stayed down: this person brings those back too.
+    const wasRetired = !!(conv.inbox_dismissed_at || conv.inbox_killed_at || conv.stop_record);
     const revive: Record<string, any> = {};
     if (conv.status === "completed") revive.status = "active" as const;
     if (conv.inbox_killed_at) revive.inbox_killed_at = undefined;
@@ -13950,20 +13948,13 @@ export async function resolveRestartTarget(
     if (conv.inbox_stashed_at) revive.inbox_stashed_at = undefined;
     if (Object.keys(revive).length > 0) {
       await ctx.db.patch(conv._id, revive);
-      // A revival is a revival: undismiss re-arms the schedules the kill
-      // canceled (reactivateTasksCanceledOnKill), so Restart must too — without
-      // this, `cast undismiss X` brings a session's standing loops back but
-      // Restart leaves them dead forever, which is the more common gesture.
-      // Same two scans as the kill that canceled them: the RUNNER's schedules,
-      // plus the caller's when a second-party owner is restarting.
-      if (wasRetired) {
-        await reactivateTasksCanceledOnKill(ctx, conv.user_id, conv._id);
-        if (conv.user_id.toString() !== userId.toString()) {
-          await reactivateTasksCanceledOnKill(ctx, userId, conv._id);
-        }
-      }
-      return { conv: (await ctx.db.get(conv._id))!, restored: false };
     }
+    // A revival is a revival: undismiss re-arms the schedules the kill
+    // canceled, so Restart must too — without this, `cast undismiss X` brings a
+    // session's standing loops back but Restart leaves them dead forever, which
+    // is the more common gesture.
+    if (wasRetired) await rearmStoppedTriggers(ctx, conv, { by: userId });
+    if (Object.keys(revive).length > 0 || wasRetired) return { conv: (await ctx.db.get(conv._id))!, restored: false };
     return { conv, restored: false };
   }
   let sessionId = ghost.session_id;
@@ -14016,6 +14007,7 @@ export async function resolveRestartTarget(
       restored_from_conversation_id: conversationId.toString(),
       updated_at: Date.now(),
     });
+    if (twin.inbox_dismissed_at || twin.inbox_killed_at || twin.stop_record) await rearmStoppedTriggers(ctx, twin, { by: userId });
     return { conv: (await ctx.db.get(twin._id))!, restored: true };
   }
   // No surviving row anywhere: recreate a minimal one (same in-file creation
