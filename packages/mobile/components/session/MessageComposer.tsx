@@ -480,7 +480,7 @@ export function MessageComposer({
         activeOpacity={0.7}
         delayPressIn={0}
         // Beside the dictation controls, send's target starts at its own edge
-        // so a tap on ✓ or the chevron never sends.
+        // so a tap on the mic or ✕ never sends.
         hitSlop={dictation.shown ? DICTATE_SEND_SLOP : { top: 12, bottom: 12, left: 12, right: 12 }}
         pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
         accessibilityRole="button"

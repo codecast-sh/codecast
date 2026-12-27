@@ -14,8 +14,10 @@ import { voiceIdLedger } from '@codecast/web/components/settings/voiceIdLedger';
 import { formatRelativeTime } from '@/components/sessionFormat';
 import { View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { appAlert } from '@/lib/popups';
+import { DICTATION_LANGUAGES, dictationLanguageLabel } from '@codecast/shared/contracts/dictation';
+import { appAlert, showActionSheet } from '@/lib/popups';
 import { vendorBlockOf } from '@/lib/dictation';
+import { setDictationLanguage, useDictationLanguage } from '@/lib/dictationLanguage';
 import { showNotice } from '@/lib/undoBar';
 import { readAloudAvailable } from '@/lib/readAloud/available';
 import { useSettingsUser } from './SettingsPages';
@@ -43,6 +45,14 @@ export function VoicePage() {
   // stays the person's own, so it keeps working and the line says why.
   const dictationBlocked = useInboxStore(vendorBlockOf);
   const setDictation = (v: boolean) => void useInboxStore.getState().setDictationEnabled(v).catch(failed);
+
+  // The language is this phone's own choice (lib/dictationLanguage), not the account's.
+  const language = useDictationLanguage();
+  const pickLanguage = () =>
+    showActionSheet(
+      'Dictation language',
+      DICTATION_LANGUAGES.map((l) => ({ label: l.label, selected: l.code === language, onPress: () => setDictationLanguage(l.code) })),
+    );
 
   const readAloud = user?.read_aloud === 'on';
   const setReadAloud = (v: boolean) => void useInboxStore.getState().setReadAloud(v).catch(failed);
@@ -78,6 +88,7 @@ export function VoicePage() {
     <SettingsScroll>
       <SettingsGroup footnote={dictationBlocked ?? 'A mic in the message boxes types what you say.'}>
         <ToggleRow label="Dictation" value={dictation} onValueChange={setDictation} />
+        {dictation ? <NavRow label="Language" detail={dictationLanguageLabel(language)} onPress={pickLanguage} /> : null}
       </SettingsGroup>
       {/* Where this binary cannot play a clip the switch would do nothing here (it stays for someone who already turned it on). */}
       {readAloudAvailable() || readAloud ? (
