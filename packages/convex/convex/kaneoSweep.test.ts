@@ -58,10 +58,12 @@ async function world() {
   const hold = async (id: string, source: any = ids.one, projectId = "proj_k1") =>
     await t.mutation(internal.issueSync.applyRemote, { source_id: source, issue: read(id, projectId) });
   const row = async (id: string) => (await t.run(async (ctx) => await ctx.db.query("tasks").collect())).find((r: any) => r.external?.id === id) as any;
+  const byId = (id: any) => t.run(async (ctx) => await ctx.db.get(id)) as Promise<any>;
+  const sourcesOf = async (id: string) => (await t.run(async (ctx) => await ctx.db.query("tasks").collect())).filter((r: any) => r.external?.id === id).map((r: any) => String(r.external.source_id));
   const deliver = (source: any, task_id: string) => t.action((internal as any).kaneoWebhooks.onKaneoDelivery, { source_id: source, event: "task.moved", task_id });
   const pull = (source: any = ids.one) => t.action(internal.issueSync.importSource, { source_id: source });
   const push = async (id: string, fields = ["title"]) => await t.action(internal.issueSync.pushTask, { task_id: (await row(id))._id, fields });
-  return { t, ids, hold, row, deliver, pull, push };
+  return { t, ids, hold, row, byId, sourcesOf, deliver, pull, push };
 }
 
 /** Kaneo: a board for the pulled project, and each task's own project as `projects`. A task absent from `projects` answers 404. */
@@ -135,22 +137,21 @@ describe("a delivery that finds a task in another project than the one a source 
 
   test("leaves a task alone that a source of another workspace holds, even one in this source's project", async () => {
     const w = await world();
-    await w.hold("task_1");
     await w.hold("task_1", w.ids.mine, "proj_k4");
     kaneo({ projects: { task_1: "proj_k2" } });
-    // Now held by a source in another workspace: foreign, never touched.
+    // Held by a source in another workspace: foreign, never touched.
     expect(await w.deliver(w.ids.two, "task_1")).toEqual({ skipped: "foreign_task" });
-    expect(String((await w.row("task_1")).external.source_id)).toBe(String(w.ids.mine));
+    expect(await w.sourcesOf("task_1")).toEqual([String(w.ids.mine)]);
   });
 
-  test("leaves a holder of another team alone", async () => {
+  test("leaves a holder of another team alone, and gives this source's workspace a task of its own", async () => {
     const w = await world();
     await w.hold("task_1", w.ids.theirs, "proj_k3");
+    const held = await w.row("task_1");
     kaneo({ projects: { task_1: "proj_k2" } });
-    expect(await w.deliver(w.ids.two, "task_1")).toEqual({ skipped: "foreign_task" });
-    const row = await w.row("task_1");
-    expect(row.status).not.toBe("dropped");
-    expect(row.external.gone).toBeUndefined();
+    expect(await w.deliver(w.ids.two, "task_1")).toEqual({ applied: true });
+    expect(await w.byId(held._id)).toEqual(held);
+    expect(await w.sourcesOf("task_1")).toEqual([String(w.ids.theirs), String(w.ids.two)]);
   });
 
   test("leaves a task alone that is still in the project its holder has it under", async () => {
