@@ -6,6 +6,7 @@ import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { appendSyncAction } from "./syncLog";
 import { accessStampFor } from "./lib/accessKeys";
+import { hideConversationForViewer } from "./inboxHides";
 
 // Every read that carries a session's inbox row, run by each kind of reader.
 
@@ -258,6 +259,39 @@ test("the handoff a session points to after a teammate takes it", async () => {
       expect([ownersModel, list, (mine[list] as any).sessions.some((r: any) => r.title === "taken handoff")]).toEqual([ownersModel, list, false]);
       for (const [name, id] of Object.entries(parents)) {
         expect([ownersModel, list, name, rowOf(mine[list], id)?.implementation_session?.title]).toEqual([ownersModel, list, name, "taken handoff"]);
+      }
+    }
+  }
+});
+
+// The team board leaves out a teammate's session its reader hid. A parked parent still points to it.
+test("the handoff a parked session points to when the board leaves that handoff out", async () => {
+  for (const ownersModel of [false, true]) {
+    const s = await seed();
+    const parents = await s.t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.patch(s.team, { features: { session_owners: ownersModel } } as any);
+      const session = (title: string, extra: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: s.ada, team_id: s.team, is_private: false, team_visibility: "full", agent_type: "claude_code", session_id: `${title} ${Math.random()}`, title,
+        started_at: now - HOUR, updated_at: now - HOUR, message_count: 4, last_message_role: "assistant", status: "active", ...extra,
+      } as any);
+      const out: Record<string, any> = {};
+      for (const [parked, extra] of Object.entries({ dismissed: { inbox_dismissed_at: now, status: "completed" }, stashed: { inbox_stashed_at: now } })) {
+        const parent = out[parked] = await session(`${parked} parent`, { ...extra, owner_user_id: s.coOwner });
+        await ctx.db.insert("session_owners", { conversation_id: parent, user_id: s.coOwner, added_by: s.ada, added_at: now } as any);
+        const handoff = { parent_conversation_id: parent, parent_message_uuid: "plan-handoff" };
+        await session("older handoff", handoff);
+        const newer = await session("newer handoff", handoff);
+        expect(await hideConversationForViewer(ctx, s.coOwner, await ctx.db.get(newer), "dismiss")).toBe(true);
+        await session("private handoff", { ...handoff, is_private: true, team_visibility: "private" });
+      }
+      return out;
+    });
+    const theirs = await as(s, s.coOwner);
+    for (const list of BOARDS) {
+      expect([ownersModel, list, (theirs[list] as any).sessions.some((r: any) => r.title === "newer handoff")]).toEqual([ownersModel, list, false]);
+      for (const [name, id] of Object.entries(parents)) {
+        expect([ownersModel, list, name, rowOf(theirs[list], id)?.implementation_session?.title]).toEqual([ownersModel, list, name, "newer handoff"]);
       }
     }
   }
