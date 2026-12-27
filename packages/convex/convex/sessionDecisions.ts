@@ -24,7 +24,7 @@ import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOr
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, restatedAnswerDetail, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
@@ -82,7 +82,7 @@ import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit, stopSparedReaders } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { AGENT_TAB_REFUSED, answeredByStamp, carriedByAgent } from "./lib/answerRoute";
+import { AGENT_TAB_REFUSED, answeredByStamp, carriedByAgent, newAnswerDetail } from "./lib/answerRoute";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
@@ -1047,15 +1047,15 @@ export async function settleClientResolution(
   const asker = late ? await ctx.db.get(row.conversation_id) : null;
   if (late && asker) await enqueuePendingMessage(ctx, asker, userId, { content: late, client_id: `decision-note:${row._id}:${now}` });
   const by: AnsweredBy = { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts.presence, ...(opts.agentTab ? { agent_tab: true } : {}) };
-  // A person changing an answer on record (answerOpenToChange): the client sent
-  // the new answer into the session, and the side effects already ran when
-  // the row first settled, so the row only learns who answered last, and the
-  // waits it met carry the new answer (taskWaits.restateAnswer).
+  // A person changing an answer on record (answerOpenToChange): the client sent the new answer into the session, and the
+  // side effects already ran when the row first settled, so the row only learns who answered last, and the waits it met
+  // carry the new answer (taskWaits.restateAnswer).
   if (!takesAnswerFrom(row, userId)) {
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
-      if (opts.agentTab && !row.silent) await deliverAnswer(ctx, row, patch as Verdict, by, restatedAnswerDetail(answerLabel(row, patch as Verdict), answerLabel(row, { ...row, status: "answered" } as Verdict)), `decision-change:${row._id}:${now}`);
+      const detail = opts.agentTab ? newAnswerDetail(row, patch, answerLabel(row, patch as Verdict), answerLabel(row, { ...row, status: "answered" } as Verdict)) : null;
+      if (detail) await deliverAnswer(ctx, row, patch as Verdict, by, detail, `decision-change:${row._id}:${now}`);
       await putInAnswerersInbox(ctx, row, patch, userId);
     }
     return;
