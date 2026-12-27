@@ -16,6 +16,7 @@ import type { QueryCtx } from "../_generated/server";
 import { isTeamMember } from "../privacy";
 import { eTokenFor, isExpired, isGated, isMemberGated, kTokenFor, mTokenFor, READER_HOLDER } from "./artifactGates";
 import { artifactUrl } from "./artifactRules";
+import { READER_ANGLES } from "@codecast/shared/contracts/cardReaderBrief";
 import { cardFilesPage, decisionPageSlugs, userMayRead } from "./decisionAccess";
 import { decisionPageTeam } from "./decisionTeam";
 
@@ -63,15 +64,22 @@ export async function mayNamePage(ctx: { db: QueryCtx["db"] }, artifact: Artifac
   return !isMemberGated(artifact) || (await memberGateAdmits(ctx, artifact, userId, reads));
 }
 
-const readerHolder = (card: Card) => `${READER_HOLDER}${card._id}-${card.check_version ?? 0}`;
+/** A reader key names the hour it was made in and opens nothing once the next hour is over: it lasts one to two hours,
+ *  and both readers of one version get the same one. */
+const KEY_HOUR_MS = 3_600_000;
+const readerHolder = (card: Card, hour: number) => `${READER_HOLDER}${card._id}-${card.check_version ?? 0}-${hour}`;
 
-/** Whether a card's own reader key opens this page now: on a page the card was filed on, while its readers have the version
- *  of the card the key was made for. */
-export async function readerKeyAdmits(ctx: { db: QueryCtx["db"] }, artifact: Artifact, holder: string): Promise<boolean> {
+/** Whether a card's own reader key opens this page now: on a page the card was filed on, while a reader still owes a
+ *  verdict on the version of the card the key was made for, and for two hours at the most. Session threads can be
+ *  public, so a key is taken to be seen by others. */
+export async function readerKeyAdmits(ctx: { db: QueryCtx["db"] }, artifact: Artifact, holder: string, now: number): Promise<boolean> {
   const id = holder.startsWith(READER_HOLDER) ? ctx.db.normalizeId("session_decisions", holder.slice(READER_HOLDER.length).split("-")[0]) : null;
   if (!id || artifact.team_gate || !artifact.card_gate) return false;
   const card = await ctx.db.get(id);
-  return card?.status === "checking" && holder === readerHolder(card) && cardFilesPage(card, artifact);
+  if (card?.status !== "checking" || !cardFilesPage(card, artifact)) return false;
+  if (READER_ANGLES.every((angle) => card.checks?.some((c) => c.angle === angle))) return false;
+  const hour = Math.floor(now / KEY_HOUR_MS);
+  return holder === readerHolder(card, hour) || holder === readerHolder(card, hour - 1);
 }
 
 /** The page a publish from `source_path` updates, or null for a new one. A closed page is never handed on: whoever its
@@ -123,7 +131,7 @@ export const opensWith = (artifact: Artifact, keys: GateKeys): boolean =>
   (!artifact.password_hash || !!keys.k) && (!artifact.email_gate || !artifact.owner_key || !!keys.e);
 
 /** After a card is asked or edited: its closed pages open for its team and readers, the ones it may open (cardFilesPage), since
- *  a card can name any slug. An open page is left open. Returns the slugs of its pages that anyone with the link can
+ *  a card can name any slug. An open page is left to cardPageClose. Returns the slugs of its pages that anyone with the link can
  *  open, for `cast decide` to say so. */
 export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): Promise<string[]> {
   const card: Card | null = await ctx.db.get(cardId);
@@ -142,10 +150,17 @@ export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): 
 /** The cards that filed this page, oldest first: every card whose report it is, and the cards of the sessions that
  *  published its kept versions, which name it as an answer's page. A card of any other session that shows it as an
  *  answer's page is not looked for: no index leads there, and `cast publish set --team` says so. `unfound` counts the
- *  earlier sessions whose decisions could not be looked at. */
-export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact): Promise<{ cards: Card[]; unfound: number }> {
+ *  earlier sessions whose decisions could not be looked at. `room` bounds the decisions read, newest first, for a
+ *  caller that does this beside other work: what it reads is taken off, and the cards past it are left out. */
+export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact, room?: { cards: number }): Promise<{ cards: Card[]; unfound: number }> {
   let unfound = 0;
-  const found = await ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug)).collect();
+  const read = async (rows: { order: (o: "desc") => { take: (n: number) => Promise<Card[]> }; collect: () => Promise<Card[]> }): Promise<Card[]> => {
+    if (!room) return await rows.collect();
+    const some = room.cards > 0 ? await rows.order("desc").take(Math.min(MAX_CARDS, room.cards)) : [];
+    room.cards -= some.length;
+    return some;
+  };
+  const found = await read(ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug)));
   const sessions = new Set<Id<"conversations">>(page.session_conversation_id ? [page.session_conversation_id] : []);
   const versions = await ctx.db.query("artifact_versions").withIndex("by_artifact", (q) => q.eq("artifact_id", page._id)).collect();
   for (const short of new Set([page, ...versions].map((x) => x.session_short_id))) {
@@ -155,14 +170,14 @@ export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact): 
     if (!rows.length && short !== page.session_short_id) unfound++;
     for (const row of rows) if (row.user_id === page.user_id) sessions.add(row._id);
   }
-  for (const id of sessions) found.push(...(await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", id)).collect()));
+  for (const id of sessions) found.push(...(await read(ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", id)))));
   const cards = new Map(found.filter((card) => cardFilesPage(card, page)).map((card) => [String(card._id), card]));
   return { cards: [...cards.values()].sort((a, b) => a._creationTime - b._creationTime), unfound };
 }
 
 /** What closing a page that is already out to the people a new page of its cards opens for would do to it, or opening it
  *  again: the patch, or the reason it stays as it is. `regulated` is the regulated team it answers to now, stamped or not. */
-export async function audienceChange(ctx: { db: QueryCtx["db"] }, page: Artifact, audience: "team" | "public", regulated: boolean) {
+export async function audienceChange(ctx: { db: QueryCtx["db"] }, page: Artifact, audience: "team" | "public", regulated: boolean, room?: { cards: number }) {
   // Settled before any card is looked for: opening a page, or leaving it, never waits on how many there are.
   const settled = page.team_gate ? "regulated"
     // Any change of its access would put that team's gate on it, which nothing takes off again.
@@ -175,7 +190,7 @@ export async function audienceChange(ctx: { db: QueryCtx["db"] }, page: Artifact
   // A closed page is described by the cards it holds, whichever sessions they came from.
   const { cards, unfound } = page.card_gate
     ? { cards: (await Promise.all(page.card_gate.map((id) => ctx.db.get(id)))).filter((card) => card !== null), unfound: 0 }
-    : settled ? { cards: [], unfound: 0 } : await cardsFiling(ctx, page);
+    : settled ? { cards: [], unfound: 0 } : await cardsFiling(ctx, page, room);
   const kept = cards.slice(-MAX_CARDS);
   const teams = new Set<string>();
   for (const card of kept) {
@@ -184,19 +199,19 @@ export async function audienceChange(ctx: { db: QueryCtx["db"] }, page: Artifact
     if (name) teams.add(name);
   }
   const skip = settled ?? (audience === "team" && !kept.length ? "no_decision" : null);
-  const patch: Partial<Artifact> = { card_gate: audience === "team" ? kept.map((card) => card._id) : undefined };
+  const patch: Partial<Artifact> = audience === "team" ? { card_gate: kept.map((card) => card._id), opened_on_purpose: undefined } : { card_gate: undefined, opened_on_purpose: true };
   return { patch: skip ? null : patch, said: { skip, teams: [...teams], decisions: kept.map((card) => card.short_id ?? String(card._id)), older_decisions: cards.length - kept.length, sessions_not_found: unfound } };
 }
 
 /** The addresses a card's reader sessions open its pages at, by a browser with no sign-in or by curl: a closed page's
  *  carries a key of the card's own, nobody's account key, that stops with the reading (readerKeyAdmits). Undefined for a
  *  card with no closed page. */
-export async function readerPages(ctx: Ctx, card: Card): Promise<{ report_url?: string; options: Array<{ label: string; url: string }>; keyed: true } | undefined> {
+export async function readerPages(ctx: Ctx, card: Card, now: number = Date.now()): Promise<{ report_url?: string; options: Array<{ label: string; url: string }>; keyed: true } | undefined> {
   let keyed = false;
   const address = async (slug: string): Promise<string> => {
     const page = await pageBySlug(ctx, slug);
-    const holder = readerHolder(card);
-    const m = page && !isExpired(page) && (await readerKeyAdmits(ctx, page, holder)) ? await mTokenFor(page, holder) : null;
+    const holder = readerHolder(card, Math.floor(now / KEY_HOUR_MS));
+    const m = page && !isExpired(page) && (await readerKeyAdmits(ctx, page, holder, now)) ? await mTokenFor(page, holder) : null;
     if (!m) return artifactUrl(slug);
     keyed = true;
     return `${artifactUrl(slug)}?${new URLSearchParams({ m })}`;
@@ -205,4 +220,13 @@ export async function readerPages(ctx: Ctx, card: Card): Promise<{ report_url?: 
   const options: Array<{ label: string; url: string }> = [];
   for (const o of card.options ?? []) if (o.page_slug) options.push({ label: o.label, url: await address(o.page_slug) });
   return keyed ? { report_url, options, keyed } : undefined;
+}
+
+/** What `cast decide show` gives the card's own person while its readers are at work: the keyed addresses, and the same
+ *  ones where a cast from before `reader_pages` looks for the page, since it hands its readers `report_url`. */
+export async function readerView<S extends { report_url?: string; options: Array<{ label: string; page_url?: string }> }>(ctx: Ctx, card: Card, shaped: S) {
+  const pages = card.status === "checking" ? await readerPages(ctx, card) : undefined;
+  if (!pages) return {};
+  const options = shaped.options.map((o) => (o.page_url ? { ...o, page_url: pages.options.find((p) => p.label === o.label)?.url ?? o.page_url } : o));
+  return { report_url: pages.report_url, options, reader_pages: pages };
 }

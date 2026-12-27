@@ -92,6 +92,9 @@ export const READER_HOLDER = "reader-";
  *  sent those readers, who are handed no account's password or email key. */
 export const isReaderKey = (m: string | null | undefined): boolean => !!m?.startsWith(READER_HOLDER);
 
+/** What a reader key gets when it asks to write: it opens a page and changes nothing on it. */
+export const READER_KEY_READS = "This address opens the page for reading only";
+
 /** Who a presented member token was handed to, or null when it is not a
  * genuine token for this page. Says nothing about whether they may still
  * open it: that is a membership read the caller makes. */

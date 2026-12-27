@@ -27,7 +27,7 @@ import {
   type PageStateCollection,
 } from "@codecast/shared/contracts/pageData";
 import { accountAdmission, artifactUrl, pageAdmission, type PageAdmission } from "./artifacts";
-import { isMemberGated } from "./lib/artifactGates";
+import { isMemberGated, isReaderKey, READER_KEY_READS } from "./lib/artifactGates";
 import { pageToUpdate } from "./lib/cardPages";
 import { pageTriggers, scheduleTriggerMatch } from "./lib/triggerMatch";
 import { bumpWindow } from "./ipRateLimit";
@@ -358,6 +358,7 @@ export const write = mutation({
   handler: async (ctx, args): Promise<{ key?: string; cleared?: number } | { error: string }> => {
     const caller = await admit(ctx, args);
     if ("error" in caller) return caller;
+    if (isReaderKey(args.m)) return { error: READER_KEY_READS };
     const coll = collectionFor(caller, args.collection);
     if ("error" in coll) return coll;
     if (!canWrite(caller, coll)) {

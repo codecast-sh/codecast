@@ -272,10 +272,10 @@ describe("a page published with a card", () => {
 });
 
 describe("pages that already exist", () => {
-  test("an open page attached by its link stays open", async () => {
+  test("a page opened on purpose and attached by its link stays open", async () => {
     const w = await world();
     const conv = await w.session("team");
-    const { slug } = await w.publish(conv, { access: undefined });
+    const { slug } = await w.publish(conv, { access: { card_only: false } });
     const before = await w.page(slug);
     const card = await w.ask(conv, { report_slug: slug });
     expect(await w.page(slug)).toEqual(before);
@@ -291,10 +291,10 @@ describe("pages that already exist", () => {
     expect((await w.t.query(api.artifacts.getShared, { slug }))?.title).toBe(TITLE);
   });
 
-  test("an open page republished from the same file by a card stays open, changed or not, and says so", async () => {
+  test("a page opened on purpose and republished from the same file by a card stays open, changed or not, and says so", async () => {
     const w = await world();
     const conv = await w.session("team");
-    const { slug } = await w.publish(conv, { access: undefined });
+    const { slug } = await w.publish(conv, { access: { card_only: false } });
     for (const content of [BODY, `${BODY}<p>v2</p>`]) {
       expect(await w.publish(conv, { content })).toMatchObject({ slug, card_only: false });
       await w.ask(conv, { report_slug: slug });
@@ -330,15 +330,16 @@ describe("opening a card's page on purpose", () => {
 });
 
 describe("a card's readers", () => {
-  test("the address in a reader's brief opens the page with no sign-in; the card itself shows the plain one", async () => {
+  test("the address in a reader's brief opens the page with no sign-in, also where an older cast looks for it; once they are done the card shows the plain one", async () => {
     const w = await world();
     const conv = await w.session("private");
     const report = await w.publish(conv);
     const option = await w.publish(conv, { source_path: "/w/blue.html" });
-    const { short_id } = await w.ask(conv, { report_slug: report.slug, options: [{ ...OPTIONS[0], page_slug: option.slug }, OPTIONS[1]], check: true });
+    const { id, short_id } = await w.ask(conv, { report_slug: report.slug, options: [{ ...OPTIONS[0], page_slug: option.slug }, OPTIONS[1]], check: true });
     const { decision } = (await w.post("/cli/decide/show", { decision_id: short_id })).body;
     expect(decision.status).toBe("checking");
-    expect(decision.report_url).toMatch(new RegExp(`/a/${report.slug}$`));
+    expect([decision.report_url, decision.options[0].page_url]).toEqual([decision.reader_pages.report_url, decision.reader_pages.options[0].url]);
+    expect(decision.options[1].page_url).toBeUndefined();
     for (const [url, slug] of [[decision.reader_pages.report_url, report.slug], [decision.reader_pages.options[0].url, option.slug]]) {
       const address = new URL(url);
       expect(address.pathname).toBe(`/a/${slug}`);
@@ -347,6 +348,9 @@ describe("a card's readers", () => {
       expect(read.status).toBe(200);
       expect(read.text).toContain("Two swatches");
     }
+    await w.t.run((ctx: any) => ctx.db.patch(id, { status: "pending" }));
+    const after = (await w.post("/cli/decide/show", { decision_id: short_id })).body.decision;
+    expect([after.report_url.endsWith(`/a/${report.slug}`), after.reader_pages]).toEqual([true, undefined]);
   });
 
   test("readers the server starts again are handed the same key", async () => {
