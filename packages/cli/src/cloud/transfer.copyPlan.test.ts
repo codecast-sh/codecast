@@ -14,13 +14,16 @@ test("a guessed setup file is copied and not said to stay; a start that moved le
     git(repo, "add", "app.txt");
     git(repo, "-c", "user.name=Cloud Test", "-c", "user.email=cloud@test.local", "-c", "commit.gpgsign=false", "commit", "-qm", "start");
     write(repo, ".env", "PORT=3000\n");
+    write(repo, ".envrc", "export A=1\n");
     write(repo, "deploy.pem", "x\n");
     const { skipped } = await planLaptopSeed(repo);
-    expect(skipped!.map((s) => s.path).sort()).toEqual([".env", "deploy.pem"]);
-    expect(cloudCopyPlan(repo, skipped)).toEqual({ files: [".env"], stays: [{ path: "deploy.pem", reason: "credential" }] });
+    expect(skipped!.map((s) => s.path).sort()).toEqual([".env", ".envrc", "deploy.pem"]);
+    const plan = cloudCopyPlan(repo, skipped);
+    expect(plan.files).toEqual([".env"]);
+    expect(plan.stays.map((s) => s.path).sort()).toEqual([".envrc", "deploy.pem"]);
     const moved = cloudCopyPlan(repo, skipped, { namedOnly: true });
     expect(moved.files).toEqual([]);
-    expect(moved.stays.map((s) => s.path).sort()).toEqual([".env", "deploy.pem"]);
+    expect(moved.stays.map((s) => s.path).sort()).toEqual([".env", ".envrc", "deploy.pem"]);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

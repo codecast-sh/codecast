@@ -110,7 +110,7 @@ describe("logins and keys outside the stores never travel", () => {
     expect(() => mapPath("~/.claude", where)).toThrow("holds ~/.claude");
     expect(() => mapPath("~/deploy/prod.pem", where)).toThrow("named like a key");
     expect(() => mapPath("~/backup/id_ed25519", where)).toThrow("named like a key");
-    expect(() => mapPath("~/other-app/.env", where)).toThrow("named like a key");
+    for (const name of [".env", ".envrc", ".env-prod"]) expect(() => mapPath(`~/other-app/${name}`, where)).toThrow("named like a key");
   });
 
   test("ordinary home files, other agent config and the repo's own .env still travel", () => {
