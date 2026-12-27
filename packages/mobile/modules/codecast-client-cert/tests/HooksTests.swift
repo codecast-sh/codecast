@@ -161,7 +161,9 @@ private final class HookSender: NSObject, URLAuthenticationChallengeSender {
 
 /// The armed server asks for a certificate on every request. Paths: /ok answers, /go?c=CODE redirects to the other host's
 /// /final, /same to its own /ok, /bounce to the other host's /back (which redirects to /ok on the armed host), /gohang
-/// to the other host's /hang, /hang never answers.
+/// to the other host's /hang, /hang never answers. /twice?c=CODE goes to the other host's /hop, which redirects to its
+/// /final with the same code. A 307 or 308 hands on the body the way URLSession does: as a stream, from the data the task
+/// began with. A task that began with a stream has nothing to read again, and its request ends in a timeout.
 private final class HookNetwork: URLProtocol {
     static var log: [String] = []
     static var stopped = 0
@@ -208,19 +210,28 @@ private final class HookNetwork: URLProtocol {
     private func serve(_ url: URL, host: String, sent: Bool?) {
         let tag = request.value(forHTTPHeaderField: "X-Test-Session") ?? "?"
         let header = request.value(forHTTPHeaderField: "X-Test-Access") ?? "-"
-        HookNetwork.note("\(host)\(url.path) session=\(tag) certificate=\(sent.map { $0 ? "sent" : "none" } ?? "not asked") method=\(request.httpMethod ?? "GET") body=\(bodyLength()) header=\(header)")
+        let length = bodyLength()
+        HookNetwork.note("\(host)\(url.path) session=\(tag) certificate=\(sent.map { $0 ? "sent" : "none" } ?? "not asked") method=\(request.httpMethod ?? "GET") body=\(length) header=\(header)")
         let code = Int(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "c" }?.value ?? "") ?? 302
         func redirect(_ to: String) {
+            let keeps = code == 307 || code == 308
+            let began = task?.originalRequest
+            if keeps, began?.httpBody == nil, began?.httpBodyStream != nil {
+                return client!.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            }
             var next = URLRequest(url: URL(string: to)!)
             // A redirect that keeps the method keeps the body, and every header goes along: the hook's guards are what take them off.
             next.allHTTPHeaderFields = request.allHTTPHeaderFields?.filter { $0.key != "X-Test-Session" }
-            if code == 307 { next.httpMethod = request.httpMethod; next.httpBody = request.httpBody ?? Data(repeating: 1, count: bodyLength()) }
+            if keeps { next.httpMethod = request.httpMethod }
+            if keeps, let body = began?.httpBody { next.httpBodyStream = InputStream(data: body) }
             let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: ["Location": to])!
             client!.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
         }
         switch url.path {
         case "/go": return redirect("https://other.example.com/final")
         case "/same": return redirect("https://convex.example.com:8443/ok")
+        case "/twice": return redirect("https://other.example.com/hop?c=\(code)")
+        case "/hop": return redirect("https://other.example.com/final")
         case "/bounce": return redirect("https://other.example.com/back")
         case "/gohang": return redirect("https://other.example.com/hang")
         case "/back": return redirect("https://convex.example.com:8443/ok")
@@ -336,6 +347,19 @@ func runHooksTests() {
     _ = fire(stock, "\(home)/go?c=307", method: "POST", body: Data("hello".utf8))
     log = HookNetwork.snapshot()
     check(log.last?.contains("method=POST body=5") == true, "a 307 keeps the method and the body: \(log)")
+    // Redirected again after it left: the shared session needs the body once more, so it was given the data, not the used stream.
+    for code in [307, 308] {
+        stock = fresh()
+        task = fire(stock, "\(home)/twice?c=\(code)", method: "POST", body: Data("hello".utf8))
+        log = HookNetwork.snapshot()
+        check(log.count == 3 && log.allSatisfy { $0.contains("method=POST body=5") }, "a body survives a second \(code): \(log)")
+        check(log.dropFirst().allSatisfy { session($0) == "s2" && $0.contains("certificate=not asked") }, "both later requests are in the shared session: \(log)")
+        check(task.text == "final from other.example.com:443" && task.finished.count == 1 && task.finished[0] == nil, "and the caller gets the final response: \(task.text) \(task.finished)")
+    }
+    stock = fresh()
+    task = fire(stock, "\(home)/twice?c=302", method: "POST", body: Data("hello".utf8))
+    log = HookNetwork.snapshot()
+    check(log.count == 3 && log.dropFirst().allSatisfy { $0.contains("method=GET body=0") }, "a request that became a GET gets no body back: \(log)")
 
     // The access headers stay off a request that left (#711), and the redirect is still the one the guard saw.
     check(AccessHeaderGuard.install(), "the access header guard installs on the stand-in too")
