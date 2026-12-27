@@ -1696,6 +1696,8 @@ export type SessionDecisionItem = {
   asked_user_ids?: string[];
   /** Shown to its people without its readers' pass, and what they found (convex cardRescue.ts). */
   unpassed?: import("@codecast/shared/contracts/decisionChecking").Unpassed;
+  /** The time it is good until (`cast decide --until`); null when it has none. */
+  until?: import("@codecast/shared/contracts/decisionUntil").DecisionUntil | null;
   checks?: Array<{ angle: string; verdict: string; findings: string }>;
   hops?: DecisionHop[];
   answered_by?: DecisionParty;

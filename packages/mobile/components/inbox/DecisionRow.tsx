@@ -5,6 +5,7 @@ import { Spacing, themedStyles, useTheme, CHROME_FONT_CAP } from '@/constants/Th
 import { SessionStatusMark } from '@/components/marks';
 import { askingSessionLine } from '@/components/decisions/QueueMeta';
 import { formatTimeAgo } from '@codecast/web/lib/messageNavigator';
+import { untilShort } from '@codecast/shared/contracts/decisionUntil';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
 import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -22,6 +23,7 @@ export function DecisionRow({ item, now, onOpen, rankOf }: { item: QueueItem; no
   const priorityRank = rankOf && asking ? rankOf(asking) : undefined;
   const asker = askingSessionLine(item) || item.sessionTitle || '';
   const withLead = !!item.heldByRole;
+  const until = untilShort(item, now);
   return (
     <TouchableOpacity
       style={styles.row}
@@ -43,6 +45,7 @@ export function DecisionRow({ item, now, onOpen, rankOf }: { item: QueueItem; no
       </View>
       <View style={styles.side}>
         <Text style={styles.age} maxFontSizeMultiplier={CHROME_FONT_CAP}>{formatTimeAgo(item.createdAt, now)}</Text>
+        {until ? <Text style={[styles.age, { color: until.passed ? Theme.yellow : Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{until.text}</Text> : null}
         {!withLead && (
           <View style={[styles.verb, { borderColor: Theme.orange + '66', backgroundColor: Theme.orange + '1a' }]}>
             <Text style={[styles.verbText, { color: Theme.orange }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>Decide</Text>
