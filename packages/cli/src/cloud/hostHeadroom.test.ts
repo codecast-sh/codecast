@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { FAKE_BOX, installFakeNamespace } from "../test-helpers/fakeNamespace";
 import { chooseCloudHost, headroomFromProbe, sizeFor, tooSmallFor, type Headroom, type HostChoiceDeps } from "./hostHeadroom";
-import { writeHosts, type CloudHost } from "../browser/cloudHost";
+import { defaultHostOf, writeHosts, type CloudHost } from "../browser/cloudHost";
 
 const linux = (avail: number, swapTotal: number, swapFree: number, fullAvg60 = 0.5) =>
   `Linux\n---\nMemTotal: 3924688 kB\nMemAvailable: ${avail} kB\nSwapTotal: ${swapTotal} kB\nSwapFree: ${swapFree} kB\n---\nsome avg10=1.68 avg60=1.41 avg300=2.45 total=1\nfull avg10=1.23 avg60=${fullAvg60} avg300=1.82 total=1\n`;
@@ -96,6 +96,22 @@ test("autoscale wakes a sleeping host before it launches one", () => {
   expect(said[0]).toBe("a has no room for another session (swap 1.9 of 2.0 GB used): waking nap (autoscale)");
   // Without autoscale the sleeping host is left asleep.
   expect(() => chooseCloudHost("a", () => {}, { fallback: true }, d)).toThrow("no other awake cloud host has room");
+});
+
+test("a host whose setup never finished is neither used, woken nor the default, and still counts against the cap", () => {
+  const half = host("half", { autoscaled: true, setupUnfinished: true });
+  const plan = { template: host("a"), maxExtra: 1, size: "t3.xlarge" };
+  const rooms: Record<string, Headroom> = { a: { fit: false, why: "swap full" }, half: { fit: true, memoryAvailable: 30 * 1024 ** 3 } };
+  for (const asleep of [[], ["half"]]) {
+    const d = deps([host("a"), half], rooms, asleep);
+    expect(() => chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, d)).toThrow("autoscale already added 1 of 1 hosts");
+    expect(d.probed).not.toContain("half");
+  }
+  expect(defaultHostOf([half, host("b")]).id).toBe("b");
+  expect(() => defaultHostOf([half])).toThrow("half: setup not finished");
+  // Once provisioning finishes, the same host is woken.
+  const done = { ...half, setupUnfinished: undefined };
+  expect(chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, deps([host("a"), done], rooms, ["half"])).host.id).toBe("half");
 });
 
 test("autoscale launches like the template under its cap, and says when the cap is reached", () => {
