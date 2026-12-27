@@ -1,6 +1,6 @@
 /**
  * Naming a machine on the command line: a device id prefix, or a substring of
- * its label or hostname. Shared by `cast devices` and `cast migrate`, so every
+ * its label, hostname or cloud instance name. Shared by `cast devices` and `cast migrate`, so every
  * verb that takes a machine reads a name the same way.
  */
 import { deviceDisplayName } from "@codecast/shared/contracts";
@@ -37,6 +37,7 @@ export function matchDevices<T extends NamedDevice>(devices: T[], needle: string
     d.device_id.toLowerCase() === n ||
     String(d.label ?? "").toLowerCase() === n ||
     String(d.display_name ?? "").trim().toLowerCase() === n ||
+    String(d.cloud_host?.name ?? "").toLowerCase() === n ||
     shownName(d).toLowerCase() === n);
   if (exact.length) return exact;
   return devices.filter((d) =>
