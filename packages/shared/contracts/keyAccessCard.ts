@@ -45,18 +45,34 @@ export function plainClaim(text: string | undefined): string {
 
 const quoted = (text: string, max: number) => `“${cut(plainClaim(text), max)}”`;
 
+// Scripts written without spaces, and about how many characters one word takes in them.
+const UNSPACED: [RegExp, number][] = [
+  [/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]/gu, 2],
+  [/[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu, 4],
+];
+
+/** Roughly how many words a text has, in any script. */
+function wordCount(text: string): number {
+  let words = 0;
+  for (const [script, size] of UNSPACED) {
+    words += Math.floor((text.match(script)?.length ?? 0) / size);
+    text = text.replace(script, " ");
+  }
+  return words + (text.match(/[\p{L}\p{N}]\S*/gu)?.length ?? 0);
+}
+
 /** Whether a reason says enough to judge: "run it" and "test" do not. */
-export const saysWhy = (why: string | undefined): boolean => (plainClaim(why).match(/[\p{L}\p{N}][^\s]*/gu) ?? []).length >= 3;
+export const saysWhy = (why: string | undefined): boolean => wordCount(plainClaim(why)) >= 3;
 
 /** As many whole sentences of a reason as the title holds, the first one cut when it is too long alone. */
 function titleReason(why: string | undefined): string {
-  const [first = "", ...rest] = plainClaim(why).split(/(?<=[.!?])\s+/);
+  const [first = "", ...rest] = plainClaim(why).split(/(?<=[.!?]\s)|(?<=[。！？])/);
   let out = first;
   for (const sentence of rest) {
-    if (out.length + 1 + sentence.length > REASON_TITLE_MAX) break;
-    out += ` ${sentence}`;
+    if (out.length + sentence.trimEnd().length > REASON_TITLE_MAX) break;
+    out += sentence;
   }
-  return cut(out, REASON_TITLE_MAX);
+  return cut(out.trimEnd(), REASON_TITLE_MAX);
 }
 
 /** "a", "a and b", "a, b and c". */

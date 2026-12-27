@@ -1193,9 +1193,9 @@
   "file": "/documentation/vault/ask-first-decision.webp",
   "device": "desktop",
   "surface": "the decision queue with an Ask first decision open",
-  "state": "Decision from Maya Ortiz's webhook retries session asking to read prod-db (Ask first), with the reason line and the options Approve for this session and Deny",
+  "state": "Decision from Maya Ortiz's webhook retries session asking to read prod-db (Ask first), with the session's reason as the title, the risk line, and the options Approve for this session and Deny",
   "crop": "element: decision card",
-  "alt": "The Ask first decision in the queue, naming the session and the secret, with Approve for this session and Deny",
+  "alt": "The Ask first decision in the queue: the session's reason in quotes, then the risk, what Approve and Deny do, and the secret and session it names",
   "caption": "An Ask first secret waits for a person's yes.",
   "batch": "machines"
  },

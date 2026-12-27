@@ -29,6 +29,16 @@ describe("the title", () => {
     expect(saysWhy("refund order 123")).toBe(true);
   });
 
+  test("counts a reason written without spaces, and splits its sentences", () => {
+    const zh = "为客户导出旧账本的数据行。";
+    expect(keyAccessTitle(card({ why: zh }))).toBe(`Allow a restricted key? “${zh}” (the session's words)`);
+    expect(keyAccessTitle(card({ why: `${zh}${"再检查文件".repeat(40)}。` }))).toBe(`Allow a restricted key? “${zh}” (the session's words)`);
+    expect(saysWhy("古い帳簿の行を書き出す")).toBe(true);
+    expect(saysWhy("ส่งออกรายการบัญชีเก่า")).toBe(true);
+    expect(saysWhy("이전 장부를 내보냅니다")).toBe(true);
+    for (const short of ["测试", "登录", "运行测试"]) expect(saysWhy(short)).toBe(false);
+  });
+
   test("the body repeats the reason only when the title could not hold it all", () => {
     expect(keyAccessBody(card())).toContain("**Its reason,** quoted in the title, is the session's own words. Nobody has checked it.");
     expect(keyAccessBody(card())).not.toContain("Export");
