@@ -35,3 +35,14 @@ export function write(root: string, rel: string, content: string): void {
   fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
   fs.writeFileSync(path.join(root, rel), content);
 }
+
+/** What a repository holds, to compare before and after something that must not touch it. */
+export function repoState(repo: string) {
+  return {
+    refs: git(repo, "show-ref"),
+    head: fs.readFileSync(path.join(repo, ".git/HEAD")),
+    index: fs.readFileSync(path.join(repo, ".git/index")),
+    files: git(repo, "diff", "HEAD"),
+    fetchHead: fs.existsSync(path.join(repo, ".git/FETCH_HEAD")),
+  };
+}

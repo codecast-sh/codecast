@@ -51,6 +51,7 @@ test-results/
 !.codecast/check.toml
 !.codecast/line.toml
 !.codecast/deploy.toml
+!.codecast/leave-out
 !.codecast/generated.toml
 !.codecast/quick-tests.toml
 # What the repo's ci.yml cannot tell codecast's own CI runner (cast ci run)

@@ -327,6 +327,17 @@ NO_COLOR=1 cast status
 
 For parallel work in isolated worktrees, `cast ws acquire <name>` is the better tool: it copies env files and allocates ports from `.codecast/workspace.toml`.
 
+A project can keep settings out of every copy by naming them in `.codecast/leave-out`, one name a line, checked into git. New and warm worktrees, cloud starts and moves then leave those settings out; the copied file says which, and whoever needs one asks with `cast vault request`. While a project has a list, a sync and `cast run` leave its setup files on each machine, since they carry a file whole. A setting is taken out where it stands on a line of its own, in a list (`- NAME=value`), beside others on an `export` line, or as a JSON key. A file where a listed name stands anywhere else, whose value has no sure end, or that is not plain UTF-8 text, is not copied at all, and the output names the file and the line. A comment that mentions a listed name is taken out whole. Only a setting that takes the name over, such as `OTHER=$NAME` or `OTHER="Bearer ${NAME}"`, stays as it is. Snapshots that may be pushed leave untracked setup files out too. `cast ws acquire` and `cast ws heal` print how many entries were left out.
+
+The list cannot know a value that nothing in the file ties to the name, so look for old values in comments before you rely on it. These stay in the copy: an old value in a comment above the one that names the setting, or in a comment of several words below it; a second line of a value that itself reads `name=x`; and what another setting writes beside the reference, as in `OTHER="$NAME value"`.
+
+A cast from before this file ignores it without a word and copies everything, so a machine is protected once its `cast --version` is checked, never because the file is there. Start the file with the version it takes effect from:
+
+```
+# Takes effect from cast <version>. An older cast ignores this file and copies every setting.
+PAYMENT_KEY
+```
+
 These are set automatically by coding agents (don't set manually):
 
 ```bash

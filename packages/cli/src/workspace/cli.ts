@@ -34,7 +34,8 @@ import { publishWorktrees } from "../worktreeMirror.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { defaultRegistry } from "./backends/registry.js";
-import type { WorkspaceManifest } from "./types.js";
+import type { Workspace, WorkspaceManifest } from "./types.js";
+import { leaveOutLine } from "./leftOut.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { defaultConfigDir, readAuthConfig } from "../config/readAuthConfig.js";
 import { formatRelativeTime } from "../formatter.js";
@@ -191,6 +192,7 @@ export function registerWorkspaceCommand(program: Command): void {
           recordWorkspaceSession(repoRoot, ws.name, sessionIdFromEnv());
           await publishWorktrees(repoRoot);
           if (opts.json) {
+            printLeaveOut(repoRoot, ws, console.error);
             printAcquireJson(r);
             return;
           }
@@ -199,6 +201,7 @@ export function registerWorkspaceCommand(program: Command): void {
           console.log(`  branch:  ${ws.branch}`);
           console.log(`  state:   ${ws.state}`);
           console.log(`  ports:   ${describePorts(ws)}`);
+          printLeaveOut(repoRoot, ws);
           if (pickup) printPickup(pickup);
           if (rewind) printRewind(rewind);
           for (const notice of r.notices ?? []) console.error(`  ${notice}`);
@@ -346,6 +349,7 @@ export function registerWorkspaceCommand(program: Command): void {
         const ws = await healWorkspace(repoRoot, name);
         await publishWorktrees(repoRoot);
         console.log(`healed: ${ws.name} → ${ws.state}`);
+        printLeaveOut(repoRoot, ws);
         if (ws.state !== "ready") process.exit(2);
       } catch (err) {
         console.error(`heal failed: ${(err as Error).message}`);
@@ -642,6 +646,11 @@ async function resolveRewindFromConfig(repoRoot: string, ref: string, branchOver
   const config = readAuthConfig(defaultConfigDir());
   if (!config?.auth_token || !config.convex_url) throw new PickupError("not signed in; run: cast auth");
   return resolveRewind(repoRoot, ref, { convexUrl: config.convex_url, authToken: config.auth_token }, branchOverride);
+}
+
+function printLeaveOut(repoRoot: string, ws: Workspace, say: (line: string) => void = console.log): void {
+  const line = leaveOutLine(repoRoot, ws.path, ws.manifest.setup.copy);
+  if (line) say(`  ${line}`);
 }
 
 function printRewind(r: ResolvedRewind): void {

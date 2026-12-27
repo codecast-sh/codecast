@@ -44,6 +44,7 @@ import {
   snapshotSlots,
 } from "./wipSnapshot.js";
 import { keyedSerial } from "./invalidateSync.js";
+import { setupFilesStay } from "./workspace/leftOut.js";
 
 export const CHAIN_DEPTH_CAP = 400;
 /** How many changed paths a snapshot carries by name; the count is always exact. */
@@ -181,6 +182,12 @@ function queueSignal(stateDir: string, queue: boolean): AbortSignal | undefined 
   return controller.signal;
 }
 
+/** The untracked files, by root-relative path, that no snapshot which may be pushed holds. */
+function staysHere(top: string): (rel: string) => boolean {
+  const setup = setupFilesStay(top);
+  return (rel) => isEnvFilePath(rel) || setup(rel);
+}
+
 /**
  * Entries the persistent index must not carry into the next pass, unless HEAD
  * tracks them (a tracked file matching an ignore pattern is still content, a
@@ -190,7 +197,8 @@ function queueSignal(stateDir: string, queue: boolean): AbortSignal | undefined 
  *   because .gitignore or .git/info/exclude named it later, so a scratch file
  *   staged before anyone excluded it rode every snapshot after, and every ship
  *   froze it as a change (Nov 14-15: 23 scratch files in two ships).
- * - Environment files (isEnvFilePath), ignored or not: a snapshot may be pushed.
+ * - Environment files (isEnvFilePath), ignored or not, and under a leave-out
+ *   list every setup file (setupFilesStay): a snapshot may be pushed.
  *   Unless `envFiles` keeps them, for a snapshot that is read here and not sent.
  * - Gitlinks. `add -A` records a directory holding a `.git` (a worktree or
  *   clone nested under an untracked dir) as an embedded repo, and from then on
@@ -217,11 +225,12 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
   const fields = changes.split("\0");
   const drop: string[] = [];
   const files: string[] = [];
+  const stays = opts.envFiles ? () => false : staysHere(top);
   // Raw -z records alternate between a header and the literal path.
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const name = fields[i + 1];
     if (fields[i].startsWith(":000000 160000 ")) drop.push(name);
-    else if (!opts.envFiles && isEnvFilePath(name)) drop.push(name);
+    else if (stays(name)) drop.push(name);
     else if (opts.ignored) files.push(name);
   }
   if (files.length) {
@@ -258,7 +267,7 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * snapshot nothing waits on (a turn's end). A prompt's must hold the tree from
  * before the agent writes, a person waits on a rewind's, and the sweep has its
  * own limit; those wait only for their own checkout.
- * `opts.envFiles`: keep untracked .env files (the ship, which commits what the person chose).
+ * `opts.envFiles`: keep untracked .env and setup files (the ship, which commits what the person chose).
  * `opts.restart`: begin a new chain, so nothing taken before is behind this one.
  */
 export async function createTurnSnapshot(
@@ -347,7 +356,7 @@ export async function createTurnSnapshot(
 
 /**
  * The snapshot to push for `snap`: itself, or the first of a new chain when an
- * earlier snapshot behind it holds an untracked .env file or one the ignore
+ * earlier snapshot behind it holds an untracked .env or setup file that stays (staysHere) or one the ignore
  * rules now cover. A push
  * sends the whole chain, and dropUnwanted cleans only the newest tree: an .env
  * captured before anyone ignored it would still go out inside the older one.
@@ -369,8 +378,9 @@ export async function snapshotToPush(cwd: string, snap: TurnSnapshot): Promise<T
   if (top && captured === "") return snap;
   if (top && captured) {
     const input = [...new Set(captured.split("\0").filter(Boolean))].map((name) => "./" + name).join("\0");
+    const stays = staysHere(top);
     const matched = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, input);
-    const ignored = matched === null ? null : [matched, ...input.split("\0").filter(isEnvFilePath)].filter(Boolean).join("\0");
+    const ignored = matched === null ? null : [matched, ...input.split("\0").filter((name) => stays(name.slice(2)))].filter(Boolean).join("\0");
     if (ignored === "") return snap;
     const listed = ignored && await gitTry(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", snap.base]);
     if (ignored && listed) {

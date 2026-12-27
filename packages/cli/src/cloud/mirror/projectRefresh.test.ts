@@ -32,6 +32,64 @@ test("project references to home git config reuse its filtered canonical project
   expect(configs[0]!.bytes.toString()).not.toContain("owner@example.com");
 });
 
+test("a project's untracked agent files go without the settings it lists; tracked ones and other projects as they are", async () => {
+  const [home, remote] = [temp(), temp()];
+  const [root, other] = [path.join(home, "src/repo"), path.join(home, "src/other")];
+  const settings = JSON.stringify({ env: { PAY_KEY: "value-one", PORT: "3000" } });
+  for (const at of [root, other]) { fs.mkdirSync(at, { recursive: true }); execFileSync("git", ["init", "-q", at]); execFileSync("git", ["init", "-q", path.join(remote, "src", path.basename(at))]); write(at, ".claude/settings.local.json", settings); }
+  write(root, ".codecast/leave-out", "PAY_KEY\n");
+  write(root, "AGENTS.md", "PAY_KEY: read the vault page\n");
+  execFileSync("git", ["-C", root, "add", "AGENTS.md", ".codecast"]);
+  const build = () => buildHomeMirror({ home, hostHome: remote, config: { user_id: "u" }, deviceId: "d", gitEnv: { GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, projects: [root, other].map((at) => ({ host: "u@host", sourceRoot: at, targetRoot: path.join(remote, "src", path.basename(at)) })) });
+  const sent = async () => Object.fromEntries((await parseMirrorBundle((await build()).bytes)).files.map((f) => [f.path, f.bytes.toString()]));
+  const apply = async () => applyMirrorBundle(await parseMirrorBundle((await build()).bytes), { home: remote, configUserId: "u", previousStamp: readStamp(remote), refresh: () => {} });
+  const files = await sent();
+  await apply();
+  const onHost = read(remote, "src/repo/.claude/settings.local.json");
+  expect(JSON.parse(files["src/repo/.claude/settings.local.json"]!).env).toEqual({ PORT: "3000" });
+  expect(files["src/repo/AGENTS.md"]).toBe("PAY_KEY: read the vault page\n");
+  expect(files["src/other/.claude/settings.local.json"]).toContain("PORT");
+  // So does a file the setting cannot be taken out of, and only that file.
+  write(root, ".claude/settings.local.json", JSON.stringify({ permissions: { allow: ["Bash(PAY_KEY=value-one run)"] } }));
+  const stuck = await build();
+  const without = await parseMirrorBundle(stuck.bytes);
+  expect(without.files.map((f) => f.path)).not.toContain("src/repo/.claude/settings.local.json");
+  expect(without.files.some((f) => f.bytes.includes("value-one") && f.path.startsWith("src/repo/"))).toBe(false);
+  expect(stuck.summary.warnings.join("\n")).toContain(`${root}/.claude/settings.local.json is not copied: it has a name on the leave-out list`);
+  expect(stuck.summary.warnings.join("\n")).not.toContain("value-one");
+  await apply();
+  expect(read(remote, "src/repo/.claude/settings.local.json")).toBe(onHost);
+  // A list that cannot be read holds back that project's own files alone.
+  write(root, ".codecast/leave-out", "PAY KEY\n");
+  const held = await sent();
+  expect(held["src/repo/.claude/settings.local.json"]).toBeUndefined();
+  expect(held["src/other/.claude/settings.local.json"]).toBe(files["src/other/.claude/settings.local.json"]!);
+  // The host keeps the copy it has.
+  await apply();
+  expect(read(remote, "src/repo/.claude/settings.local.json")).toBe(onHost);
+});
+
+test("a key file the person sends on purpose reaches every checkout of its project without the settings that project lists", async () => {
+  const home = temp();
+  const root = path.join(home, "src/repo");
+  fs.mkdirSync(root, { recursive: true });
+  execFileSync("git", ["init", "-q", root]);
+  write(root, ".codecast/leave-out", "PAY_KEY\n");
+  write(root, "AGENTS.md", "Settings are in .secrets/pay.env\n");
+  write(root, ".secrets/pay.env", "PAY_KEY=value-one\nPORT=3000\n");
+  write(root, "conf/token", "PAY_KEY=value-one\nPORT=3000\n");
+  fs.symlinkSync("../conf/token", path.join(root, ".secrets/linked"));
+  const trees = ["work/repo", "work/repo/.codecast/worktrees/w"];
+  const sent = async () => parseMirrorBundle((await buildHomeMirror({ home, hostHome: "/home/u", config: { user_id: "u", cloud_mirror_include: "src/repo/.secrets/pay.env,src/repo/conf/token,src/repo/.secrets/linked" }, deviceId: "d", gitEnv: { GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, projects: trees.map((t) => ({ host: "u@host", sourceRoot: root, targetRoot: `/home/u/${t}` })) })).bytes);
+  const all = await sent();
+  for (const t of trees) for (const rel of [".secrets/pay.env", "conf/token"]) expect(all.files.find((f) => f.path === `${t}/${rel}`)!.bytes.toString()).toContain("PORT=3000");
+  expect(all.files.filter((f) => f.bytes.includes("value-one")).map((f) => f.path)).toEqual([]);
+  write(root, ".codecast/leave-out", "PAY KEY\n");
+  const held = await sent();
+  expect(held.files.map((f) => f.path)).not.toContain("work/repo/.secrets/pay.env");
+  expect(held.header.unmanaged_roots).toContain("work/repo/.secrets/pay.env");
+});
+
 test("next generation releases unchanged and drifted Claude catalogs while ordinary source removals still prune", async () => {
   const local = temp();
   const remote = temp();

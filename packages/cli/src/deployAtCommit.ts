@@ -169,7 +169,7 @@ export function keptTree(target: string): (repo: string, at: string) => Promise<
         const purpose = { kind: "deploy-tree" as const, pid: process.pid, started_at: Date.now() };
         treePath = (await acquireWorkspace(repo, name, { branch: `codecast/${name}`, startPoint: at, purpose, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true })).workspace.path;
       }
-      copyFiles(manifest, repo, treePath, { log: () => {}, overwrite: true });
+      for (const file of copyFiles(manifest, repo, treePath, { log: () => {}, overwrite: true }).held) console.error(file.message);
       const setUpAt = fs.existsSync(setupMark) ? fs.readFileSync(setupMark, "utf8").trim() : "";
       const changed = setUpAt ? await gitTry(repo, ["diff", "--name-only", setUpAt, at]) : null;
       let needsSetup = changed === null || changed.split("\n").some((f) => SETUP_INPUT.test(f.trim()));

@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { namedCopyEntries } from "../workspace/copyFiles.js";
+import { leftOutNames } from "../workspace/leftOut.js";
 import { parseManifest } from "../workspace/manifest.js";
 import type { SyncScope } from "./syncSide.js";
 
@@ -24,5 +25,7 @@ export function readSyncScope(repoRoot: string, config = readLocalConfig()): Syn
   const never = [...(spec?.never ?? []), ...list(config?.sync_never)];
   let copyList: string[] = [];
   try { copyList = namedCopyEntries(repoRoot); } catch { /* as above */ }
-  return always.length || never.length || copyList.length ? { always, never, ...(copyList.length ? { copyList } : {}) } : undefined;
+  // Throws when a list cannot be read: a sync carries a file whole, so it must not run on a guess.
+  const setupStays = leftOutNames(repoRoot).length > 0;
+  return always.length || never.length || copyList.length || setupStays ? { always, never, ...(copyList.length ? { copyList } : {}), ...(setupStays ? { setupStays } : {}) } : undefined;
 }

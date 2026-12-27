@@ -82,6 +82,8 @@ export interface SyncScope {
   never?: string[];
   /** The setup files the project names (`[setup] copy`): a credential among them travels. */
   copyList?: string[];
+  /** The project leaves named settings out of copies (workspace/leftOut.ts). A sync carries a file whole, so its setup and credential files stay on each machine, whatever names them. */
+  setupStays?: boolean;
   maxFileBytes?: number;
   maxTotalBytes?: number;
 }
@@ -110,7 +112,7 @@ export interface SnapshotResult {
  * own. A credential among them is out of the snapshot and not reported as left.
  *
  * `credentials`: the untracked files named like a credential under `paths`, of
- * which a file named by its own path is none.
+ * which a file named by its own path is none, unless `scope.setupStays`.
  */
 export type SideRequest =
   | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean; sentApart?: string[] }
@@ -205,7 +207,11 @@ const sentApart = trimmed(req.sentApart), copyList = trimmed(scope.copyList);
 const namesFile = trimmed(scope.always).filter((p) => !/^\**$/.test(p.split("/").pop()))
   .map((p) => ({ whole: globRe(p), last: globRe(p.split("/").pop()), base: !p.includes("/") }));
 const isNamed = (rel) => { const name = rel.split("/").pop(); return namesFile.some((m) => m.last.test(name) && (m.base || m.whole.test(rel))); };
-const isCredentialName = (rel) => rel.split("/").some((seg) => CREDENTIAL_RE.test(seg)) && !isNamed(rel) && (within(sentApart, rel) || !within(copyList, rel));
+const isCredentialName = (rel) => {
+  const named = rel.split("/").some((seg) => CREDENTIAL_RE.test(seg));
+  if (scope.setupStays) return named || within(copyList, rel) || within(sentApart, rel);
+  return named && !isNamed(rel) && (within(sentApart, rel) || !within(copyList, rel));
+};
 // A folder an always pattern names on the way to something inside it; a bare * or ** names none.
 const namedFolders = trimmed(scope.always).map((p) => p.split("/"))
   .flatMap((segs) => segs.slice(0, -1).map((seg, i) => ({ seg, depth: i + 1, re: globRe(segs.slice(0, i + 1).join("/")), last: globRe(seg), deep: segs.slice(0, i + 1).includes("**") })))
@@ -227,7 +233,7 @@ async function snapshotOnce(commit, ref) {
   const [real, head, branch] = (await out(["rev-parse", "--path-format=absolute", "--git-path", "index", "HEAD", "--abbrev-ref", "HEAD"])).split("\n");
   const indexed = new Set((await git(["ls-files", "-z"])).stdout.split("\0").filter(Boolean));
   // A folder named like a credential store is left whole, unless something in it may travel.
-  const mayHoldMore = (rel) => namedOnTheWay(rel) || [copyList, sentApart, [...indexed]].some((l) => l.some((p) => p.startsWith(rel + "/")));
+  const mayHoldMore = (rel) => (!scope.setupStays && namedOnTheWay(rel)) || (scope.setupStays ? [[...indexed]] : [copyList, sentApart, [...indexed]]).some((l) => l.some((p) => p.startsWith(rel + "/")));
   for (const f of indexed) if (isCredential(f)) throw new Error("git tracks " + f + ", a file that must stay on its own machine; nothing was copied");
   const skipped = [], untracked = [], silent = [];
   // inRebuilt: walking a rebuilt folder only because an always pattern reaches into it.
@@ -462,7 +468,10 @@ async function credentialsUnder() {
       else if (!indexed.has(r) && isCredentialName(r)) found.push(r);
     }
   };
-  for (const p of trimmed(req.paths)) await look(p === "." ? "" : p);
+  for (const p of trimmed(req.paths)) {
+    if (scope.setupStays && !indexed.has(p) && isCredentialName(p) && !fs.statSync(path.join(cwd, p), { throwIfNoEntry: false })?.isDirectory()) found.push(p);
+    await look(p === "." ? "" : p);
+  }
   return found;
 }
 

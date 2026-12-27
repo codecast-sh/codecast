@@ -25,6 +25,7 @@ import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.j
 import { goneSourceRoots, noteGone } from "./heldProjects.js";
 import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
 import { KEY_FILE_REASON, KeyFiles, keyCheckouts } from "./keyFiles.js";
+import { projectTrim } from "./projectTrim.js";
 import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
 import { castMissingOrOlder, lastJsonLine, readVerifyReply, receiverKeepsTracked, unsafeReceiver, type SshReply } from "./receiver.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
@@ -171,7 +172,11 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
   const warnings = [...(inv.warnings ?? [])];
   const entries: Array<{ path: string; kind: MirrorKind; mode: "0600" | "0700"; bytes: Buffer }> = [];
   const byPath = new Map<string, (typeof entries)[number]>();
-  const add = (e: { path: string; kind: MirrorKind; mode: "0600" | "0700"; bytes: Buffer }, context = ctx) => {
+  const targetRel = (project: ProjectRegistration) => path.posix.relative(opts.hostHome, project.targetRoot);
+  const heldTargets = projects.filter((p) => !present.includes(p)).map(targetRel);
+  const trim = await projectTrim(present.map((p) => ({ root: p.sourceRoot, target: targetRel(p) })), warnings, heldTargets);
+  const add = (whole: { path: string; kind: MirrorKind; mode: "0600" | "0700"; bytes: Buffer }, context = ctx) => {
+    const e = trim(whole); if (!e) return;
     let transformed: ReturnType<typeof transformByKind>;
     try {
       transformed = transformByKind(e.kind, e.bytes, context, { prescanned: true });
@@ -212,8 +217,6 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
     if (!checkouts.length) add(e);
     for (const { project, dest } of memoryCopies(e.path)) add({ ...e, path: dest }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
   }
-  const targetRel = (project: ProjectRegistration) => path.posix.relative(opts.hostHome, project.targetRoot);
-  const heldTargets = projects.filter((p) => !present.includes(p)).map(targetRel);
   const namedBy: Record<string, string[]> = {};
   for (const project of present) {
     const discovered = discoveries.get(project.sourceRoot)!;
