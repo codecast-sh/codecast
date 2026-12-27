@@ -43,7 +43,18 @@ describe('what the native hooks expect of React Native', () => {
     expect(handler).toMatch(/^- \(void\)invalidate$/m);
     expect(named).toContain('invalidate');
     expect(named).toContain('URLSession:task:didReceiveChallenge:completionHandler:');
-    expect(defined).not.toContain('URLSession:task:didReceiveChallenge:completionHandler:');
+    // Neither a request's challenge method nor a session's: with one of its own the handler would answer beside the hook.
+    expect(defined.filter((name) => name.includes('Challenge'))).toEqual([]);
+  });
+
+  test("the stand-in for a request's delegate has every callback React Native's protocol names", () => {
+    const protocol = readFileSync(join(dirname(require.resolve('react-native/package.json')), 'React/Base/RCTURLRequestDelegate.h'), 'utf8');
+    const callbacks = [...protocol.matchAll(/^[-+] \([^)]*\)([^;]*);/gm)].map(([, head]) => [...head.matchAll(/(\w+):\s*\(/g)].map(([, part]) => `${part}:`).join(''));
+    const hooks = swift('ClientCertHooks.swift');
+    const leg = [...hooks.slice(hooks.indexOf('final class ArmedLeg')).matchAll(/@objc\(([^)]+)\)/g)].map(([, name]) => name);
+    expect(callbacks.length).toBeGreaterThan(0);
+    // One the leg lacks would never reach the request it stands in for.
+    expect(leg.sort()).toEqual(callbacks.sort());
   });
 
   test('the handler keeps what the armed session relies on: one session per instance, its delegates by task, a session made on the first send', () => {
