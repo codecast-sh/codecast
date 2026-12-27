@@ -97,7 +97,7 @@ async function machineOwner(ctx: any, card: Card): Promise<Doc<"org_roles"> | nu
   return (named ? await liveRoleByHandle(ctx, boundary, named) : null) ?? (await machineryRole(ctx, boundary));
 }
 
-async function ownerOf(ctx: any, card: Card, to: Owner["to"]): Promise<Owner | null> {
+export async function ownerOf(ctx: any, card: Card, to: Owner["to"]): Promise<Owner | null> {
   if (to === "role") {
     const role = await machineOwner(ctx, card);
     return role ? { to, role } : null;
