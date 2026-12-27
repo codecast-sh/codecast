@@ -10,8 +10,9 @@ const made: string[] = [];
 afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
 
 /** `during` is what happens while the typecheck runs, as shell run in a second clone. `passed` is the commit Land says its
- *  CI passed, and `dirty` leaves an uncommitted backend file in the tree. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean } = {}) {
+ *  CI passed, and `dirty` leaves an uncommitted backend file in the tree. With `signInHangs`, cast never says who is signed
+ *  in, and the key comes from the vault. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = ["work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -40,7 +41,8 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean 
   if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; esac`);
   shim("npx", `echo "$@" > '${pushed}'`);
-  shim("cast", "exit 0");
+  if (o.signInHangs) delete env.CONVEX_SELF_HOSTED_ADMIN_KEY;
+  shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; exec "$@" ;; esac` : "exit 0");
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh")], { cwd: work, env, encoding: "utf-8" });
   return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), checked: existsSync(checked) };
 }
@@ -67,4 +69,10 @@ describe("deploy.sh and a main that moves", () => {
     expect(r.stderr).toContain("BEHIND origin/main");
     expect(r.stderr).toContain("landed meanwhile");
   });
+});
+
+test("deploy.sh goes on when who is signed in to cast cannot be read: run.sh's refusal is not its own", () => {
+  const started = Date.now();
+  expect(deploy("true", { signInHangs: true })).toMatchObject({ code: 0, pushed: true });
+  expect(Date.now() - started).toBeLessThan(15_000);
 });

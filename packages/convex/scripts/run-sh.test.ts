@@ -21,7 +21,7 @@ function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Ide
   writeFileSync(join(root, "packages/convex/.env.local"), "CONVEX_DEPLOYMENT=other\n");
   const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
   stub("npx", `[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
-  // The sign-in is asked for before anything is let through, so asking is no key fetched.
+  // Asking who is signed in is no key fetched.
   stub("cast", `if [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
   stub("git", `case "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
   return root;
@@ -89,24 +89,36 @@ test("the calls the weekly report makes are the ones named", () => {
 });
 
 const WARNED = readFileSync(join(REPO, "packages/convex/run.sh"), "utf-8").match(/^WARNS_ONLY=(\w+)/m)![1]!;
-const slow = "exec sleep 20";
-for (const [name, who, reason] of [
-  ["their sign-in with another git user", { signedIn: WARNED }, "own sign-in"],
-  ["their git user with a sign-in that cannot be read", { signedIn: "", gitName: "Jason Benn" }, "own sign-in"],
-  ["their git user with another sign-in", { gitName: "Jason Benn" }, "own sign-in"],
-  ["neither to be read", { signedIn: "", gitName: "" }, "identity unknown"],
-  ["a sign-in that answers with something else", { cast: "echo oops" }, "identity unknown"],
-  ["a sign-in that takes too long", { cast: slow }, "identity unknown"],
-] as [string, Identity, string][]) {
+for (const [name, who] of [
+  ["their sign-in with another git user", { signedIn: WARNED }],
+  ["their git user with another sign-in", { gitName: "Jason Benn" }],
+] as [string, Identity][]) {
   test(`${name}: warned only, and marked in the access log`, () => {
-    const started = Date.now();
     const r = run(["users:listUsers", "{}"], { env: { CLAUDECODE: "1" }, ...who });
     expect(r.code).toBe(0);
     expect(r.err.trim().split("\n")).toHaveLength(1);
     expect(r.err).toContain("This call goes on for now");
     expect(r.err).not.toContain("@");
-    expect(r.actor).toStartWith(`warned only (${reason}), someone@example.com on `);
+    expect(r.actor).toStartWith(`warned only, someone@example.com on `);
+  });
+}
+
+const UNREAD: [string, Identity][] = [
+  ["cannot be read", { signedIn: "" }],
+  ["cannot be read, whatever the git user", { signedIn: "", gitName: "Jason Benn" }],
+  ["answers with something else", { cast: "echo oops" }],
+  ["takes too long", { cast: "exec sleep 20" }],
+];
+for (const [name, who] of UNREAD) {
+  test(`a sign-in that ${name}: refused in a few seconds with the reason, and the weekly report goes on`, () => {
+    const started = Date.now();
+    const r = run(["users:listUsers", "{}"], { env: { CLAUDECODE: "1" }, ...who });
     expect(Date.now() - started).toBeLessThan(6_000);
+    refused(r);
+    expect(r.err).toContain("Who is signed in to cast here could not be read, so this call is refused: try again.");
+    const report = run(["users:listUsers", "{}"], { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "product-fit" }, ...who });
+    expect(report.code).toBe(0);
+    expect(report.actor).toStartWith("product-fit, ");
   });
 }
 

@@ -39,22 +39,15 @@ person_here() {
     [ -z "${CODEX_SESSION_ID:-}${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}${GROK_SESSION_ID:-}${GEMINI_CLI:-}${CURSOR_AGENT:-}${AI_AGENT:-}" ] || return 1
     [ -z "${CAST_SESSION_ID:-}${CODECAST_SESSION_ID:-}${CODECAST_CONVERSATION_ID:-}${CODECAST_MANAGED_SESSION:-}${CODECAST_LAUNCH_TOKEN:-}${CODECAST_SDK_SESSION:-}" ]
 }
-# Prints why a call only gets a warning, or nothing. The person is known by handle: the cast sign-in first (at most 3
-# seconds), then the git user's name. A sign-in that cannot be read is nobody else's for sure, so it goes on too.
-warned_only() {
-    [ -n "$WARNS_ONLY" ] || return 0
-    local signed_in git_name
-    signed_in="$(node -e 'try {
+# The handle the machine's cast is signed in as, or nothing when it cannot be read within 3 seconds.
+signed_in() {
+    node -e 'try {
         const { stdout } = require("child_process").spawnSync("cast", ["teams", "members", "--json"], { encoding: "utf-8", timeout: 3000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
         console.log(JSON.parse(stdout).people.find((p) => p.is_you).handle || "");
-    } catch {}' 2>/dev/null || true)"
-    git_name="$(git -C "$ROOT" config user.name 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' || true)"
-    if [ "$signed_in" = "$WARNS_ONLY" ] || [ "$git_name" = "$WARNS_ONLY" ]; then
-        echo "own sign-in"
-    elif [ -z "$signed_in" ]; then
-        echo "identity unknown"
-    fi
+    } catch {}' 2>/dev/null || true
 }
+# The git user's name, written the way a handle is.
+git_name() { git -C "$ROOT" config user.name 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' || true; }
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MARK=""
 if [ "$KEY_FOR_DEPLOY_ONLY" = yes ]; then
@@ -69,10 +62,16 @@ if [ "$KEY_FOR_DEPLOY_ONLY" = yes ]; then
         read -r ANSWER || ANSWER=""
         case "$ANSWER" in y|Y|yes) ;; *) echo "run.sh: nothing was run" >&2; exit 2 ;; esac
     else
-        REASON="$(warned_only)"
-        [ -n "$REASON" ] || { echo "$WHY $ASK" >&2; exit 2; }
+        WHO="${WARNS_ONLY:+$(signed_in)}"
+        if [ -n "$WARNS_ONLY" ] && [ -z "$WHO" ]; then
+            echo "$WHY Who is signed in to cast here could not be read, so this call is refused: try again. If that stays so: $ASK" >&2
+            exit 2
+        elif [ -z "$WARNS_ONLY" ] || { [ "$WHO" != "$WARNS_ONLY" ] && [ "$(git_name)" != "$WARNS_ONLY" ]; }; then
+            echo "$WHY $ASK" >&2
+            exit 2
+        fi
         echo "$WHY This call goes on for now; please ask the Infra lead before the next one." >&2
-        MARK="warned only ($REASON), "
+        MARK="warned only, "
     fi
 fi
 cd "$ROOT/packages/convex"
