@@ -200,7 +200,7 @@ export function registerHostCreateCommand(hosts: Command): void {
       aws(options, ["ec2", "wait", "instance-exists", "--instance-ids", instance.InstanceId]);
       const host: CloudHost = { ...readHosts().find((entry) => entry.id === instance.InstanceId), id: instance.InstanceId, provider: "aws", region: options.region,
         profile: options.profile, platform: plan.platform, keyPath, user: options.user ?? (platform === "mac" ? "ec2-user" : "ubuntu"), address: instance.PublicIpAddress,
-        ...(options.autoscaled ? { autoscaled: true } : {}) };
+        setupUnfinished: true, ...(options.autoscaled ? { autoscaled: true } : {}) };
       upsertHost(host);
       console.log(`Registered ${host.id}. Resume setup with: cast hosts provision ${host.id}`);
       // The base image's desktop, grants and autologin belong to its managed login.

@@ -13,7 +13,7 @@
 
 import { parseLinuxMemory, parseMacMemory } from "../systemResources.js";
 import { readRepoNeed, tooSmallFor, type RepoNeed } from "../repoNeed.js";
-import { hostState, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { hostState, readHosts, resolveCloudHost, toRemoteHost, takesUnnamedWork, type CloudHost } from "../browser/cloudHost.js";
 import { ssh } from "../remote/session-move.js";
 import type { HostFacts } from "../hosts/providers/types.js";
 import { CLOUD_HOST_SIZES, RUN_LIMIT_HOLD_MINUTES, runEndsAt, runMinutesLeft } from "@codecast/shared/contracts";
@@ -180,8 +180,8 @@ export function chooseCloudHost(
   }
   const platform = (h: CloudHost) => h.platform ?? "linux";
   const samePlatformFirst = (a: CloudHost, b: CloudHost) => Number(platform(b) === platform(asked)) - Number(platform(a) === platform(asked));
-  // A host reserved for one job (devices.reserved_for) is never a fallback; it takes work only when named.
-  const others = deps.hosts().filter((h) => h.id !== asked.id && h.deviceId && !h.reservedFor);
+  // A host reserved for one job (devices.reserved_for), or whose setup never finished, is never a fallback; it takes work only when named.
+  const others = deps.hosts().filter((h) => h.id !== asked.id && h.deviceId && takesUnnamedWork(h));
   const best = others
     .filter((h) => h.address && awake(h) && endsIn(h) === undefined)
     .map((h) => ({ h, room: deps.probe(h) }))
