@@ -430,9 +430,10 @@ export class ClaudeSdkBackend {
 
   /**
    * On a held machine, the files of a host this daemon did not start. One started before 1.1.766 deletes its spec and
-   * state when its session ends, hold or not, so they get second names in kept now, and its last state, which it writes
-   * just before it says it is ending, is kept when it ends: linked while it is there, else as the daemon received it.
-   * A host on newer code sets its own files aside, and its names here point at the same files.
+   * state when its session ends, hold or not, so they get second names in kept now, and again as it says it is ending,
+   * which it does after writing its last state and before it deletes anything: a hold set meanwhile counts too. A state
+   * gone by then is kept as the daemon received it. A host on newer code sets its own files aside, and its names here
+   * point at the same files.
    */
   private keepFilesOf(client: SdkHostClient): void {
     try {
@@ -442,7 +443,7 @@ export class ClaudeSdkBackend {
       client.on("state", (s) => { last = s; });
       client.once("gone", () => {
         try {
-          if (keepSecondNames([state], "claude-sdk", this.deps.log).length && last) keepRecordText(state, JSON.stringify(last), "claude-sdk", this.deps.log);
+          if (keepSecondNames([spec, state, log], "claude-sdk", this.deps.log).includes(state) && last) keepRecordText(state, JSON.stringify(last), "claude-sdk", this.deps.log);
         } catch {}
       });
     } catch {}

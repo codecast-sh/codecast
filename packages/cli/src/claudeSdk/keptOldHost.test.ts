@@ -19,8 +19,13 @@ useBackends();
 
 const OLD_HOST = [process.execPath, path.join(import.meta.dir, "testing", "oldHost.ts")];
 let codecastDir: IsolatedCodecastDir;
+/** Every old host a test started: one a failed test left with no daemon attached would otherwise outlive the run. */
+const hosts: Array<{ pid: number; id: string; dir: string }> = [];
 beforeEach(() => { codecastDir = isolateCodecastDir(); });
-afterEach(() => codecastDir.restore());
+afterEach(async () => {
+  for (const h of hosts.splice(0)) if (await hostProcessAlive(h.pid, h.id, h.dir)) try { process.kill(h.pid, "SIGKILL"); } catch {}
+  codecastDir.restore();
+});
 
 const hold = () => fs.writeFileSync(treePolicyFile(), JSON.stringify({ hold: { host: "records are being kept" } }));
 const kept = () => { try { return fs.readdirSync(keptDir("claude-sdk")).sort(); } catch { return []; } };
@@ -44,6 +49,7 @@ async function oldHostRunning(w: FakeWorld) {
   await first.backend.start("conv1", w.spec());
   const paths = sdkHostPaths(w.spec().sessionId, w.hostDir);
   const pid = readHostState(w.spec().sessionId, w.hostDir)!.pid;
+  hosts.push({ pid, id: w.spec().sessionId, dir: w.hostDir });
   first.backend.detachAll();
   backends.splice(backends.indexOf(first.backend), 1);
   return { paths, pid, spec: fs.readFileSync(paths.spec, "utf-8"), state: fs.readFileSync(paths.state, "utf-8") };
@@ -171,6 +177,19 @@ describe("a host from before the update, on a held machine", () => {
     expect(namesOf(h.paths.state).map(read)).toContain(h.state);
   }, T);
 });
+
+test("a hold set after the reattach keeps the spec, the last state and the log when the session ends", async () => {
+  const w = world();
+  const h = await oldHostRunning(w);
+  await restart(w);
+  expect(fs.existsSync(keptDir())).toBe(false);
+  hold();
+  process.kill(h.pid, "SIGUSR2");
+  await ended(h, w);
+  expect(namesOf(h.paths.spec).map(read)).toEqual([h.spec]);
+  expect(lastState(h.paths.state)).toMatchObject({ status: "stopped", exitReason: "claude exited" });
+  expect(namesOf(h.paths.log).map(read).join("")).toContain("claude exited");
+}, T);
 
 test("on a machine that is not held, nothing goes to kept", async () => {
   const w = world();
