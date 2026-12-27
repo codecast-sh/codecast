@@ -10,26 +10,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
+import { listWorktrees } from "./acquireLeftovers.js";
 import { NESTED_TREE_ROOTS } from "./destroyGuard.js";
 import { TRASH_PREFIX } from "./trash.js";
 
 const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const firstLine = (err: unknown) => (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 160);
-
-/**
- * `git worktree list` of the repository. Git fails the whole listing when another release takes a tree off its list while
- * it reads ("Invalid path"), so a failure is asked again before it counts as no answer.
- */
-async function listWorktrees(repoRoot: string): Promise<string> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return String((await execFileAsync("git", ["-C", repoRoot, "worktree", "list", "--porcelain"], { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 })).stdout);
-    } catch (err) {
-      if (tries === 3) throw err;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-}
 
 /**
  * Every checkout inside `tree`, at any depth: what git lists, and each folder in a place trees are kept. Its trash is
