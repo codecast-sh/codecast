@@ -113,10 +113,10 @@ export function listingRule(
 
 const isPlanHandoff = (c: any) => c.parent_message_uuid === "plan-handoff" && !c.is_subagent;
 
-/** The plan handoffs among `rows` by parent, newest first as newestChildren reads them. */
+/** The plan handoffs among `rows` by parent, newest first as newestChildren reads them. A session may repeat in `rows`. */
 export function handoffsByParent(rows: any[]): Map<string, any[]> {
   const byParent = new Map<string, any[]>();
-  for (const c of rows) {
+  for (const c of new Map(rows.map((r) => [String(r._id), r])).values()) {
     if (!c.parent_conversation_id || !isPlanHandoff(c)) continue;
     const pid = c.parent_conversation_id.toString();
     byParent.set(pid, [...(byParent.get(pid) ?? []), c]);

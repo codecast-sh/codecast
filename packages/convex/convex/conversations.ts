@@ -9341,7 +9341,7 @@ export async function scanInboxConversations(
   // Named path only: teammates of the named rows the windows would have
   // pooled, for groupPoolChildren. Never rows of their own.
   poolChildren: any[];
-  // Plan handoffs by parent, newest first, the ones the drops take included.
+  // Plan handoffs by parent, newest first, among every session the scan read.
   handoffs: Map<string, any[]>;
 }> {
   const dismissedCutoff = now - INBOX_DISMISSED_WINDOW_MS;
@@ -9371,13 +9371,17 @@ export async function scanInboxConversations(
   // built, not when it is awaited, so a window must not even be constructed:
   // its read set alone would re-run the caller on every write it covers.
   const noWindows = !!opts.namedOnly;
+  // Every session a read below returns, noted before a cap, a skip or a drop
+  // can take it: a parent still points to a handoff that is no row here.
+  const sessionsRead: any[] = [];
+  const noted = <T extends any[]>(rows: T): T => { for (const c of rows) sessionsRead.push(c); return rows; };
   const topLevelWindow = (
     rangeFor: (isSubagent: false | undefined) => Promise<any[]>,
     sortKey: string,
     kind: InboxTruncation,
   ) => noWindows ? Promise.resolve([] as any[]) : Promise.all([rangeFor(undefined), rangeFor(false)])
     .then(([a, b]: [any[], any[]]) => {
-      const merged = [...a, ...b].sort((x, y) => y[sortKey] - x[sortKey]);
+      const merged = noted([...a, ...b]).sort((x, y) => y[sortKey] - x[sortKey]);
       if (merged.length > INBOX_WINDOW_CAP) truncated.add(kind);
       return merged.slice(0, INBOX_WINDOW_CAP);
     });
@@ -9417,7 +9421,7 @@ export async function scanInboxConversations(
     .take(INBOX_PINNED_CAP + 1)
     .then((rows: any[]) => {
       if (rows.length > INBOX_PINNED_CAP) truncated.add("pinned");
-      return rows.slice(0, INBOX_PINNED_CAP);
+      return noted(rows).slice(0, INBOX_PINNED_CAP);
     });
 
   // Nested rows the person adopted (talked to): the one window that admits a
@@ -9432,7 +9436,7 @@ export async function scanInboxConversations(
     .take(INBOX_WINDOW_CAPS.adopted + 1)
     .then((rows: any[]) => {
       if (rows.length > INBOX_WINDOW_CAPS.adopted) truncated.add("adopted");
-      return rows.slice(0, INBOX_WINDOW_CAPS.adopted);
+      return noted(rows).slice(0, INBOX_WINDOW_CAPS.adopted);
     });
 
   // Killed rows are excluded at the index for the same reason: a kill stamps
@@ -9578,7 +9582,7 @@ export async function scanInboxConversations(
       ]);
       if (nested.length > INBOX_WINDOW_CAPS.nested) truncated.add("nested");
       if (escalated.length > INBOX_WINDOW_CAPS.escalated) truncated.add("escalated");
-      return { nested: nested.slice(0, INBOX_WINDOW_CAPS.nested), escalated: escalated.slice(0, INBOX_WINDOW_CAPS.escalated) };
+      return { nested: nested.slice(0, INBOX_WINDOW_CAPS.nested), escalated: noted(escalated).slice(0, INBOX_WINDOW_CAPS.escalated) };
     });
   const [recentConversations, pinnedConversations, dismissedConversations, stashedConversations, snoozedConversations, ownerRows, recentSubagents, adoptedConversations, modelWindows] =
     await Promise.all([recentConversationsQ, pinnedConversationsQ, dismissedConversationsQ, stashedConversationsQ, snoozedConversationsQ, ownerRowsQ, recentSubagentsQ, adoptedConversationsQ, modelWindowsQ]);
@@ -9685,6 +9689,7 @@ export async function scanInboxConversations(
   // The cost is bounded by the owner cap the query above already applies.
   for (const conv of ownerHydrated) {
     if (!conv) continue;
+    noted([conv]);
     byId.set(conv._id.toString(), conv);
   }
 
@@ -9741,7 +9746,7 @@ export async function scanInboxConversations(
         .filter((q: any) => q.and(inTeamAndLive(q), q.gte(q.field("updated_at"), sessionWindowCutoff)))
         .take(TEAM_INBOX_PER_MEMBER_CAP + 1),
     ]).then((ranges: any[][]) => {
-      const merged = ranges.flat().sort((x, y) => y.updated_at - x.updated_at);
+      const merged = noted(ranges.flat()).sort((x, y) => y.updated_at - x.updated_at);
       if (merged.length > TEAM_INBOX_PER_MEMBER_CAP) truncated.add("member_rows");
       return merged.slice(0, TEAM_INBOX_PER_MEMBER_CAP);
     })));
@@ -9767,6 +9772,7 @@ export async function scanInboxConversations(
     let conv: any = null;
     try { conv = await ctx.db.get(idStr as Id<"conversations">); } catch { conv = null; }
     if (!conv) continue;
+    noted([conv]);
     // Not the runner: admit an owner (ownerRowFor records it), or, named alone (cast sessions <id>), one the caller may open.
     if (conv.user_id.toString() !== userId.toString() && !(await ownerRowFor(conv)) && !(opts.namedOnly && await canAccessConversation(ctx, userId, conv))) continue;
     if (conv.status !== "active" && conv.status !== "completed") continue;
@@ -9798,9 +9804,6 @@ export async function scanInboxConversations(
   const escalatedIds = new Set<string>();
   const owned = await Promise.all([...byId.values()].map((conv) => withInboxOwners(ctx, conv)));
   for (const conv of owned) byId.set(conv._id.toString(), conv);
-  // Read before the drops below: a parent still points to a handoff that sits
-  // in someone else's inbox.
-  const handoffs = handoffsByParent(owned);
   for (const [idStr, conv] of [...byId.entries()]) {
     if (modelWindowIds.has(idStr) && !underOwnersModel(conv)) {
       byId.delete(idStr);
@@ -9846,7 +9849,7 @@ export async function scanInboxConversations(
   } else if (opts.namedOnly) {
     const named = await buildNamedSessionMaps(ctx, userId, conversations, now);
     maps = named.maps;
-    poolChildren = named.children.filter((c: any) => !byId.has(c._id.toString()) && pooledByWindows(c, userId, now));
+    poolChildren = noted(named.children).filter((c: any) => !byId.has(c._id.toString()) && pooledByWindows(c, userId, now));
   } else {
     maps = await buildUserSessionMaps(ctx, userId, now);
   }
@@ -9888,7 +9891,8 @@ export async function scanInboxConversations(
 
   return {
     conversations, maps, deliberateIds, clusterCutoff, selectionIds: new Set(selection.members.keys()), belowFold, viewer: uidStr,
-    ownedByMeIds, myOwnerRowById, ownerRowFor, listed, truncated, pinnedOverflowIds, escalatedOnlyIds, recentSubagents, poolChildren, handoffs,
+    ownedByMeIds, myOwnerRowById, ownerRowFor, listed, truncated, pinnedOverflowIds, escalatedOnlyIds, recentSubagents, poolChildren,
+    handoffs: handoffsByParent(sessionsRead),
   };
 }
 
