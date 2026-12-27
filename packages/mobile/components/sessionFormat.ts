@@ -3,7 +3,7 @@
 import { Theme } from '@/constants/Theme';
 import { agentStatusAt, rowUnresponsive } from '@codecast/web/lib/liveness';
 import { keepsPinAt, undeliveredLine } from '@codecast/web/lib/machineWait';
-import { threadStateView } from '@codecast/web/lib/threadState';
+import { sessionNeedWord, threadStateView } from '@codecast/web/lib/threadState';
 import { agentDisplayName, isHostedAgentType, worktreeOfPath } from '@codecast/shared/contracts';
 import { MOBILE_AGENT_TINT } from '@codecast/shared/render/mobileSessionStyle';
 import { conversationTitle } from '@codecast/web/components/simple/lane';
@@ -107,6 +107,8 @@ export function rowAsk(session: SessionData, needsYou: boolean, pendingSend?: bo
   return {
     stateView: threadStateView(session, session.message_count ?? 0, now, needsYou ? 'blocked' : undefined),
     undelivered: pendingSend ? null : undeliveredLine(session, now),
+    /** What kind of help it needs, said before the line while the row needs the person. */
+    needWord: needsYou && !pendingSend ? sessionNeedWord(session) : null,
   };
 }
 

@@ -182,7 +182,7 @@ test('a role-owned row lifted into Questions by a pending blocking decide draws 
 // Needs You, so the phone row shows the classifier's line, not the pin's.
 test("an overruled done pin shows the classifier's line on the phone row, as on web", () => {
   const pin = { thread_state: 'Found the classes; all done', thread_state_status: 'done', thread_state_at: Date.now(), thread_state_msg_count: 3 };
-  const refuted = row(S, { owners_model: false, ...pin, settle_verdict: 'needs_input', idle_summary: 'Choose whether to run the class search' });
+  const refuted = row(S, { owners_model: false, ...pin, settle_verdict: 'needs_input', settle_ask: { need: 'decision', text: 'Choose whether to run the class search' }, idle_summary: 'Class search findings' });
   store.useInboxStore.setState({ sessions: { [S]: refuted } } as any);
   const text = JSON.stringify(rowTree(refuted).toJSON());
   expect(text).toContain('Choose whether to run the class search');

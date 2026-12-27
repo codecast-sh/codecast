@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
 import schema from "./schema";
+import { isNavigableUserMessage } from "./userMessagesFilter";
 import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } from "./__golden__/golden.testkit";
-import { buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, shapeFinalMessage, shapeSettleTail, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
+import { buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
 
 // The settle classifier's pure half. What the model is asked, and how its
 // answer is read, must be stable: the settle eval (`./evals check settle`)
@@ -69,29 +70,71 @@ describe("shapeSettleTail", () => {
 });
 
 describe("buildSettlePrompt / parseSettleReply", () => {
-  test("labels the final message and offers only needs_input | done | machine_wait", () => {
-    const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
+  const tail = shapeSettleTail([{ role: "assistant", content: "ok" }]);
+
+  test("labels the final message and offers only done | needs_input | machine_wait | stalled", () => {
+    const p = buildSettlePrompt(tail);
     expect(p).toContain("[FINAL MESSAGE — the settle]: ok");
-    expect(p).toContain("VERDICT: <needs_input | done | machine_wait>");
+    expect(p).toContain("VERDICT: <done | needs_input | machine_wait | stalled>");
     expect(p).not.toMatch(/\bdormant\b/);
   });
 
-  test("follow-ups offered beyond the asked-for work leave it done", () => {
-    const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
-    expect(p).toContain("An audit asked for as an audit is finished when the report lands (done).");
-    expect(p).toContain("Whatever comes after the delivery and goes beyond the ask leaves it done");
-    expect(p).not.toContain("even optional");
+  test("shows what the person asked for and the agent's pin ahead of the conversation", () => {
+    const p = buildSettlePrompt(tail, { requests: ["Fix the login bug", "and ship it"], pin: { status: "done", text: "Login fixed" } });
+    expect(p).toContain("- Fix the login bug\n- and ship it");
+    expect(p).toContain("The status the agent pinned (done)\nLogin fixed");
+    expect(p.indexOf("Login fixed")).toBeLessThan(p.indexOf("[FINAL MESSAGE"));
+    expect(buildSettlePrompt(tail)).not.toContain("The status the agent pinned");
   });
 
-  test("parses the two-line reply and ignores anything but the three verdicts", () => {
-    expect(parseSettleReply("VERDICT: done\nSUMMARY: Shipped the fix")).toEqual({ verdict: "done", summary: "Shipped the fix" });
-    expect(parseSettleReply("VERDICT: needs input\nSUMMARY: Choose an option")).toEqual({ verdict: "needs_input", summary: "Choose an option" });
+  test("parses the reply and ignores anything but the four verdicts", () => {
+    expect(parseSettleReply("ASKED: fix login\nLEFT: nothing\nVERDICT: done\nNEED: none\nSUMMARY: Shipped the fix")).toEqual({ verdict: "done", need: null, summary: "Shipped the fix" });
+    expect(parseSettleReply("VERDICT: needs input\nNEED: decision\nSUMMARY: Choose an option")).toEqual({ verdict: "needs_input", need: "decision", summary: "Choose an option" });
     expect(parseSettleReply("VERDICT: machine wait\nSUMMARY: Waiting on CI").verdict).toBe("machine_wait");
-    // A stale "dormant" (older prompt) is not a verdict — the row keeps its needs-input default.
+    // A stale "dormant" (older prompt) is not a verdict: the row keeps its needs-input default.
     expect(parseSettleReply("VERDICT: dormant\nSUMMARY: Waiting on CI").verdict).toBeNull();
     expect(parseSettleVerdict("DONE")).toBe("done");
     // No VERDICT line: whole text is the summary, verdict null.
-    expect(parseSettleReply("Deployed and verified")).toEqual({ verdict: null, summary: "Deployed and verified" });
+    expect(parseSettleReply("Deployed and verified")).toEqual({ verdict: null, need: null, summary: "Deployed and verified" });
+  });
+});
+
+describe("settleRequests", () => {
+  const user = (content: string) => ({ role: "user", content });
+
+  test("keeps the opening prompt and the latest three, oldest first", () => {
+    expect(settleRequests([user("e"), user("d"), user("c"), user("b"), user("a")], user("a"))).toEqual(["a", "c", "d", "e"]);
+    expect(settleRequests([user("only")], user("only"))).toEqual(["only"]);
+  });
+
+  test("leaves out what machines delivered", () => {
+    expect(settleRequests([user('<session-message from="jx7abcd">done here</session-message>'), user("ship it")], user("ship it"))).toEqual(["ship it"]);
+  });
+});
+
+// The headline written after every settle used to replace the classifier's
+// ask on the card, so a waiting session showed what it was about and never
+// what it needed.
+describe("settle_ask", () => {
+  const settled = async (fields: Record<string, unknown>) => {
+    const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"),
+      "./syncOutbox.ts": () => import("./syncOutbox"), "./idleSummary.ts": () => import("./idleSummary") });
+    const conversation_id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      return await ctx.db.insert("conversations", { user_id, agent_type: "claude_code", session_id: "s-ask", started_at: S0, updated_at: S0, message_count: 3, is_private: true, status: "active" } as any);
+    });
+    const set = (args: Record<string, unknown>) => t.mutation(internal.idleSummary.setIdleSummary, { conversation_id, silent: true, ...args } as any);
+    await set(fields);
+    return { set, row: () => t.run((ctx) => ctx.db.get(conversation_id)) };
+  };
+
+  test("survives the headline and goes with the verdict that made it", async () => {
+    const { set, row } = await settled({ settle_verdict: "needs_input", settle_need: "decision", idle_summary: "Pick the dashboard or the code default" });
+    expect((await row())!.settle_ask).toEqual({ need: "decision", text: "Pick the dashboard or the code default" });
+    await set({ idle_summary: "Deploy failure traced to a missing variable" });
+    expect((await row())!.settle_ask).toEqual({ need: "decision", text: "Pick the dashboard or the code default" });
+    await set({ settle_verdict: "done", settle_need: "none", idle_summary: "Shipped" });
+    expect((await row())!.settle_ask).toBeUndefined();
   });
 });
 
@@ -141,6 +184,8 @@ const settleFixtures: Array<{ name: string; rows: SettleRow[] }> = [
   },
 ];
 
+const isPrompt = (row: SettleRow) => row.role === "user" && isNavigableUserMessage(row as any);
+
 describe("settle request golden", () => {
   const fetchStub = captureFetch();
   beforeEach(() => fetchStub.install());
@@ -159,7 +204,7 @@ describe("settle request golden", () => {
           user_id, agent_type: "claude_code", session_id: `s-${fx.name}`, started_at: S0, updated_at: S0,
           message_count: fx.rows.length, is_private: true, status: "active",
         } as any);
-        for (const [i, row] of fx.rows.entries()) await ctx.db.insert("messages", { conversation_id: id, timestamp: S0 + i * 1000, ...row } as any);
+        for (const [i, row] of fx.rows.entries()) await ctx.db.insert("messages", { conversation_id: id, timestamp: S0 + i * 1000, ...row, ...(isPrompt(row) ? { nav_prompt: true } : {}) } as any);
         return id;
       });
       fetchStub.bodies.length = 0;
@@ -178,7 +223,9 @@ describe("settle request from rows", () => {
     const golden = loadGolden("settle");
     for (const fx of settleFixtures) {
       const newestFirst = [...fx.rows].reverse().slice(0, SETTLE_TAIL_MESSAGES);
-      const body = goldenBody(settleRequest(shapeSettleTail(newestFirst)));
+      const prompts = fx.rows.filter(isPrompt);
+      const context = { requests: settleRequests([...prompts].reverse(), prompts[0]), pin: null };
+      const body = goldenBody(settleRequest(shapeSettleTail(newestFirst), context));
       expect(body).toBe(golden.find((g) => g.case === fx.name)!.body);
     }
   });
@@ -201,11 +248,12 @@ describe("classifySettle gate", () => {
     return await t.mutation(internal.idleSummary.classifySettle, { conversation_id });
   };
 
-  test("a done claim gets the call; a dormant or waiting one does not", async () => {
+  test("checks done claims and expired waits, leaves fresh parks alone", async () => {
     expect(await run("done")).toEqual({ scheduled: true });
     expect(await run("idle")).toEqual({ scheduled: true });
-    expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
-    expect(await run("waiting")).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("dormant", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("waiting", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("dormant")).toEqual({ scheduled: true });
     expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
   });
 

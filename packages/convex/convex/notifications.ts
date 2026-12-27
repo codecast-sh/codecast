@@ -624,6 +624,13 @@ export async function performNeedsInputCheck(
   // recheck in messages.ts) can still land on one.
   if (boundary) return { notified: false, reason: "session_boundary" };
 
+  // An open question names its own ask, so the card says what is being asked.
+  // The answer moves updated_at past it, which retires it (isSettleVerdictCurrent).
+  const question = awaitingInput ? auqQuestionPreview(lastMsg, 400) : null;
+  if (question && conv.settle_ask?.text !== question) {
+    await ctx.db.patch(conv._id, { settle_verdict: "needs_input", settle_verdict_at: now, settle_ask: { need: "answer", text: question } });
+  }
+
   // The session's subscribers hear every waiting episode, before any of the
   // owner's quiet rules below (sessionWatch.notifyNeedsInputWatchers).
   let watchersTold: Set<string> | undefined;
@@ -894,12 +901,12 @@ export function notifPreview(text: string | undefined | null, max = 200): string
 // The first question of an open AskUserQuestion poll — the most useful push
 // body for "Claude is asking you something". tool_calls[].input is a JSON
 // string (messages schema).
-export function auqQuestionPreview(lastMsg: any): string | null {
+export function auqQuestionPreview(lastMsg: any, max?: number): string | null {
   const tc = lastMsg?.tool_calls?.find((t: any) => t.name === "AskUserQuestion");
   if (!tc) return null;
   try {
     const q = JSON.parse(tc.input)?.questions?.[0]?.question;
-    return notifPreview(typeof q === "string" ? q : null);
+    return notifPreview(typeof q === "string" ? q : null, max);
   } catch {
     return null;
   }

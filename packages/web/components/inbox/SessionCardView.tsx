@@ -13,7 +13,7 @@ import { ImageLightbox } from "../ImageGallery";
 import { FormattedSummary } from "../FormattedSummary";
 import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
-import { threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
+import { sessionNeedWord, threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
 import { rowUnresponsive } from "../../lib/liveness";
 import { keepsPinAt, undeliveredLine } from "../../lib/machineWait";
 import { getProjectName, isFork, isAgentActive, showsBlockedBadge } from "../../store/inboxStore";
@@ -195,6 +195,8 @@ export function SessionCardView({
   // A message the machine has not taken is what this row needs the person for,
   // so it takes the line. One whose pin stands over the wait has no fault to mark.
   const undelivered = isPendingWorking ? null : undeliveredLine(session, now);
+  // What kind of help it needs, said before the line while the card sits under Needs You.
+  const needWord = !isPendingSend && (sectionStatus ?? placedStatus) === "blocked" ? sessionNeedWord(session) : null;
   const unresponsive = rowUnresponsive(session) && !keepsPinAt(session, now);
   // "Working" = the agent is actively running right now. The green pulse keys
   // off this ACTUAL state rather than the section the card lives in, so pinned
@@ -603,6 +605,7 @@ export function SessionCardView({
                     {THREAD_STATE_STATUS_META[stateView.status].label}
                   </span>
                 )}
+                {needWord && <span data-sv-need className={`shrink-0 text-meta font-semibold ${THREAD_STATE_STATUS_META.blocked.dot}`}>{needWord}</span>}
                 <span className="min-w-0 text-meta truncate leading-snug text-sol-text-secondary">
                   {stateView.cardLine}
                 </span>

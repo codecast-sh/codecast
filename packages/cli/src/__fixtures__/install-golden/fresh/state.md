@@ -3,18 +3,18 @@
 
 Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
 
-**End every turn by declaring who acts next** with `--status`. It decides where the session files in the human's inbox:
+**End every turn by declaring who acts next** with `--status`. The person runs many sessions and reads this to know which ones are stuck without them. Ask what is left of the work they asked for, and whose move it is:
 
-- `blocked`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
-- `done`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
-- `dormant`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
+- `blocked`: something they asked for is left, and only a person can move it (a choice, an answer, access, a step by hand). Files under **Needs You**, whether or not other work goes on meanwhile.
+- `done`: nothing they asked for is left. Offers, optional extras, problems you noticed and work another session owns go in your reply and leave this done; read at leisure.
+- `dormant`: something is left, and a machine or another session moves next (a trigger you armed, a background task, a session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 
 `done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
 
 The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
 
-- `You:` what the human must do or decide: the card, link or choice, never a command to type
+- `You:` one line for each thing you need from them, the most pressing first. Their inbox card shows it, so they should be able to act on it without opening the session: write the question or step itself rather than where to find it, the choices with the one you recommend, what waits on it and by when. Never a command to type. One session carries an ask: when another session or a decision card already has it, name that as what you wait on instead of asking again. Take a line out once it is settled
 - `Done:` what is finished, short items joined by ` · `; proof counts ("tests green")
 - `Next:` what happens next and when, in local time: the running job, your next step, or what wakes you
 
@@ -28,9 +28,9 @@ Done: fix pushed · unit tests green
 Next: 3 PM re-check, then merge if green
 EOF
 cast state --status blocked - <<'EOF'
-Release is waiting on a signing key
-You: add it to the repo secrets: `gh secret set SIGN_KEY < key.p12`
-Next: re-run the release, then verify the download
+Checkout is ready to release except for one price
+You: pick who pays the new price, new customers only (my pick) or everyone from January. The 5 PM release waits on it
+Next: set the price you pick, release, then check a real order
 EOF
 ```
 

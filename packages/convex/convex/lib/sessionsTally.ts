@@ -1,5 +1,6 @@
 // The rows `cast sessions` lists (inboxForCLI): the pure tally over enriched
 // inbox rows, and the rail split each dormant row's under-line reads.
+import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import type { stopView } from "./seatKill";
 import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
@@ -178,6 +179,8 @@ export function tallyInboxRows(
     // and the workflow runner fails its station on this instead of a timeout.
     session_error: string | null;
     idle_summary: string | null;
+    // What it needs from the person, in the settle classifier's words.
+    settle_ask: SettleAsk | null;
     thread_state: string | null;
     thread_state_status: string | null;
     waiting_on: { kind: string; ref: string; label?: string; at: number } | null;
@@ -291,6 +294,7 @@ export function tallyInboxRows(
       blocked_on: s.pending_api_error ? (s.pending_api_error_kind ?? "error") : null,
       session_error: s.session_error || null,
       idle_summary: s.idle_summary || null,
+      settle_ask: s.settle_ask ?? null,
       // The agent's own pinned state beats the generated blurb when both exist:
       // one is what the agent says is true now, the other is a description.
       thread_state: s.thread_state || null,

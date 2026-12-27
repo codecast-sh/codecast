@@ -11,6 +11,8 @@ import { isConvexId } from "@codecast/shared/entities";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { undeliveredLine } from "./machineWait";
+import { sessionNeedWord } from "./threadState";
+import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
 
 export type CardLineRow = StatusRow & {
@@ -22,6 +24,7 @@ export type CardLineRow = StatusRow & {
   subagent_slot?: string | null;
   merge_back?: { state: string } | null;
   implementation_session?: unknown;
+  settle_ask?: SettleAsk | null;
 };
 
 export type CardLineInput = {
@@ -108,7 +111,7 @@ function reasonOf(input: CardLineInput): Reason {
       const undelivered = undeliveredLine(row, now);
       if (undelivered) return { reason: undelivered };
       if (row.user_rest === "needs_input") return { reason: "Filed by you", reasonTitle: "Filed under Needs You until the next wake" };
-      return { reason: null };
+      return { reason: sessionNeedWord(row) };
     }
     case "working":
     case "shipping":
