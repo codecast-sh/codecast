@@ -181,7 +181,7 @@ import {
 } from "./reconciliation.js";
 import { parseSessionFile, extractSlug, extractCwd } from "./parser.js";
 import { SyncService } from "./syncService.js";
-import { resolveLocalProjectPath, claudeProjectDirName } from "./projectPathResolver.js";
+import { resolveLocalProjectPath, claudeProjectDirName, localClaudeProjectDirName } from "./projectPathResolver.js";
 import { inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
 import type { DoctorDeps } from "./doctor.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
@@ -8573,7 +8573,7 @@ interface ReconstitutionContext {
 }
 
 function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = inheritedClaudeProjectsDir()): string {
-  const projectSlug = claudeProjectDirName(projectPath || process.cwd());
+  const projectSlug = localClaudeProjectDirName(projectPath || process.cwd());
   const projectDir = path.join(projectsDir, projectSlug);
   return path.join(projectDir, `${sessionId}.jsonl`);
 }
@@ -8774,13 +8774,14 @@ function openInNewTab(cmd: string, cwd?: string | null): void {
 }
 
 function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, profile?: import("./claudeProfileCli.js").ForegroundClaudeProfile | null): void {
-  let resumeId = sessionId;
+  let resumeId = sessionId, rewritten: string | undefined;
   if (!CLAUDE_UUID_RE.test(sessionId)) {
     const oldPath = claudeSessionPath(sessionId, projectPath, profile?.projectsDir);
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, oldPath);
     if (rewrite.rewrote) {
       console.log(`Converted subagent session ${sessionId} -> ${rewrite.resumeId}`);
       resumeId = rewrite.resumeId;
+      rewritten = rewrite.newJsonlPath;
       // Fork artifacts must not linger once unmapped — the daemon's watcher
       // would mint a doppelgänger conversation for the leftover file.
       removeForkArtifactJsonl(sessionId, oldPath);
@@ -8803,7 +8804,7 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   // Override the recorded model with its live short alias so the resume never
   // lands on a retired pinned snapshot (see resumeModelFlagFromFile).
-  const transcript = claudeSessionPath(resumeId, resumeFolder(projectPath), profile?.projectsDir);
+  const transcript = rewritten ?? claudeSessionPath(resumeId, resumeFolder(projectPath), profile?.projectsDir);
   const modelFlag = profile ? profile.modelFlag(transcript, combined || "") : resumeModelFlagFromFile(transcript, combined || "");
   if (modelFlag) {
     args.push(...modelFlag.trim().split(/\s+/));

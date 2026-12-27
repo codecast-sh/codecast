@@ -505,7 +505,7 @@ import {
 import { ClaudeCloudWatcher, cloudEventUuid } from "./claudeCloud.js";
 import { CloudAgentHoldError, CloudAgentRegistry, CloudAgentUnsentError, cloudAgentAdapters, logTag as cloudAgentLogTag, readMetaJson, withMirrorSynced, writeMirrorSynced, type CloudAgentDeviceCode, type CloudAgentGit, type CloudAgentLoginCommand } from "./cloudAgents/index.js";
 import { CLOUD_MIRROR_LOCAL_GIT_FIELDS, cloudMirrorRepoFacts } from "./cloudAgents/poll.js";
-import { arrivedFolder, conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
+import { arrivedFolder, conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, localClaudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
 import { blankCodexRecoveryParams, buildLaunchArgs, claudeNeverAsks, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
 import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
@@ -6447,7 +6447,7 @@ async function startClaudeSdkSession(o: {
     conversationId: o.conversationId,
     sessionId: o.sessionId,
     // A start that names a session Claude already wrote continues it.
-    resume: !!o.transcriptPath || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(o.cwd), o.sessionId)),
+    resume: !!o.transcriptPath || fs.existsSync(claudeTranscriptAt(localClaudeProjectDirName(o.cwd), o.sessionId)),
     ...(o.claudeProfile ? { claudeProfile: { id: o.claudeProfile.id, model: o.claudeProfile.model } } : {}),
     cwd: o.cwd,
     executable: o.binary,
@@ -33243,7 +33243,7 @@ async function main(): Promise<void> {
       const cwd = spec?.cwd;
       const transcriptPath = spec?.agent === "grok"
         ? findSessionFile(sessionId, { staleOk: true })?.path
-        : claudeTranscriptFor(sessionId) ?? (cwd ? claudeTranscriptAt(claudeProjectDirName(cwd), sessionId) : undefined);
+        : claudeTranscriptFor(sessionId) ?? (cwd ? claudeTranscriptAt(localClaudeProjectDirName(cwd), sessionId) : undefined);
       hookStatusGate.deliver(sessionId, normalizeHookStatus({
         status: a.status,
         ts: a.ts,
@@ -33367,7 +33367,7 @@ async function main(): Promise<void> {
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd, { stopped: true }) }; },
     transcriptExists: (sessionId, cwd, agent) => agent === "grok" ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
-      : !!(newestSessionFile(sessionId) ?? claudeTranscriptFor(sessionId)) || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(cwd), sessionId)),
+      : !!(newestSessionFile(sessionId) ?? claudeTranscriptFor(sessionId)) || fs.existsSync(claudeTranscriptAt(localClaudeProjectDirName(cwd), sessionId)),
     placeTranscript: async (convId, sessionId, cwd, profile) => { placeTranscriptForResume(sessionId, cwd, profile ? await claudeProfileProjectsDir(syncService, convId) : undefined); },
     // Grok records no delivery uuid, so a resend after a host death is decided by the host's own message-id dedupe alone.
     transcriptHas: async (sessionId, uuid) => {
@@ -33393,7 +33393,7 @@ async function main(): Promise<void> {
       if (cwd) void bindSdkSession(convId, sessionId, cwd).catch((err) => log(`[claude-sdk] rebind after resume failed: ${err instanceof Error ? err.message : String(err)}`));
     },
     resumeModelEffort: (sessionId, cwd, profile) => {
-      const file = newestSessionFile(sessionId)?.path ?? claudeTranscriptFor(sessionId) ?? claudeTranscriptAt(claudeProjectDirName(cwd), sessionId);
+      const file = newestSessionFile(sessionId)?.path ?? claudeTranscriptFor(sessionId) ?? claudeTranscriptAt(localClaudeProjectDirName(cwd), sessionId);
       const split = (flag: string) => flag.trim() ? flag.trim().split(/\s+/).slice(0, 2) : [];
       try {
         return { model: profile ? claudeProfileModelArgs(file, profile.model) : split(resumeModelFlagFromFile(file, "")), effort: split(resumeEffortFlagFromFile(file, "")) };

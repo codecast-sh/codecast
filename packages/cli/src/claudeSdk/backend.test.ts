@@ -158,9 +158,9 @@ describe("ClaudeSdkBackend", () => {
     async function twoCopies(old: string, newest: string, world = fakeWorld(["text", "text"])) {
       worlds.push(world);
       const { placeNewestTranscript } = await import("../transcriptCopies.js");
-      const { claudeProjectDirName } = await import("../projectPathResolver.js");
+      const { localClaudeProjectDirName } = await import("../projectPathResolver.js");
       const projects = path.join(world.dir, "store", "projects"), sessionId = world.spec().sessionId;
-      const at = (cwd: string) => path.join(projects, claudeProjectDirName(cwd), `${sessionId}.jsonl`);
+      const at = (cwd: string) => path.join(projects, localClaudeProjectDirName(cwd), `${sessionId}.jsonl`);
       const write = (cwd: string, text: string, daysAgo: number) => {
         fs.mkdirSync(path.dirname(at(cwd)), { recursive: true });
         fs.writeFileSync(at(cwd), text);

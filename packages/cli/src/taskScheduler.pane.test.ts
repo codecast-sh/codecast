@@ -358,13 +358,13 @@ describe("a run that resumes a parked session", () => {
   it("continues the newest of its transcripts, and fails the firing when that cannot be put in place", async () => {
     const tmux = await import("./tmux.js");
     const spawner = await import("./delivery/spawnAgentTmux.js");
-    const { claudeProjectDirName } = await import("./projectPathResolver.js");
+    const { localClaudeProjectDirName } = await import("./projectPathResolver.js");
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ts-newest-"));
     const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR };
     process.env.HOME = process.env.CODECAST_DIR = home;
     const id = "5b0c7f0e-1d1b-4d0a-9d55-0f6f0b6d7a11", cwd = path.join(home, "app");
     fs.mkdirSync(cwd);
-    const at = (dir: string) => path.join(home, ".claude", "projects", claudeProjectDirName(dir), `${id}.jsonl`);
+    const at = (dir: string) => path.join(home, ".claude", "projects", localClaudeProjectDirName(dir), `${id}.jsonl`);
     const write = (dir: string, text: string, daysAgo: number) => {
       fs.mkdirSync(path.dirname(at(dir)), { recursive: true });
       fs.writeFileSync(at(dir), text);
