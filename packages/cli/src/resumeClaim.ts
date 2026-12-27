@@ -12,17 +12,17 @@ export type ResumeClaim = {
   hold(): void;
   /** Stop renewing: the guard's clock runs from here. */
   release(): void;
-  /** How often this session's agents were stopped so far (noteResumeStopped). */
-  stops(): number;
+  /** Whether this session's agents were stopped since this resume began (noteResumeStopped). */
+  stopped(): boolean;
   /** Whether the session may still start on this machine: not killed, not moved to another. */
   mayStart(): Promise<boolean>;
 };
 
 const stopsOf = new Map<string, number>();
 
-/** A kill or a move away swept this session's agents: a resume waiting on another must not start one after it. */
-export function noteResumeStopped(sessionId: string): void {
-  stopsOf.set(sessionId, (stopsOf.get(sessionId) ?? 0) + 1);
+/** A kill, a move away or a backend switch sweeps this session's agents: a resume from before it must not start one after it. */
+export function noteResumeStopped(sessionId: string | null | undefined): void {
+  if (sessionId) stopsOf.set(sessionId, (stopsOf.get(sessionId) ?? 0) + 1);
 }
 
 export function resumeClaim(
@@ -33,6 +33,7 @@ export function resumeClaim(
   touchMs: () => number,
   mayStart: () => Promise<boolean>,
 ): ResumeClaim {
+  const stopsAtStart = stopsOf.get(sessionId);
   let timer: ReturnType<typeof setInterval> | undefined;
   const touch = () => { if (inFlight.get(sessionId) === own()) startedAt.set(sessionId, Date.now()); };
   const release = () => { if (timer) { clearInterval(timer); timer = undefined; touch(); } };
@@ -42,7 +43,7 @@ export function resumeClaim(
     take: () => { inFlight.set(sessionId, own()); hold(); },
     hold,
     release,
-    stops: () => stopsOf.get(sessionId) ?? 0,
+    stopped: () => stopsOf.get(sessionId) !== stopsAtStart,
     mayStart,
   };
 }
@@ -58,21 +59,21 @@ export const resumeStallsForTests: { beforeLook?: () => Promise<void>; afterLook
  * over between the look and the launch. Without both, a moved session ended up
  * with two agents, in panes of different names (2026-12-26).
  *
- * The wait can outlast the session's stay here. "closed" when it was stopped or
+ * A resume can outlast the session's stay here. "closed" when it was stopped or
  * moved away meanwhile: a stop is counted, because the lifecycle check lets a
  * resume a person started past a kill.
  */
 export async function lookThenClaim<T>(probe: () => Promise<T>, isLive: (found: T) => boolean, claim?: ResumeClaim): Promise<T | "closed"> {
   await resumeStallsForTests.beforeLook?.();
   let waited: Promise<boolean> | undefined;
-  let stopsBefore = 0;
   for (;;) {
     const before = claim?.successor();
     const found = await probe();
     if (isLive(found)) return found;
+    if (claim?.stopped()) return "closed";
     let other = claim?.successor() ?? before;
     if (claim && waited && (!other || other === waited)) {
-      if (claim.stops() !== stopsBefore || !(await claim.mayStart()) || claim.stops() !== stopsBefore) return "closed";
+      if (!(await claim.mayStart()) || claim.stopped()) return "closed";
       other = claim.successor(); // one that came during the check
     }
     if (!other || other === waited) {
@@ -80,7 +81,6 @@ export async function lookThenClaim<T>(probe: () => Promise<T>, isLive: (found: 
       await resumeStallsForTests.afterLook?.();
       return found;
     }
-    if (!waited) stopsBefore = claim?.stops() ?? 0;
     await other.catch(() => false);
     waited = other;
   }
