@@ -16,3 +16,8 @@ test("an unchanged push keeps the row's identity", () => {
   const prev = { d1: row() };
   expect(applySyncTable("sessionDecisions", [row()], {}, prev, opts).table.d1).toBe(prev.d1);
 });
+
+test("a time taken off leaves the cached row", () => {
+  const { table } = applySyncTable("sessionDecisions", [{ ...row(), until: null }], {}, { d1: row() }, opts);
+  expect((table.d1 as any).until).toBeNull();
+});
