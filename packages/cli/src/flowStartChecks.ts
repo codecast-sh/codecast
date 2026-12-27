@@ -54,7 +54,7 @@ async function askPlacement(starts: WorkflowGraph, reviewId: string | undefined,
     asker: (await import("./remote/device.js")).deviceId(),
     workflow_name: starts.name,
     // A role's own review backend takes its review station, as `cast workflow run` gives it.
-    nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent })),
+    nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent, ...(n.machine_slot ? { machine_slot: n.machine_slot } : {}) })),
     ...(serves ? { serves: true } : {}),
   }, { throwOnError: true });
 }
