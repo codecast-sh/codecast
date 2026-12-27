@@ -148,17 +148,30 @@ export function nextRecurringRun(task: Pick<Doc<"agent_tasks">, "interval_ms"> &
   return task.cadence ? nextCadenceRun(task.cadence, after) : after + (task.interval_ms ?? 0);
 }
 
+// The next slot of a recurring trigger a stop took: the one it was armed for
+// when that is still ahead, else the first later one on the same rhythm. Slots
+// that passed meanwhile are skipped. One that was not taken by a stop, or never
+// had a slot, starts an interval from now.
+function slotAfterStop(task: Doc<"agent_tasks">, now: number): number {
+  const slot = task.cadence_slot_at ?? task.run_at;
+  if (!task.canceled_on_kill_at || slot === undefined) return nextRecurringRun(task, now);
+  if (slot > now) return slot;
+  return task.cadence ? nextCadenceRun(task.cadence, now) : slot + (Math.floor((now - slot) / task.interval_ms!) + 1) * task.interval_ms!;
+}
+
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
 // session cancels its injecting schedules as a side effect (see
 // cancelTasksBoundToConversation), and both the "Keep schedule" toast action
 // and undo-of-hide need to reverse exactly that side effect. Also revives a
-// failed schedule. Recurring re-arms one interval out (not an immediate fire);
+// failed schedule. Recurring re-arms one interval out (not an immediate fire),
+// or at the next slot it already had when a stop took it (slotAfterStop);
 // a once-task keeps its future run_at or re-arms a minute out.
 export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "completed" && task.status !== "failed") return false;
   await patchTask(ctx, task, {
     status: "scheduled",
     canceled_on_kill_at: undefined,
+    canceled_on_kill_from: undefined,
     requested_run_source: undefined,
     // A revived schedule starts fresh: its first firing is not a retry of
     // the dead one (triggerFiringContinues), carries none of its message, and
@@ -175,7 +188,7 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
       task.schedule_type === "event"
         ? undefined
         : task.schedule_type === "recurring" && task.interval_ms
-          ? nextRecurringRun(task, Date.now())
+          ? slotAfterStop(task, Date.now())
           : task.run_at && task.run_at > Date.now()
             ? task.run_at
             : Date.now() + 60_000,
@@ -263,7 +276,7 @@ export async function cancelTasksBoundToConversation(
     // Stamp WHY it completed: a restore of the killed session re-arms exactly
     // the schedules this kill took down (reactivateTasksCanceledOnKill),
     // without touching schedules that ran to natural completion.
-    await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: Date.now() });
+    await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status });
     cancelled++;
   }
   return cancelled;
@@ -355,21 +368,57 @@ export async function cancelTasksOriginatingFrom(ctx: TaskCtx, conversationId: I
   return cancelled;
 }
 
-// The mirror of cancelTasksBoundToConversation: re-arm the schedules a kill
-// canceled, called on the un-kill transition (web restore / undo, cast
-// undismiss). Only tasks stamped canceled_on_kill_at qualify — a schedule that
-// completed naturally stays completed. Reuses applyReactivate, which also
-// clears the stamp so a second restore is a no-op.
+// The mirror of cancelTasksBoundToConversation: bring back the schedules a stop
+// took. Only tasks stamped canceled_on_kill_at qualify, so a schedule that
+// completed naturally stays completed. One that was paused returns paused, with
+// whoever paused it still named. Both ways clear the stamp, so a second call is
+// a no-op. `since` leaves out what an earlier stop took. Returns how many are
+// armed again.
 export async function reactivateTasksCanceledOnKill(
   ctx: TaskCtx,
   userId: Id<"users">,
-  conversationId: Id<"conversations">
+  conversationId: Id<"conversations">,
+  since = 0,
 ): Promise<number> {
+  return (await bringBackTaken(ctx, userId, conversationId, since)).rearmed;
+}
+
+/** `left` counts what stays down: an earlier stop's, and anyone else's. */
+async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId: Id<"conversations">, since: number): Promise<{ rearmed: number; left: number }> {
   let rearmed = 0;
-  for (const task of await runnerTasksOriginatedBy(ctx, userId, conversationId)) {
+  let left = 0;
+  for (const task of await tasksOriginatedBy(ctx, conversationId)) {
     if (task.status !== "completed" || !task.canceled_on_kill_at) continue;
-    if (await applyReactivate(ctx, task)) rearmed++;
+    if (String(task.user_id) !== String(userId) || task.canceled_on_kill_at < since) left++;
+    else if (task.canceled_on_kill_from === "paused") await patchTask(ctx, task, { status: "paused", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined });
+    else if (await applyReactivate(ctx, task)) rearmed++;
   }
+  return { rearmed, left };
+}
+
+/**
+ * A stopped session is back: arm the triggers its stop took. The one path for a
+ * restore, a Restart and a message (agentTasks.rearmOnWake).
+ *
+ * `by` is the person bringing it back. It scans the runner's triggers, and that
+ * person's own when they are someone else, the two scans a stop makes. With no
+ * person, `since` says which stop's triggers may come back (seatKill
+ * wakeRearmsSince).
+ *
+ * The stop record stays on the row while a message no person wrote leaves
+ * triggers down, and goes otherwise. So a record on a session that is not stopped means triggers still wait
+ * for a person, and a send into any other session reads nothing for this.
+ */
+export async function rearmStoppedTriggers(
+  ctx: TaskCtx,
+  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "stop_record">,
+  wake: { by: Id<"users"> } | { since: number },
+): Promise<number> {
+  const person = "by" in wake ? wake.by : null;
+  const own = await bringBackTaken(ctx, conv.user_id, conv._id, "since" in wake ? wake.since : 0);
+  let rearmed = own.rearmed;
+  if (person && String(person) !== String(conv.user_id)) rearmed += await reactivateTasksCanceledOnKill(ctx, person, conv._id);
+  if (conv.stop_record && (person || !own.left)) await ctx.db.patch(conv._id, { stop_record: undefined });
   return rearmed;
 }
 
