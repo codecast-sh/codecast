@@ -157,7 +157,10 @@ export async function runSetAudience(
 
   // Each row is written as its page is done: a run that is cut off has said what it changed.
   const counts = new Map<string, number>();
+  const shut: string[] = [];
   const say = (row: AudienceRow) => {
+    // One closed earlier counts too, so running a list again after a cut-off looks over what the first run closed.
+    if (["closed", "already_closed", "failed"].includes(row.result)) shut.push(row.slug);
     counts.set(row.result, (counts.get(row.result) ?? 0) + 1);
     console.log(options.json ? JSON.stringify(row) : line(row));
   };
@@ -180,6 +183,9 @@ export async function runSetAudience(
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, work));
 
+  // A decision asked while the pages closed was too late for the first look.
+  const since = look && !options.dryRun && shut.length ? await lookElsewhere(deps, shut) : null;
+
   // Beside the rows, never among them: --json on stdout stays one row a line.
   const aside = (text: string) => console.error(fmt.muted(`  ${text}`));
   if (slugs.length > 1) aside([...counts].map(([k, n]) => `${n} ${SAYS[k] ?? k}`).join(" · "));
@@ -187,6 +193,11 @@ export async function runSetAudience(
   if (look?.failed) console.error(fmt.error(`Could not look through every decision, so the pages it says nothing about stay open: ${look.failed}`));
   if (look) aside("Looked through your own decisions and those of the teams you are in. A decision of any other team that shows one of these pages can't be seen from here; its readers lose a page that closes.");
   else if (audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. A page closed here doesn't open for that decision's team or the people it asks, and a page that has no other decision stays open.");
+  if (since?.shown.size) {
+    console.error(fmt.error(`Closed, but another decision shows ${since.shown.size === 1 ? "this page" : `these ${since.shown.size} pages`} too, and its readers may no longer get in. To open one again, for anyone with its link:`));
+    for (const slug of [...since.shown].sort()) console.error(`  cast publish set ${slug} --public`);
+  }
+  if (since?.failed) console.error(fmt.error(`Could not look a second time for decisions asked while the pages closed: ${since.failed} Run the same list again to look; what is closed stays closed.`));
   if (counts.get("closed")) aside("Copies kept on the way to a reader can take up to 6 minutes to go.");
-  if (look?.failed || counts.get("failed") || counts.get("not_found")) process.exitCode = 1;
+  if (look?.failed || since?.failed || since?.shown.size || counts.get("failed") || counts.get("not_found")) process.exitCode = 1;
 }

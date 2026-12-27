@@ -107,6 +107,16 @@ test("one call reads a hundred decisions at most, over as many calls as it takes
   expect((await look(w, Array.from({ length: SHOWN_PAGES + 1 }, (_, i) => `p${i}`))).body.shown).toBeUndefined();
 });
 
+test("a closed page is still found, unless it opens for that decision's readers", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  expect((await w.post("/cli/artifacts/audience", { slug, audience: "team" })).body.result).toBe("closed");
+  await w.ask(await w.session("team"), beside(slug));
+  expect([(await w.page(slug)).card_gate.length, (await lookAll(w, [slug])).shown]).toEqual([2, []]);
+  await decision(w, { team_id: w.team, ...beside(slug) });
+  expect((await lookAll(w, [slug])).shown).toEqual([slug]);
+});
+
 test("a decision that is answered while the look is under way is still found", async () => {
   const w = await world();
   const { slug } = await asked(w);
