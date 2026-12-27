@@ -5,6 +5,8 @@ import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
 import { hashToken } from "./apiTokens";
+import { teamMayRead } from "./lib/decisionAccess";
+import { answerBubbleShape } from "./lib/decisionAnswerBubble";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(60_000);
@@ -38,7 +40,7 @@ async function world(opts: { until?: object; asker?: Record<string, unknown>; ho
       blocking: true, status: "pending", check_version: 1, report_slug: "Page01", readers: [], checks: [], task_id: task, team_id: team, asked_user_ids: [ana],
       created_at: now - 5 * HOUR, updated_at: now - 5 * HOUR, ...(opts.until ? { until: opts.until } : {}), ...opts.card,
     } as any);
-    await ctx.db.insert("decision_inbox", { decision_id: card, user_id: ana, status: "pending", created_at: now } as any);
+    await ctx.db.insert("decision_inbox", { decision_id: card, user_id: ana, status: "pending", created_at: now - 5 * HOUR } as any);
     return { ana, team, task, asker, holder, card };
   });
   const all = (table: string) => t.run((ctx: any) => ctx.db.query(table).collect()) as Promise<any[]>;
@@ -273,4 +275,33 @@ describe("once the time passes", () => {
       expect(await w.sent()).toHaveLength(0);
     }
   });
+});
+
+test("a card drawn from a reference carries its time", async () => {
+  const until = { at: Date.now() + HOUR, then };
+  const w = await world({ until });
+  expect(answerBubbleShape(await w.card()).until).toEqual(until);
+  expect(answerBubbleShape({ ...(await w.card()), until: undefined }).until).toBeNull();
+});
+
+test("a team may read a card only through its own session or its own task, and never a person's priority card", async () => {
+  const w = await world();
+  const said = (row: object = {}, session: object = {}, task: object = {}) => w.t.run(async (ctx: any) => {
+    const other = await ctx.db.insert("teams", { name: "Birch", created_at: w.now, invite_code: "y" });
+    await ctx.db.insert("team_memberships", { user_id: w.ana, team_id: other, role: "admin", joined_at: w.now, visibility: "full" });
+    const at = (o: any) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === "OTHER" ? other : v === "team:OTHER" ? `team:${other}` : v]));
+    const { _id: a, _creationTime: b, ...conv } = await ctx.db.get(w.asker);
+    const { _id: c, _creationTime: d, ...work } = await ctx.db.get(w.task);
+    const conversation_id = await ctx.db.insert("conversations", { ...conv, ...at(session) });
+    const task_id = await ctx.db.insert("tasks", { ...work, ...at(task) });
+    return await teamMayRead(ctx, { ...(await ctx.db.get(w.cardId)), conversation_id, task_id, ...at(row) } as any);
+  });
+  expect(await said()).toBe(true);
+  expect(await said({}, { team_id: "OTHER" })).toBe(false);
+  const hidden = { is_private: true };
+  expect(await said({ workflow_run_id: "run" }, hidden)).toBe(true);
+  expect(await said({}, hidden)).toBe(false);
+  expect(await said({ workflow_run_id: "run" }, hidden, { workspace: "team:OTHER" })).toBe(false);
+  expect(await said({ priority_card: { changes: [] } })).toBe(false);
+  expect(await said({ team_id: undefined })).toBe(false);
 });
