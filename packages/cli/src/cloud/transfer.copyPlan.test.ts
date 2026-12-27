@@ -28,3 +28,21 @@ test("a guessed setup file is copied and not said to stay; a start that moved le
     fs.rmSync(repo, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("a file the setup list names in a folder named like a credential is copied, and only its neighbours stay", async () => {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cloud-copy-plan-")));
+  try {
+    git(repo, "init", "-q", "--initial-branch=main");
+    write(repo, ".codecast/workspace.toml", '[setup]\ncopy = [".aws/config"]\n');
+    git(repo, "add", ".codecast/workspace.toml");
+    git(repo, "-c", "user.name=Cloud Test", "-c", "user.email=cloud@test.local", "-c", "commit.gpgsign=false", "commit", "-qm", "start");
+    write(repo, ".aws/config", "x\n");
+    write(repo, ".aws/credentials", "x\n");
+    const { skipped } = await planLaptopSeed(repo);
+    const plan = cloudCopyPlan(repo, skipped);
+    expect(plan.files).toContain(".aws/config");
+    expect(plan.stays).toEqual([{ path: ".aws/credentials", reason: "credential" }]);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+}, 60_000);

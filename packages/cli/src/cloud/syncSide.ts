@@ -198,6 +198,12 @@ const namesFile = (scope.always || []).map((p) => String(p).replace(/^\.\//, "")
   .map((p) => ({ whole: globRe(p), last: globRe(p.split("/").pop()), base: !p.includes("/") }));
 const isNamed = (rel) => { const name = rel.split("/").pop(); return namesFile.some((m) => m.last.test(name) && (m.base || m.whole.test(rel))); };
 const isCredentialName = (rel) => !!nameList && rel.split("/").some((seg) => nameList.some((re) => re.test(seg))) && !isNamed(rel);
+// A folder named like a credential is walked when an always pattern names it on the way to something inside, or
+// the caller sends a file in it itself; a bare * or ** names no folder. What is inside is still judged one by one.
+const namedFolders = (scope.always || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "").split("/"))
+  .flatMap((segs) => segs.slice(0, -1).map((seg, i) => ({ seg, depth: i + 1, re: globRe(segs.slice(0, i + 1).join("/")), last: globRe(seg), deep: segs.slice(0, i + 1).includes("**") })))
+  .filter((f) => !/^\**$/.test(f.seg));
+const credentialInside = (rel) => { const segs = rel.split("/"); return sentApart.some((p) => p.startsWith(rel + "/")) || namedFolders.some((f) => (f.deep || f.depth === segs.length) && f.last.test(segs[segs.length - 1]) && f.re.test(rel)); };
 // A dir some always pattern reaches into must be walked, not skipped whole.
 const alwaysInside = (rel) => (scope.always || []).some((p) => String(p).replace(/^\.\//, "").startsWith(rel + "/"));
 
@@ -230,7 +236,7 @@ async function snapshotOnce(commit, ref) {
       }
       const through = e.isSymbolicLink() && credentialThrough(r);
       if (through) throw new Error(through + " is reached through the link " + r + ", so a file that must stay on its own machine may also be here under another name; nothing was copied");
-      if (!indexed.has(r) && isCredentialName(r)) {
+      if (!indexed.has(r) && isCredentialName(r) && !(e.isDirectory() && !isSentApart(r) && credentialInside(r))) {
         if (isSentApart(r)) silent.push(r);
         else skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
         continue;

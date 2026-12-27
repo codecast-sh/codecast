@@ -433,6 +433,18 @@ describe("a cloud start leaves files named like a credential", () => {
     expect(left(s)).toEqual(["data/.env"]);
   });
 
+  test("in a folder named like one, the file a pattern or the caller names goes and the rest is named and stays", async () => {
+    const d = repo();
+    for (const f of [".aws/config", ".aws/credentials", ".aws/sso/a.json", "app/.env.d/dev", "app/.env.d/prod", ".ssh/config"]) write(d, f, "V\n");
+    const s = await start(d, { always: [".aws/config", "**/.env.d/dev"] });
+    expect(files(d, s.tree)).toEqual([".aws/config", ".gitignore", "a.txt", "app/.env.d/dev", "dist/keep.js"]);
+    expect(left(s)).toEqual([".aws/credentials", ".aws/sso/", ".ssh/", "app/.env.d/prod"]);
+    const apart = await start(d, undefined, [".aws/config"]);
+    expect(files(d, apart.tree)).toEqual([".gitignore", "a.txt", "dist/keep.js"]);
+    expect(left(apart)).toEqual([".aws/credentials", ".aws/sso/", ".ssh/", "app/.env.d/"]);
+    expect(left(await start(d, { always: ["**/config", "*/config"] }))).toEqual([".aws/", ".ssh/", "app/.env.d/"]);
+  });
+
   test("one the caller sends itself is out of the snapshot and not reported as left", async () => {
     const d = repo();
     for (const f of [".env", "secrets/app.pem", "other/app.pem"]) write(d, f, "V\n");
