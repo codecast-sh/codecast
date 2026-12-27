@@ -606,13 +606,14 @@ export function SessionCardView({
                   </span>
                 )}
                 {needWord && <span data-sv-need className={`shrink-0 text-meta font-semibold ${THREAD_STATE_STATUS_META.blocked.dot}`}>{needWord}</span>}
-                <span className="min-w-0 text-meta truncate leading-snug text-sol-text-secondary">
+                <span className={`min-w-0 text-meta leading-snug text-sol-text-secondary ${sectionStatus === "blocked" ? "line-clamp-2" : "truncate"}`}>
                   {stateView.cardLine}
                 </span>
               </div>
             )}
             {cardSummary && !stateView && !undelivered && !session.implementation_session && (
               <div data-sv-summary className="text-meta text-sol-text-muted line-clamp-2 leading-snug whitespace-pre-line">
+                {needWord && <span data-sv-need className={`mr-1.5 font-semibold ${THREAD_STATE_STATUS_META.blocked.dot}`}>{needWord}</span>}
                 <FormattedSummary text={cardSummary} />
               </div>
             )}
