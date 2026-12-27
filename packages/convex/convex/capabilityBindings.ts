@@ -17,6 +17,7 @@ import { internalMutation, mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { capDb, type CapabilityBindingDoc } from "./capabilitiesSchema";
 import { SWEEP_BATCH } from "./capabilityState";
+import { RECORDS_KEPT } from "./lib/recordsKept";
 
 /* ==========================================================================
  * Consent — one human's yes to one build on one machine (ct-42851)
@@ -128,24 +129,27 @@ export const listAdoptions = query({
  *  become the database. Same shape as sweepCapabilityState. */
 export const EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
+export async function deleteOldCapabilityEvents(ctx: { db: any }, kept = RECORDS_KEPT): Promise<{ deleted: number }> {
+  if (kept) return { deleted: 0 };
+  const cutoff = Date.now() - EVENT_RETENTION_MS;
+  const db = capDb(ctx.db);
+  let deleted = 0;
+  for (let hop = 0; hop < 16; hop++) {
+    const batch = await db
+      .query("capability_events")
+      .withIndex("by_created", (q: any) => q.lt("created_at", cutoff))
+      .take(SWEEP_BATCH);
+    if (batch.length === 0) break;
+    for (const row of batch) await db.delete(row._id);
+    deleted += batch.length;
+    if (batch.length < SWEEP_BATCH) break;
+  }
+  return { deleted };
+}
+
 export const sweepCapabilityEvents = internalMutation({
   args: {},
-  handler: async (ctx) => {
-    const cutoff = Date.now() - EVENT_RETENTION_MS;
-    const db = capDb(ctx.db);
-    let deleted = 0;
-    for (let hop = 0; hop < 16; hop++) {
-      const batch = await db
-        .query("capability_events")
-        .withIndex("by_created", (q: any) => q.lt("created_at", cutoff))
-        .take(SWEEP_BATCH);
-      if (batch.length === 0) break;
-      for (const row of batch) await db.delete(row._id);
-      deleted += batch.length;
-      if (batch.length < SWEEP_BATCH) break;
-    }
-    return { deleted };
-  },
+  handler: (ctx) => deleteOldCapabilityEvents(ctx),
 });
 
 /* ==========================================================================
