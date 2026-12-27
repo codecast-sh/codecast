@@ -117,6 +117,17 @@ test("a teammate who gets only the session's summary opens its picture by addres
   expect(await status(token, stranger)).toBe(404);
 });
 
+test("someone a private session was handed to opens its pictures, until it is taken back", async () => {
+  const token = await picture();
+  await share({ is_private: true, auto_shared: false, team_visibility: "private" });
+  expect(await status(token, mate)).toBe(404);
+  const row = await t.run((ctx) => ctx.db.insert("session_owners", { conversation_id: session, user_id: mate.user_id, added_by: ada.user_id, added_at: 1 } as any));
+  expect(await status(token, mate)).toBe(200);
+  expect(await status(token, stranger)).toBe(404);
+  await t.run((ctx) => ctx.db.delete(row));
+  expect(await status(token, mate)).toBe(404);
+});
+
 test("a public link to the session does not open its pictures", async () => {
   const token = await picture();
   await share({ share_token: "public" });

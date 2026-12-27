@@ -98,7 +98,10 @@ test("a publish stops at a closed picture, names it, and sends nothing", async (
   await expect(takePictures(deps(), page)).rejects.toThrow(ADDRESS);
   const bundle = { title: "Report", files: [{ path: "index.html", content_b64: Buffer.from("ok").toString("base64") }, { path: "style.css", content_b64: Buffer.from(`a{background:url(${ADDRESS})}`).toString("base64") }] } as any;
   await expect(takePictures(deps(), bundle)).rejects.toThrow("in style.css");
-  await takePictures(deps(), { title: "Report", content: "<p>No picture</p>" } as any);
+  // A page's own files and other sites can end in the same shape.
+  for (const src of [`img/i/${TOKEN}.png`, `./i/${TOKEN}.jpg`, `/i/${TOKEN}.png`, `../i/${TOKEN}`, `//cdn.acme.test/i/${TOKEN}`, `https://codecast.sh/i/${TOKEN}.png`]) {
+    await takePictures(deps(), { title: "Report", content: `<img src="${src}">` } as any);
+  }
   expect(calls).toEqual([]);
 });
 
@@ -110,4 +113,6 @@ test("only this app's own picture addresses are recognised", () => {
     expect(closedPictureToken(other)).toBeNull();
   }
   expect(closedPictureAddresses(`![a](${ADDRESS}) <img src="${ADDRESS}"> https://acme.test/i/${TOKEN}`)).toEqual([ADDRESS]);
+  for (const named of [`<img src="/i/${TOKEN}">`, `<img src=/i/${TOKEN}>`, `url(/i/${TOKEN})`, `See /i/${TOKEN}.`]) expect(closedPictureAddresses(named)).toEqual([`/i/${TOKEN}`]);
+  expect(closedPictureAddresses(`See ${ADDRESS}.`)).toEqual([ADDRESS]);
 });

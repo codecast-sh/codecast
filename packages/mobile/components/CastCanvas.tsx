@@ -15,10 +15,8 @@ import { openLink } from '@/lib/links';
 import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
 import { buildCanvasShell } from '@/lib/canvasShell';
 import { CONVEX_ORIGIN } from '@/lib/convex';
-import { closedPictureAddresses } from '@codecast/shared/contracts/closedPictures';
-import { closedPictureOf } from '@codecast/web/lib/closedPictures';
 import { useClosedPictures } from '@codecast/web/hooks/useClosedPicture';
-import { fillClosedPictures } from '@/lib/canvasClosedPictures';
+import { closedPicturesDrawn, fillClosedPictures } from '@/lib/canvasClosedPictures';
 import { solTokens } from '@/lib/solColor';
 import { optionalNative } from '@/lib/optionalNative';
 
@@ -101,8 +99,8 @@ export function CastCanvas({ code }: { code: string }) {
   const excerpt = useMemo(() => extractExcerpt(code), [code]);
   // The canvas document may load nothing but inline and stored images, so a
   // closed picture goes in as the bytes fetched with the reader's sign-in.
-  const closed = useMemo(() => (fullscreen ? closedPictureAddresses(code) : []), [fullscreen, code]);
-  const pictures = useClosedPictures(closed.map((address) => closedPictureOf(address)!));
+  const closed = useMemo(() => (fullscreen ? closedPicturesDrawn(code) : []), [fullscreen, code]);
+  const pictures = useClosedPictures(closed);
   const drawn = fillClosedPictures(code, closed, pictures, { surface: Theme.bgAlt, text: Theme.textMuted });
   // Build the document only when the modal opens; it bakes the palette's
   // --sol-* tokens, so a scheme or look flip rebuilds it.

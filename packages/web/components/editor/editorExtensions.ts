@@ -1,4 +1,4 @@
-import { ReactRenderer, ReactNodeViewRenderer } from "@tiptap/react";
+import { ReactRenderer, ReactNodeViewRenderer, mergeAttributes } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Node } from "@tiptap/core";
 import Link from "@tiptap/extension-link";
@@ -10,7 +10,7 @@ import Typography from "@tiptap/extension-typography";
 import Highlight from "@tiptap/extension-highlight";
 import ImageExtension from "@tiptap/extension-image";
 import { closedPictureOf } from "../../lib/closedPictures";
-import { hydrateClosedPictures } from "../../lib/closedPictureDom";
+import { ClosedPictureNodeView } from "./ClosedPictureNodeView";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import { Table } from "@tiptap/extension-table";
 import { TableRow } from "@tiptap/extension-table-row";
@@ -26,7 +26,6 @@ import { SlashCommandExtension } from "./SlashCommandExtension";
 import { DateMentionExtension } from "./DateMentionExtension";
 import { TabIndentExtension } from "./TabIndentExtension";
 import { ImageUploadPlaceholder } from "./ImageUploadPlugin";
-import { AUTH_JWT_STORAGE_KEY, CONVEX_URL } from "../../lib/localAuth";
 import { DocTitleExtension, TitleFirstDocument } from "./DocTitleExtension";
 import { DRAFTING_MARKS } from "./DraftingExtension";
 import { splitOnImagePlaceholders } from "../../lib/imagePlaceholder";
@@ -159,19 +158,18 @@ const MarkdownLink = Link.extend({
 
 /**
  * An image as Tiptap draws it, except a closed picture's: its address opens
- * nothing by itself, so the picture is drawn from the copy fetched with the
- * reader's sign-in. The document keeps the address.
+ * nothing by itself, so it is drawn as it is in a message, with the reader's
+ * sign-in. The document keeps the address.
  */
 const ClosedAwareImage = ImageExtension.extend({
   addNodeView() {
-    return ({ HTMLAttributes }) => {
-      const dom = document.createElement("span");
-      const img = document.createElement("img");
-      for (const [name, value] of Object.entries(HTMLAttributes)) if (value != null) img.setAttribute(name, String(value));
-      if (!closedPictureOf(HTMLAttributes.src)) return { dom: img };
-      dom.append(img);
-      const release = hydrateClosedPictures(dom, CONVEX_URL, localStorage.getItem(AUTH_JWT_STORAGE_KEY));
-      return { dom, ignoreMutation: () => true, destroy: release };
+    const closed = ReactNodeViewRenderer(ClosedPictureNodeView);
+    const own = this.options.HTMLAttributes;
+    return (props) => {
+      if (closedPictureOf(props.HTMLAttributes.src)) return closed(props);
+      const dom = document.createElement("img");
+      for (const [name, value] of Object.entries(mergeAttributes(own, props.HTMLAttributes))) if (value != null) dom.setAttribute(name, String(value));
+      return { dom };
     };
   },
 });
