@@ -113,13 +113,19 @@ test("a message still to be delivered holds a restart, and so does a check that 
 test("the host's own update setting decides, and one nobody could read counts as off", () => {
   const cast = (config: string) => put(".local/bin/cast", `#!/bin/sh\n[ "$1" = config ] && [ "$CODECAST_NO_AUTO_UPDATE" = 1 ] && cat <<'EOL'\n${config}\nEOL\n`, 0o755);
   const read = () => readHostUpdates(host, exec);
-  const rest = "  wip_snapshots_enabled: false";
+  const rest = "  web_url: https://codecast.sh";
   cast(`Configuration:\n${rest}`);
   expect(read()).toBe("on");
   cast(`Configuration:\n  auto_update: true\n${rest}`);
   expect(read()).toBe("on");
   cast(`Configuration:\n  auto_update: false (managed by Acme)\n${rest}`);
   expect(read()).toBe("off");
+  // A cast before 1.1.200 prints no auto_update line, whatever its settings file says.
+  cast(`Configuration:\n${rest}`);
+  put(".codecast/config.json", JSON.stringify({ auto_update: false }, null, 2));
+  expect(read()).toBe("off");
+  put(".codecast/config.json", JSON.stringify({ auto_update: true }, null, 2));
+  expect(read()).toBe("on");
   cast("Configuration:");
   expect(read()).toBe("unreadable");
   fs.rmSync(path.join(home, ".local/bin/cast"));
