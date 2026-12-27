@@ -32,8 +32,8 @@ function boxFor(picture: ClosedPicture, onRetry: () => void): HTMLElement {
   return box;
 }
 
-/** Fill in every closed picture under `root`. Returns the release for when the markup goes. */
-export function hydrateClosedPictures(root: ParentNode, server: string, jwt: string | null): () => void {
+/** Fill in every closed picture under `root`; `signIn` is usePictureSignIn's, and a new one means filling in again. Returns the release for when the markup goes. */
+export function hydrateClosedPictures(root: ParentNode, { server, jwt, pending }: { server: string; jwt: string | null; pending: boolean }): () => void {
   const releases: Array<() => void> = [];
   for (const img of root.querySelectorAll<HTMLImageElement>("img[src]")) {
     const token = closedPictureOf(img.getAttribute("src"));
@@ -42,7 +42,7 @@ export function hydrateClosedPictures(root: ParentNode, server: string, jwt: str
     let shown: HTMLElement = img;
     const show = (el: HTMLElement) => { if (shown !== el) shown.replaceWith(el); shown = el; };
     const draw = () => {
-      const picture = peekClosedPicture(token, jwt);
+      const picture = peekClosedPicture(token, jwt, pending);
       if (picture.state === "loading") return;
       if (picture.state === "ready") { img.src = picture.url; show(img); return; }
       show(boxFor(picture, () => { if (jwt) retryClosedPicture(server, token, jwt); }));

@@ -80,9 +80,14 @@ async function fetchPicture(server: string, token: string, jwt: string): Promise
 
 const keyOf = (token: string, jwt: string) => `${accountOf(jwt)}:${token}`;
 
-/** What is known of a picture for this sign-in, without asking. */
-export function peekClosedPicture(token: string, jwt: string | null): ClosedPicture {
-  return jwt ? entries.get(keyOf(token, jwt))?.picture ?? LOADING : SIGNED_OUT;
+/**
+ * What is known of a picture for this sign-in, without asking. While a sign-in
+ * is `pending` (useSignInPending) a 401 or a missing token is no answer yet:
+ * one that ran out is renewed in a moment, and the picture asked for again.
+ */
+export function peekClosedPicture(token: string, jwt: string | null, pending: boolean): ClosedPicture {
+  const picture = jwt ? entries.get(keyOf(token, jwt))?.picture ?? LOADING : SIGNED_OUT;
+  return pending && picture.state === "signed-out" ? LOADING : picture;
 }
 
 /**
