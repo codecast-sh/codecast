@@ -53,6 +53,7 @@
     "./contracts/keyBindings": "./contracts/keyBindings.ts",
     "./contracts/inboxSplit": "./contracts/inboxSplit.ts",
     "./contracts/plainText": "./contracts/plainText.ts",
+    "./contracts/messageGist": "./contracts/messageGist.ts",
     "./contracts/commitDiffs": "./contracts/commitDiffs.ts",
     "./contracts/orgProposal": "./contracts/orgProposal.ts",
     "./contracts/inboxPlacement": "./contracts/inboxPlacement.ts",

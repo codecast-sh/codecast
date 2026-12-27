@@ -5945,9 +5945,9 @@ html[lang="zh-CN"] {
 }
 
 /* A message from another session: a quiet block on a hairline, its label
-   and the sender's name in muted ink. The pin on a session row's state line
+   and the sender's name in muted ink, on the page until it is opened. The pin on a session row's state line
    is a mark, so it reads in dim ink too. */
-.minimal-style [data-cc-conversation] [data-cc-session-msg] {
+.minimal-style [data-cc-conversation] [data-cc-session-msg] [data-quiet-row-body] {
   border-left-color: var(--cc-panel-rule);
   background: var(--sol-bg-alt);
 }
@@ -7906,6 +7906,26 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   box-shadow: none;
   border-left-width: 2px;
   border-left-color: var(--sol-class-yellow) !important;
+}
+
+/* A message from another session or a trigger firing (quietRow.tsx): a summary
+   to read and a labelled control, so it keeps its own outline and may take a
+   second line. The control stands for the chevron. */
+.modern-style [data-sv-feed] [data-quiet-row] { margin: 4px 0; }
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] {
+  align-items: flex-start;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--sol-border);
+  background: var(--cc-m-tint);
+}
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::before,
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::after { content: none; }
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-quiet-row-toggle] { order: 70; }
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] {
+  flex: 1 1 0;
+  white-space: normal;
+  color: var(--sol-text);
 }
 
 /* ---- MODERN · HEADER -------------------------------------------------------

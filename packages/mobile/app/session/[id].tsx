@@ -36,7 +36,7 @@ import { MobileAgentSpeaker, MobileIdentityFace, MobileSessionIdentityLine, useS
 import { RoleFace } from '@/components/org/RoleFace';
 import { SessionFlowContext } from '@/components/flow/FlowContext';
 import { useInboxStore, isConvexId, retryPendingSend } from '@codecast/web/store/inboxStore';
-import { CODECAST_BASE_URL, sharePath } from '@codecast/shared/entities';
+import { CODECAST_BASE_URL, sharePath, splitAtEntityRefs } from '@codecast/shared/entities';
 import { sessionIdentity } from '@codecast/web/lib/sessionIdentity';
 import { teamShareState } from '@codecast/web/lib/teamFeedRows';
 import { teamVisibilityFor } from '@codecast/web/lib/teamVisibility';
@@ -125,6 +125,7 @@ import { StoppedHereRow } from '@/components/session/StoppedHereRow';
 import { RecapTile } from '@/components/session/RecapTile';
 import { promptMessageId } from '@/lib/recapTile';
 import { useStoppedHere } from '@codecast/web/hooks/useStoppedHere';
+import { useMessageGist } from '@codecast/web/hooks/useMessageGist';
 import { useVisitKey } from '@codecast/web/hooks/useVisitKey';
 import { useScreenOnShow } from '@/hooks/useScreenOnShow';
 import { stoppedHereIndex } from '@codecast/web/lib/stoppedHere';
@@ -968,41 +969,72 @@ function SkillBlockCard({ name, description, path }: { name?: string; descriptio
 // What a `cast send --fyi` / `--done` asks back (web SESSION_INTENT_TAG).
 const SESSION_INTENT_LABEL: Record<string, string> = { inform: 'FYI', done: 'Done' };
 
-function SessionMessageBlock({ from, name, body, timestamp, variant, intent }: { from: string; name?: string; body: string; timestamp?: number; variant?: 'agent'; intent?: string }) {
+// A machine's message as a small row (web's QuietRow): who it is from and when,
+// a summary of what was sent, and a labelled control. A tap opens the whole
+// thing under it.
+function QuietRow({ icon, accent, head, gist, opens, timestamp, testID, children }: { icon: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; opens: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
   const Theme = useTheme();
-  const intentLabel = intent ? SESSION_INTENT_LABEL[intent] : undefined;
-  const isAgentReport = variant === 'agent';
-  const accent = isAgentReport ? Theme.violet : Theme.cyan;
-  const hasRealSender = !isAgentReport && !!from && from !== 'unknown';
+  const [open, setOpen] = useState(false);
   return (
-    <RNView style={[styles.sessionMessageBlock, isAgentReport && { borderLeftColor: accent + '99', backgroundColor: accent + '0d' }]}>
+    <RNView testID={testID} style={styles.quietRow}>
+      <Pressable onPress={() => setOpen(!open)} style={styles.quietRowPress} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+        <RNView style={styles.quietRowHead}>
+          <Feather name={icon} size={12} color={Theme.textDim} />
+          <RNView style={{ flexShrink: 1, minWidth: 0 }}>{head}</RNView>
+          {timestamp != null && timestamp > 0 && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
+        </RNView>
+        {!!gist && <RNText style={styles.quietRowGist} numberOfLines={3}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
+        <RNView style={styles.quietRowToggle}>
+          <RNText style={styles.quietRowToggleText}>{open ? 'Hide' : 'Show'} {opens}</RNText>
+          <Feather name={open ? 'chevron-up' : 'chevron-down'} size={12} color={Theme.textMuted} />
+        </RNView>
+      </Pressable>
+      {open && <RNView style={[styles.quietRowBody, { borderLeftColor: accent + '66' }]}>{children}</RNView>}
+    </RNView>
+  );
+}
+
+// A finished call's summary: its words are the point, so they stay on the page.
+function HuddleSummaryBlock({ title, body, timestamp }: { title: string; body: string; timestamp?: number }) {
+  const Theme = useTheme();
+  return (
+    <RNView style={styles.sessionMessageBlock}>
       <RNView style={styles.sessionMessageHeader}>
-        <Feather name={isAgentReport ? 'cpu' : 'corner-down-right'} size={13} color={accent + 'b3'} />
-        <RNText style={[styles.sessionMessageLabel, isAgentReport && { color: accent + 'b3' }]}>{isAgentReport ? 'Report from' : 'Message from'}</RNText>
-        {hasRealSender ? (
-          // Resolves the sender's title server-side and taps through to the
-          // session — same as web's EntityIdPill in this header.
-          <EntityPill shortId={from} fallback={name} />
-        ) : (
-          <RNView style={[styles.sessionMessageBadge, isAgentReport && { borderColor: accent + '4d', backgroundColor: accent + '1a' }]}>
-            <RNText style={[styles.sessionMessageBadgeText, isAgentReport && { color: accent }]}>{(isAgentReport ? from : name) || 'codecast'}</RNText>
-          </RNView>
-        )}
-        {intentLabel && (
-          <RNView style={[styles.sessionMessageBadge, intent === 'done'
-            ? { borderColor: Theme.green + '4d', backgroundColor: Theme.green + '1a' }
-            : { borderColor: Theme.textDim + '4d', backgroundColor: 'transparent' }]}>
-            <RNText style={[styles.sessionMessageBadgeText, { color: intent === 'done' ? Theme.green : Theme.textDim }]}>{intentLabel}</RNText>
-          </RNView>
-        )}
-        {timestamp != null && timestamp > 0 && (
-          <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
-        )}
+        <Feather name="corner-down-right" size={13} color={Theme.cyan + 'b3'} />
+        <RNText style={styles.sessionMessageLabel}>Message from</RNText>
+        <RNView style={styles.sessionMessageBadge}>
+          <RNText style={styles.sessionMessageBadgeText}>{`Huddle — ${title}`}</RNText>
+        </RNView>
+        {timestamp != null && timestamp > 0 && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
       </RNView>
-      <CollapsibleBody fadeColor={blendOver(accent + '0d', Theme.bg)}>
+      <CollapsibleBody fadeColor={blendOver(Theme.cyan + '0d', Theme.bg)}>
         <MarkdownContent text={body} baseStyle={styles.sessionMessageBody} isUser={false} />
       </CollapsibleBody>
     </RNView>
+  );
+}
+
+function SessionMessageBlock({ from, name, body, timestamp, variant, intent, messageId, conversationId }: { from: string; name?: string; body: string; timestamp?: number; variant?: 'agent'; intent?: string; messageId?: string; conversationId?: string }) {
+  const Theme = useTheme();
+  const intentLabel = intent ? SESSION_INTENT_LABEL[intent] : undefined;
+  const isAgentReport = variant === 'agent';
+  const hasRealSender = !isAgentReport && !!from && from !== 'unknown';
+  const gist = useMessageGist(body, messageId, conversationId);
+  return (
+    <QuietRow
+      icon={isAgentReport ? 'cpu' : 'corner-down-right'}
+      accent={isAgentReport ? Theme.violet : Theme.cyan}
+      timestamp={timestamp}
+      opens="message"
+      gist={gist}
+      head={hasRealSender
+        // Resolves the sender's title server-side and taps through to the session, as web's pill does.
+        ? <RNText style={styles.quietRowName} numberOfLines={1}><EntityPill shortId={from} fallback={name} /></RNText>
+        : <RNText style={styles.quietRowName} numberOfLines={1}>{(isAgentReport ? from : name) || 'codecast'}</RNText>}
+    >
+      {intentLabel && <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]}>{intentLabel}</RNText>}
+      <MarkdownContent text={body} baseStyle={styles.sessionMessageBody} isUser={false} />
+    </QuietRow>
   );
 }
 
@@ -1071,28 +1103,23 @@ function VaultReadyLine({ vault, timestamp }: { vault: VaultReadyMessage; timest
 // The frame is read by the shared parser, so the parts it carries (the session
 // the run fired for, worker reports, the role card, an area change) draw as
 // themselves rather than as raw tags in the prompt.
-function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: string; timestamp?: number }) {
+function ScheduledTaskBlock({ content: rawContent, timestamp, messageId, conversationId }: { content: string; timestamp?: number; messageId?: string; conversationId?: string }) {
   const Theme = useTheme();
-  const [showPrompt, setShowPrompt] = useState(false);
   const content = rawContent.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
   const frame = parseScheduledTask(content);
-  const title = frame?.title || 'Trigger Run';
+  const title = frame?.title || 'Trigger run';
   const prompt = frame ? withoutStashedRunNote(frame.body) : content.replace(/<[^>]+>/g, '').trim();
   const w = frame?.waiting;
   const firedAt = timestamp ?? 0;
-  const tint = Theme.violet + '0d';
+  const worker = frame?.workers?.[0];
+  // What it fired for says more than the trigger's standing prompt, which is the same every firing.
+  const about = w ? `${w.title} ${waitingWords(w, firedAt)}`
+    : worker ? [worker.title, WORKER_SETTLE_WORDS[worker.why] ?? worker.why.replace(/_/g, ' '), frame!.workers!.length > 1 ? `and ${frame!.workers!.length - 1} more` : ''].filter(Boolean).join(' ')
+    : frame?.change?.line ?? frame?.focus;
+  const written = useMessageGist(prompt, about || frame?.role ? undefined : messageId, conversationId);
   return (
-    <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.violet + '99', backgroundColor: tint }]}>
-      <RNView style={styles.sessionMessageHeader}>
-        <Feather name="zap" size={13} color={Theme.violet + 'b3'} />
-        <RNText style={[styles.sessionMessageLabel, { color: Theme.violet + 'b3' }]}>Trigger</RNText>
-        {frame?.trigger
-          ? <RNText style={styles.sessionMessageTitle} numberOfLines={1}><EntityPill shortId={frame.trigger} fallback={title} /></RNText>
-          : <RNText style={styles.sessionMessageTitle} numberOfLines={1}>{title}</RNText>}
-        {timestamp != null && timestamp > 0 && (
-          <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
-        )}
-      </RNView>
+    <QuietRow icon="zap" accent={Theme.orange} timestamp={timestamp} opens="prompt" gist={about ?? written}
+      head={<RNText style={styles.quietRowName} numberOfLines={1}>{frame?.trigger ? <EntityPill shortId={frame.trigger} fallback={title} /> : title}</RNText>}>
       {frame?.role && (
         <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]} numberOfLines={1}>
           {frame.role.name} @{frame.role.handle}{frame.role.reports_to ? `, reports to ${frame.role.reports_to}` : ''}
@@ -1120,22 +1147,8 @@ function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: strin
           {!!wk.state && <RNText style={[styles.sessionMessageBody, { color: Theme.textMuted }]} selectable>{wk.state}</RNText>}
         </RNView>
       ))}
-      {/* A run that names a session leads with it; the trigger's standing
-          prompt is the same every firing, so it folds, as on web. */}
-      {!!prompt && (w || frame?.workers?.length || frame?.role ? (
-        <>
-          <Pressable onPress={() => setShowPrompt(!showPrompt)} hitSlop={6} style={styles.triggerPromptToggle}>
-            <Feather name={showPrompt ? 'chevron-down' : 'chevron-right'} size={11} color={Theme.textDim} />
-            <RNText style={{ fontSize: 11, color: Theme.textDim }}>Trigger prompt</RNText>
-          </Pressable>
-          {showPrompt && <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />}
-        </>
-      ) : (
-        <CollapsibleBody fadeColor={blendOver(tint, Theme.bg)}>
-          <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />
-        </CollapsibleBody>
-      ))}
-    </RNView>
+      {!!prompt && <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />}
+    </QuietRow>
   );
 }
 
@@ -4411,15 +4424,15 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         );
       }
       case 'session_message':
-        return <SessionMessageBlock variant={kind.variant} from={kind.from} name={kind.name} body={kind.body} timestamp={item.timestamp} intent={kind.intent} />;
+        return <SessionMessageBlock variant={kind.variant} from={kind.from} name={kind.name} body={kind.body} timestamp={item.timestamp} intent={kind.intent} messageId={item._id} conversationId={conversation?._id} />;
       case 'huddle_summary':
-        return <SessionMessageBlock from="unknown" name={`Huddle — ${kind.huddle.title}`} body={kind.huddle.body} timestamp={item.timestamp} />;
+        return <HuddleSummaryBlock title={kind.huddle.title} body={kind.huddle.body} timestamp={item.timestamp} />;
       case 'chat_wake':
         return <ChatWakeBlock wake={kind.wake} timestamp={item.timestamp} />;
       case 'vault_ready':
         return <VaultReadyLine vault={kind.vault} timestamp={item.timestamp} />;
       case 'scheduled_task':
-        return <ScheduledTaskBlock content={item.content || ''} timestamp={item.timestamp} />;
+        return <ScheduledTaskBlock content={item.content || ''} timestamp={item.timestamp} messageId={item._id} conversationId={conversation?._id} />;
       case 'task_notification':
         return <TaskNotificationLine content={item.content || ''} timestamp={item.timestamp} childConversationMap={conversation.child_conversation_map} />;
       case 'compaction_summary':
@@ -6355,6 +6368,49 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     color: Theme.textDim,
     marginLeft: 'auto',
   },
+  quietRow: {
+    marginVertical: 3,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.border,
+    borderRadius: 8,
+    backgroundColor: Theme.bgAlt + '66',
+  },
+  quietRowPress: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 3,
+  },
+  quietRowHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  quietRowName: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: Theme.textMuted,
+  },
+  quietRowGist: {
+    fontSize: 14,
+    lineHeight: 19,
+    color: Theme.text,
+  },
+  quietRowToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 1,
+  },
+  quietRowToggleText: {
+    fontSize: 12,
+    color: Theme.textMuted,
+  },
+  quietRowBody: {
+    marginHorizontal: 10,
+    marginBottom: 8,
+    paddingLeft: 10,
+    borderLeftWidth: 2,
+  },
   sessionMessageBody: {
     fontSize: 13,
     color: Theme.textSecondary,
@@ -6367,13 +6423,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   triggerFrameLine: {
     fontSize: 12,
     lineHeight: 18,
-  },
-  triggerPromptToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    alignSelf: 'flex-start',
-    paddingVertical: 2,
   },
   apiErrorCard: {
     borderWidth: 1,

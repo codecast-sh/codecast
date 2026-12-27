@@ -132,6 +132,9 @@ export const DETAIL_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_CACHED_TASK_THREADS = DETAIL_ROW_CAPS.taskComments;
 export const MAX_CACHED_PULL_REQUEST_DETAILS = DETAIL_ROW_CAPS.pullRequestDetails;
 
+/** Summaries of machine messages: a short line each, for the conversations read lately. An older one is asked for again. */
+const MAX_CACHED_MESSAGE_GISTS = 3000;
+
 const detailRetention = (maxRows: number) => (rows: any[], now: number): { keep: any[]; drop: string[] } =>
   partitionCacheRetention(rows, now, {
     ttlMs: DETAIL_CACHE_TTL_MS,
@@ -333,6 +336,7 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   priorityDetails: detailRetention(DETAIL_ROW_CAPS.priorityDetails),
   priorityShips: detailRetention(DETAIL_ROW_CAPS.priorityShips),
   commitCi: detailRetention(DETAIL_ROW_CAPS.commitCi),
+  messageGists: detailRetention(MAX_CACHED_MESSAGE_GISTS),
   externalEvents: partitionExternalEventRetention,
   settingsData: (rows) => {
     const keep: any[] = [];

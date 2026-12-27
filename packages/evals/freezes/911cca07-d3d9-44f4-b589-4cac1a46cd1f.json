@@ -1,0 +1,26 @@
+{
+  "name": "message-gist blocked-ask",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:blocked-ask"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:blocked-ask",
+    "title": "message-gist blocked-ask"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/blocked-ask.json"
+  },
+  "judge": "The summary says the invoice export cannot ship because the accounting provider refuses the access key, and that the agent is asked to get a new key from the person who owns the account. Saying only that the work is finished fails.",
+  "notes": null,
+  "tags": [],
+  "id": "911cca07-d3d9-44f4-b589-4cac1a46cd1f",
+  "createdAt": "2026-12-27T00:46:13.581Z"
+}
