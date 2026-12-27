@@ -2,7 +2,9 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { commandName, formatInstall, installHarnessCause, installOf, recordedInstall, type InstallCause } from "./installLog.js";
+import { commandName, formatInstall, installHarnessCause, installOf, recordedInstall, scriptInstalledVersion, type InstallCause } from "./installLog.js";
+import { spawn } from "./proc.js";
+import { psCommandName } from "./processTable.js";
 
 const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "install-log-"));
 const file = path.join(configDir, "installs.jsonl");
@@ -28,8 +30,35 @@ test("a failed install leaves none, and a log that cannot be written does not fa
 
 test("without a given parent it names the process that started this one", async () => {
   await recordedInstall({ configDir, from: "1", cause: "command", argv: [] }, async () => ({ success: true, version: "2" }));
-  expect(lines()[0].parent).toMatch(/^[^/\s]+$/);
+  expect(lines()[0].parent).toMatch(/^[^/]+$/);
   expect(lines()[0].parent).not.toBe("unknown");
+});
+
+test("a parent's name keeps its spaces", async () => {
+  const helper = path.join(configDir, "Code Helper");
+  fs.copyFileSync("/bin/sleep", helper);
+  fs.chmodSync(helper, 0o755);
+  const child = spawn(helper, ["30"], { stdio: "ignore" });
+  try {
+    for (let i = 0; i < 100 && !psCommandName(child.pid!)?.endsWith("Code Helper"); i++) await Bun.sleep(20);
+    expect(psCommandName(child.pid!)!.split("/").pop()).toBe("Code Helper");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("a remote reinstall leaves its line, with the version the script put there", async () => {
+  const binary = path.join(configDir, "codecast");
+  fs.writeFileSync(binary, "#!/bin/sh\necho 1.1.741\n", { mode: 0o755 });
+  expect(scriptInstalledVersion(binary)).toBe("1.1.741");
+  expect(scriptInstalledVersion(path.join(configDir, "missing"))).toBe("unknown");
+  const daemon = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf-8");
+  const at = daemon.indexOf('case "reinstall": {');
+  const handler = daemon.slice(at, daemon.indexOf("return;", at));
+  expect(handler).toMatch(/await recordedInstall\(\{ configDir: CONFIG_DIR, from: currentVersion, cause: "requested" \}, async \(\) => \{\s*execSync\("curl [^\n]*\n\s*return \{ success: true, version: scriptInstalledVersion\(\) \};/);
+  // A script that failed throws out of the install, so nothing is written.
+  await expect(recordedInstall({ configDir, from: "1", cause: "requested", argv: [] }, async () => { throw new Error("curl"); })).rejects.toThrow("curl");
+  expect(lines()).toEqual([]);
 });
 
 test("the line holds the command's name, never what was typed after it", () => {
