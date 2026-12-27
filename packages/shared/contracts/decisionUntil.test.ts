@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { invalidUntil, nextUntil, untilReworded, untilSooner, untilWords, type DecisionUntil } from "./decisionUntil";
+import { invalidUntil, nextUntil, reaskedUntil, untilReworded, untilSooner, untilWords, type DecisionUntil } from "./decisionUntil";
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 11, 28, 15, 0);
@@ -26,6 +26,7 @@ describe("what a card says about its time", () => {
     expect(told("role")).toContain("The lead who looks after this work has been asked");
   });
   test("a moved time names the one before it", () => {
+    expect(untilWords({ at: FIVE, moved_from: FIVE + HOUR }, NOW, NY)).toMatchObject({ lead: "Answer by Mon, Dec 28, 5:00 PM EST", moved: "Moved from Mon, Dec 28, 6:00 PM EST" });
     expect(untilWords({ at: FIVE, then, moved_from: FIVE + 3 * HOUR }, NOW, NY)!.moved).toBe("Moved from Mon, Dec 28, 8:00 PM EST");
   });
   test("a list row counts down in one unit", () => {
@@ -57,12 +58,18 @@ describe("an ask or an edit", () => {
     expect(untilReworded(undefined, { at: FIVE })).toBe(false);
     expect(untilReworded({ at: FIVE }, undefined)).toBe(false);
   });
-  test("sooner is an earlier time or a first one, never a later one or none", () => {
+  test("sooner is an earlier time or a first one the card shows, never a later one or none", () => {
     expect(untilSooner(card, { at: FIVE - 1 })).toBe(true);
-    expect(untilSooner(undefined, { at: FIVE })).toBe(true);
+    expect(untilSooner(undefined, { at: FIVE, then })).toBe(true);
+    expect(untilSooner(undefined, { at: FIVE })).toBe(false); // the card shows nothing yet
     expect(untilSooner(card, { at: FIVE + 1 })).toBe(false);
     expect(untilSooner(card, card)).toBe(false);
     expect(untilSooner(card, undefined)).toBe(false);
+  });
+  test("asked again without a time keeps one ahead and drops one that passed; a new one keeps the sentence", () => {
+    expect(reaskedUntil(card, undefined, NOW)).toBe(card);
+    expect(reaskedUntil(card, undefined, FIVE)).toBeUndefined();
+    expect(reaskedUntil(card, { at: FIVE + HOUR }, FIVE)).toEqual({ at: FIVE + HOUR, then, moved_from: FIVE });
   });
   test("a passed or unreadable time is refused", () => {
     expect(invalidUntil({ at: NOW }, NOW)).toContain("already passed");
