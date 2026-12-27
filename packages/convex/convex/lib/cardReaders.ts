@@ -24,7 +24,9 @@ export type ReaderVerdict = (typeof READER_VERDICTS)[number];
  *  findings and the presenter's answer to them, handed to the next readers. held_delivery is who hears the card once
  *  it passes, computed when it was asked. read_rescue is what the sweep did about a read of this version that stalled
  *  (cardRescue.ts): the times it started readers, and the owner it last told. unpassed marks a card shown to its people
- *  without its readers' pass. */
+ *  without its readers' pass. read_limit_day is the UTC day its asker and lead were last told that a daily limit holds
+ *  its readers back; an edit keeps it, so they hear it once a day. read_waits_until is when that limit resets, while the
+ *  card really waits for it, and 0 once it no longer does: a value, since a client's merge keeps a key that went away. */
 export const cardReadFields = {
   check_version: v.optional(v.number()),
   readers: v.optional(v.array(v.object({ angle: v.string(), conversation_id: v.id("conversations") }))),
@@ -37,8 +39,13 @@ export const cardReadFields = {
     started_at: v.optional(v.number()),
     told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), id: v.string(), at: v.number() })),
   })),
+  read_limit_day: v.optional(v.string()),
+  read_waits_until: v.optional(v.number()),
   unpassed: v.optional(v.object({ why: v.union(v.literal("unread"), v.literal("refused")), at: v.number() })),
 };
+
+/** The patch that takes "waiting for the daily limit" off a card, empty when it is not on it. */
+export const limitWaitOver = (row: Pick<DecisionRow, "read_waits_until">) => (row.read_waits_until ? { read_waits_until: 0 } : {});
 
 export type HeldDelivery = NonNullable<DecisionRow["held_delivery"]>;
 
@@ -124,6 +131,7 @@ export function nextReadFields(row: DecisionRow, reply: string | undefined) {
     prior_checks: (row.checks ?? []).map((c) => ({ angle: c.angle, verdict: c.verdict, findings: c.findings, version: row.check_version ?? 0 })),
     check_reply: reply?.trim() || undefined,
     read_rescue: undefined,
+    ...limitWaitOver(row),
     unpassed: undefined,
   };
 }
