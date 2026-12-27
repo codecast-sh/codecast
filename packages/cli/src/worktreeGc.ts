@@ -484,7 +484,8 @@ export async function releaseSessionMadeWorktrees(
   const agents = subagentIds(deps.claudeProjects ?? path.join(process.env.HOME || "", ".claude", "projects"), sessionId);
   if (agents.size > 0) {
     const { parseWorktreeList } = await import("./land/scan.js");
-    for (const e of parseWorktreeList(await git(repoRoot, ["worktree", "list", "--porcelain"]))) {
+    const { listWorktrees } = await import("./workspace/acquireLeftovers.js");
+    for (const e of parseWorktreeList(await listWorktrees(repoRoot, 30_000))) {
       const id = /\/\.claude\/worktrees\/agent-([0-9a-z]+)$/.exec(e.path)?.[1];
       if (id && agents.has(id)) candidates.add(e.path);
     }
