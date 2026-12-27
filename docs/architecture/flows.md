@@ -900,7 +900,8 @@ the host registry, so no login, home mirror or session goes there. The run's
 output names the machine, the host and the undo (`cast hosts rm <id>`, which is
 remembered), and with no AWS access there the stop says so. Where cloud hosts
 are turned off, nothing is added or sent, and the stop gives that as the reason. Hosts share one 20-minute budget per ask. With no verdict anywhere,
-flow-check waits a minute and asks again, so a full machine waits for room, and
+flow-check asks again a minute after the last ask began, at once when that ask
+already waited longer in the queue, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
 rather than ending the run. A `cast check` something killed is asked again the same
 way (a watcher that died, a missing tool or an exit it does not know gets one more
