@@ -1,5 +1,5 @@
 import { recoverQuietTurn, type Recovery } from "./lib/recoverQuietTurn";
-import { isParkedStatus, scheduleParkCheck } from "./lib/parkCheck";
+import { isParkedStatus, recoveryFor, scheduleParkCheck } from "./lib/parkCheck";
 import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, type WorkState } from "@codecast/shared/contracts";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
@@ -135,6 +135,15 @@ export const setIdleSummary = internalMutation({
   handler: (ctx, args) => performSetIdleSummary(ctx, args),
 });
 
+// A delayed check can cross a rollout change while queued or while the model
+// answers. Check both boundaries so switching off leaves a parked row alone.
+async function liveCheckStillApplies(ctx: any, conv: Doc<"conversations">, statusTs: number): Promise<boolean> {
+  const session = await ctx.db.query("managed_sessions")
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  return session?.agent_status_updated_at === statusTs &&
+    (!isParkedStatus(session.agent_status) || !!await recoveryFor(ctx, conv.user_id));
+}
+
 async function placedState(ctx: any, conv: any): Promise<WorkState> {
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
   return (await deriveConversationVerdict(ctx, conv, session, Date.now())).state;
@@ -195,6 +204,7 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
     if (args.revision) {
       const current = await ctx.db.get(args.conversation_id);
       if (!current || revisionOf(current) !== args.revision || current.inbox_killed_at || isClosedSession(current)) return;
+      if (args.status_ts !== undefined && !await liveCheckStillApplies(ctx, current, args.status_ts)) return;
       // Only a live status transition owns a wake. Summary refreshes and
       // historical backfills must never restart old conversations.
       if (args.status_ts !== undefined && !args.silent && (args.settle_verdict === "stalled" || args.settle_verdict === "machine_wait")) {
@@ -337,6 +347,7 @@ export function settleRequests(newestFirst: PromptRow[], opening?: PromptRow | n
 
 export const getMessagesForSummary = internalQuery({
   args: {
+    status_ts: v.optional(v.number()),
     conversation_id: v.id("conversations"),
   },
   handler: async (ctx, args) => {
@@ -350,7 +361,7 @@ export const getMessagesForSummary = internalQuery({
       .order("desc")
       .take(SETTLE_TAIL_MESSAGES);
     const conv = await ctx.db.get(args.conversation_id);
-    if (!conv) return null;
+    if (!conv || (args.status_ts !== undefined && !await liveCheckStillApplies(ctx, conv, args.status_ts))) return null;
     const tail = shapeSettleTail(messages as any[]);
     const prompts = () => ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true));
     const context: SettleContext = {
@@ -427,7 +438,7 @@ async function askSettle(ctx: any, conversationId: any, messages: SettleTailMess
 
 async function classifySettledTail(ctx: any, conversationId: any, opts: { status_ts?: number; silent?: boolean }): Promise<void> {
   const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
-    conversation_id: conversationId,
+    conversation_id: conversationId, status_ts: opts.status_ts,
   });
   if (!snapshot) return;
 
@@ -507,7 +518,7 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
   // The live check revisits an expired wait even when a verdict predates the
   // loss of its wake; a live wake or a finished hibernated turn needs no call.
   // An ask it already read stands until the person answers it.
-  if (!args.silent && isParkedStatus(st)) {
+  if (!args.silent && isParkedStatus(st) && await recoveryFor(ctx, conv.user_id)) {
     if (conv.settle_verdict === "needs_input" && isSettleVerdictCurrent(conv)) return { scheduled: false, reason: "current" };
     return (await placedNeedsInput(ctx, conv)) ? null : { scheduled: false, reason: st === "hibernated" ? "status_hibernated" : "declared" };
   }

@@ -249,12 +249,12 @@ describe("classifySettle gate", () => {
     return await t.mutation(internal.idleSummary.classifySettle, { conversation_id });
   };
 
-  test("checks done claims and expired waits, leaves fresh parks alone", async () => {
+  test("checks done claims and leaves parks alone by default", async () => {
     expect(await run("done")).toEqual({ scheduled: true });
     expect(await run("idle")).toEqual({ scheduled: true });
     expect(await run("dormant", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("waiting", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
-    expect(await run("dormant")).toEqual({ scheduled: true });
+    expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
   });
 

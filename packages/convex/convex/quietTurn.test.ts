@@ -7,6 +7,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import type { SettleVerdict } from "./idleSummary";
 import schema from "./schema";
+import { scheduleParkCheck } from "./lib/parkCheck";
 import { enqueuePendingMessage } from "./pendingMessages";
 
 const HOUR = 60 * 60_000;
@@ -17,7 +18,7 @@ async function quiet(status: string, conv: Record<string, unknown> = {}, ago = 3
   const at = now - ago;
   const id = await t.run(async ctx => {
     const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
-    await ctx.db.insert("system_config", { key: "quiet_turn_recovery", value: JSON.stringify({ enabled: true, excludedDeviceIds: [] }), updated_at: now });
+    await ctx.db.insert("system_config", { key: "quiet_turn_recovery", value: JSON.stringify({ enabled: true, userIds: [user_id], excludedDeviceIds: [] }), updated_at: now });
     await ctx.db.insert("devices", { user_id, device_id: "test-host", label: "Test", platform: "darwin", last_seen: now });
     const id = await ctx.db.insert("conversations", {
       owner_device_id: "test-host",
@@ -250,7 +251,7 @@ test("only a new human send releases Stop, and replaying the old click is harmle
 
 test("recovery checks the switch and the owning machine when the answer arrives", async () => {
   for (const hold of ["missing", "disabled", "invalid", "excluded", "offline", "reserved", "unknown"]) {
-    const w = await quiet("hibernated");
+    const w = await quiet("idle");
     const revision = (await w.tail()).revision;
     await w.t.run(async ctx => {
       const setting = (await ctx.db.query("system_config").unique())!;
@@ -259,7 +260,7 @@ test("recovery checks the switch and the owning machine when the answer arrives"
         case "missing": return ctx.db.delete(setting._id);
         case "disabled": return ctx.db.patch(setting._id, { value: '{"enabled":false,"excludedDeviceIds":[]}' });
         case "invalid": return ctx.db.patch(setting._id, { value: "bad json" });
-        case "excluded": return ctx.db.patch(setting._id, { value: '{"enabled":true,"excludedDeviceIds":["test-host"]}' });
+        case "excluded": return ctx.db.patch(setting._id, { value: '{"enabled":true,"userIds":"all","excludedDeviceIds":["test-host"]}' });
         case "offline": return ctx.db.patch(device._id, { last_seen: w.at });
         case "reserved": return ctx.db.patch(device._id, { reserved_for: "release" });
         case "unknown": return ctx.db.delete(device._id);
@@ -296,4 +297,38 @@ test("a silent correction never spends the continuation for a live turn", async 
   expect((await w.row()).settle_verdict).toBe("needs_input");
   await w.settle("stalled");
   expect(await w.queued()).toHaveLength(1);
+});
+
+test("off prevents new park checks and stops existing ones without touching the session", async () => {
+  for (const status of ["dormant", "waiting", "hibernated"]) {
+    const w = await quiet(status);
+    const schedule = () => w.t.run(ctx => scheduleParkCheck(ctx, w.id, status, w.at));
+    const before = await w.row();
+    await schedule();
+    expect(await w.jobs("classifySettle")).toHaveLength(1);
+    await w.t.run(async ctx => ctx.db.delete((await ctx.db.query("system_config").unique())!._id));
+    await schedule();
+    expect(await w.check()).toEqual({ scheduled: false, reason: status === "hibernated" ? "status_hibernated" : "declared" });
+    expect(await w.t.query(internal.idleSummary.getMessagesForSummary, { conversation_id: w.id, status_ts: w.at })).toBeNull();
+    await w.settle("done");
+    expect(await w.row()).toEqual(before);
+    expect(await w.jobs("")).toHaveLength(1);
+    await w.patch({ armed_trigger_kind: "once" });
+    await w.check();
+    expect(await w.jobs("")).toHaveLength(1);
+  }
+});
+
+test("only a valid user list or explicit all enables the rollout", async () => {
+  const w = await quiet("dormant");
+  const user = (await w.row()).user_id;
+  const other = await w.t.run(ctx => ctx.db.insert("users", { name: "Other" } as any));
+  for (const userIds of [undefined, [], [other], [user, "invalid"], [user, 42], "*", "all"]) {
+    await w.t.run(async ctx => ctx.db.patch((await ctx.db.query("system_config").unique())!._id, {
+      value: JSON.stringify({ enabled: true, userIds, excludedDeviceIds: [] }),
+    }));
+    expect((await w.check()).scheduled).toBe(userIds === "all");
+    await w.settle("stalled");
+    expect(await w.queued()).toHaveLength(userIds === "all" ? 1 : 0);
+  }
 });

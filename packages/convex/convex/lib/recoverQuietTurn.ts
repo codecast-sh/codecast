@@ -1,5 +1,4 @@
-import { quietTurnClientId } from "./parkCheck";
-import { getSystemConfig } from "./systemConfigRead";
+import { quietTurnClientId, recoveryFor } from "./parkCheck";
 import { isDeviceOnline } from "../ccAccountsShared";
 import { formatScheduledTask, isReservedDevice } from "@codecast/shared/contracts";
 import { rowVerifiedWake } from "@codecast/shared/contracts/inboxPlacement";
@@ -15,17 +14,8 @@ import type { Doc } from "../_generated/dataModel";
 async function canResumeHere(ctx: MutationCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
   const owner = conv.owner_device_id;
   if (!owner) return false;
-  const raw = await getSystemConfig(ctx, "quiet_turn_recovery");
-  if (!raw) return false;
-  try {
-    const config = JSON.parse(raw);
-    const excluded = config?.excludedDeviceIds;
-    if (config?.enabled !== true || !Array.isArray(excluded) ||
-        !excluded.every(id => typeof id === "string" && id.trim() === id && id.length > 0) ||
-        excluded.includes(owner)) return false;
-  } catch {
-    return false;
-  }
+  const excluded = await recoveryFor(ctx, conv.user_id);
+  if (!excluded || excluded.includes(owner)) return false;
   const device = await ctx.db.query("devices")
     .withIndex("by_user_device", q => q.eq("user_id", conv.user_id).eq("device_id", owner)).unique();
   return !!device && isDeviceOnline(device, now) && !isReservedDevice(device);
