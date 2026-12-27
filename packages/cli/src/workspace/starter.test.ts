@@ -92,6 +92,20 @@ describe("acquire", () => {
     expect(mainSnapshot(repo.root)).toEqual(before);
   });
 
+  for (const [shape, target] of [["relative", "../app"], ["absolute", "ABS/app"]] as const) {
+    test(`a link to a folder holding a starter path is not copied, inside a copied folder or as the entry itself (${shape})`, async () => {
+      repo = fresh(makeRepo({ manifest: `[setup]\ncopy = ["cfg", "app-link"]\n\n${STARTER_TABLE}`, ignore: ["app-link"] }));
+      const to = target.replace("ABS", repo.root);
+      fs.mkdirSync(path.join(repo.root, "cfg"));
+      fs.symlinkSync(to, path.join(repo.root, "cfg/app-link"));
+      fs.symlinkSync(shape === "relative" ? "app" : path.join(repo.root, "app"), path.join(repo.root, "app-link"));
+      fs.writeFileSync(path.join(repo.root, "cfg/plain"), "plain\n");
+      const r = await acquireWorkspace(repo.root, "w1", opts);
+      expect(read(r.workspace.path, "cfg/plain")).toBe("plain\n");
+      expectStarters(r.workspace.path);
+    });
+  }
+
   test(".wt-setup-files alone (no copy list) leaves the private files out", async () => {
     repo = fresh(makeRepo({ manifest: STARTER_TABLE, files: { ".wt-setup-files": "./app/.env\napp/.env.local\n" } }));
     const r = await acquireWorkspace(repo.root, "w1", opts);
@@ -274,6 +288,48 @@ describe("existing trees", () => {
     const replaced = await replaceStarterLinks(repo.root, "w1");
     expect(replaced.replaced).toEqual(["app/.env"]);
     expectStarters(r.workspace.path);
+    expect(mainSnapshot(repo.root)).toEqual(before);
+  });
+
+  test("the setting and its source taken back after acquire: attach, heal and a resume of a broken record keep regular files and go on", async () => {
+    repo = fresh(makeRepo());
+    const r = await acquireWorkspace(repo.root, "w1", opts);
+    fs.writeFileSync(path.join(r.workspace.path, "app/.env"), "OWN=1\n");
+    commitFiles(repo.root, { ".codecast/workspace.toml": `[setup]\ncopy = ["app/.env"]\n`, "app/.env.worktree": null }, "take the setting back");
+    // The tree moves on to that commit too, so no commit at hand holds the source any more.
+    git(r.workspace.path, "reset", "-q", "--hard", "main");
+    const attached = await acquireWorkspace(repo.root, "w1", opts);
+    expect(attached.created).toBe(false);
+    const healed = await healWorkspace(repo.root, "w1");
+    expect(healed.state).toBe("ready");
+    writeState(repo.root, { ...readState(repo.root, "w1")!, state: "broken" });
+    const resumed = await acquireWorkspace(repo.root, "w1", opts);
+    expect(resumed.workspace.state).toBe("ready");
+    expect(read(r.workspace.path, "app/.env")).toBe("OWN=1\n");
+    assertClean(r.workspace.path);
+  });
+
+  test("attach with the file missing and its source gone names it and goes on, writing nothing there; heal refuses that write", async () => {
+    repo = fresh(makeRepo());
+    const r = await acquireWorkspace(repo.root, "w1", opts);
+    fs.rmSync(path.join(r.workspace.path, "app/.env"));
+    commitFiles(repo.root, { "app/.env.worktree": null }, "drop the source");
+    git(r.workspace.path, "reset", "-q", "--hard", "main");
+    const attached = await acquireWorkspace(repo.root, "w1", opts);
+    expect(attached.notices!.join("\n")).toContain("not written: app/.env");
+    expect(fs.existsSync(path.join(r.workspace.path, "app/.env"))).toBe(false);
+    await expect(healWorkspace(repo.root, "w1")).rejects.toThrow(/is in neither/);
+  });
+
+  test("attach with a linked parent folder names it and goes on, writing nothing; heal refuses", async () => {
+    repo = fresh(makeRepo());
+    const r = await acquireWorkspace(repo.root, "w1", opts);
+    const before = mainSnapshot(repo.root);
+    fs.rmSync(path.join(r.workspace.path, "app"), { recursive: true });
+    fs.symlinkSync(path.join(repo.root, "app"), path.join(r.workspace.path, "app"));
+    const attached = await acquireWorkspace(repo.root, "w1", opts);
+    expect(attached.notices!.join("\n")).toContain("under the link app");
+    await expect(healWorkspace(repo.root, "w1")).rejects.toThrow(/under the link app/);
     expect(mainSnapshot(repo.root)).toEqual(before);
   });
 

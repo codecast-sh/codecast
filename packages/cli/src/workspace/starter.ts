@@ -97,7 +97,10 @@ export function withoutStarters(entries: readonly string[], starters: StarterMap
   return entries.filter((entry) => !isStarterPath(entry, starters));
 }
 
-/** Whether the file at `abs` is a starter path's file under one of `roots`, reached by any name or link. */
+/**
+ * Whether `abs` leads to a starter path under one of `roots`, by any name or link: it is that file, or it resolves to a
+ * folder that holds one (a link to `app` exposes `app/.env` through the new tree).
+ */
 export function leadsToStarter(abs: string, roots: ReadonlyArray<string | null | undefined>, starters: StarterMap): boolean {
   const rels = Object.keys(starters);
   if (!rels.length) return false;
@@ -111,8 +114,16 @@ export function leadsToStarter(abs: string, roots: ReadonlyArray<string | null |
     const inside = path.relative(realRoot, real);
     if (!inside.startsWith("..") && !path.isAbsolute(inside) && isStarterPath(inside.split(path.sep).join("/"), starters)) return true;
     for (const rel of rels) {
-      const st = fs.statSync(path.join(realRoot, rel), { throwIfNoEntry: false });
+      const starter = path.join(realRoot, rel);
+      const st = fs.statSync(starter, { throwIfNoEntry: false });
       if (st && target && st.dev === target.dev && st.ino === target.ino) return true;
+      if (target?.isDirectory()) {
+        // The folder the starter sits in, followed through any link on the way, compared with the link's target.
+        let parent = path.dirname(starter);
+        try { parent = fs.realpathSync(parent); } catch { /* not there: compared as written */ }
+        const holder = path.join(parent, path.basename(starter));
+        if (holder.startsWith(`${real}${path.sep}`) || starter.startsWith(`${real}${path.sep}`)) return true;
+      }
     }
   }
   return false;
@@ -160,7 +171,7 @@ export function emptyStarterText(rel: string): string {
   return `# ${rel}: this worktree has no copy of its own ([setup.starter] in ${MANIFEST_REL_PATH})\n`;
 }
 
-export interface StarterEntry { rel: string; content: Buffer; from: string }
+export interface StarterEntry { rel: string; content: Buffer }
 
 export interface StarterSourceOptions {
   /** Commits tried after the tree's own and before the main checkout's HEAD (a cloud start's laptop source). */
@@ -168,30 +179,37 @@ export interface StarterSourceOptions {
 }
 
 /**
- * The bytes each starter is written from, read before anything is written:
- * the tree's own commit, then each fallback, then HEAD of the tree's main
- * checkout (never of the folder a command ran in). A source in none of them is
- * refused, naming it.
+ * Reads a starter's bytes: the tree's own commit, then each fallback, then HEAD of the tree's main checkout (never of
+ * the folder a command ran in). A source in none of them throws StarterRefusal, naming it. Asked only for a path that
+ * will be written: a regular file already there needs no source.
  */
-export function starterEntries(tree: string, starters: StarterMap, opts: StarterSourceOptions = {}): StarterEntry[] {
+export function starterSourceReader(tree: string, opts: StarterSourceOptions = {}): (rel: string, source: string) => Buffer {
   const own = commitOf(tree, "HEAD");
   const main = mainCheckoutOf(tree) ?? tree;
   const mainHead = commitOf(main, "HEAD");
-  const tries: Array<{ dir: string; commit: string; label: string }> = [];
-  if (own) tries.push({ dir: tree, commit: own, label: `the tree's commit ${own.slice(0, 10)}` });
+  const tries: Array<{ dir: string; commit: string }> = [];
+  if (own) tries.push({ dir: tree, commit: own });
   for (const rev of opts.fallbackCommits ?? []) {
     const c = commitOf(tree, rev);
-    if (c) tries.push({ dir: tree, commit: c, label: `${rev} (${c.slice(0, 10)})` });
+    if (c) tries.push({ dir: tree, commit: c });
   }
-  if (mainHead) tries.push({ dir: main, commit: mainHead, label: `HEAD of ${main} (${mainHead.slice(0, 10)})` });
-  return Object.entries(starters).map(([rawRel, source]): StarterEntry => {
-    const rel = normalizeStarterPath(rawRel);
-    if (!source) return { rel, content: Buffer.from(emptyStarterText(rel)), from: "one comment line" };
+  if (mainHead) tries.push({ dir: main, commit: mainHead });
+  return (rel, source) => {
+    if (!source) return Buffer.from(emptyStarterText(rel));
     for (const t of tries) {
       const content = blobAt(t.dir, t.commit, source);
-      if (content) return { rel, content, from: `${source} in ${t.label}` };
+      if (content) return content;
     }
-    throw new StarterRefusal(`refused: ${source}, the starter of ${rel}, is in neither ${own ? `the tree's commit ${own.slice(0, 10)}` : "the tree"} nor HEAD of the main checkout ${main}; commit it first. Nothing was written`);
+    throw new StarterRefusal(`${source}, the starter of ${rel}, is in neither ${own ? `the tree's commit ${own.slice(0, 10)}` : "the tree"} nor HEAD of the main checkout ${main}; commit it first`);
+  };
+}
+
+/** Every starter with its bytes, for a tree where all of them will be written (a clone a move just made). */
+export function starterEntries(tree: string, starters: StarterMap, opts: StarterSourceOptions = {}): StarterEntry[] {
+  const read = starterSourceReader(tree, opts);
+  return Object.entries(starters).map(([rawRel, source]) => {
+    const rel = normalizeStarterPath(rawRel);
+    return { rel, content: read(rel, source) };
   });
 }
 
@@ -237,17 +255,22 @@ export function starterSourceCommit(checkout: string, starters: StarterMap): str
 // ---------------------------------------------------------------------------
 
 /**
- * How a link found at a starter path is treated.
- *  - false: the tree was never ready (made just now, or a start killed halfway): the link is replaced.
- *  - "leave": a ready tree being attached to or resumed: the link stays and is named.
- *  - "refuse": a ready tree being healed or refreshed: refused before anything changes.
+ * What kind of tree is being written, which decides how a link or a problem at a starter path is met.
+ *  - false: the tree was never ready (made just now, or a start killed halfway): a link is replaced, any problem refuses.
+ *  - "leave": a ready or broken tree being attached to or resumed: a link stays, and a problem (a missing source, a
+ *    linked parent folder, a folder at the path) is named and skipped. Attach never fails over a starter.
+ *  - "refuse": a tree that was ready being healed or deployed: refused for a link, or for a path it would have to write
+ *    and cannot. A regular file needs nothing.
  */
 export type StarterReady = false | "leave" | "refuse";
 
 export interface StarterWriteRequest {
   tree: string;
-  entries: Array<{ rel: string; content: string }>;
+  /** `content` (base64) for a path to write; `missing` says why its source could not be read. */
+  entries: Array<{ rel: string; content?: string; missing?: string }>;
   ready: StarterReady;
+  /** "plan": check every path and say what each needs, writing nothing and refusing nothing. */
+  phase?: "plan" | "write";
   /** The workspace name, for the refusal that names `cast ws starter`. */
   name?: string;
 }
@@ -263,6 +286,8 @@ export interface StarterReport {
   linked: string[];
   /** Its parent folder is not in this tree. */
   skipped: string[];
+  /** Left as it is in a tree being attached to, with why ("rel (why)"). */
+  named: string[];
 }
 
 /**
@@ -275,35 +300,43 @@ export interface StarterReport {
  */
 export const STARTER_WRITE_PROGRAM = String.raw`
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const refuse = (why) => new Error("refused: " + why + "; nothing was written");
 const tree = fs.realpathSync(req.tree);
 const plan = [];
 for (const e of req.entries) {
   const parts = e.rel.split("/");
-  if (!e.rel || e.rel.startsWith("/") || parts.some((p) => !p || p === "." || p === "..")) throw refuse(JSON.stringify(e.rel) + " is not a path inside the tree");
-  let at = tree, missing = false;
+  if (!e.rel || e.rel.startsWith("/") || parts.some((p) => !p || p === "." || p === "..")) throw new Error("refused: " + JSON.stringify(e.rel) + " is not a path inside the tree; nothing was written");
+  let at = tree, missing = false, problem = null;
   for (const part of parts.slice(0, -1)) {
     at = path.join(at, part);
     const st = fs.lstatSync(at, { throwIfNoEntry: false });
     if (!st) { missing = true; break; }
-    if (st.isSymbolicLink()) throw refuse(e.rel + " is under the link " + path.relative(tree, at));
-    if (!st.isDirectory()) throw refuse(e.rel + " is under " + path.relative(tree, at) + ", which is not a folder");
+    if (st.isSymbolicLink()) { problem = e.rel + " is under the link " + path.relative(tree, at); break; }
+    if (!st.isDirectory()) { problem = e.rel + " is under " + path.relative(tree, at) + ", which is not a folder"; break; }
   }
+  if (problem) { plan.push({ e, act: "problem", why: problem }); continue; }
   if (missing) { plan.push({ e, act: "skipped" }); continue; }
-  const dest = path.join(tree, e.rel);
-  const st = fs.lstatSync(dest, { throwIfNoEntry: false });
+  const st = fs.lstatSync(path.join(tree, e.rel), { throwIfNoEntry: false });
   if (!st) plan.push({ e, act: "written" });
   else if (st.isSymbolicLink()) {
     if (!req.ready) plan.push({ e, act: "replaced" });
     else if (req.ready === "leave") plan.push({ e, act: "linked" });
-    else throw refuse(e.rel + " is a link in a tree that was ready; replace it on purpose with cast ws starter " + (req.name || "<name>"));
-  } else if (st.isDirectory()) throw refuse(e.rel + " is a folder");
+    else plan.push({ e, act: "problem", why: e.rel + " is a link in a tree that was ready; replace it on purpose with cast ws starter " + (req.name || "<name>") });
+  } else if (st.isDirectory()) plan.push({ e, act: "problem", why: e.rel + " is a folder" });
   else if (st.isFile()) plan.push({ e, act: "kept" });
-  else throw refuse(e.rel + " is not a regular file");
+  else plan.push({ e, act: "problem", why: e.rel + " is not a regular file" });
 }
-const report = { written: [], replaced: [], kept: [], linked: [], skipped: [] };
+if (req.phase === "plan") return plan.map(({ e, act, why }) => ({ rel: e.rel, act, why }));
+// A path to write whose source could not be read is a problem like any other.
+for (const p of plan) if ((p.act === "written" || p.act === "replaced") && p.e.content === undefined) { p.act = "problem"; p.why = p.e.missing || p.e.rel + " has no source"; }
+const report = { written: [], replaced: [], kept: [], linked: [], skipped: [], named: [] };
+for (const p of plan) {
+  if (p.act !== "problem") continue;
+  if (req.ready !== "leave") throw new Error("refused: " + p.why + "; nothing was written");
+  report.named.push(p.e.rel + " (" + p.why + ")");
+}
 const C = fs.constants;
 for (const { e, act } of plan) {
+  if (act === "problem") continue;
   report[act].push(e.rel);
   if (act !== "written" && act !== "replaced") continue;
   const dest = path.join(tree, e.rel);
@@ -325,12 +358,14 @@ for (const { e, act } of plan) {
 return report;
 `;
 
-type StarterProgram = (require: NodeJS.Require, req: StarterWriteRequest) => StarterReport;
+type StarterProgram = (require: NodeJS.Require, req: StarterWriteRequest) => unknown;
 let compiled: StarterProgram | null = null;
 const localRequire = createRequire(import.meta.url);
 
 /** Run the writer on this machine. */
-export function runStarterProgram(req: StarterWriteRequest): StarterReport {
+export function runStarterProgram(req: StarterWriteRequest & { phase: "plan" }): Array<{ rel: string; act: string; why?: string }>;
+export function runStarterProgram(req: StarterWriteRequest): StarterReport;
+export function runStarterProgram(req: StarterWriteRequest): unknown {
   compiled ??= new Function("require", "req", STARTER_WRITE_PROGRAM) as StarterProgram;
   try {
     return compiled(localRequire, req);
@@ -354,17 +389,29 @@ export interface WriteStartersOptions extends StarterSourceOptions {
   name?: string;
 }
 
-const EMPTY_REPORT = (): StarterReport => ({ written: [], replaced: [], kept: [], linked: [], skipped: [] });
+const EMPTY_REPORT = (): StarterReport => ({ written: [], replaced: [], kept: [], linked: [], skipped: [], named: [] });
 
 /**
- * Write a tree's starters: sources read first, every path checked, then the
- * writes. A main checkout never gets one. Throws StarterRefusal before the
- * first write when any path or source is refused.
+ * Write a tree's starters: every path checked, the sources read for the paths that will be written and no others, then
+ * the writes, each path checked again. A main checkout never gets one. Throws StarterRefusal before the first write
+ * when a path or source is refused, except in a tree being attached to ("leave"), where it is named and skipped.
  */
 export function writeStarters(tree: string, starters: StarterMap, opts: WriteStartersOptions): StarterReport {
   if (!Object.keys(starters).length) return EMPTY_REPORT();
   if (!mainCheckoutOf(tree)) return EMPTY_REPORT();
-  return runStarterProgram(starterRequest(tree, starterEntries(tree, starters, opts), opts.ready, opts.name));
+  const sources = new Map(Object.entries(starters).map(([rel, source]) => [normalizeStarterPath(rel), source]));
+  const plan = runStarterProgram({ tree, entries: [...sources.keys()].map((rel) => ({ rel })), ready: opts.ready, phase: "plan" });
+  const read = starterSourceReader(tree, opts);
+  const entries = plan.map(({ rel, act }): StarterWriteRequest["entries"][number] => {
+    if (act !== "written" && act !== "replaced") return { rel };
+    try {
+      return { rel, content: read(rel, sources.get(rel) ?? "").toString("base64") };
+    } catch (err) {
+      if (!(err instanceof StarterRefusal)) throw err;
+      return { rel, missing: err.message };
+    }
+  });
+  return runStarterProgram({ tree, entries, ready: opts.ready, ...(opts.name ? { name: opts.name } : {}) });
 }
 
 /** NO_HOOKS: git options that keep a checkout hook from running during a plain `git worktree add` (worktreeArchive.ts does the same). */
@@ -383,6 +430,7 @@ export function describeStarters(report: StarterReport, opts: { fresh: boolean }
   if (report.replaced.length) parts.push(`a link replaced at ${report.replaced.join(", ")}`);
   if (opts.fresh && report.kept.length) parts.push(`kept the file already at ${report.kept.join(", ")}`);
   if (report.linked.length) parts.push(`left the link at ${report.linked.join(", ")} (cast ws starter replaces it)`);
+  if (report.named.length) parts.push(`not written: ${report.named.join("; ")}`);
   return parts.length ? parts.join("; ") : null;
 }
 

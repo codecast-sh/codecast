@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { runSide, type LandResult, type SnapshotResult } from "../cloud/syncSide.js";
 import { ensureSyncWorktree } from "../cloud/liveSync.js";
-import { cloudCopyFiles, namedCopyEntries } from "../cloud/transfer.js";
+import { cloudCopyFiles, namedCopyEntries, reportCloudLeft } from "../cloud/transfer.js";
 import { keptTree } from "../deployAtCommit.js";
 import { leftBehindInFolder, leftBehindInRepo } from "../remote/leaveBehind.js";
 import { copyGitignoredFiles, hostStarters, type RemoteHost } from "../remote/session-move.js";
@@ -82,6 +82,18 @@ describe("a cloud start", () => {
     const commit = starterSourceCommit(repo.root, startersAtHand([repo.root]))!;
     expect(git(repo.root, "show", `${commit}:app/.env.worktree`)).toBe(STARTER_TEXT.trim());
     expect(git(repo.root, "ls-tree", "-r", "--name-only", commit)).toBe("app/.env.worktree");
+  });
+});
+
+describe("a cloud start's note on what stays", () => {
+  test("no advice to add a copy line for a starter path; still there for another credential file", () => {
+    const repo = fresh(makeRepo());
+    const said: string[] = [];
+    reportCloudLeft(repo.root, [path.join(repo.root, "app/.env"), path.join(repo.root, "app/.env.local")], (l) => said.push(l));
+    expect(said.join("\n")).not.toContain("add one to copy");
+    const other: string[] = [];
+    reportCloudLeft(repo.root, [path.join(repo.root, "secrets/key.pem")], (l) => other.push(l));
+    expect(other.join("\n")).toContain("add one to copy");
   });
 });
 

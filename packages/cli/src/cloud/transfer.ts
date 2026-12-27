@@ -500,6 +500,16 @@ process.stdout.write("reserved");
 }
 `;
 
+/** Names what a cloud start leaves here, and, when some of it only stays for want of a copy line, how to send it. */
+export function reportCloudLeft(root: string, left: string[], warn?: (m: string) => void): void {
+  reportLeft(left, warn);
+  // With the root, the repository's [setup.starter] paths count as files that stay: a copy line would never send them.
+  const names = leaveBehindNames(undefined, root);
+  if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {
+    (warn ?? ((m: string) => console.error(`  ${m}`)))("credential files stay unless the project names them: add one to copy under [setup] in .codecast/workspace.toml to send it");
+  }
+}
+
 export function stageCloudInputs(
   host: RemoteHost,
   localGitRoot: string,
@@ -515,11 +525,7 @@ export function stageCloudInputs(
   // A start that moved to another machine than the one asked for takes only the credential files the project names.
   const { files, stays } = cloudCopyPlan(root, opts.seed?.skipped, { namedOnly: opts.moved });
   const left = stays.filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
-  reportLeft(left, opts.warn);
-  const names = leaveBehindNames();
-  if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {
-    (opts.warn ?? ((m: string) => console.error(`  ${m}`)))("credential files stay unless the project names them: add one to copy under [setup] in .codecast/workspace.toml to send it");
-  }
+  reportCloudLeft(root, left, opts.warn);
   const inputRoot = path.posix.join(repoPath, ".codecast/workspaces", name, "inputs");
   // `reuse`: an existing state dir of that name keeps its record and only
   // has its inputs snapshot recreated (the shared-checkout record); a

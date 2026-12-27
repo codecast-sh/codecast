@@ -55,7 +55,10 @@ A starter path is never copied from the main checkout: `copy` and
 `.wt-setup-files` drop it in any spelling (`./app/.env`, `app//.env`, and any
 case on macOS), a copied folder leaves it and any link leading to it out, and a
 cloud start, a session move, a live sync and `cast sync` leave it on its own
-machine in both directions. A path counts when any manifest at hand names it:
+machine in both directions. Like the built-in leave-behind list, they are
+matched by the end of their path there, so a starter at the top level, such as
+`.env`, also holds back every file of that name in subfolders during moves and
+sync. A path counts when any manifest at hand names it:
 the main checkout's, the checkout acquire runs in, a cloud start's input, or
 the one a workspace's record saved.
 
