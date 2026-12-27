@@ -674,7 +674,7 @@ describe("direct messages", () => {
     expect((await ctx.db.get(LINK)).paused).toBeFalsy();
   });
   test("an image that came over as a link becomes the image once the owner's token can read files", async () => {
-    const link = "📎 [image.png](https://union-app.slack.com/files/U05J1KXRSHX/F0C5UMXCA1Y/image.png)";
+    const link = "📎 [image.png](https://union-app.slack.com/files/U0EXAMPLE01/F0EXAMPLE01/image.png)";
     const ctx = context(ALICE, withToken(DM_SCOPES.replace(",files:read", "")));
     await ctx.db.patch(LINK, { kind: "dm", owner_user_id: ALICE });
     const external = { provider: "slack", direction: "inbound", workspace: WS, channel: SLACK_CH, ts: "8000.000001", synced_at: 8_000 };
