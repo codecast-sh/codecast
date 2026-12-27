@@ -29,6 +29,8 @@ export const secretValueTables = {
     rotated_at: v.number(),
     rotated_by: v.id("users"),
     expires_at: v.number(),
+    // Past expires_at and being kept (lib/recordsKept): already off the secret's version_count, so nothing offers it any more.
+    kept: v.optional(v.literal(true)),
   })
     .index("by_secret", ["secret_id", "rotated_at"])
     .index("by_expires_at", ["expires_at"]),
