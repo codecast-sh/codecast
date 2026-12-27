@@ -204,3 +204,29 @@ test("a session's page and the inbox lists side by side", async () => {
   expect(await shown(s.ada)).toEqual({ page: every, messages: every, board: twice(every), inbox: twice(every) });
   for (const who of [s.outsider, null]) expect(await shown(who)).toEqual({ page: [], messages: null, board: twice([]), inbox: twice([]) });
 });
+
+// A parked parent's handoff comes from the candidate pool, the dismissed list's from its own children read.
+test("the handoff a parked session points to", async () => {
+  const s = await seed();
+  const parents = await s.t.run(async (ctx) => {
+    const now = Date.now();
+    const session = (title: string, minutesAgo: number, extra: Record<string, unknown>) => ctx.db.insert("conversations", {
+      user_id: s.ada, team_id: s.team, is_private: true, team_visibility: "private", agent_type: "claude_code", session_id: `${title} ${Math.random()}`, title,
+      started_at: now - minutesAgo * 60_000, updated_at: now - minutesAgo * 60_000, message_count: 4, last_message_role: "assistant", status: "active", ...extra,
+    } as any);
+    const out: Record<string, any> = {};
+    for (const [name, extra] of Object.entries({ dismissed: { inbox_dismissed_at: now, status: "completed" }, stashed: { inbox_stashed_at: now } })) {
+      const parent = out[name] = await session(`parked ${name}`, 90, extra);
+      for (let i = 0; i < 6; i++) await session("ordinary child", 80, { parent_conversation_id: parent, is_subagent: true });
+      const handoff = { parent_conversation_id: parent, parent_message_uuid: "plan-handoff" };
+      await session("older handoff", 60, handoff);
+      await session("newer handoff", 40, handoff);
+      await session("expired handoff", 20, { ...handoff, temporary_expired_at: now });
+    }
+    return out;
+  });
+  const mine = await as(s, s.ada);
+  for (const [list, name] of [["inbox, liveness true", "dismissed"], ["inbox, liveness false", "dismissed"], ["inbox, liveness true", "stashed"], ["inbox, liveness false", "stashed"], ["dismissed", "dismissed"]] as const) {
+    expect([list, name, rowOf(mine[list], parents[name])?.implementation_session?.title]).toEqual([list, name, "newer handoff"]);
+  }
+});
