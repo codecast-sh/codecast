@@ -37,7 +37,9 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
-import { fetchRemote, waitAtMost } from "../gitFetch.js";
+import { fetchRemote, gitCommonDir, waitAtMost } from "../gitFetch.js";
+import { planPrune } from "./goneNames.js";
+import { fetchHold, noteHoldSeen } from "./ownReservation.js";
 import { procReading } from "../processCwds.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
@@ -116,8 +118,11 @@ const statKey = (file: string) => { try { const s = fs.lstatSync(file); return `
 // ---------------------------------------------------------------------------
 
 /** Fetch every remote of `repoRoot`, its `refs/backup/*` included; null when each answered, else what failed. Every
- *  call fetches: a person who just pushed and asks again must be judged on the remote as it is now. */
-export async function fetchRemotes(repoRoot: string): Promise<string | null> {
+ *  call fetches: a person who just pushed and asks again must be judged on the remote as it is now. Origin is not
+ *  fetched while the repository is held, nor before the names of its deleted branches are saved after a hold
+ *  (goneNames.ts): either is a failure, so the tree is refused as unchecked. `limitMs`: set by tests. */
+export async function fetchRemotes(repoRoot: string, opts: { limitMs?: number; log?: (line: string) => void } = {}): Promise<string | null> {
+  const limitMs = opts.limitMs ?? FETCH_LIMIT_MS;
   let remotes: string[];
   try {
     remotes = (await git(repoRoot, ["remote"])).split("\n").map((r) => r.trim()).filter(Boolean);
@@ -125,15 +130,37 @@ export async function fetchRemotes(repoRoot: string): Promise<string | null> {
     return `git could not list the remotes (${why(err)})`;
   }
   const failed: string[] = [];
+  const unfetched: string[] = [];
   for (const remote of remotes) {
+    let plan: Awaited<ReturnType<typeof planPrune>> | null = null;
+    if (remote === "origin") {
+      const common = (await gitCommonDir(repoRoot, gitEnv())) ?? path.join(repoRoot, ".git");
+      const hold = fetchHold(repoRoot, common);
+      if (hold === "records" || hold === "held") {
+        noteHoldSeen(hold, common);
+        unfetched.push("origin was not fetched, because this repository is held");
+        continue;
+      }
+      // After a hold, the names of origin's deleted branches are saved before a prune; never held, nothing is asked.
+      plan = await planPrune(repoRoot, common, { env: gitEnv(), log: opts.log ?? (() => {}) });
+      if (!plan.prune) {
+        unfetched.push("origin was not fetched: the names of its deleted branches are not saved yet; try again in a few minutes");
+        continue;
+      }
+    }
     const configured = (await git(repoRoot, ["config", "--get-all", `remote.${remote}.fetch`]).catch(() => "")).split("\n").map((s) => s.trim()).filter(Boolean);
     // Refspecs named on the command line replace the configured ones, so those are named too.
     const specs = configured.length ? configured : [`+refs/heads/*:refs/remotes/${remote}/*`];
     // The wait past the limit is for a fetch that first follows another one of this repository.
-    const res = await waitAtMost(fetchRemote(repoRoot, ["--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs: FETCH_LIMIT_MS, fresh: true }), FETCH_LIMIT_MS + 30_000);
+    const fetching = fetchRemote(repoRoot, ["--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs, fresh: true });
+    // Hung on the fetch itself, which goes on past this wait, and run whether it worked or not: git prunes before it downloads.
+    const after = plan?.after;
+    const fetched = after ? fetching.then(async (r) => { await after().catch(() => {}); return r; }) : fetching;
+    const res = await waitAtMost(fetched, limitMs + 30_000);
     if (!res?.ok) failed.push(`${remote} (${!res || res.timedOut ? "timed out" : why(res)})`);
   }
-  return failed.length ? `could not fetch ${failed.join(", ")}` : null;
+  const said = [...(failed.length ? [`could not fetch ${failed.join(", ")}`] : []), ...unfetched];
+  return said.length ? said.join("; ") : null;
 }
 
 /** One fetch for the checks of one destroy (before teardown, then as it trashes), seconds apart. */
