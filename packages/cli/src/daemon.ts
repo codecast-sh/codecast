@@ -213,7 +213,7 @@ import { buildDisclaimShellPrefix } from "./disclaim.js";
 import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { runCastCommand } from "./runCastCommand.js";
-import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, sessionIdsOf, stopWatch, type ResumeClaim } from "./resumeClaim.js";
+import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, sessionIdsOf, SessionMap, stopWatch, type ResumeClaim } from "./resumeClaim.js";
 export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair, resumeReadinessPollMs } from "./resumeClaim.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
@@ -9164,6 +9164,7 @@ async function executeRemoteCommand(
                   }
                   if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
                   rebindConversationSession(sessionId, newSessionId, conversationId, cwd);
+                  dropResumeInFlight(newSessionId); // one that began since is of the old agent: joining it would undo the switch
                   const resumed = await autoResumeSession(
                     newSessionId, "", readTitleCache(), cwd, conversationId, targetAgent, resumeOptions,
                   );
@@ -9578,6 +9579,7 @@ async function executeRemoteCommand(
                 if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
                 log(`[REMOTE] Reconstituted ${reconAgent} JSONL for ${sessionId.slice(0, 8)} (${exportData.messages.length} msgs)`);
 
+                noteSessionRenamed(sessionId, newSessionId); // before the launch, so a resume asked for by the old id joins this one
                 const reconResumed = await autoResumeSession(newSessionId, "", readTitleCache(), cwd, conversationId, resumeAgentType, resumeOptions);
                 if (reconResumed) {
                   rebindConversationSession(sessionId, newSessionId, conversationId, cwd);
@@ -27180,7 +27182,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
 
 const repairAttempts = new Map<string, number>();
 const REPAIR_COOLDOWN_MS = 60 * 1000;
-const repairInFlight = new Map<string, Promise<boolean>>();
+const repairInFlight = new SessionMap<Promise<boolean>>();
 
 // codecast owns a transcript GENERATOR for exactly two clients — claude and codex
 // (generateClaudeCodeJsonl / generateCodexJsonl). Every other client keeps its
