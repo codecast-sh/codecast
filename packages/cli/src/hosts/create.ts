@@ -9,7 +9,7 @@ import { readRepoNeed } from "../repoNeed.js";
 import { serverDevices } from "./adopt.js";
 import { sizeFor } from "../cloud/hostHeadroom.js";
 import { cwdGitRoot } from "../cloud/hostGit.js";
-import { nextPoolHostName } from "@codecast/shared/contracts";
+import { machinePoolName, nextPoolHostName } from "@codecast/shared/contracts";
 import { aws, BASE_IMAGE_LOGIN, cloneResetUserData, IMAGE_TAG, instanceTypeArch, latestBaseImage, listImages, ubuntuImage } from "./image.js";
 
 export interface CreateHostOptions {
@@ -107,15 +107,23 @@ export function optionsLike(options: Partial<CreateHostOptions>, host: CloudHost
   };
 }
 
+type NamedDevice = { device_id?: string; display_name?: string | null; cloud_host?: { name?: string | null } | null };
+
 /**
- * What a new machine is called when nobody names it: the next number in its
- * pool, "codecast-worker-9" or "codecast-mac-3", which every screen shows as
- * "Codecast Worker 9". Counts the machines codecast lists and the instances
- * AWS has, since either may hold a number the other does not know.
+ * What a new machine is called when nobody names it: the next number in the
+ * pool of the host it copies ("union-line-7" from Union Line 3), else of
+ * codecast's own ("codecast-worker-9", "codecast-mac-3"), which every screen
+ * shows as "Codecast Worker 9". Counts the machines codecast lists and the
+ * instances AWS has, since either may hold a number the other does not know;
+ * AWS alone answers when the server is out of reach.
  */
-export async function nextHostName(platform: string, opts: { region: string; profile?: string }, deps = { devices: serverDevices as () => Promise<Array<{ display_name?: string | null; cloud_host?: { name?: string | null } | null }>>, aws }): Promise<string> {
-  const pool = platform === "mac" ? "codecast-mac" : "codecast-worker";
-  const devices = await deps.devices();
+export async function nextHostName(platform: string, opts: { region: string; profile?: string }, like?: { deviceId?: string; name?: string }, deps = { devices: serverDevices as () => Promise<NamedDevice[]>, aws }): Promise<string> {
+  const devices = await deps.devices().catch(() => []);
+  const copied = like?.deviceId ? devices.find((d) => d.device_id === like.deviceId) : undefined;
+  const named = [copied?.display_name, copied?.cloud_host?.name, like?.name]
+    .map((name) => name && machinePoolName({ label: "", platform: "", cloud_host: { name } })?.toLowerCase().replace(/\s+/g, "-"))
+    .find((slug) => slug && /^[a-z0-9][a-z0-9-]{0,50}$/.test(slug));
+  const pool = named || (platform === "mac" ? "codecast-mac" : "codecast-worker");
   const instances = (deps.aws(opts, ["ec2", "describe-instances", "--filters", `Name=tag:Name,Values=${pool}-*`]).Reservations ?? []).flatMap((r: any) => r.Instances ?? []);
   return nextPoolHostName(pool, [
     ...devices.flatMap((d) => [d.display_name, d.cloud_host?.name]),
@@ -127,7 +135,7 @@ export function registerHostCreateCommand(hosts: Command): void {
   hosts.command("create <platform>")
     .description("Launch an AWS Linux or Mac instance, register it, and set it up for sessions")
     .option("--like <host>", "Copy region, network, key and profile from this registered host (cast hosts ls)")
-    .option("--name <name>", "Unique machine name; rerunning reuses its existing instance (default with --like: the next codecast-worker-<n> or codecast-mac-<n>)")
+    .option("--name <name>", "Unique machine name; rerunning reuses its existing instance (default with --like: the next number in that host's pool)")
     .option("--image <ami>", "Ubuntu 24.04 AMI of the instance type's architecture, or macOS AMI matching the dedicated host (default: the newest image from cast hosts image, else codecast's public base image; Canonical's arm64 Ubuntu for a Graviton type)")
     .option("--key <path>", "Local SSH private key")
     .option("--key-name <name>", "Matching AWS key pair name")
@@ -152,7 +160,9 @@ export function registerHostCreateCommand(hosts: Command): void {
       if (given.like) {
         const like = readHosts().find((h) => h.id === given.like);
         if (!like) throw new Error(`no registered host ${given.like} (cast hosts ls)`);
-        options = optionsLike(given, like, describeInstance(like), given.name ?? await nextHostName(platform, { region: given.region ?? like.region, profile: given.profile ?? like.profile }));
+        const inst = describeInstance(like);
+        options = optionsLike(given, like, inst, given.name ?? await nextHostName(platform, { region: given.region ?? like.region, profile: given.profile ?? like.profile },
+          { deviceId: like.deviceId, name: inst?.Tags?.find((t: { Key: string }) => t.Key === "Name")?.Value }));
         console.log(`Copying ${like.id}: ${options.region} · ${options.subnet} · ${options.securityGroup} · key ${options.keyName}`);
       }
       options.region ??= "us-west-2";

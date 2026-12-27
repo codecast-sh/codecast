@@ -131,12 +131,12 @@ export function listedMachines<T extends RetiredProbe & InfrastructureProbe & { 
 
 type InfrastructureProbe = { infrastructure?: boolean; is_remote?: boolean; line_host?: boolean; reserved_for?: string | null };
 
-/** Dedicated workers stay in administration, outside everyday machine choices.
- * Local computers reserved for their owner's work remain personal computers.
+/** Dedicated workers, CI machines and line hosts, stay in administration, outside everyday machine choices.
+ * A machine reserved for any other job stays a choice: naming it is how it takes work (isReservedDevice).
  * Names never determine purpose. Existing sessions can always keep their host.
  */
 export function isInfrastructureMachine(d: InfrastructureProbe): boolean {
-  return d.infrastructure === true || isCiReservation(d) || (d.is_remote === true && (d.line_host === true || isReservedDevice(d)));
+  return d.infrastructure === true || isCiReservation(d) || (d.is_remote === true && d.line_host === true);
 }
 
 /** True if `p` is at or below a known project root (`root` or a child of it). */
