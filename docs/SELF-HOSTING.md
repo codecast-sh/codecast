@@ -598,7 +598,7 @@ A published page can be installed from its Share menu as a desktop app ("Install
 |--------|--------------------------------|
 | Windows | Works. The app is a window of its own, in its own storage. |
 | Linux | Works the same way as Windows. |
-| macOS | Not yet. The install says it is not available for your own server and records nothing. Apps installed from codecast.sh keep working. |
+| macOS | Works through your proxy's cookie, with limits (see [On a Mac](#installed-apps-on-a-mac) below). Apps installed from codecast.sh keep working as they did. |
 | Phone | Installed apps are a desktop feature. |
 
 Where the pages open from is your server's own answer. Codecast asks the server you chose, over https and with that server's saved access headers, where `/a/<slug>` sends a viewer: `ARTIFACT_EDGE_URL` when you set it, otherwise your backend's own `/cli/a/<slug>`. The address never comes from a page, a link or the environment. A server that cannot say (an older version) or that sends its pages to `a.codecast.sh` is refused with a message that says so. So is one that only sends the request to another name of itself (`https://www.yourdomain.com/a/<slug>`): add the server under that name instead. A redirect that is no page address (a sign-in page of your proxy, on its own host or yours) is told as the proxy's refusal. Codecast never falls back to codecast.sh.
@@ -612,6 +612,26 @@ The app sends the headers saved for its own server to its page host only: the do
 An app belongs to the server it was installed from. While another server is chosen (codecast.sh included), the app keeps working from its own page and gets its facts by asking that page itself. It does not take part in the chosen server's sign-in, so "Open in Codecast" and asking your agent from such an app are refused with a message that names its server. A page name installed from one server cannot be installed from another at the same time.
 
 Limits. A service worker the page registers, a cross-origin iframe and a request no page made get no headers. A page's calls to your web or Convex address meet the proxy without a token, so let those paths through, as above. Installed apps present no client certificate, and Codecast's own requests for the page address, the facts and the icon use neither the certificate nor the system's proxy settings, so a server behind client-certificate checks cannot install apps yet. The install confirmation names the host and path the page opens from.
+
+#### Installed apps on a Mac
+
+A Mac app is a web view that cannot add headers to the images and scripts its page loads, so it never gets your access headers. When you install, Codecast sends them once to the page host and hands the app only the cookie your proxy answers with. The app keeps that cookie in memory: nothing of it is written to disk, in the app's files or anywhere else.
+
+What the install checks, and turns down in words if it fails:
+
+- The proxy sets a cookie when it lets the headers in. A proxy that sets none cannot be used.
+- The page host answers when it gets only that cookie, with no headers. A proxy that wants the headers on every request (Cloudflare calls it "Strict service token authentication") refuses the cookie, and the app cannot send the headers with its files.
+- The cookie is for the page host alone: it has no `Domain`, or exactly the page host as its `Domain`. A cookie for a parent domain, such as `Domain=yourdomain.com`, could open your whole backend, so it is refused. In the proxy, leave the cookie's domain setting empty (oauth2-proxy calls it `cookie_domains`).
+- The cookie opens nothing else of your server. A proxy can accept one session on several hosts even when the cookie names only one, so Codecast asks your web address and your Convex address (with its `.convex.site` twin) for their front page, once with the cookie and once with nothing. If the cookie makes a difference, the install is refused. Give the page host an access application of its own in the proxy, separate from the one for your web and Convex addresses. The check covers the addresses Codecast knows, so save the Convex address under Access Headers if you have a separate one.
+
+Limits to know:
+
+- Another program running as you can ask Codecast for this cookie whenever Codecast runs, whether or not the app is open, and use it. It works for the page host only, it expires, and it never gives the access headers themselves. The headers stay in Codecast and your computer's secure store.
+- The app starts like a private window each time: what the page keeps in localStorage, IndexedDB and its own cookies is gone when you quit it. Apps installed from codecast.sh keep their storage.
+- When the cookie expires the app asks Codecast once more, and if the page or one of its files is still refused (a 401 or a 403) it shows a message and stops, with a button to Access Headers. It does not keep trying. A proxy that answers a file with a redirect to its sign-in page is not noticed, so such a page may load without that file.
+- If you remove the headers, or the server, an open app deletes all its cookies, the page's own included, stops and says so. It loads again when the headers are back.
+- An app you installed before you saved any access headers for its server does not ask for the cookie. If the page host needs one now, install the app again.
+- `SameSite` is passed on as the proxy set it, and Secure is always set. A page's files load from the page host itself, which is the same site, so a Lax or Strict cookie goes with them. This has not been measured on a Mac yet.
 
 ### Behind a proxy that asks for a client certificate
 

@@ -26,4 +26,6 @@ test("accelerators parse into Carbon key codes and modifiers", opts, () => runSw
 test("navigation stays under the page, the opener takes only http, https and mailto, the bridge answers only the page's main frame",
   opts, () => runSwiftUnit("policy", ["UrlPolicy.swift"]));
 test("the user agent suffix, the notification settings link and what each Codecast state shows",
-  opts, () => runSwiftUnit("hoststate", ["HostState.swift"]));
+  opts, () => runSwiftUnit("hoststate", ["HostState.swift", "ProxyCookies.swift"]));
+test("the proxy cookie: only for the page host, https only, one ask at a time, one report for a refusal, a stop holds none",
+  opts, () => runSwiftUnit("proxycookies", ["ProxyCookies.swift", "HostState.swift"]));

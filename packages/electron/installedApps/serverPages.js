@@ -20,6 +20,7 @@
 //
 // Kept free of electron so it is unit-testable (serverPages.test.js).
 const { originOf, resolveAccessFor } = require("../accessHeaders");
+const { handOver, cookieHeaderFor, cookieHeaderOf, setCookiesOf } = require("./proxyCookies");
 
 const CODECAST_PAGE_ORIGIN = "https://a.codecast.sh";
 const MAX_HOPS = 5;
@@ -40,8 +41,11 @@ const SERVER_WORDS = {
   proxy: "The access proxy refused the request. Check Access Headers.",
   unreachable: "Codecast could not reach your server.",
   "other-server": "A page with this name is installed from another server.",
-  "mac-server": "Installing apps from your own server is not available on a Mac yet.",
   "headers-gone": "The access headers for this server are gone. Add them in Access Headers.",
+  "no-cookie": "Your proxy sets no cookie when it lets the headers in, and an app on a Mac stays signed in to a proxy only through its cookie. Turn on the proxy's session cookie, or use Codecast on Windows.",
+  "cookie-refused": "Your proxy refuses the page when it gets only its cookie, and asks for the access headers on every request. An app on a Mac cannot send them with its files, so turn that off in the proxy (Cloudflare calls it Strict service token authentication), or use Codecast on Windows.",
+  "cookie-domain": "Your proxy's cookie works on more than the page host, so the app could open the rest of your server with it. In the proxy, leave the cookie's Domain setting empty (no parent domain), and give the page host an access application of its own.",
+  "cookie-gone": "The proxy stopped accepting this app's cookie. Check Access Headers, then try again.",
   "own-origin-now": "This server now needs access headers, and this app opens from the server's own address. Set ARTIFACT_EDGE_URL to a host of its own, then install the app again.",
 };
 
@@ -79,13 +83,16 @@ const isInsecure = (location) => URL.canParse(location) && new URL(location).pro
 const hostOf = (u) => new URL(u).hostname.replace(/\.+$/, "");
 const CODECAST_PAGE_HOST = hostOf(CODECAST_PAGE_ORIGIN);
 
-/** The host names of the backend behind `server`: its web host, its Convex address when the person saved one, and that address's HTTP (site) twin. */
-function backendHosts({ server, convex }) {
+/** The origins of the backend behind `server`: its web address, its Convex address when the person saved one, and that address's HTTP (site) twin. */
+function backendOrigins({ server, convex }) {
   const out = new Set();
-  for (const u of [server, convex]) if (u && URL.canParse(u)) out.add(hostOf(u));
-  for (const host of [...out]) if (host.endsWith(".convex.cloud")) out.add(host.replace(/\.convex\.cloud$/, ".convex.site"));
+  for (const u of [server, convex]) if (u && URL.canParse(u)) out.add(new URL(u).origin);
+  for (const origin of [...out]) if (hostOf(origin).endsWith(".convex.cloud")) out.add(`https://${hostOf(origin).replace(/\.convex\.cloud$/, ".convex.site")}`);
   return out;
 }
+
+/** The host names of those origins. */
+const backendHosts = (of) => new Set([...backendOrigins(of)].map(hostOf));
 
 /**
  * Whether `base` is on the backend: a host name of its own (on any port), any
@@ -188,6 +195,13 @@ async function isCodecastLocked(res) {
   }
 }
 
+/** Throws what an app whose page is stopped is told (accessOfPage's state); returns the access of one that may open. */
+function openAccess(access) {
+  if (access.state === "headers-gone") throw new PageError("headers-gone");
+  if (access.state === "own-origin") throw new PageError("own-origin-now");
+  return access;
+}
+
 /**
  * fetch for one installed app's page: only the page's exact origin, the pairs
  * added there, redirects followed within that origin and never to another (a
@@ -200,9 +214,7 @@ function createPageFetch({ base, getAccess, fetchImpl = fetch }) {
   const origin = new URL(base).origin;
   return async function pageFetch(url, init = {}) {
     if (!URL.canParse(url) || new URL(url).origin !== origin) throw new PageError("proxy", "That address is not on the app's page host.");
-    const access = getAccess();
-    if (access.state === "headers-gone") throw new PageError("headers-gone");
-    if (access.state === "own-origin") throw new PageError("own-origin-now");
+    const access = openAccess(getAccess());
     let current = new URL(url);
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
       const headers = { ...(init.headers || {}), ...headersOf(access.pairs) };
@@ -219,6 +231,130 @@ function createPageFetch({ base, getAccess, fetchImpl = fetch }) {
     }
     throw new PageError("proxy", "Too many redirects.");
   };
+}
+
+/**
+ * Whether `res` is the page host answering for `slug`, not the proxy's own
+ * page: Codecast's locked answer (the proxy let the request through), or the
+ * ?app=1 JSON naming this very slug.
+ */
+async function isPageAnswer(res, slug) {
+  if (await isCodecastLocked(res)) return true;
+  if (!res.ok) return false;
+  try {
+    const body = await res.clone().json();
+    return !!body && typeof body === "object" && body.slug === slug;
+  } catch {
+    return false;
+  }
+}
+
+const GATE_KEYS = ["k", "e", "m"];
+const gateQs = (gate) => GATE_KEYS.filter((k) => gate && gate[k]).map((k) => `&${k}=${encodeURIComponent(gate[k])}`).join("");
+
+/**
+ * What an answer of a backend host shows of who was let in: its status, where it
+ * redirects (the whole address on its own host, the host alone elsewhere, since a
+ * sign-in address differs each time) and, for a page, its type and title. The body
+ * is not compared: a nonce in it changes on every request.
+ */
+async function answerShape(res, origin) {
+  const location = res.headers.get("location");
+  const to = location && URL.canParse(location, origin) ? new URL(location, origin) : null;
+  const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const title = res.ok && type === "text/html" ? (/<title[^>]*>([^<]*)/i.exec(await res.text()) || [])[1] || "" : "";
+  return [res.status, to ? (to.origin === origin ? to.origin + to.pathname : to.origin) : "", type, title.trim()].join("\n");
+}
+
+/**
+ * Whether the proxy lets `cookies` in on a host of the backend. A host-only cookie can
+ * do that when one session covers several hosts, and only a request shows it: each origin
+ * is asked for its front page with the cookies and with nothing. An answer the cookies
+ * change opens that host, unless it is a refusal itself (401, 403). The same answer both
+ * times means the cookies add nothing: a session of the page host's own, or a host that is
+ * open anyway. An origin that cannot be asked, or answers either request with a server error,
+ * is no proof, so that throws unreachable. No header is sent, and the cookies go over https only.
+ */
+async function opensBackend({ origins, cookies, fetchImpl, signal }) {
+  const ask = async (origin, headers) => {
+    const res = await fetchImpl(`${origin}/`, { redirect: "manual", cache: "no-store", headers, signal });
+    return { status: res.status, shape: await answerShape(res, origin) };
+  };
+  const opens = async (origin) => {
+    const [held, bare] = await Promise.all([ask(origin, { Cookie: cookieHeaderOf(cookies) }), ask(origin, {})]);
+    if (held.status >= 500 || bare.status >= 500) throw new PageError("unreachable");
+    return held.shape !== bare.shape && held.status !== 401 && held.status !== 403;
+  };
+  try {
+    return (await Promise.all([...origins].filter((o) => o.startsWith("https://")).map(opens))).includes(true);
+  } catch {
+    throw new PageError("unreachable");
+  }
+}
+
+/**
+ * The cookies an access proxy sets for an installed app on a Mac
+ * (proxyCookies.js has the rules): the page host is asked once with the saved
+ * headers, the cookies of that exchange are taken, and then it is asked again
+ * with those cookies alone, which must get the page. Then the backend's own hosts are
+ * asked, which those cookies must not open (opensBackend). Returns {cookies, host}.
+ * Throws a PageError: headers-gone or own-origin-now (the app may not reach its
+ * page now, or no longer when the exchange ends, however it ended: a server or its
+ * headers removed meanwhile get no cookie out, and the stop is what is said), unreachable (no answer within FETCH_TIMEOUT_MS
+ * included), proxy (the proxy refused the headers), no-cookie (it
+ * set none), cookie-domain (a cookie that works beyond the page host) or
+ * cookie-refused (it refuses the page without the headers, the strict setting).
+ * The headers go to the page's exact origin through createPageFetch, never after
+ * a redirect to another origin; every later request carries none.
+ * `getAccess()` is accessOfPage's answer, `getConvex()` the Convex address saved for
+ * the server (a host of the backend), both read fresh.
+ */
+async function exchangeProxyCookies(args) {
+  const done = await exchange(args).then((got) => ({ got }), (err) => ({ err }));
+  openAccess(args.getAccess());
+  if (done.err) throw done.err;
+  return done.got;
+}
+
+async function exchange({ page, slug, gate, getAccess, getConvex, fetchImpl = fetch, now = Date.now, timeoutMs = FETCH_TIMEOUT_MS }) {
+  const url = new URL(`${page.base}/${slug}?app=1${gateQs(gate)}`);
+  const pageHost = url.hostname;
+  // One limit for the whole exchange: the shim, and everyone who asks meanwhile, waits for its answer.
+  const signal = AbortSignal.timeout(timeoutMs);
+  /** Whether `get` was answered with the page. */
+  const getsPage = async (get, init) => {
+    try {
+      const got = await isPageAnswer(await get(url.href, { cache: "no-store", signal, ...init }), slug);
+      if (!got && signal.aborted) throw new PageError("unreachable");
+      return got;
+    } catch (err) {
+      throw err instanceof PageError ? err : new PageError("unreachable");
+    }
+  };
+  const seen = [];
+  const collecting = async (u, init) => {
+    const res = await fetchImpl(u, init);
+    seen.push(...setCookiesOf(res));
+    return res;
+  };
+  const withHeaders = createPageFetch({ base: page.base, getAccess, fetchImpl: collecting });
+  if (!(await getsPage(withHeaders))) throw new PageError("proxy");
+  const backend = () => ({ server: page.server, convex: getConvex() });
+  const handed = handOver(seen, { pageHost, backendHosts: backendHosts(backend()), requestPath: url.pathname, now: now() });
+  if (handed.problem) throw new PageError(handed.problem);
+  if (handed.cookies.length === 0) throw new PageError("no-cookie");
+  // The cookie alone, with no headers at all, must be enough for the page.
+  const alone = createPageFetch({ base: page.base, getAccess: () => ({ state: "ok", pairs: null }), fetchImpl });
+  let opened;
+  try {
+    opened = await getsPage(alone, { headers: { Cookie: cookieHeaderFor(handed.cookies, url.pathname) } });
+  } catch (err) {
+    if (err.code === "proxy") throw new PageError("cookie-refused");
+    throw err;
+  }
+  if (!opened) throw new PageError("cookie-refused");
+  if (await opensBackend({ origins: backendOrigins(backend()), cookies: handed.cookies, fetchImpl, signal })) throw new PageError("cookie-domain");
+  return { cookies: handed.cookies, host: pageHost };
 }
 
 /** The host and path a consent sheet shows for a page: where it opens from, with the slug. */
@@ -240,6 +376,19 @@ function createServerPages({ server, settings, vault, defaultOrigin = CODECAST_P
     plan: (slug) => (server ? planPage({ server, slug, access: accessFor(server), fetchImpl, defaultOrigin }) : Promise.resolve(null)),
     /** accessOfPage for a record's page, from the headers saved for the page's own server. */
     accessOf: (page) => accessOfPage(page, accessFor(page.server)),
+    /**
+     * The proxy's cookies for `slug` on `page` (exchangeProxyCookies), asked with the headers
+     * saved for the page's own server now. A new install passes its plan before it is recorded.
+     */
+    cookies: ({ page, slug, gate }) =>
+      exchangeProxyCookies({
+        page,
+        slug,
+        gate,
+        getAccess: () => accessOfPage(page, accessFor(page.server)),
+        getConvex: () => accessFor(page.server).convex,
+        fetchImpl,
+      }),
     /** fetch for a record's page, or null for a codecast.sh record. */
     fetchFor: (record) => {
       const page = record && record.page;
@@ -260,6 +409,8 @@ module.exports = {
   planPage,
   accessOfPage,
   createPageFetch,
+  exchangeProxyCookies,
+  isPageAnswer,
   isCodecastLocked,
   pageAddressOf,
   createServerPages,

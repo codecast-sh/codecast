@@ -30,7 +30,7 @@ const INFO = {
   gate: { k: "key1" },
 };
 
-function rig({ server = SERVER, plan, platformName = "test", records = {}, pageFetch, shellAlive = false, openRoute, askAgent } = {}) {
+function rig({ server = SERVER, plan, platformName = "test", records = {}, pageFetch, shellAlive = false, openRoute, askAgent, cookies } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apps-host-server-"));
   const settings = createSettingsFile(() => path.join(dir, "settings.json"));
   settings.update({ installedApps: records });
@@ -41,6 +41,7 @@ function rig({ server = SERVER, plan, platformName = "test", records = {}, pageF
   const plain = [];
   const viaPage = [];
   const planned = [];
+  const cookieAsks = [];
   const serverPages = {
     server,
     plan: async (slug) => {
@@ -49,6 +50,7 @@ function rig({ server = SERVER, plan, platformName = "test", records = {}, pageF
       return plan ? plan(slug) : { base: PAGES, server, own: false, proxy: true };
     },
     accessOf: () => ({ state: "ok", pairs: null }),
+    cookies: async (ask) => (cookieAsks.push(ask), cookies ? cookies(ask) : { cookies: [{ name: "CAS", value: "v", path: "/" }], host: "pages.example.com" }),
     fetchFor: (record) => (record && record.page ? async (url, init) => (viaPage.push({ url, init, base: record.page.base }), pageFetch ? pageFetch(url) : { ok: false, status: 404 }) : null),
   };
   let deps = null;
@@ -83,7 +85,7 @@ function rig({ server = SERVER, plan, platformName = "test", records = {}, pageF
   host.installIpc();
   host.start();
   const shell = (channel, ...args) => handlers.get(channel)({ sender: {} }, ...args);
-  return { host, registry, consent, asks, shell, opened, platformCalls, engine: () => host.engine, deps: () => deps, plain, viaPage, planned, openedHeaders, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { host, registry, consent, asks, shell, opened, platformCalls, cookieAsks, engine: () => host.engine, deps: () => deps, plain, viaPage, planned, openedHeaders, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 const flush = () => new Promise((r) => setImmediate(r));
@@ -179,19 +181,74 @@ test("with codecast.sh chosen nothing is asked and the install is what it was", 
   r.done();
 });
 
-test("a Mac only refuses, in words, and asks nothing", async () => {
+test("a Mac install from a server behind a proxy asks the proxy for its cookie first, and records the install when it gets one", async () => {
   const r = rig({ platformName: "mac" });
-  assert.deepEqual(await r.shell("apps:install", INFO), { installed: false, refused: SERVER_WORDS["mac-server"] });
-  assert.match(SERVER_WORDS["mac-server"], /not available on a Mac yet/);
-  assert.deepEqual(r.planned, []);
-  assert.deepEqual(r.asks, []);
-  assert.equal(r.registry.get(SLUG), null);
+  r.consent.answers.push({ grants: [] });
+  assert.deepEqual(await r.shell("apps:install", INFO), { installed: true, slug: SLUG });
+  assert.deepEqual(r.cookieAsks, [{ page: { base: PAGES, server: SERVER, own: false, proxy: true }, slug: SLUG, gate: { k: "key1" } }]);
+  assert.equal(r.asks[0].pageAddress, `pages.example.com/${SLUG}`, "the confirmation names the host the page opens from");
+  assert.equal(r.registry.get(SLUG).page.proxy, true);
   r.done();
-  // On a Mac with codecast.sh chosen, installing is as before.
+});
+
+test("a Mac install the proxy cannot serve is turned down in words before the sheet, and nothing is recorded", async () => {
+  for (const code of ["no-cookie", "cookie-refused", "cookie-domain", "proxy", "unreachable", "headers-gone"]) {
+    const r = rig({ platformName: "mac", cookies: async () => { throw new PageError(code); } });
+    assert.deepEqual(await r.shell("apps:install", INFO), { installed: false, refused: SERVER_WORDS[code] }, code);
+    assert.deepEqual(r.asks, [], `${code}: nobody is asked`);
+    assert.equal(r.registry.get(SLUG), null, `${code}: nothing is recorded`);
+    r.done();
+  }
+});
+
+test("a Mac install from a server that needs no headers asks for no cookie, and Windows never does", async () => {
+  const open = rig({ platformName: "mac", plan: async () => ({ base: PAGES, server: SERVER, own: true, proxy: false }) });
+  open.consent.answers.push({ grants: [] });
+  assert.equal((await open.shell("apps:install", INFO)).installed, true);
+  assert.deepEqual(open.cookieAsks, []);
+  open.done();
+  const win = rig({ platformName: "electron" });
+  win.consent.answers.push({ grants: [] });
+  assert.equal((await win.shell("apps:install", INFO)).installed, true);
+  assert.deepEqual(win.cookieAsks, [], "Windows sends the headers itself");
+  win.done();
+  // codecast.sh on a Mac: as before, nothing asked.
   const prod = rig({ platformName: "mac", server: null });
   prod.consent.answers.push({ grants: [] });
   assert.equal((await prod.shell("apps:install", INFO)).installed, true);
+  assert.deepEqual(prod.cookieAsks, []);
+  assert.equal(prod.registry.get(SLUG).page, undefined);
   prod.done();
+});
+
+test("the host answers the Mac host's cookie asks from the record's own page, and an app not behind a proxy has none", async () => {
+  const r = rig({ platformName: "mac" });
+  r.consent.answers.push({ grants: [] });
+  await r.shell("apps:install", INFO);
+  r.cookieAsks.length = 0;
+  const got = await r.deps().proxyCookies(SLUG);
+  assert.equal(got.cookies.length, 1);
+  assert.deepEqual(r.cookieAsks[0].page, { base: PAGES, server: SERVER, own: false, proxy: true });
+  assert.deepEqual(r.cookieAsks[0].gate, { k: "key1" });
+  assert.deepEqual(await r.deps().proxyCookies("nope0000"), { cookies: [], host: null });
+  r.done();
+  const open = rig({ platformName: "mac", plan: async () => ({ base: PAGES, server: SERVER, own: true, proxy: false }) });
+  open.consent.answers.push({ grants: [] });
+  await open.shell("apps:install", INFO);
+  assert.deepEqual(await open.deps().proxyCookies(SLUG), { cookies: [], host: null });
+  assert.deepEqual(open.cookieAsks, []);
+  open.done();
+});
+
+test("the exchange for the Mac host gets only the page's gate keys, never an identity token the record holds", async () => {
+  const r = rig({ platformName: "mac" });
+  r.consent.answers.push({ grants: [] });
+  await r.shell("apps:install", INFO);
+  r.registry.update(SLUG, { gate: { ...r.registry.gateOf(SLUG), i: "identity-token", x: "other", e: "env1", m: "mode1" } });
+  r.cookieAsks.length = 0;
+  await r.deps().proxyCookies(SLUG);
+  assert.deepEqual(r.cookieAsks[0].gate, { k: "key1", e: "env1", m: "mode1" });
+  r.done();
 });
 
 test("a server's refusal is handed to the shell as words, with no sheet and no record", async () => {
@@ -356,13 +413,11 @@ test("an app of a self-hosted server that is not chosen cannot act on the chosen
   prod.done();
 });
 
-test("a held install is named before a Mac refuses: an installed page of the same name says that", async () => {
+test("a held install is named before the proxy is asked: an installed page of the same name says that", async () => {
   const r = rig({ platformName: "mac", records: { [SLUG]: heldOf(null) } });
   assert.deepEqual(await r.shell("apps:install", INFO), { installed: false, refused: SERVER_WORDS["other-server"] });
+  assert.deepEqual(r.cookieAsks, []);
   r.done();
-  const fresh = rig({ platformName: "mac" });
-  assert.equal((await fresh.shell("apps:install", INFO)).refused, SERVER_WORDS["mac-server"]);
-  fresh.done();
 });
 
 test("a locked page is told from the proxy by its own {\"error\":\"Locked\"} answer", async () => {

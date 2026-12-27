@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync, spawnSync } = require("node:child_process");
-const { install, uninstall, reseal, bundleName, bundlePath, dataPaths, readInfo, windowKeys } = require("./install");
+const { install, uninstall, reseal, bundleName, bundlePath, dataPaths, readInfo, windowKeys, infoPlist } = require("./install");
 const { writeSolidPng } = require("./fixtures");
 const { clientSource } = require("../installedApps/protocol");
 
@@ -122,4 +122,22 @@ test("uninstall with the slug also removes the app's storage kept per bundle id"
   assert.equal(uninstall({ name: "Vitals", slug: "vitals-x7", root: f.root, register: false, home }), true);
   for (const p of paths) assert.equal(fs.existsSync(p), false, p);
   assert.equal(fs.existsSync(other), true);
+});
+
+const plistOf = (extra = {}) => infoPlist({ slug: "vitals-x7", name: "Vitals", pageUrl: "https://a.codecast.sh/vitals-x7", hostBundleId: "sh.codecast.desktop", socketPath: "/tmp/apps.sock", hostVersion: "1.2.3", sealKey: "seal", window: { width: 420 }, tray: { width: 360, height: 480 }, ...extra });
+
+test("an app from codecast.sh keeps the plist it had: no proxy key, so the shim keeps the store it has", () => {
+  const plain = plistOf();
+  assert.doesNotMatch(plain, /CodecastProxyCookie/);
+  assert.equal(plistOf({ proxyCookie: false }), plain);
+  assert.equal(plistOf({ proxyCookie: undefined }), plain);
+  assert.match(plain, /<key>CodecastPageUrl<\/key>\s*<string>https:\/\/a\.codecast\.sh\/vitals-x7<\/string>/);
+});
+
+test("an app from a server behind a proxy says so in its plist: a true flag, and no cookie, header or token anywhere", () => {
+  const proxied = plistOf({ proxyCookie: true, pageUrl: "https://pages.example.com/cli/a/vitals-x7?host=app&k=key1" });
+  assert.match(proxied, /<key>CodecastProxyCookie<\/key>\s*<true\/>/);
+  assert.match(proxied, /pages\.example\.com\/cli\/a\/vitals-x7/);
+  // Only the flag names a cookie: the plist is built from the install's own values and takes no header or cookie.
+  assert.equal(proxied.replace(/CodecastProxyCookie/g, "").toLowerCase().includes("cookie"), false);
 });

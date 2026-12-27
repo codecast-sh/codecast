@@ -118,3 +118,40 @@ test("the shim socket replaces a stale socket file left by a crash", unixSocket,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the socket's wire logs nothing, so no message of a shim, a cookie among them, reaches a log", async () => {
+  // protocol.js writes no log line of its own: a message is parsed, answered and dropped.
+  assert.doesNotMatch(readFileSync(join(__dirname, "protocol.js"), "utf8"), /console\.|\blog\(|process\.std(out|err)/);
+  const dir = mkdtempSync(join(os.tmpdir(), "proto-log-"));
+  const path = join(dir, "s.sock");
+  const secret = ["cookie", Buffer.from("session-0123456789").toString("hex")].join("-");
+  const seen = [];
+  const keep = {};
+  for (const level of ["log", "info", "warn", "error", "debug"]) {
+    keep[level] = console[level];
+    console[level] = (...a) => seen.push(a.map(String).join(" "));
+  }
+  const server = await protocol.serveSocket(path, { onMessage: async () => { throw new Error("nope"); }, onClose: () => {} });
+  try {
+    const replies = await new Promise((resolve) => {
+      const socket = net.createConnection(path);
+      let buffer = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk) => {
+        buffer += chunk;
+        if (buffer.split("\n").filter(Boolean).length >= 2) {
+          socket.destroy();
+          resolve(buffer);
+        }
+      });
+      socket.on("connect", () => socket.write(`not json ${secret}\n${JSON.stringify({ app: "vitals", host: "proxy-cookies", data: { cookie: secret }, msg: { id: 1 } })}\n`));
+    });
+    // Neither the error reply nor anything logged echoes what the shim sent.
+    assert.equal(replies.includes(secret), false);
+  } finally {
+    for (const level of Object.keys(keep)) console[level] = keep[level];
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(seen.join("\n").includes(secret), false);
+});

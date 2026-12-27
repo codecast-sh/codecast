@@ -213,6 +213,17 @@ function createAppsHost(deps) {
       return false;
     }
   };
+  /**
+   * The proxy's cookies for an installed app of a self-hosted server, for the Mac host
+   * (macHost.js asks when a shim does): a fresh exchange with the headers saved for the
+   * app's own server. Throws a PageError. An app that was not installed behind a proxy
+   * has none to ask for.
+   */
+  const proxyCookies = async (slug) => {
+    const record = registry.get(slug);
+    if (!record || !record.page || !record.page.proxy || !servers) return { cookies: [], host: null };
+    return servers.cookies({ page: record.page, slug, gate: pickGate(registry.gateOf(slug)) });
+  };
   const addressOf = (slug) => {
     const record = registry.get(slug);
     return record && record.page ? pageAddressOf(record.page.base, slug) : undefined;
@@ -418,8 +429,6 @@ function createAppsHost(deps) {
     const held = registry.get(slug);
     // One install per slug per computer: another server's page of the same name is not this one.
     if (held && serverOf(held) !== chosen) return refused("other-server");
-    // A Mac's installed apps are native shims, which open from codecast.sh only (part 2 of the own-server work).
-    if (chosen && platform.name === "mac") return refused("mac-server");
     if (held) {
       // The new answer may carry rotated gate keys and newer facts.
       if (info.gate && typeof info.gate === "object" && Object.keys(info.gate).length) {
@@ -437,6 +446,17 @@ function createAppsHost(deps) {
     } catch (err) {
       if (err instanceof PageError) return { installed: false, refused: err.message };
       throw err;
+    }
+    // A Mac's app is a native shim, which cannot send headers with its files. It gets the
+    // cookie the proxy answers the headers with, so an install the proxy cannot serve that
+    // way is turned down now, before the person is asked (serverPages exchangeProxyCookies).
+    if (page && page.proxy && platform.name === "mac") {
+      try {
+        await servers.cookies({ page, slug, gate: pickGate(info.gate || {}) });
+      } catch (err) {
+        if (err instanceof PageError) return { installed: false, refused: err.message };
+        throw err;
+      }
     }
     const requested = engineFacts(info).requested;
     const answer = await consent.ask({ kind: "install", info, asked: requested, current: [], added: requested, ...(page ? { pageAddress: pageAddressOf(page.base, slug) } : {}) }, null);
@@ -545,6 +565,7 @@ function createAppsHost(deps) {
       pageBaseOf,
       pageAccess,
       pageLocked,
+      proxyCookies,
       openAccessHeaders: (slug) => (typeof deps.openAccessHeaders === "function" ? deps.openAccessHeaders(slug) : undefined),
       uninstallApp: (slug) => uninstall(slug),
       signedIn: () => signedIn,
