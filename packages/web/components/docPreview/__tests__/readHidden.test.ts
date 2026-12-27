@@ -168,6 +168,40 @@ describe("a note with a custom mark", () => {
     expect(lines(figure.blocks)).toEqual(["<fn>500 dollars"]);
   });
 
+  test("a raised star or dagger keeps its number, so two notes marked *1 and *2 are told apart", async () => {
+    const styles = `<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style><w:style w:type="character" w:styleId="NoteMark"><w:name w:val="Note Mark"/><w:basedOn w:val="FootnoteReference"/></w:style>`;
+    const looks = [`<w:vertAlign w:val="superscript"/>`, `<w:rStyle w:val="FootnoteReference"/>`, `<w:rStyle w:val="NoteMark"/>`];
+    for (const look of looks) {
+      const rPr = `<w:rPr>${look}</w:rPr>`;
+      const ref = (id: number) => `<w:footnoteReference w:customMarkFollows="1" w:id="${id}"/>`;
+      const own = (id: number, mark: string) => `<w:r>${rPr}${ref(id)}<w:t>${mark}</w:t></w:r>`;
+      const next = (id: number, mark: string) => `<w:r>${rPr}${ref(id)}</w:r><w:r>${rPr}<w:t>${mark}</w:t></w:r>`;
+      for (const place of [own, next]) {
+        for (const [one, two] of [["*1", "*2"], ["\u20201", "\u20202"]]) {
+          const data = await read(p(r("Price"), place(2, one), r(" and cost"), place(3, two)), { ...parts, styles });
+          expect(marks(data)).toEqual([one, two]);
+          expect(data.notes.map((n) => n.label)).toEqual([one, two]);
+          expect(lines(data.blocks)).toEqual(["Price<fn> and cost<fn>"]);
+        }
+      }
+    }
+    // Not raised, the figure may be the sentence's: it stays on the page as text.
+    const plain = await read(p(r("Price"), custom("footnote", 2, "*1")), parts);
+    expect(marks(plain)).toEqual(["*"]);
+    expect(lines(plain.blocks)).toEqual(["Price<fn>1"]);
+  });
+
+  test("a symbol in the next run is the mark only when it is a mark's symbol: a check mark there is text", async () => {
+    const ref = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`;
+    const sym = (font: string, char: string) => `<w:r><w:sym w:font="${font}" w:char="${char}"/></w:r>`;
+    const dagger = await read(p(r("a"), ref, sym("Arial", "2020"), r("b")), parts);
+    expect(marks(dagger)).toEqual(["\u2020"]);
+    expect(lines(dagger.blocks)).toEqual(["a<fn>b"]);
+    const check = await read(p(r("a"), ref, sym("Wingdings", "F0FC"), r("b")), parts);
+    expect(marks(check)).toEqual(["*"]);
+    expect(lines(check.blocks)).toEqual(["a<fn>\u2713b"]);
+  });
+
   test("the characters of the mark and the text are spent from the document once: a document of them stops where one of plain text does", async () => {
     const body = "z".repeat(40_000);
     const marked = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t xml:space="preserve">* ${body}</w:t></w:r>`;

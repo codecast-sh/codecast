@@ -313,16 +313,19 @@ function readRunBody(st: St, rs: RunState): void {
 const MARK_MAX = 10;
 /** The symbols of a mark a word is glued to. Before a figure only a star or a dagger is one: `#1` and `\u00a75` are read whole. */
 const GLUED_MARK = new RegExp(`^\\s*(?:([*\u2020\u2021]{1,${MARK_MAX}})(?=[\\p{L}\\p{N}])|([*\u2020\u2021\u00a7\u00b6#]{1,${MARK_MAX}})(?=\\p{L}))`, "u");
+/** A mark told apart by a number, `*1` or `\u20202`: whole only when raised, for in plain text the figure may be the sentence's. */
+const NUMBERED_MARK = /^\s*[*\u2020\u2021]+\p{N}+(?!\S)/u;
 const WORD_MARK = new RegExp(`^\\s*(\\S{1,${MARK_MAX}})(?!\\S)`);
 const SYMBOL_MARK = /^[*\u2020\u2021\u00a7\u00b6#]+$/;
 
 /**
  * The mark a note carries of its own, taken from the head of the text that follows its reference: a short word (`*`, `Appendix-9`), or the
- * symbols a word is glued to (`*The price`). Everything after it is text. A first word that is longer is no mark: the note keeps its
- * star, and all of the text stays.
+ * symbols a word is glued to (`*The price`), unless the run in the look `eff` raises a numbered mark (`*1`). Everything after it is text. A
+ * first word that is longer is no mark: the note keeps its star, and all of the text stays.
  */
-function splitMark(text: string): { mark: string; rest: string } {
-  const own = GLUED_MARK.exec(text) ?? WORD_MARK.exec(text);
+function splitMark(text: string, eff: RProps): { mark: string; rest: string } {
+  const numbered = eff.v === "sup" && NUMBERED_MARK.test(text);
+  const own = (numbered ? null : GLUED_MARK.exec(text)) ?? WORD_MARK.exec(text);
   return own ? { mark: own[1] ?? own[2], rest: text.slice(own[0].length) } : { mark: "", rest: text };
 }
 
@@ -463,7 +466,7 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       const text = keep(ctx, preserve ? raw : trimXml(raw));
       // The text after a reference that carries its own mark begins with the mark.
       if (st.pending) {
-        const { mark, rest } = splitMark(text);
+        const { mark, rest } = splitMark(text, rs.eff);
         if (takesMark(st, mark, rs.eff)) {
           markNote(st, mark);
           if (mark || /\S/.test(rest)) addText(st, rest, rs.eff);
