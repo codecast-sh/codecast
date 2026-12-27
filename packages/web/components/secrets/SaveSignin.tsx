@@ -7,7 +7,7 @@
 // site and a name, and reads back the command's outcome, a count and an
 // account name or the reason it failed.
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation } from "convex/react";
 import { Check, ChevronDown, ExternalLink, Laptop, Loader2 } from "lucide-react";
@@ -19,6 +19,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { localDeviceIdOf } from "../../hooks/useLocalDeviceId";
 import { useDevices, type Device } from "../DeviceBadge";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -61,6 +62,22 @@ type Checked = { host: string; cookies: number; account_hint?: string; profile?:
 /** A sample Vault's one laptop, whose Chrome always holds the site. */
 const SAMPLE_LAPTOPS: Device[] = [{ device_id: "sample-laptop", label: "Sample laptop", platform: "darwin", last_seen: 0, is_remote: false, local_project_roots: [], online: true }];
 
+/**
+ * The online laptops a sign-in can be read from, in an order that holds: the
+ * one the person is at, then by id. The first is the default until they pick.
+ * The roster itself is ordered by last heartbeat, which swaps two online
+ * laptops every few seconds, under a press or a pointer. Nor is this the
+ * new-session default, which passes over a machine reserved from new work: a
+ * reservation says nothing about whose Chrome is signed in.
+ */
+function useLaptops(onlineLocals: Device[]): Device[] {
+  const here = useInboxStore(localDeviceIdOf);
+  return useMemo(
+    () => [...onlineLocals].sort((a, b) => Number(b.device_id === here) - Number(a.device_id === here) || a.device_id.localeCompare(b.device_id)),
+    [onlineLocals, here],
+  );
+}
+
 /** What a laptop would answer a sample Vault's command, at once. */
 function sampleAnswer(sample: SampleVault, check: boolean, args: { site: string; name: string; team: Team }) {
   return JSON.stringify(check ? { host: args.site, cookies: 2, account_hint: "sample@example.test" } : sample.saveSignin(args));
@@ -70,17 +87,24 @@ function sampleAnswer(sample: SampleVault, check: boolean, args: { site: string;
 function useLaptopCommand<T>(check: boolean) {
   const request = useMutation(api.secrets.requestSigninCapture);
   const sample = useSampleVault();
-  const [sent, setSent] = useState<{ id: Id<"daemon_commands">; laptop: string; at: number; answer?: string } | null>(null);
+  // `id` is null from the press until the server has queued the command.
+  const [sent, setSent] = useState<{ id: Id<"daemon_commands"> | null; laptop: string; at: number; answer?: string } | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
-  const { data: live } = useQueryNoThrow(api.users.getCommandResult, sent && !sent.answer ? { command_id: sent.id } : "skip");
+  const { data: live } = useQueryNoThrow(api.users.getCommandResult, sent?.id && !sent.answer ? { command_id: sent.id } : "skip");
   const data = sent?.answer ? { result: sent.answer, error: undefined, claimed_at: Date.now() } : live;
+  // Which press is current: an answer to one that was reset or pressed over is dropped.
+  const press = useRef(0);
   const reset = () => {
+    press.current++;
     setRefused(null);
     setSent(null);
   };
   const start = async (args: { site: string; name: string; device: Device; team: Team; only?: OnlyPick[] }) => {
     reset();
     if (sample) return setSent({ id: "sample" as Id<"daemon_commands">, laptop: args.device.label, at: Date.now(), answer: sampleAnswer(sample, check, args) });
+    const mine = press.current;
+    const at = Date.now();
+    setSent({ id: null, laptop: args.device.label, at });
     const res: any = await request({
       site: args.site,
       name: args.name || undefined,
@@ -90,8 +114,12 @@ function useLaptopCommand<T>(check: boolean) {
       // A team sign-in restricted to the picked groups and people from the moment it lands.
       ...(args.team && args.only?.length && !check ? { access: { team: "none" as const, grants: args.only.map((p) => ({ to: p.to as any, role: "use" as const })) } } : {}),
     }).catch(vaultFailure);
-    if (res?.error) return setRefused(res.error);
-    setSent({ id: res.command_id, laptop: res.label ?? args.device.label, at: Date.now() });
+    if (press.current !== mine) return;
+    if (res?.error) {
+      setSent(null);
+      return setRefused(res.error);
+    }
+    setSent({ id: res.command_id, laptop: res.label ?? args.device.label, at });
   };
   let result: T | null = null;
   let failed = refused;
@@ -105,7 +133,7 @@ function useLaptopCommand<T>(check: boolean) {
   }
   const waiting = !!sent && !result && !failed ? sent.laptop : null;
   // Waiting has two stages a person can tell apart: the laptop has not picked it up yet (claimed_at null), or it is working on it.
-  const progress = waiting && sent ? { since: sent.at, unpicked: data?.claimed_at === null } : null;
+  const progress = waiting && sent ? { since: sent.at, unpicked: !sent.id || data?.claimed_at === null } : null;
   return { start, reset, waiting, progress, result, failed };
 }
 
@@ -124,7 +152,7 @@ function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: {
       : undefined
     : chosen;
   const devices = useDevices();
-  const onlineLocals = useSampleVault() ? SAMPLE_LAPTOPS : devices.onlineLocals;
+  const laptops = useLaptops(useSampleVault() ? SAMPLE_LAPTOPS : devices.onlineLocals);
   const teamPeople = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const groups = useVaultGroups(team?.id);
@@ -132,27 +160,41 @@ function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: {
   const people = only?.length
     ? new Set([me, ...only.flatMap((p) => ("user" in p.to ? [p.to.user] : (groups.find((g) => g._id === (p.to as { group: string }).group)?.people ?? []).map((x) => x._id)))]).size
     : teamPeople;
-  const [picked, setPicked] = useState<string | null>(null);
+  // The laptop the person picked, or the one they pressed on: the check, the review and the save all stay on it.
+  const [picked, setPicked] = useState<Device | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const check = useLaptopCommand<Checked>(true);
   const save = useLaptopCommand<Saved>(false);
-  const device = onlineLocals.find((d) => d.device_id === picked) ?? onlineLocals[0] ?? null;
-  const blocked = !host ? "Name the site" : keepsOwnLogin(host) ? "Google keeps its own login" : !SECRET_NAME_RE.test(name) ? "Fix the name" : null;
   const found = check.result && check.result.cookies > 0 ? check.result : null;
+  // Mid-press it holds even if that laptop misses a heartbeat; at rest an offline one gives way.
+  const running = !!check.waiting || !!save.waiting || (!!found && !save.result && !save.failed);
+  const device = laptops.find((d) => d.device_id === picked?.device_id) ?? (running && picked ? picked : laptops[0] ?? null);
+  const blocked = !host ? "Name the site" : keepsOwnLogin(host) ? "Google keeps its own login" : !SECRET_NAME_RE.test(name) ? "Fix the name" : null;
   const go = () => {
     setReviewing(false);
     if (device) void save.start({ site: host, name, device, team, only: replacing ? undefined : only });
   };
   const press = () => {
     if (!device || blocked) return;
+    setPicked(device);
     save.reset();
     void check.start({ site: host, name, device, team });
   };
   // What was checked is for this site, laptop and place only.
-  useWatchEffect(() => {
+  const restart = () => {
     check.reset();
     setReviewing(false);
-  }, [host, device?.device_id, team?.id]);
+  };
+  useWatchEffect(restart, [host, team?.id]);
+  // "Not signed in" is about the laptop that was checked: once that one is offline and the button names another, it goes.
+  // A failure stays, since it is often the only word on why the press ended (the laptop never picked it up).
+  useWatchEffect(() => {
+    if (check.result && !found && picked && device?.device_id !== picked.device_id) restart();
+  }, [device?.device_id]);
+  const pick = (d: Device) => {
+    if (d.device_id !== device?.device_id) restart();
+    setPicked(d);
+  };
   // The parsed answer is a new object each render; its count names it.
   const foundSig = found ? `${found.host}:${found.cookies}` : null;
   useWatchEffect(() => {
@@ -180,7 +222,7 @@ function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: {
         onConfirm={go}
       />
     ) : null;
-  return { host, name, team, onlineLocals, device, setPicked, blocked, press, state, progress: save.progress ?? check.progress, checkedProfile: check.result?.profile, failed: save.failed ?? check.failed, saved: save.result, review };
+  return { host, name, team, laptops, device, pick, blocked, press, state, progress: save.progress ?? check.progress, checkedProfile: check.result?.profile, failed: save.failed ?? check.failed, saved: save.result, review };
 }
 
 export type SigninWaysState = ReturnType<typeof useSigninWays>;
@@ -236,7 +278,7 @@ export function ChromeButton({ ways: w }: { ways: SigninWaysState }) {
           <span className="truncate">{label}</span>
           {busy && w.progress ? <Elapsed since={w.progress.since} /> : null}
         </button>
-        {w.onlineLocals.length > 1 && (
+        {w.laptops.length > 1 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" aria-label="Pick a laptop" disabled={busy} className={`border-l px-1.5 hover:brightness-110 ${signedOut ? "border-sol-border" : "border-sol-bg/25"}`}>
@@ -244,8 +286,8 @@ export function ChromeButton({ ways: w }: { ways: SigninWaysState }) {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {w.onlineLocals.map((d) => (
-                <DropdownMenuItem key={d.device_id} onSelect={() => w.setPicked(d.device_id)}>
+              {w.laptops.map((d) => (
+                <DropdownMenuItem key={d.device_id} onSelect={() => w.pick(d)}>
                   <Laptop size={13} />
                   {d.label}
                 </DropdownMenuItem>
@@ -385,7 +427,8 @@ export function SigninAutofill({ team, asked }: { team: Team; asked: number }) {
   const set = useMutation(api.signinAutofill.set);
   const [picked, setPicked] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const laptop = onlineLocals.find((d) => d.label === picked) ?? onlineLocals[0] ?? null;
+  const laptops = useLaptops(onlineLocals);
+  const laptop = laptops.find((d) => d.label === picked) ?? laptops[0] ?? null;
   const on = !!grant;
   const onLabel = devices.find((d) => d.device_id === grant?.device_id)?.label ?? "a laptop";
   const turn = async (device_id?: string) => {
@@ -399,7 +442,7 @@ export function SigninAutofill({ team, asked }: { team: Team; asked: number }) {
       {failed && <span className="truncate text-sol-red">{failed}</span>}
       <ConsequentialSwitch
         on={on}
-        ledger={signinAutofillLedger({ team: team?.name ?? null, people, laptop: laptop?.label ?? "", laptops: onlineLocals.map((d) => d.label), asked })}
+        ledger={signinAutofillLedger({ team: team?.name ?? null, people, laptop: laptop?.label ?? "", laptops: laptops.map((d) => d.label), asked })}
         onPick={setPicked}
         onTurnOn={() => laptop && void turn(laptop.device_id)}
         onTurnOff={() => void turn()}
