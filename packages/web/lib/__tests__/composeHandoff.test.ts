@@ -1,6 +1,6 @@
 import { dom, w, restoreGlobals } from "../../components/__tests__/fixtures/composeDom";
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { useInboxStore } from "../../store/inboxStore";
+import { retryPendingSend, useInboxStore } from "../../store/inboxStore";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { subscribeComposeHandoff, type ComposeHandoff } from "../composeBridge";
 import { rememberUploadedImage, uploadedImageSrc } from "../uploadedImages";
@@ -130,4 +130,27 @@ test("an uploaded picture crosses with its bytes, so the other window paints it 
   expect(uploadedImageSrc("kg2")).toBeUndefined();
   applyComposeHandoff({ conversationId: stubId, message: landed.message, pictures: { kg2: new Blob(["png"], { type: "image/png" }) } });
   expect(uploadedImageSrc("kg2")).toStartWith("blob:");
+});
+
+test("Retry on a handed-over message that failed sends it from this window", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  applyComposeHandoff({ ...steps[0], message: { ...steps[0].message!, images: undefined } });
+  applyComposeHandoff({ conversationId: stubId, message: { ...steps[0].message!, images: undefined, _isFailed: true } });
+  expect(st().pendingMessages[stubId]?.[0]).toMatchObject({ _isFailed: true });
+  land();
+  await tick();
+  expect(await retryPendingSend(stubId, clientId, TEXT)).toBe("resent");
+  await until(() => calls.some((c) => c.action === "sendMessage"));
+  expect(calls.filter((c) => c.action === "sendMessage")).toMatchObject([{ args: [REAL_ID, TEXT, null, clientId] }]);
+});
+
+test("a thread whose agent was switched before sending is still named from its first words", () => {
+  for (const [from, to] of [["codecast", "claude_code"], ["claude_code", "codecast"]]) {
+    const { stubId } = st().beginOptimisticSession({ agentType: from, deferCreate: true, create: async () => REAL_ID });
+    st().setConversationAgent(stubId, to as any);
+    st().addOptimisticMessage(stubId, "fix the login page");
+    expect(st().sessions[stubId].title).toBe("fix the login page");
+    expect((st().conversations[stubId] as any).title).toBe("fix the login page");
+  }
 });
