@@ -367,7 +367,7 @@ async function cardView(ctx: Ctx, row: Doc<"trial_cards">, rulesOf: (project: Do
   const asked = await askedOf(ctx, row, run);
   // Who answered: the person, and the agent session that carried it when one did.
   const answered = asked?.answer
-    ? { ...asked.answer, stand_in: !!row.answer?.stand_in, via: row.answer?.via ?? asked.answer.via }
+    ? { ...asked.answer, stand_in: !!row.answer?.stand_in || asked.answer.agent_tab, via: row.answer?.via ?? asked.answer.via }
     : row.answer ? { key: row.answer.key, label: row.answer.label, note: row.answer.note, at: row.answer.at, by: String(row.answer.by), stand_in: !!row.answer.stand_in, via: row.answer.via } : null;
   const answerer: Doc<"users"> | null = answered ? await ctx.db.get(answered.by as Id<"users">) : null;
   const recorded = asked ? asked.status : row.status;
@@ -473,7 +473,7 @@ async function askedOf(ctx: Ctx, row: Doc<"trial_cards">, run: Doc<"workflow_run
     doc_md: (doc?.content as string | undefined) ?? undefined,
     options,
     status: d.status === "pending" ? "waiting" as const : d.status === "answered" ? "answered" as const : "closed" as const,
-    answer: d.status === "answered" ? { key: chosen?.key ?? "", label: chosen?.label ?? d.answer_text ?? "", note: chosen ? d.answer_text : undefined, at: d.resolved_at ?? d.created_at, by: String(d.resolved_by ?? d.user_id), via: viaShort ?? undefined } : undefined,
+    answer: d.status === "answered" ? { key: chosen?.key ?? "", label: chosen?.label ?? d.answer_text ?? "", note: chosen ? d.answer_text : undefined, at: d.resolved_at ?? d.created_at, by: String(d.resolved_by ?? d.user_id), via: viaShort ?? undefined, agent_tab: d.answered_by?.agent_tab === true } : undefined,
     decision: {
       _id: d._id,
       short_id: d.short_id ?? null,
@@ -1099,7 +1099,7 @@ export const runTarget = query({
  * as a gate's answer ("S" or "S: note") and follows that edge; the card keeps
  * what was chosen, by whom and when, whatever the run does next.
  */
-export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: string, key: string, note: string | undefined, now = Date.now(), standIn = false, via?: string) {
+export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: string, key: string, note: string | undefined, now = Date.now(), standIn = false, via?: string, agentTab = false) {
   const row: Doc<"trial_cards"> | null =
     (await ctx.db.query("trial_cards").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first()) ??
     (ctx.db.normalizeId("trial_cards", ref) ? await ctx.db.get(ctx.db.normalizeId("trial_cards", ref)) : null);
@@ -1107,7 +1107,7 @@ export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: st
   if (!row || !project || !(await canAccessProject(ctx, userId, project))) throw new Error("Trial card not found");
   if (row.status !== "waiting") throw new Error(`${row.short_id} is already ${row.status}`);
   if (await staleGateOf(ctx, row, await ctx.db.get(row.run_id))) throw new Error(`${row.short_id} waits at ${row.node_id}, a step its flow no longer has: pick the run up with cast flow trial rerun <task> --reask --at <station>`);
-  if (row.decision_id) return answerTrialDecision(ctx, userId, row, key, note, now, standIn, via);
+  if (row.decision_id) return answerTrialDecision(ctx, userId, row, key, note, now, standIn, via, agentTab);
   // A proposal's answer is recorded in the words the card showed, whatever labels its run's graph gave the gate.
   const options = row.kind === "gate" && row.proposal ? proposalOptions(row.options ?? []) : row.options ?? [];
   const option = options.find((o) => o.key.toUpperCase() === key.trim().toUpperCase());
@@ -1129,7 +1129,7 @@ export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: st
  * takes, which hands the run its edge. Only a stand-in is noted on the row,
  * since the decision does not say an agent gave it.
  */
-async function answerTrialDecision(ctx: Ctx, userId: Id<"users">, row: Doc<"trial_cards">, key: string, note: string | undefined, now: number, standIn: boolean, via?: string) {
+async function answerTrialDecision(ctx: Ctx, userId: Id<"users">, row: Doc<"trial_cards">, key: string, note: string | undefined, now: number, standIn: boolean, via?: string, agentTab = false) {
   const decision: Doc<"session_decisions"> | null = await ctx.db.get(row.decision_id!);
   if (!decision || decision.status !== "pending") throw new Error(`${row.short_id} is already ${decision?.status ?? "gone"}`);
   if (!(await userMayRead(ctx, userId, decision as any))) throw new Error("Trial card not found");
@@ -1153,7 +1153,7 @@ async function answerTrialDecision(ctx: Ctx, userId: Id<"users">, row: Doc<"tria
     ? { status: "answered", answer_index: index, ...(text ? { answer_text: text } : {}) }
     : { status: "answered", answer_text: text ? `${k}: ${text}` : k });
   if ("error" in verdict) throw new Error(verdict.error);
-  await finalizeAnswer(ctx, decision as any, verdict, { kind: "user", id: String(userId), user_id: userId }, { deliver: false, now });
+  await finalizeAnswer(ctx, decision as any, verdict, { kind: "user", id: String(userId), user_id: userId, ...(agentTab ? { agent_tab: true } : {}) }, { deliver: false, now });
   const label = option?.label ?? k;
   if (standIn) await ctx.db.patch(row._id, { answer: { key: option ? keys[index] : k, label, ...(text ? { note: text } : {}), by: userId, at: now, stand_in: true, ...(via ? { via } : {}) } });
   return { short_id: row.short_id, answer: label };
@@ -1208,7 +1208,7 @@ export const answer = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
-    return answerTrialCardCore(ctx, userId, args.card, args.key, args.note, Date.now(), !!args.agent);
+    return answerTrialCardCore(ctx, userId, args.card, args.key, args.note, Date.now(), !!args.agent, undefined, !!args.agent);
   },
 });
 
