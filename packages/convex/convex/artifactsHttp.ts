@@ -1228,8 +1228,9 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   }
   // A card's readers were sent by the page's author: their key passes the walls below too.
   const readerKey = isReaderKey(mToken);
-  // It opens the page as it is now: an earlier version may have been another decision's.
-  if (readerKey && (q.has("v") || q.has("diff") || tail.startsWith("_v/"))) return json({ error: "Locked" }, 403);
+  // It opens the page as it is now, whose pictures name its version: an earlier one may have been another decision's.
+  const asked = [q.get("v"), tail.match(/^_v\/([^/]+)/)?.[1]].filter((v) => v != null);
+  if (readerKey && (q.has("diff") || asked.some((v) => v !== String(artifact.version)))) return json({ error: "Locked" }, 403);
   let kToken = "";
   if (artifact.password_hash && !readerKey) {
     kToken = await kTokenFor(artifact.password_hash, slug);

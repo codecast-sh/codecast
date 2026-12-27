@@ -13,6 +13,7 @@ import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 setDefaultTimeout(120_000);
 
 const HOUR = 3_600_000;
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const said = (w: World, conv: Id<"conversations">): Promise<string[]> =>
   w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.conversation_id === conv).map((m: any) => String(m.content)));
 const status = async (w: World, slug: string, query = "") => (await w.serve(slug, query)).status;
@@ -300,6 +301,25 @@ describe("the readers' key", () => {
     await w.publish(conv, { source_path: "/w/open.html", access: undefined, content: "<h1>Two swatches</h1><p>v2</p>" });
     expect([await status(w, slug, `?m=${m}`), await status(w, slug, `?m=${m}&v=1`), await status(w, slug, `?m=${m}&diff=1..2`)]).toEqual([200, 403, 403]);
     expect(JSON.parse((await w.serve(slug, `?m=${m}&meta=1`)).text).versions).toEqual([]);
+  });
+
+  test("shows the page's pictures, and none of an earlier version's", async () => {
+    const w = await world();
+    const conv = await w.session("team");
+    const picture = `_pic/${"a".repeat(32)}.png`;
+    const publish = (n: number) => w.publish(conv, { source_path: "/w/pic.html", access: undefined, content: `<h1>Two swatches</h1><p>v${n}</p><img src="${picture}">`, files: [{ path: picture, content_b64: PNG, content_type: "image/png" }] });
+    const { slug } = await publish(1);
+    await publish(2);
+    const card = await w.ask(conv, { report_slug: slug, check: true });
+    const { decision } = (await w.post("/cli/decide/show", { decision_id: card.short_id })).body;
+    const { search } = new URL(decision.report_url);
+    const { text } = await w.serve(slug, search);
+    const src = new URL(text.match(/<img[^>]*src="([^"]+)"/)![1].replace(/&amp;/g, "&"), "https://pages.test");
+    expect(src.pathname).toContain("/_v/2/");
+    const at = async (path: string) => (await w.t.fetch(path, { method: "GET" })).status;
+    expect(await at(src.pathname + src.search)).toBe(200);
+    expect(await at(src.pathname.replace("/_v/2/", "/_v/1/") + src.search)).toBe(403);
+    expect([await status(w, slug, `${search}&v=2`), await status(w, slug, `${search}&v=1`)]).toEqual([200, 403]);
   });
 
   test("opens nothing two hours on, though no reader ever finished, and at least one hour in it does", async () => {
