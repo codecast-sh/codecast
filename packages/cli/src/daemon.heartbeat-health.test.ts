@@ -3,6 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { execFileAsync } from "./proc.js";
 import { isTmuxSessionMissingError, runTmux, tmuxRun } from "./tmux.js";
+import { noteResumeStopped, stopWatch } from "./resumeClaim.js";
 import { spawnHarness } from "./test-helpers/messagingHarness.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 
@@ -52,6 +53,7 @@ function harness(probeError?: unknown, realTarget?: string, probe?: (args: strin
     clearConversationDeliveryAndResumeState: async () => events.push("clear-delivery"),
     repairAndResumeSession: async () => { events.push("repair"); return true; },
     readTitleCache: () => ({}),
+    stopWatch,
     turnClaims: () => ({ get: (id: string) => (claimed && id === sessionId ? { sessionId } : undefined) }),
     observedDeadPanes: new Set<string>(),
     requestTurnClaimRecovery: async () => { events.push("claim-pass"); },
@@ -86,6 +88,16 @@ describe("heartbeat uncertainty preserves the session", () => {
     await h.check();
     expect(h.events).toContain("repair");
     expect(h.resumeSessionCache.has(h.sessionId)).toBe(false);
+  });
+
+  test("a pane that a stop took away during the check is not a crash: nothing rebuilds it", async () => {
+    const h = harness(undefined, undefined, async () => {
+      noteResumeStopped("heartbeat-test");
+      throw Object.assign(new Error("tmux probe failed"), { code: 1, stderr: "can't find session: gone" });
+    }, true);
+    await h.check();
+    expect(h.events).not.toContain("repair");
+    expect(h.events).not.toContain("claim-pass");
   });
 
   // A pane that died mid-turn is continued by its turn claim (turnClaims.ts):

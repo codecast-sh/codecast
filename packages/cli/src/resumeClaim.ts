@@ -18,11 +18,58 @@ export type ResumeClaim = {
   mayStart(): Promise<boolean>;
 };
 
+/** The resume running for each session, and when its guard's clock last started. */
+export const resumeInFlight = new Map<string, Promise<boolean>>();
+export const resumeInFlightStarted = new Map<string, number>();
+
+/** The largest window resumeReadinessPollMs can return. */
+export const MAX_RESUME_READINESS_POLL_MS = 120_000;
+
+// How long to wait for a cold-resumed agent to render its prompt before giving up.
+// A `claude --resume` replays the whole transcript on boot, so the window scales
+// with JSONL size. The floor was 15s, which was too tight for a from-scratch
+// (reconstituted) session — the boot would still be initializing when the poll
+// gave up, and the optimistic inject pasted into a half-booted/dead shell. 30s
+// floor gives a normal cold boot room to finish.
+//
+// The 500KB step exists because the old 1MB boundary put an 880KB transcript in
+// the 30s tier while Claude needed 38-71s to render its prompt for it — so every
+// restart of that session reported a timeout even when the boot was fine.
+export function resumeReadinessPollMs(jsonlSizeBytes: number): number {
+  if (jsonlSizeBytes > 10_000_000) return 120_000;
+  if (jsonlSizeBytes > 1_000_000) return 90_000;
+  if (jsonlSizeBytes > 500_000) return 60_000;
+  return 30_000;
+}
+
+// Must stay STRICTLY LARGER than the longest a single resume can legitimately
+// take, or the guard expires under a healthy resume and admits a second one into
+// the SAME tmux name — observed live on jx78ksdh85pw: the first resume ran 128s
+// (see resumeReadinessPollMs), the 120s guard called it stale, and the second
+// attempt died on `duplicate session: cc-resume-c731de13` after typing a second
+// `claude --resume` line into the pane the first was still booting. Derived from
+// the readiness ceiling plus setup (kill, new-session, JSONL relocate, model
+// scan) so raising a tier can never silently re-open that window.
+export const RESUME_IN_FLIGHT_TIMEOUT_MS = MAX_RESUME_READINESS_POLL_MS + 60_000;
+
 const stopsOf = new Map<string, number>();
 
 /** A kill, a move away or a backend switch sweeps this session's agents: a resume from before it must not start one after it. */
 export function noteResumeStopped(sessionId: string | null | undefined): void {
   if (sessionId) stopsOf.set(sessionId, (stopsOf.get(sessionId) ?? 0) + 1);
+}
+
+/** Whether the session was stopped since this call. Taken when work begins that would start its agent. */
+export function stopWatch(sessionId: string): () => boolean {
+  const before = stopsOf.get(sessionId);
+  return () => stopsOf.get(sessionId) !== before;
+}
+
+/** A sweep's end: a resume in flight is not joined, and launches nothing. A sweep counts itself first too, or a resume waiting on the one it kills wakes uncounted. */
+export function dropResumeInFlight(sessionId: string): void {
+  resumeInFlight.delete(sessionId);
+  resumeInFlightStarted.delete(sessionId);
+  noteResumeStopped(sessionId);
 }
 
 export function resumeClaim(
@@ -33,7 +80,6 @@ export function resumeClaim(
   touchMs: () => number,
   mayStart: () => Promise<boolean>,
 ): ResumeClaim {
-  const stopsAtStart = stopsOf.get(sessionId);
   let timer: ReturnType<typeof setInterval> | undefined;
   const touch = () => { if (inFlight.get(sessionId) === own()) startedAt.set(sessionId, Date.now()); };
   const release = () => { if (timer) { clearInterval(timer); timer = undefined; touch(); } };
@@ -43,9 +89,34 @@ export function resumeClaim(
     take: () => { inFlight.set(sessionId, own()); hold(); },
     hold,
     release,
-    stopped: () => stopsOf.get(sessionId) !== stopsAtStart,
+    stopped: stopWatch(sessionId),
     mayStart,
   };
+}
+
+/** A resume that stood down for a reason that is no failure: a cancelled transfer, a session no longer here. */
+export function noteResumeCancelled(sessionId: string): void {
+  cancelledAt.set(sessionId, ++cancelEpoch);
+}
+const cancelledAt = new Map<string, number>();
+let cancelEpoch = 0;
+
+/**
+ * Resumes, and repairs a resume that failed. One that failed because the
+ * session was stopped is no failure: a repair would rewrite a transcript that
+ * may be moving to another machine, then start a second agent.
+ */
+export async function resumeOrRepair(
+  sessionId: string,
+  resume: () => Promise<boolean>,
+  repair: () => Promise<boolean>,
+): Promise<"resumed" | "repaired" | "cancelled" | null> {
+  const startedAt = cancelEpoch, stopped = stopWatch(sessionId);
+  const cancelled = () => stopped() || (cancelledAt.get(sessionId) ?? 0) > startedAt;
+  if (await resume()) return "resumed";
+  if (cancelled()) return "cancelled";
+  if (await repair()) return "repaired";
+  return cancelled() ? "cancelled" : null;
 }
 
 /** Test seam: stalls a resume on either side of its last look. */
