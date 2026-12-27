@@ -57,15 +57,29 @@ const partVouched = (fresh: any[], own: Set<string>, part: { from: string; body:
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
 
-/** An app's send of a decision's answer (formatDecisionAnswer) with the note under it; any other message as it came.
+/** One line for the session a decision's answer reaches: pages that were open until this decision took them up
+ *  (lib/cardPageClose.ts) and are closed still, or null. */
+export async function closedPagesNote(ctx: { db: any }, row: Pick<Doc<"session_decisions">, "closed_pages">): Promise<string | null> {
+  let closed = 0;
+  for (const { slug } of row.closed_pages ?? []) {
+    const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
+    if (page?.card_gate) closed++;
+  }
+  if (!closed) return null;
+  return closed === 1
+    ? "This decision's page was open to anyone with its link before and is closed now; if it is meant for someone outside, open it now (Open up, in the page's own settings)."
+    : `${closed} of this decision's pages were open to anyone with their link before and are closed now; if one is meant for someone outside, open it now (Open up, in the page's own settings).`;
+}
+
+/** An app's send of a decision's answer (formatDecisionAnswer) with the notes under it; any other message as it came.
  *  Here, on the shared rules alone, because every entry that shows a message loads this file (entryClosure.test.ts). */
-async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
+async function withAnswerNotes(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
   const said = parseDecisionAnswer(content);
   const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
   const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
-  if (!row || String(row.conversation_id) !== String(conversationId) || said!.answer !== decisionAnswerLabel(row, row)?.trim()) return content;
-  const note = unconfirmedNote(row);
-  return note ? `${content}\n\n${note}` : content;
+  if (!row || String(row.conversation_id) !== String(conversationId)) return content;
+  const unconfirmed = said!.answer === decisionAnswerLabel(row, row)?.trim() ? unconfirmedNote(row) : null;
+  return [content, unconfirmed, await closedPagesNote(ctx, row)].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -80,7 +94,7 @@ async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"convers
  * form answer it could not vouch for first gains the fields to confirm.
  */
 export async function composerSendContent(ctx: { db: any }, conversationId: Id<"conversations">, senderUserId: Id<"users">, content: string): Promise<string> {
-  content = await withUnconfirmedNote(ctx, conversationId, content);
+  content = await withAnswerNotes(ctx, conversationId, content);
   if (neutralizeFrameTags(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
   const own = ownSignatures(sender);

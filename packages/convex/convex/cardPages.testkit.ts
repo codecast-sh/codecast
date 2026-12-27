@@ -60,6 +60,17 @@ export async function world() {
     expect(res.body.error).toBeUndefined();
     return res.body as { id: Id<"session_decisions">; short_id: string };
   };
+  /** A decision from before the server closed the pages it takes up: its open pages are still open. */
+  const askedBefore = async (conv: Id<"conversations">, extra: Record<string, unknown>) => {
+    const open: Array<{ _id: any }> = await t.run(async (ctx: any) => (await ctx.db.query("artifacts").collect()).filter((p: any) => !p.card_gate));
+    const card = await ask(conv, extra);
+    await t.run(async (ctx: any) => {
+      for (const { _id } of open) await ctx.db.patch(_id, { card_gate: undefined });
+      await ctx.db.patch(card.id, { closed_pages: undefined });
+      for (const table of ["page_clears", "pending_messages"]) for (const row of await ctx.db.query(table).collect()) await ctx.db.delete(row._id);
+    });
+    return card;
+  };
   const serve = async (slug: string, query = "") => {
     const res = await t.fetch(`/cli/a/${slug}${query}`, { method: "GET" });
     return { status: res.status, text: await res.text(), cache: res.headers.get("Cache-Control") };
@@ -77,6 +88,6 @@ export async function world() {
     const { slug, owner_key } = await publish(conv);
     return { conv, slug, owner_key, ...(await ask(conv, { report_slug: slug, ...extra })) };
   };
-  return { t, ...ids, api_token, as, session, post, publish, ask, serve, opens, page, card };
+  return { t, ...ids, api_token, as, session, post, publish, ask, askedBefore, serve, opens, page, card };
 }
 export type World = Awaited<ReturnType<typeof world>>;

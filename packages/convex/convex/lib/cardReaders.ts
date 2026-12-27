@@ -24,7 +24,8 @@ export type ReaderVerdict = (typeof READER_VERDICTS)[number];
  *  findings and the presenter's answer to them, handed to the next readers. held_delivery is who hears the card once
  *  it passes, computed when it was asked. read_rescue is what the sweep did about a read of this version that stalled
  *  (cardRescue.ts): the times it started readers, and the owner it last told. unpassed marks a card shown to its people
- *  without its readers' pass. */
+ *  without its readers' pass. closed_pages are the open pages this card closed when it took them up, and whether its
+ *  session was told (lib/cardPageClose.ts). */
 export const cardReadFields = {
   check_version: v.optional(v.number()),
   readers: v.optional(v.array(v.object({ angle: v.string(), conversation_id: v.id("conversations") }))),
@@ -38,6 +39,7 @@ export const cardReadFields = {
     told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), id: v.string(), at: v.number() })),
   })),
   unpassed: v.optional(v.object({ why: v.union(v.literal("unread"), v.literal("refused")), at: v.number() })),
+  closed_pages: v.optional(v.array(v.object({ slug: v.string(), told: v.boolean() }))),
 };
 
 export type HeldDelivery = NonNullable<DecisionRow["held_delivery"]>;
