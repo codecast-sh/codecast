@@ -1000,6 +1000,8 @@ interface ReparentedCheckout {
   branch?: string;
   /** Set when the source's working-tree snapshot was found and replayed. */
   restored?: RestoredWork;
+  /** Why a snapshot that is there, or may be, was not replayed. */
+  notRestored?: string;
 }
 
 // Clone `remote` into `dest` with this machine's own git credentials (SSH or a
@@ -1100,10 +1102,14 @@ async function ensureReparentedCheckout(
     // Best-effort — a source on an older CLI simply has no snapshot, and the
     // clone stands on its own (the notice then says only pushed work is here).
     let restored: RestoredWork | undefined;
+    let notRestored: string | undefined;
     if (conversationId) {
       try {
         const r = await restoreWipSnapshot(dest, { remote: "origin", conversationId });
-        if (r) {
+        if (r && "notRestored" in r) {
+          notRestored = r.notRestored;
+          log(`[REPARENT] snapshot for ${conversationId.slice(0, 12)} not restored: ${notRestored}`);
+        } else if (r) {
           restored = { branch: r.branch, appliedWork: r.appliedWork, applyError: r.applyError };
           log(
             `[REPARENT] restored snapshot for ${conversationId.slice(0, 12)}: branch=${r.branch} work=${r.appliedWork ? "reapplied" : "none"}${r.applyError ? ` applyError=${r.applyError}` : ""}`,
@@ -1113,7 +1119,7 @@ async function ensureReparentedCheckout(
         log(`[REPARENT] snapshot restore failed: ${(e as Error)?.message ?? e}`);
       }
     }
-    return { path: dest, cloned, remote, branch: readBranch(dest), restored };
+    return { path: dest, cloned, remote, branch: readBranch(dest), restored, notRestored };
   } catch (e) {
     log(`[REPARENT] checkout prep error: ${e instanceof Error ? e.message : String(e)}`);
     return undefined;
@@ -1163,6 +1169,7 @@ async function sendReparentNotice(opts: {
           cwd: opts.checkout.path,
           cloned: opts.checkout.cloned,
           homeFolder: opts.checkout.homeFolder,
+          notRestored: opts.checkout.notRestored,
           remote: opts.checkout.remote,
           // With a restored snapshot the branch IS the session's own, so prefer
           // the snapshot's over whatever the clone happened to check out.
@@ -9507,7 +9514,7 @@ async function executeRemoteCommand(
           // branch and never reaches the freshly-resumed pane. (Server resumeSession already
           // re-pends in Convex; this clears the *local* state that would otherwise suppress it.)
           await clearConversationDeliveryAndResumeState(conversationId, sessionId, "resume_session");
-          result = JSON.stringify({ resumed: true, session_id: sessionId });
+          result = JSON.stringify({ resumed: true, session_id: sessionId, work_not_restored: reparentCheckout?.notRestored });
           log(`[REMOTE] Force-resume succeeded for ${sessionId.slice(0, 8)}`);
           // A move between one person's machines resumes in this machine's mapping of
           // the recorded folder (/home/jason → $HOME, another checkout of the repo): record it too.
@@ -9589,7 +9596,7 @@ async function executeRemoteCommand(
                   // Same redelivery contract as the plain-resume branch above — clear local
                   // dedup so re-pended messages reach the reconstituted pane.
                   await clearConversationDeliveryAndResumeState(conversationId, newSessionId, "resume_session_reconstitute");
-                  result = JSON.stringify({ reconstituted: true, session_id: newSessionId });
+                  result = JSON.stringify({ reconstituted: true, session_id: newSessionId, work_not_restored: reparentCheckout?.notRestored });
                   log(`[REMOTE] Reconstituted + resumed session ${sessionId.slice(0, 8)}`);
                   reconstituted = true;
                   if (reparented) {

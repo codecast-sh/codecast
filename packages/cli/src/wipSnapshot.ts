@@ -451,6 +451,22 @@ export interface RestoreResult {
   applyError?: string;
 }
 
+/** A snapshot that is there, or may be, and was left where it is: the clone is untouched. */
+export interface NotRestored extends Partial<Record<keyof RestoreResult, undefined>> {
+  notRestored: string;
+}
+
+/** Asks again after each pause while `unclear`, so one lost answer does not decide. */
+async function askAgain<T>(ask: () => Promise<T>, unclear: (answer: T) => boolean, pausesMs: readonly number[]): Promise<T> {
+  let answer = await ask();
+  for (const ms of pausesMs) {
+    if (!unclear(answer)) break;
+    await new Promise((done) => setTimeout(done, ms));
+    answer = await ask();
+  }
+  return answer;
+}
+
 /**
  * Reproduce the source's working tree in `cwd` from its pushed snapshot.
  *
@@ -471,19 +487,30 @@ export interface RestoreResult {
  * natively — git already does this better than a patch can.
  *
  * Returns null when no snapshot exists for the session (the normal case for a
- * source on an older CLI), or when the repository takes none: only a remote
- * that asks for a sign-in gets new ones (pushWipSnapshot), so one found on
- * another is old, and restoring it would put the clone behind work pushed
- * since. The caller keeps the plain clone.
+ * source on an older CLI), or when anyone can read the repository: only a
+ * remote that asks for a sign-in gets new ones (pushWipSnapshot), so one found
+ * there is old, and restoring it would put the clone behind work pushed since.
+ * The caller keeps the plain clone.
+ *
+ * Without a clear answer from the remote, asked a few times, it restores
+ * nothing and says so (`notRestored`), so the caller can tell the person.
  */
 export async function restoreWipSnapshot(
   cwd: string,
-  opts: { remote: string; conversationId: string; /** The question asked of the remote's server, for tests. */ fetchImpl?: typeof fetch },
-): Promise<RestoreResult | null> {
-  if ((await remoteReaders(cwd, opts.remote, opts.fetchImpl)) !== "signed_in") return null;
+  opts: { remote: string; conversationId: string; /** The question asked of the remote's server, and the pauses before it is asked again, for tests. */ fetchImpl?: typeof fetch; pausesMs?: readonly number[] },
+): Promise<RestoreResult | NotRestored | null> {
   const ref = wipRef(opts.conversationId);
+  const pauses = opts.pausesMs ?? [2_000, 5_000];
+  const listed = await askAgain(() => gitTry(cwd, ["ls-remote", opts.remote, ref]), (a) => a === null, pauses);
+  if (listed === null) return { notRestored: "the remote did not answer, so whether it holds a snapshot of that work is not known" };
+  if (!listed.trim()) return null;
+  const readers = await askAgain(() => remoteReaders(cwd, opts.remote, opts.fetchImpl), (a) => a === "unknown", pauses);
+  if (readers === "anyone") return null;
+  if (readers !== "signed_in") return { notRestored: `the remote holds a snapshot of it at ${ref}, but did not say whether it still takes new ones, so this one may be old` };
   // Fetch into the same ref name locally so the object is reachable and named.
-  if ((await gitTry(cwd, ["fetch", "--force", opts.remote, `${ref}:${ref}`])) === null) return null;
+  if ((await askAgain(() => gitTry(cwd, ["fetch", "--force", opts.remote, `${ref}:${ref}`]), (a) => a === null, pauses)) === null) {
+    return { notRestored: `the remote holds a snapshot of it at ${ref}, but it could not be fetched` };
+  }
 
   const sha = await gitTry(cwd, ["rev-parse", ref]);
   if (!sha) return null;
