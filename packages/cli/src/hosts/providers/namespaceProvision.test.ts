@@ -137,6 +137,44 @@ describe("provisioning a Namespace host", () => {
     ]);
   });
 
+  describe("from a machine that keeps its records", () => {
+    const READ_BACK = { cast: "1.1.770", auto_update: false, cleanup_days: 3650, hold: "records" };
+    const holdHere = () => {
+      fs.mkdirSync(process.env.CODECAST_DIR!, { recursive: true });
+      fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), JSON.stringify({ hold: { host: "records" } }));
+    };
+    const scripts = () => fake.stdins().filter(Boolean).map((s) => (/echo (PROVISION-BASE-OK|DAEMON-LEFT|RECORDS-HOLD-SET|DAEMON-PREP-OK)/.exec(s)?.[1] ?? (s.includes("cleanup_days=read") ? "READ-BACK" : s.includes("cast stop") ? "STOP" : "other")));
+
+    test("a new box has its daemon service taken away first, and gets one only after the settings read back", async () => {
+      holdHere();
+      fake.set("held", JSON.stringify(READ_BACK));
+      fake.set("services", "codecast-daemon\n");
+      const { lines } = await provision();
+      expect(scripts()).toEqual(["PROVISION-BASE-OK", "DAEMON-LEFT", "STOP", "RECORDS-HOLD-SET", "READ-BACK", "DAEMON-PREP-OK"]);
+      const daemon = devboxServiceCalls().filter((c) => c[1] !== "list" && c.includes("codecast-daemon")).map((c) => c[1]);
+      expect(daemon).toEqual(["delete", "create"]);
+      expect(lines).toContain("keeping every record there, as here: setting it and reading it back…");
+    });
+
+    test("a setting that did not take stops the setup before the daemon service exists", async () => {
+      holdHere();
+      fake.set("held", JSON.stringify({ ...READ_BACK, auto_update: null }));
+      await expect(provision()).rejects.toThrow("automatic updates are not off");
+      expect(devboxServiceCalls().some((c) => c[1] === "create" && c.includes("codecast-daemon"))).toBe(false);
+      expect(scripts().at(-1)).toBe("STOP");
+    });
+
+    test("a box already in use keeps its daemon until the usual restart", async () => {
+      holdHere();
+      fake.set("in-use");
+      fake.set("held", JSON.stringify({ ...READ_BACK, auto_update: null }));
+      fake.set("services", "codecast-daemon\n");
+      await expect(provision()).rejects.toThrow("automatic updates are not off");
+      expect(devboxServiceCalls().some((c) => c[1] === "delete" && c.includes("codecast-daemon"))).toBe(false);
+      expect(scripts()).not.toContain("STOP");
+    });
+  });
+
   test("the daemon is stopped on the host between deleting its service and creating it", async () => {
     fake.set("services", "codecast-daemon\ncast-idle\n");
     await provision();
