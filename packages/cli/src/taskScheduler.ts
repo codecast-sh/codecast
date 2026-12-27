@@ -435,7 +435,7 @@ export class TaskScheduler {
           ? STASHED_RUN_NOTE
           : "";
         const wrappedPrompt = serverFrame
-          ?? `<scheduled-task title="${safeTitle}" task-id="${task._id}">${[task.prompt, precheckMessageBlock(task.precheck_message), triggerLifecycleInstructions(task)].filter(Boolean).join("\n\n")}${filingNote}</scheduled-task>`;
+          ?? `<scheduled-task title="${safeTitle}" task-id="${task._id}">${[task.prompt, precheckMessageBlock(task.precheck_message), triggerLifecycleInstructions(task, filing === "stashed")].filter(Boolean).join("\n\n")}${filingNote}</scheduled-task>`;
         // The injected message becomes a user-row in the messages table once
         // the agent's JSONL is parsed. The UI detects the <scheduled-task>
         // wrapper and renders it as a ScheduledTaskBlock, so we must not
