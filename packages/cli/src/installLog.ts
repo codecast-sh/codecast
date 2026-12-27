@@ -1,16 +1,19 @@
-// One line for every release this machine installs, in installs.jsonl beside
+// One line for every release cast installs on this machine, in installs.jsonl beside
 // config.json: the version before and after, the command that installed it, why,
 // and the process that ran the command. The daemon copies the line into its own
 // log when it first runs the new version. The installer does not write
 // daemon.log itself, because the watchdog reads that file's mtime as proof that
-// the daemon runs, and the watchdog installs too.
+// the daemon runs, and the watchdog installs too. An install that does not go
+// through cast (install.sh run by hand, npm, brew, an MDM) leaves no line.
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { HarnessCause } from "./harness.js";
-import { psAncestryRow } from "./processTable.js";
+import { execFileSync } from "./proc.js";
+import { psCommandName } from "./processTable.js";
 
-/** "automatic": nobody asked for it. "requested": the Update button in codecast. "command": a person or agent ran cast update or cast restart. */
+/** "automatic": nobody asked for it. "requested": asked for from codecast (the Update button, a remote reinstall). "command": a person or agent ran cast update or cast restart. */
 export type InstallCause = "automatic" | "requested" | "command";
 
 export interface InstallEntry {
@@ -38,7 +41,7 @@ export async function recordedInstall<T extends { success: boolean; version?: st
   run: () => Promise<T>,
 ): Promise<T> {
   // Before the install: the process that asked can be gone by the time the download is in.
-  const parent = about.parent ?? (psAncestryRow(process.ppid)?.comm.split("/").pop() || "unknown");
+  const parent = about.parent ?? (psCommandName(process.ppid)?.split("/").pop() || "unknown");
   const result = await run();
   if (!result.success) return result;
   const entry: InstallEntry = {
@@ -49,6 +52,16 @@ export async function recordedInstall<T extends { success: boolean; version?: st
     fs.appendFileSync(installLogFile(about.configDir), JSON.stringify(entry) + "\n", { mode: 0o600 });
   } catch { /* the install stands without its line */ }
   return result;
+}
+
+/** The version install.sh just put on this machine, asked of the binary itself; "unknown" when it does not answer. */
+export function scriptInstalledVersion(binary = path.join(os.homedir(), ".local", "bin", "codecast")): string {
+  try {
+    const out = execFileSync(binary, ["--version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" } }) as string;
+    return out.match(/\d+\.\d+\.\d+\S*/)?.[0] ?? "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 /** The newest line, when it is the install that brought `version`. */

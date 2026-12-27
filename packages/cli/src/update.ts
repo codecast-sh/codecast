@@ -170,6 +170,13 @@ export function recordUpdateFailure(version: string): void {
 /** Printed where an update was asked for on a managed install. */
 export const MANAGED_UPDATE_NOTE = `cast was installed by your organization (${process.execPath}); it updates when your MDM installs a newer Codecast.pkg.`;
 
+export const SOURCE_UPDATE_NOTE = "cast is running from a source checkout; update it with git pull instead.";
+
+/** How a newer version gets onto this machine, for a line that names one without installing it. */
+export function howToUpdate(devMode = isDevMode(), managed = isManagedInstall()): string {
+  return devMode ? SOURCE_UPDATE_NOTE : managed ? MANAGED_UPDATE_NOTE : "install it with: cast update";
+}
+
 /** performUpdate's error when it skipped the round because another process
  *  is updating this install (updateRetry.ts exclusiveUpdate). */
 export const UPDATE_IN_PROGRESS = "update_in_progress";

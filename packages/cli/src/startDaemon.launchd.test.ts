@@ -5,6 +5,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { stopOutdatedPids, type RestartDeps } from "./daemonRestart.js";
+import { howToUpdate } from "./update.js";
 import { versionStampPredates } from "./daemonPid.js";
 import { buildWatchdogShellScript, WATCHDOG_HEARTBEAT_STALE_MS } from "./supervision.js";
 
@@ -159,7 +160,7 @@ describe("a macOS restart ends on the new code", () => {
   type Daemon = { pid: number; code: string; startedAt: number };
 
   function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
-    automaticUpdates?: "on" | "off" | "unreadable"; installs?: string[];
+    automaticUpdates?: "on" | "off" | "unreadable"; installs?: string[]; managed?: boolean;
     /** The old daemon stops responding during the download: SIGTERM does nothing and it saves no more state. */
     freezes?: boolean;
     /** A daemon started from now on boots but never reaches Convex, or never gets as far as saving state. */
@@ -231,6 +232,7 @@ describe("a macOS restart ends on the new code", () => {
       },
       CONFIG_FILE: "/fixture/config.json",
       automaticUpdates: () => opts.automaticUpdates ?? "on",
+      howToUpdate: () => howToUpdate(false, !!opts.managed),
       performUpdate: async (cause: string) => {
         opts.installs?.push(cause);
         now += 1000;
@@ -330,6 +332,11 @@ describe("a macOS restart ends on the new code", () => {
       expect(current.out.join("\n")).not.toContain("available");
       expect(current.starts).toHaveLength(1);
     }
+    // An organization ships the versions itself: cast update refuses there, so it is not named.
+    const managed = machine({ automaticUpdates: "off", managed: true });
+    await managed.restart();
+    expect(managed.out.join("\n")).toContain("updates when your MDM installs a newer Codecast.pkg");
+    expect(managed.out.join("\n")).not.toContain("cast update");
     const installs: string[] = [];
     await machine({ installs }).restart();
     expect(installs).toEqual(["command"]);

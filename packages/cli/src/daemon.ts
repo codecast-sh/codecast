@@ -521,7 +521,7 @@ import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
 import { automaticUpdates } from "./config/automaticUpdates.js";
-import { formatInstall, installHarnessCause, installOf } from "./installLog.js";
+import { formatInstall, installHarnessCause, installOf, recordedInstall, scriptInstalledVersion } from "./installLog.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import {
   CodexAppServerRuntimeDriver,
@@ -7544,9 +7544,12 @@ async function executeRemoteCommand(
           body: JSON.stringify({ api_token: config.auth_token, command_id: commandId, result }),
         }).catch(() => {});
         await flushRemoteLogs();
-        setTimeout(() => {
+        setTimeout(async () => {
           try {
-            execSync("curl -fsSL --proto '=https' --proto-redir '=https' https://codecast.sh/install | sh", { timeout: 120000, stdio: "ignore" });
+            await recordedInstall({ configDir: CONFIG_DIR, from: currentVersion, cause: "requested" }, async () => {
+              execSync("curl -fsSL --proto '=https' --proto-redir '=https' https://codecast.sh/install | sh", { timeout: 120000, stdio: "ignore" });
+              return { success: true, version: scriptInstalledVersion() };
+            });
             logLifecycle("reinstall_complete", `Reinstalled from v${currentVersion}`);
           } catch (e) {
             logLifecycle("reinstall_failed", `Failed from v${currentVersion}: ${e instanceof Error ? e.message : String(e)}`);

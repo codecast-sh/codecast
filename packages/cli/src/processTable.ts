@@ -275,6 +275,15 @@ export function psAncestryRow(pid: number): AncestryRow | null {
   }
 }
 
+/** A process's name as ps has it, spaces included (on macOS its full path); null when it is gone or ps fails. Asked for alone, because a row of several columns splits a name at its spaces. */
+export function psCommandName(pid: number): string | null {
+  try {
+    return (execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }) as string).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /** The agent this command runs under, read from the live process tree; the walk stops at `stopAt`. */
 export function findAgentAncestor(stopAt?: number | null): { pid: number; bin: string; args: string } | null {
   return agentAncestor(process.ppid, psAncestryRow, stopAt);
