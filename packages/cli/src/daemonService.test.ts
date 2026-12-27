@@ -4,10 +4,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { passwdHome } from "./agentEnv.js";
-import { ownsDaemonService, plistStateDir, unitRunsCommand, unitStateDir } from "./daemonService.js";
+import { daemonUnitScript } from "./browser/provisionLinux.js";
+import { userDaemonUnits } from "./browser/sharedHost.js";
+import { logOnce, ownsDaemonService, plistStateDir, unitRunsCommand, unitStateDir } from "./daemonService.js";
 import { buildDaemonPlistXml } from "./supervision.js";
+import { fillSpecifiers, readSystemDaemonUnit } from "./systemdUnits.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 
+const onLinux = test.skipIf(process.platform !== "linux");
 const roots: string[] = [];
 const scratch = () => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "daemon-service-"))); roots.push(dir); return dir; };
 const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR };
@@ -25,7 +29,7 @@ test("the account's home comes from its password entry, on Linux and as macOS id
 
 test("only a command on the service's own state folder owns the service", () => {
   const [home, other] = [scratch(), scratch()];
-  const service = { home, systemUnit: "[Service]\nUser=ada\n", user: "ada" };
+  const service = { home, systemUnit: "[Service]\nUser=ada\n" };
   as(home);
   expect(ownsDaemonService(service)).toBe(true);
   as(home, `${home}/.codecast/`);
@@ -45,9 +49,9 @@ test("only a command on the service's own state folder owns the service", () => 
 
 test("a service that names its state folder is owned from there", () => {
   const [home, state] = [scratch(), scratch()];
-  expect(unitStateDir("[Service]\nEnvironment=HOME=/home/%i\n", "ada")).toBe("/home/ada/.codecast");
-  expect(unitStateDir('[Service]\nEnvironment="A=1" "CODECAST_DIR=/srv/cast"\nEnvironment=HOME=/home/ada\n', "ada")).toBe("/srv/cast");
-  expect(unitStateDir("[Service]\nUser=ada\n", "ada")).toBeNull();
+  expect(unitStateDir("[Service]\nEnvironment=HOME=/home/ada\n")).toBe("/home/ada/.codecast");
+  expect(unitStateDir('[Service]\nEnvironment="A=1" "CODECAST_DIR=/srv/cast"\nEnvironment=HOME=/home/ada\n')).toBe("/srv/cast");
+  expect(unitStateDir("[Service]\nUser=ada\n")).toBeNull();
   const plist = buildDaemonPlistXml({ scriptPath: `${state}/daemon-launcher.sh`, configDir: state });
   expect(plistStateDir(plist)).toBe(state);
   fs.mkdirSync(path.join(home, "Library", "LaunchAgents"), { recursive: true });
@@ -75,6 +79,39 @@ test("a unit runs this installation when it starts this executable, through a li
   expect(unitRunsCommand(source, installed, [`${dir}/worktree/src/daemon.ts`, "_daemon"])).toBe(false);
 });
 
+/** The unit file daemonUnitScript puts on a host. */
+const provisioned = (shared: boolean) => /<<'UNIT'\n([\s\S]*?)\nUNIT\n/.exec(daemonUnitScript({ shared }))![1]!;
+
+onLinux("the units our own hosts are given name the cast and the state folder of the person they run for", () => {
+  const read = (name: string, content: string, user: string) => {
+    const dir = scratch();
+    fs.writeFileSync(path.join(dir, name), content);
+    return readSystemDaemonUnit(user, dir)!;
+  };
+  const other = ["/tmp/download/cast", "/home/bob/.local/bin/cast"];
+  for (const [unit, cast, state] of [
+    [read("codecast-daemon.service", provisioned(false), "ubuntu"), "/usr/local/bin/cast", "/home/ubuntu/.codecast"],
+    [read("codecast-daemon.service", provisioned(true), "ubuntu"), "/home/ubuntu/.local/bin/cast", "/home/ubuntu/.codecast"],
+    [read("codecast-daemon-user@.service", userDaemonUnits().service, "ada-l"), "/home/ada-l/.local/bin/cast", "/home/ada-l/.codecast"],
+  ] as const) {
+    expect(unitRunsCommand(unit, cast, ["--", "_daemon"]), unit).toBe(true);
+    for (const path of other) expect(unitRunsCommand(unit, path, ["--", "_daemon"]), unit).toBe(false);
+    expect(unitStateDir(unit)).toBe(state);
+  }
+});
+
+test("specifiers are filled in as systemd does", () => {
+  expect(fillSpecifiers("%i %I %h %%i %n", { instance: "ada-l", home: "/root" })).toBe("ada-l ada/l /root %i %n");
+});
+
+test("a line goes into the log once while it is in the recent log", () => {
+  const file = path.join(scratch(), "daemon.log");
+  logOnce(file, "one");
+  logOnce(file, "one");
+  logOnce(file, "two");
+  expect(fs.readFileSync(file, "utf8").match(/one|two/g)).toEqual(["one", "two"]);
+});
+
 // The real CLI on a machine whose daemon runs as a system unit. Every child process, the unit folder and /etc/passwd are
 // stand-ins inside the CLI's own process, so nothing here reaches this machine's sudo or systemctl.
 const timeout = Math.max(60_000, loadScaledMs(15_000));
@@ -83,8 +120,10 @@ type Machine = {
   env: Record<string, string>;
   /** An older daemon is running, and this cast is the copy at `cast`; the unit starts `installed`. */
   older?: { installed: string; cast: string };
+  /** The unit file on the machine: its name and text. */
+  unit?: [name: string, content: string];
 };
-function runCast(args: string[], { accountHome, env, older }: Machine) {
+function runCast(args: string[], { accountHome, env, older, unit = ["codecast-daemon.service", `[Service]\nUser=ada\nExecStart=${older?.installed ?? "/usr/local/bin/cast"} _daemon\n`] }: Machine) {
   const root = scratch();
   const state = env.CODECAST_DIR ?? path.join(env.HOME!, ".codecast");
   fs.mkdirSync(state, { recursive: true });
@@ -106,9 +145,9 @@ const calls = [];
 process.on("exit", () => fs.writeFileSync(${JSON.stringify(calls)}, JSON.stringify(calls)));
 const UNITS = "/etc/systemd/system";
 const { readFileSync, readdirSync } = fs;
-fs.readdirSync = (dir, ...rest) => String(dir) === UNITS ? ["codecast-daemon.service"] : readdirSync(dir, ...rest);
+fs.readdirSync = (dir, ...rest) => String(dir) === UNITS ? [${JSON.stringify(unit[0])}] : readdirSync(dir, ...rest);
 fs.readFileSync = (file, ...rest) =>
-  String(file) === UNITS + "/codecast-daemon.service" ? "[Service]\\nUser=ada\\nExecStart=" + ${JSON.stringify(older?.installed ?? "/usr/local/bin/cast")} + " _daemon\\n"
+  String(file) === UNITS + "/" + ${JSON.stringify(unit[0])} ? ${JSON.stringify(unit[1])}
   : String(file) === "/etc/passwd" ? "ada:x:" + process.getuid() + ":1::" + ${JSON.stringify(accountHome)} + ":/bin/sh\\n"
   : readFileSync(file, ...rest);
 const guards = {};
@@ -142,9 +181,9 @@ await import(${JSON.stringify(main)});
   });
   expect(fs.existsSync(calls), run.stderr).toBe(true);
   const started = (JSON.parse(fs.readFileSync(calls, "utf8")) as string[]).filter((c) => /systemctl|_daemon|daemon\.(ts|js)/.test(c));
-  return { status: run.status, err: run.stderr, out: run.stdout, started };
+  const log = path.join(state, "daemon.log");
+  return { status: run.status, err: run.stderr, out: run.stdout, started, log: fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "" };
 }
-const onLinux = test.skipIf(process.platform !== "linux");
 const SHOW = ["state", "show", "jx7test", "--json"];
 
 onLinux("an ordinary command on the account's own state starts its stopped daemon service", () => {
@@ -179,10 +218,29 @@ onLinux("a newer cast from another folder leaves an older running daemon alone; 
   for (const file of [installed, downloaded]) { fs.mkdirSync(path.dirname(file)); fs.writeFileSync(file, ""); }
   const run = (args: string[], cast: string) => runCast(args, { accountHome: home, env: { HOME: home }, older: { installed, cast } });
   // Any command: the version check before it.
-  expect(run(SHOW, downloaded).started).toEqual([]);
+  const [first, again] = [run(SHOW, downloaded), run(SHOW, downloaded)];
+  expect([first.started, again.started]).toEqual([[], []]);
+  const said = again.log.split("\n").filter((line) => line.includes("left the running daemon"));
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain(downloaded);
+  expect(said[0]).toContain(`${installed} _daemon`);
   expect(run(SHOW, installed).started).toEqual(["kill _daemon SIGTERM", "sudo -n systemctl start codecast-daemon.service"]);
   // The bounce cast update, the automatic update and cast sync share.
   const [other, own] = [run(["sync"], downloaded).started, run(["sync"], installed).started];
   expect(other.filter((c) => c !== "kill _daemon SIGUSR2")).toEqual([]);
   expect(own.join("\n")).toMatch(/systemctl .*start codecast-daemon\.service/);
 }, 4 * timeout);
+
+onLinux("on a shared host each person's own updated cast restarts their daemon, and a downloaded one does not", () => {
+  const people = scratch();
+  const home = path.join(people, "ada");
+  const [installed, downloaded] = [".local/bin", "download"].map((dir) => path.join(home, dir, "cast"));
+  for (const file of [installed, downloaded]) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, ""); }
+  // The template sharedHost.ts writes, with its /home moved to the scratch folder.
+  const unit: [string, string] = ["codecast-daemon-user@.service", userDaemonUnits().service.replaceAll("/home/%i", `${people}/%i`)];
+  const run = (cast: string) => runCast(SHOW, { accountHome: home, env: { HOME: home }, older: { installed, cast }, unit });
+  expect(run(downloaded).started).toEqual([]);
+  // The daemon stops, and the unit brings the new one up while the wanted file is there.
+  expect(run(installed).started).toEqual(["kill _daemon SIGTERM"]);
+  expect(fs.existsSync(path.join(home, ".codecast", "daemon.wanted"))).toBe(true);
+}, 2 * timeout);

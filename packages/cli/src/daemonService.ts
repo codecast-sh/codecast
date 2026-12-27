@@ -8,9 +8,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { accountHome, osUserName } from "./agentEnv.js";
+import { accountHome } from "./agentEnv.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { findSystemDaemonUnit, readSystemDaemonUnit } from "./systemdUnits.js";
+import { fillSpecifiers, findSystemDaemonUnit, readSystemDaemonUnit } from "./systemdUnits.js";
 
 /** A folder that is not there yet is named through its parent, so a linked home still compares equal. */
 const real = (p: string): string => {
@@ -22,8 +22,8 @@ const real = (p: string): string => {
  * The state folder a system unit names for its daemon, or null when it leaves that to the account's home. A file named by
  * EnvironmentFile= is not read: the only one our provisioning writes (a shared host's claude.env) holds the Claude token.
  */
-export function unitStateDir(content: string, user: string): string | null {
-  const set = (name: string) => new RegExp(`^\\s*Environment=(?:.*\\s)?"?${name}=([^"\\s]+)`, "m").exec(content)?.[1]?.replace(/%[iIu]/g, user);
+export function unitStateDir(content: string): string | null {
+  const set = (name: string) => new RegExp(`^\\s*Environment=(?:.*\\s)?"?${name}=([^"\\s]+)`, "m").exec(content)?.[1];
   const home = set("HOME");
   return set("CODECAST_DIR") ?? (home ? path.join(home, ".codecast") : null);
 }
@@ -31,12 +31,12 @@ export function unitStateDir(content: string, user: string): string | null {
 /** The state folder a LaunchAgent written with a CODECAST_DIR runs on: it logs there. */
 export const plistStateDir = (content: string): string | null => /<string>([^<]+)\/launchd\.out\.log<\/string>/.exec(content)?.[1] ?? null;
 
-type ServiceFiles = { home?: string | null; systemUnit?: string | null; user?: string };
+type ServiceFiles = { home?: string | null; systemUnit?: string | null };
 
 /** The state folder this account's daemon service runs on. */
-export function serviceStateDir({ home = accountHome(), systemUnit = readSystemDaemonUnit(), user }: ServiceFiles = {}): string {
+export function serviceStateDir({ home = accountHome(), systemUnit = readSystemDaemonUnit() }: ServiceFiles = {}): string {
   const own = path.join(home ?? process.env.HOME ?? "", ".codecast");
-  if (systemUnit !== null) return unitStateDir(systemUnit, user ?? osUserName()) ?? own;
+  if (systemUnit !== null) return unitStateDir(systemUnit) ?? own;
   try {
     if (home) return plistStateDir(fs.readFileSync(path.join(home, "Library", "LaunchAgents", "sh.codecast.daemon.plist"), "utf-8")) ?? own;
   } catch { /* no LaunchAgent */ }
@@ -54,15 +54,18 @@ const userUnitPath = (): string => path.join(process.env.HOME || os.homedir(), "
 export function readServiceUnit(): string | null {
   const system = readSystemDaemonUnit();
   if (system !== null) return system;
-  try { return fs.readFileSync(userUnitPath(), "utf-8"); } catch { return null; }
+  try { return fillSpecifiers(fs.readFileSync(userUnitPath(), "utf-8"), { home: accountHome() ?? os.homedir() }); } catch { return null; }
 }
+
+/** What a unit's ExecStart runs, without systemd's prefix characters. */
+export const unitCommand = (unit: string): string => (/^\s*ExecStart=(.*)$/m.exec(unit)?.[1] ?? "").replace(/^[-@:+!|]+/, "");
 
 /**
  * Does the unit start this installation? Its ExecStart names the executable, often through a link (/usr/local/bin/cast),
  * and for a source install the interpreter and a script beside ours.
  */
 export function unitRunsCommand(unit: string, executable: string, args: string[]): boolean {
-  const words = (/^\s*ExecStart=(.*)$/m.exec(unit)?.[1] ?? "").replace(/^[-@:+!|]+/, "").split(/[\s"';]+/).filter((w) => w.startsWith("/")).map(real);
+  const words = unitCommand(unit).split(/[\s"';]+/).filter((w) => w.startsWith("/")).map(real);
   if (!words.includes(real(executable))) return false;
   const script = args.find((a) => path.isAbsolute(a));
   return !script || words.some((w) => w !== real(executable) && path.dirname(w) === path.dirname(real(script)));
@@ -73,4 +76,17 @@ export function foreignDaemonService(launchAgent: string | null): string | null 
   if (!launchAgent && !fs.existsSync(userUnitPath()) && !findSystemDaemonUnit()) return null;
   return ownsDaemonService() ? null
     : `The daemon service on this machine runs on ${serviceStateDir()}, and this command uses ${defaultConfigDir()} (HOME or CODECAST_DIR points there), so it leaves the service alone.`;
+}
+
+/** Put a line in the daemon's log unless the recent log already has it: every command of the other cast would write it again. */
+export function logOnce(file: string, line: string): void {
+  try {
+    const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+    const tail = Buffer.alloc(Math.min(size, 256 * 1024));
+    if (tail.length) {
+      const fd = fs.openSync(file, "r");
+      try { fs.readSync(fd, tail, 0, tail.length, size - tail.length); } finally { fs.closeSync(fd); }
+    }
+    if (!tail.includes(line)) fs.appendFileSync(file, `[${new Date().toISOString()}] ${line}\n`, { mode: 0o600 });
+  } catch { /* a log line never fails a command */ }
 }
