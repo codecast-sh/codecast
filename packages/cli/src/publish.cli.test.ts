@@ -218,10 +218,11 @@ test("a list leaves open what another decision shows, in the dry run and in the 
   expect([dry.code, dry.err.includes("teams you are in"), dry.err.includes("can't be seen")]).toEqual([0, true, true]);
 
   // Asked with a decision since the dry run: the real run finds it, although it is given the dry run's own answer.
-  look = () => ({ body: { shown: ["plain2", "warm11"], next: null } });
+  look = (body) => ({ body: { shown: ["plain2", "warm11"].filter((s) => body.slugs.includes(s)), next: null } });
   asked = [];
+  looked = [];
   const run = await castPublish(["set", "-", "--team", "--json"], dry.out);
-  expect(looked.at(-1).closed_so_far).toBe(0);
+  expect([looked[0].closed_so_far, looked[0].slugs.length]).toEqual([0, 4]);
   expect(rows(run.out).map((r: any) => [r.slug, r.result])).toEqual([["locked1", "own_lock"], ["plain1", "closed"], ["plain2", "shown_elsewhere"], ["warm11", "shown_elsewhere"]]);
   expect(asked.filter((b) => !b.dry_run).map((b) => b.slug).sort()).toEqual(["locked1", "plain1"]);
 
@@ -232,6 +233,28 @@ test("a list leaves open what another decision shows, in the dry run and in the 
   asked = [];
   await castPublish(["set", "plain2", "--team"], "");
   expect([sent(), looked.length]).toEqual([[["plain2", "team", false]], calls]);
+}, 90_000);
+
+test("after closing, a list is looked over once more, and what a decision shows by then is said with the command that opens it", async () => {
+  // The first look finds nothing; by the second, a decision shows one of the pages that closed.
+  look = () => ({ body: { shown: looked.length === 1 ? [] : ["plain2"], next: null } });
+  asked = [];
+  const run = await castPublish(["set", "-", "--team", "--json"], "plain1\nplain2\nlocked1\n");
+  expect(looked.map((b) => [[...b.slugs].sort(), b.closed_so_far])).toEqual([[["locked1", "plain1", "plain2"], 0], [["plain1", "plain2"], 3]]);
+  expect(rows(run.out).map((r: any) => [r.slug, r.result])).toEqual([["locked1", "own_lock"], ["plain1", "closed"], ["plain2", "closed"]]);
+  expect([run.code, run.err.includes("cast publish set plain2 --public"), run.err.includes("cast publish set plain1")]).toEqual([1, true, false]);
+
+  looked = [];
+  look = () => (looked.length === 1 ? nothingShown() : { status: 400, body: { error: "Uncaught Error: gave up" } });
+  const cut = await castPublish(["set", "-", "--team"], "plain1\nplain2\n");
+  expect([cut.code, cut.err.includes("Could not look a second time")]).toEqual([1, true]);
+
+  looked = [];
+  look = nothingShown;
+  expect([(await castPublish(["set", "-", "--team"], "plain1\nplain2\n")).code, looked.length]).toEqual([0, 2]);
+  looked = [];
+  await castPublish(["set", "-", "--team", "--dry-run"], "plain1\nplain2\n");
+  expect(looked.length).toBe(1);
 }, 90_000);
 
 const halfway: Record<string, () => Answer> = {

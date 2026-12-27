@@ -20,6 +20,8 @@ export const SHOWN_PAGES = 1000;
 /** The open ones come first and once more at the end: a decision that is asked, sent back to its readers or answered while
  *  the others are read moves from one status to another, and would else slip past. */
 const STATUSES = ["checking", "pending", "answered", "dismissed", "withdrawn", "suggested", "checking", "pending"] as const satisfies readonly Card["status"][];
+// A status added to the table and missing above stops the build here: its decisions would never be read.
+({}) satisfies Record<Exclude<Card["status"], (typeof STATUSES)[number]>, never>;
 
 /** Where a look stands: `team` null while the account's own decisions are read, the status by its place in STATUSES. */
 export type ShownAt = { team: Id<"teams"> | null; status: number; cursor: string | null };
@@ -47,6 +49,8 @@ export async function readShown(ctx: Ctx, user: Id<"users">, slugs: ReadonlySet<
 async function isAnothers(ctx: Ctx, user: Id<"users">, card: Card, slug: string): Promise<boolean> {
   const page = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
   if (!page || page.user_id !== user) return false;
+  // A closed page that opens for this decision's readers is not lost to them.
+  if (page.card_gate?.includes(card._id)) return false;
   if (!cardFilesPage(card, page)) return true;
   if (card.report_slug === slug || card.conversation_id === page.session_conversation_id) return false;
   return !(await sessionsPublishing(ctx, page)).sessions.has(card.conversation_id);
