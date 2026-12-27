@@ -368,6 +368,20 @@ for (const refusal of ["lifecycle", "owner", "reservation"] as const) {
   });
 }
 
+test("a resume that waited on another asks again whether the session still belongs here", async () => {
+  const h = harness();
+  const answers: boolean[] = [];
+  h.hooks.launch = async (...args) => {
+    const claim = (args[6] as { claim: { mayStart(): Promise<boolean> } }).claim;
+    answers.push(await claim.mayStart());
+    h.state.owner = "other-live-device";
+    answers.push(await claim.mayStart());
+    return false;
+  };
+  await h.resume("moved", "", {}, undefined, "conv", "claude", { userInitiated: true });
+  expect(answers).toEqual([true, false]);
+});
+
 test("an initial refusal does not wait for credentials, while explicit user resume retains its bypass", async () => {
   const h = harness(), release = await h.gate.acquireSwitch();
   h.state.forbidden = true;
