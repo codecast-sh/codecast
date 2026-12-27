@@ -467,7 +467,7 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, branch
  * `since` (the fix's brief) even when the change's list does not name it, unless another live run of the session
  * froze it (claimedByOtherRuns); one whose files upstream now holds as the checkout does comes back as it was, landed.
  */
-async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas: string, since?: number): Promise<FrozenChange> {
+export async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas?: string, since?: number): Promise<FrozenChange> {
   try {
     return await freezeSessionChange(root, before.conversation ?? before.session!, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,

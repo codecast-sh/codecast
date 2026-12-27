@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "./proc.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import type { FlowDeps } from "./flowCommand.js";
+import { unpushedCommits, type UnpushedCommit } from "./workflow/unpushedCommits.js";
 
 /** A session's inbox row, from any ref to it (its codecast id, short id or agent session id); null when unreadable. */
 async function sessionRowOf(ref: string, deps: Pick<FlowDeps, "cliPost">): Promise<any | null> {
@@ -28,6 +29,33 @@ export async function changeTitleOf(task: string | undefined, conversation: stri
   const t = String(row?.title ?? "").trim();
   if (t) return t.slice(0, 120);
   return conversation ? sessionTitleOf(conversation, deps) : null;
+}
+
+/** The sessions these commits' Codecast-Session trailers name, the first to write first; `commits` come newest first. */
+export const writersOf = (commits: UnpushedCommit[]): string[] => [...new Set([...commits].reverse().flatMap((c) => c.session ?? []))];
+
+/** The sessions that wrote a branch, read from the commit its run starts from against origin's default branch as it is now. */
+export async function branchSessions(top: string, branch: string): Promise<string[]> {
+  const { branchStart, defaultBranchTip } = await import("./workflow/originBranch.js");
+  const [start, upstream] = [await branchStart(top, branch), await defaultBranchTip(top)];
+  return start && upstream ? writersOf(await unpushedCommits(top, start, upstream)) : [];
+}
+
+const ORIGINS_NAMED = 8;
+
+/**
+ * The description of a task the flow makes for a change: the flow, and the sessions the change was written in, with
+ * `inOrder` when the first named is the first that wrote it. The task is filed under whoever's account ran the flow,
+ * which says nothing about who asked for the work, and a lead once dropped a feature a person had asked for because
+ * its task did not say so (ct-118709).
+ */
+export function changeTaskDescription(flow: { label: string; slug: string }, sessions: string[], inOrder = false): string {
+  const run = `A change run through the ${flow.label} flow (${flow.slug}).`;
+  if (!sessions.length) return run;
+  const more = sessions.length - ORIGINS_NAMED;
+  const named = `${sessions.slice(0, ORIGINS_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+  const where = sessions.length === 1 ? "that session" : inOrder ? "those sessions, the first one first" : "those sessions";
+  return `${run}\n\nWritten in ${named}. What was asked for, and by whom, is in ${where}: read it before changing what this delivers.`;
 }
 
 /** What `cast workflow run` is told about its spawner. Its own process cannot tell a subagent asked, so a run nobody's

@@ -10,7 +10,7 @@ import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 import type { RunHands } from "../lineTrialBranch.js";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
@@ -165,15 +165,22 @@ export async function resolveOwnDevice(name: string, what = "--device"): Promise
 
 /**
  * `cast flow refreeze <run>`, run by the subject session in its own checkout: its edits frozen again onto the placed
- * run's branch, cut the way the run's change was cut (freezeSessionChange: a commit on the checkout's HEAD, with the
- * shared tree, its index and HEAD untouched), and the branch pushed for the run's machine to fetch.
+ * run's branch, cut the way a run here cuts them (refreezeOwnChange: what the last freeze held, and what the session
+ * wrote since the fix's brief went out at `since`, named by --only or not), and the branch pushed for the run's machine
+ * to fetch. The shared tree, its index and HEAD stay untouched. The last freeze is the one recorded here, since the
+ * run's row keeps the change it started with.
  */
-export async function refreezePlacedChange(top: string, placed: FrozenChange): Promise<FrozenChange> {
+export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number): Promise<FrozenChange> {
   if (placed.source !== "session") throw new Error(`This run's change is branch ${placed.branch}: commit the fix there and push it`);
-  const { freezeSessionChange } = await import("./flowChange.js");
-  const change = await freezeSessionChange(top, placed.conversation ?? placed.session!, { branch: placed.branch, worktree: placed.worktree, title: placed.title ?? null, only: placed.only ?? null });
+  const { refreezeOwnChange } = await import("./flowChange.js");
+  const { lineRunsRoot } = await import("./runDirs.js");
+  const runDir = `${lineRunsRoot(top)}/${placed.worktree}`;
+  const last = readPlacedChange(runDir);
+  const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since);
   const refused = pushChangeBranch(top, change);
   if (refused) throw new Error(refused);
+  // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
+  writePlacedChange(runDir, { ...change, pushed: true });
   return { ...change, pushed: true };
 }
 
@@ -208,10 +215,9 @@ export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (r
   const placed = got?.run?.placed_change;
   if (!placed) { console.error(got?.error ? `Could not read run ${runId}: ${got.error}` : `Run ${runId} was not placed on another machine: it freezes the session's edits again on its own`); process.exit(1); }
   try {
-    const change = await refreezePlacedChange(top, placed);
-    // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
-    const { lineRunsRoot } = await import("./runDirs.js");
-    writePlacedChange(`${lineRunsRoot(top)}/${change.worktree}`, change);
+    // The station waiting on the fix started when its brief went out.
+    const at = got.run.node_statuses?.find((n: any) => n.node_id === got.run.current_node_id)?.started_at;
+    const change = await refreezePlacedChange(top, placed, typeof at === "number" ? at : undefined);
     console.log(`✓ ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} frozen at ${change.tip.slice(0, 10)} on ${change.branch} and pushed; end your turn and the run fetches it`);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));

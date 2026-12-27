@@ -3,8 +3,12 @@
 // instead of failing with "This run's change came from no session". From a plain
 // shell, the session that owns the task is.
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { landedOutput } from "./flowCommand";
-import { callingSubject, changeTitleOf } from "./flowRunSubject";
+import { branchSessions, callingSubject, changeTaskDescription, changeTitleOf, writersOf } from "./flowRunSubject";
 import { changeReturnWords } from "./workflow/flowChangeFile";
 
 const FULL = "jx756fbmcg1nk6fckmvf4xvhsh8hj4bw";
@@ -74,4 +78,69 @@ describe("landedOutput", () => {
     expect(JSON.parse(landedOutput(true, "Session jx7aaaa's change", "origin/main", sha))).toEqual({ landed: sha, upstream: "origin/main" });
     expect(landedOutput(false, "Session jx7aaaa's change", "origin/main", sha)).toBe("Session jx7aaaa's change is already on origin/main at 0123456789: nothing to run.");
   });
+});
+
+// A lead dropped a feature a person had asked for: its task said only which flow ran it, while the branch's first
+// commit named the session the person had asked in (ct-118709).
+describe("changeTaskDescription", () => {
+  const flow = { label: "Ship", slug: "change" };
+  test("names the sessions the change was written in, and says where the request is, claiming an order only when there is one", () => {
+    expect(changeTaskDescription(flow, [])).toBe("A change run through the Ship flow (change).");
+    expect(changeTaskDescription(flow, ["jx7aaaa"], true)).toBe("A change run through the Ship flow (change).\n\nWritten in jx7aaaa. What was asked for, and by whom, is in that session: read it before changing what this delivers.");
+    expect(changeTaskDescription(flow, ["jx7aaaa", "jx7bbbb"], true)).toContain("Written in jx7aaaa, jx7bbbb. What was asked for, and by whom, is in those sessions, the first one first: read");
+    expect(changeTaskDescription(flow, ["jx7aaaa", "jx7bbbb"])).toContain("is in those sessions: read");
+    expect(changeTaskDescription(flow, Array.from({ length: 11 }, (_, i) => `jx7000${i}`))).toContain("jx70007 and 3 more.");
+  });
+
+  test("commits a change carries name their writers, the oldest commit's first, each once", () => {
+    const commit = (session?: string) => ({ sha: "a", subject: "s", files: [], ...(session ? { session } : {}) });
+    expect(writersOf([commit("jx7bbbb"), commit(), commit("jx7aaaa"), commit("jx7bbbb")])).toEqual(["jx7bbbb", "jx7aaaa"]);
+  });
+});
+
+describe("branchSessions", () => {
+  const OTHER = "jx7othrmcg1nk6fckmvf4xvhsh8hj4bw", FIX = "jx7fixbmcg1nk6fckmvf4xvhsh8hj4bw";
+  /** An origin, the author's clone, and `top`, the checkout the flow runs in, cloned while main held one commit. */
+  function repos() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "branch-sessions-"));
+    const origin = path.join(root, "origin.git"), author = path.join(root, "author"), top = path.join(root, "top");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" });
+    const commit = (cwd: string, subject: string, id?: string) => git(cwd, "commit", "-q", "--allow-empty", "-m", id ? `${subject}\n\nCodecast-Session: https://codecast.sh/conversation/${id}` : subject);
+    git(root, "init", "-q", "--bare", "-b", "main", origin);
+    git(root, "clone", "-q", origin, author);
+    git(author, "checkout", "-q", "-B", "main");
+    commit(author, "start");
+    git(author, "push", "-q", "-u", "origin", "main");
+    git(root, "clone", "-q", origin, top);
+    return { root, author, top, git, commit };
+  }
+  const withRepos = async (body: (r: ReturnType<typeof repos>) => Promise<void>) => {
+    const r = repos();
+    try { await body(r); } finally { fs.rmSync(r.root, { recursive: true, force: true }); }
+  };
+
+  test("a branch only origin has is read there, the first writer first, each once", () => withRepos(async ({ author, top, git, commit }) => {
+    git(author, "checkout", "-q", "-b", "feat");
+    commit(author, "the feature", FULL);
+    commit(author, "no trailer");
+    commit(author, "a review fix", FIX);
+    commit(author, "more of the feature", FULL);
+    git(author, "push", "-q", "origin", "feat");
+    expect(await branchSessions(top, "feat")).toEqual(["jx756fb", "jx7fixb"]);
+  }));
+
+  test("a branch rebased onto a main this checkout has not fetched names none of main's sessions", () => withRepos(async ({ author, top, git, commit }) => {
+    commit(author, "someone else's work", OTHER);
+    git(author, "push", "-q", "origin", "main");
+    git(author, "checkout", "-q", "-b", "feat");
+    commit(author, "the feature", FULL);
+    git(author, "push", "-q", "origin", "feat");
+    // What --pr does before the task is made: the branch arrives, origin/main here stays behind.
+    git(top, "fetch", "-q", "--refmap=", "origin", "feat:feat");
+    expect(await branchSessions(top, "feat")).toEqual(["jx756fb"]);
+  }));
+
+  test("a branch nobody has names no session", () => withRepos(async ({ top }) => {
+    expect(await branchSessions(top, "nope")).toEqual([]);
+  }));
 });
