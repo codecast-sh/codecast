@@ -9,7 +9,7 @@ import fs from "node:fs";
 import * as inference from "./keystrokeInference.js";
 import { isSafeStatusSessionId } from "./statusSpool.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
-import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
+import { decideEscape, interruptKeysForClient, turnLooksActive } from "./escapeInterrupt.js";
 
 const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
 const compile = (text: string, deps: Record<string, unknown>) => new Function(...Object.keys(deps), new Bun.Transpiler({ loader: "ts" }).transformSync(text))(...Object.values(deps));
@@ -107,6 +107,7 @@ test("guarded Escape observes only a successful send or signal", async () => {
   const body = source.slice(start, source.indexOf('      case "rewind":', start));
   const sent: string[] = [], observed: unknown[] = [], tmuxCalls: string[][] = [];
   let pane: string | null = "ct-claude-test:0.0", fail = false;
+  let agentType = "claude";
   let cloudEscape: "sent" | null = null;
   const clock = 1_800_000_000_000;
   const deps = {
@@ -115,10 +116,10 @@ test("guarded Escape observes only a successful send or signal", async () => {
     // A cloud agent's Escape cancels its turn through its API: no pane, nothing observed.
     cloudAgents: { interrupt: async () => cloudEscape },
     appServerConversations: new Map(), persistedAppServerThreads: new Map(), latestInjectionTsFor: () => null,
-    log: () => {}, resolveCommandSessionId: async () => "sid", detectSessionAgentType: () => "claude",
+    log: () => {}, resolveCommandSessionId: async () => "sid", detectSessionAgentType: () => agentType,
     resolveSessionCommandPane: async () => ({ tmuxTarget: pane, proc: { pid: 42 } }),
     lastHookStatus: new Map([["sid", { status: "working" }]]), captureTmuxLiveState: async () => ({ state: "busy" }),
-    glyphlessPromptPattern: () => null, decideEscape, turnLooksActive,
+    glyphlessPromptPattern: () => null, decideEscape, interruptKeysForClient, turnLooksActive,
     tmuxExec: async (args: string[]) => { if (fail) throw Error("send failed"); tmuxCalls.push(args); sent.push("escape"); },
     process: { kill: () => { if (fail) throw Error("signal failed"); sent.push("ctrl-c"); } },
     observeSessionInput: (_id: string, intent: unknown) => observed.push(intent),
@@ -128,23 +129,28 @@ test("guarded Escape observes only a successful send or signal", async () => {
   expect(observed).toEqual([]);
   await run();
   expect(observed).toEqual([{ kind: "escape" }]);
-  // Single Escape only: a second Escape aborts a queued message Claude Code
+  // Single Escape for Claude: a second Escape aborts a queued message Claude Code
   // immediately dequeues on the first Escape.
   expect(tmuxCalls).toEqual([["send-keys", "-t", "ct-claude-test:0.0", "Escape"]]);
+  // OpenCode requires two Escapes within 5s to abort a running turn.
+  agentType = "opencode";
+  await run();
+  expect(tmuxCalls.at(-1)).toEqual(["send-keys", "-t", "ct-claude-test:0.0", "Escape", "Escape"]);
+  agentType = "claude";
   fail = true;
   await expect(run()).rejects.toThrow("send failed");
-  expect(observed).toHaveLength(1);
+  expect(observed).toHaveLength(2);
   pane = null;
   await run();
-  expect(observed).toHaveLength(1);
+  expect(observed).toHaveLength(2);
   fail = false;
   await run();
-  expect(observed).toEqual([{ kind: "escape" }, { kind: "ctrl-c" }]);
-  expect(sent).toEqual(["escape", "ctrl-c"]);
+  expect(observed).toEqual([{ kind: "escape" }, { kind: "escape" }, { kind: "ctrl-c" }]);
+  expect(sent).toEqual(["escape", "escape", "ctrl-c"]);
   cloudEscape = "sent";
   expect(await run()).toEqual({ result: "escape_sent", error: undefined });
-  expect(observed).toHaveLength(2);
-  expect(sent).toHaveLength(2);
+  expect(observed).toHaveLength(3);
+  expect(sent).toHaveLength(3);
 });
 
 // Stop and send: the message waits queued for the stopped turn's settle. An
@@ -164,7 +170,7 @@ test("a stop-and-send Escape releases its queued message only when there is no t
     log: () => {}, resolveCommandSessionId: async () => "sid", detectSessionAgentType: () => "claude",
     resolveSessionCommandPane: async () => ({ tmuxTarget: "ct-claude-test:0.0", proc: { pid: 42 } }),
     lastHookStatus: { get: () => ({ status: hook }) }, captureTmuxLiveState: async () => ({ state: pane }),
-    glyphlessPromptPattern: () => null, decideEscape, turnLooksActive,
+    glyphlessPromptPattern: () => null, decideEscape, interruptKeysForClient, turnLooksActive,
     tmuxExec: async () => {}, process: { kill: () => {} }, observeSessionInput: () => {},
     syncServiceRef: { releaseQueued: async (id: string) => { released.push(id); } }, logConvexFailure: () => {},
   };

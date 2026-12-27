@@ -10,7 +10,7 @@ import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialo
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
 import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
-import { clearPromptHolds, clearResumeFailures, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive, userRetriedAt } from "../pendingPromptHold";
+import { clearPromptHolds, clearResumeFailures, consumeUserRetryDedup, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive, userRetriedAt } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
 import { SdkStartError } from "../claudeSdk/startFailure";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
@@ -65,7 +65,7 @@ export const fail = (name: string) => () => { throw new Error(`Unexpected effect
 
 export let fixtureFactory: ((...args: any[]) => any) | undefined;
 
-export function fixture(transport = "tmux", cached = true, sdk: unknown = null) {
+export function fixture(transport = "tmux", cached = true, sdk: unknown = null, withSyncRef = false) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-prompt-guard-"));
   scratch.push(directory);
   const state = { menu: menu as string | null, composer: "", history: "", busy: false, topRule: undefined as string | undefined, captureFailure: false, captures: 0, ghosttyScriptable: true };
@@ -255,7 +255,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     startedSessionTmux: new Map([["conv", { tmuxSession: "target", agentType: "claude", startedAt: clock.now }]]),
     deleteStartedSession: fail("delete started session"), readConversationCache: fail("recreation fallback"),
     hasTmux: () => true, resumeFatalReasons: new Map(), resumeSessionCache: new Map(), resumedAs: (id: string) => id,
-    resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: undefined,
+    resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: withSyncRef ? syncService : undefined, pendingMessageFinished: async () => false,
     readConfig: fail("full resume fallback"), isTmuxAgentAlive: async () => true,
     classifyClaudeResumeFatalReason: fail("fatal classification"),
     resolveLiveTmuxTarget: async () => hooks.live ? hooks.live() : transport === "tmux"
@@ -319,7 +319,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     stampDeliveryId, stampedFrameOpening, withoutDeliveryId, canonicalSlashCommand,
     parseTranscriptFor,
     selfHealIfTimersStalled: () => {}, assertLegacyDeliveryEnvelope: () => {},
-    messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs,
+    messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs, consumeUserRetryDedup,
     IN_FLIGHT_HARD_TTL_MS: 10000, compactionRedeliveryBypass: new Set(), injectionDedupWindowMs: () => 10000,
     messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
