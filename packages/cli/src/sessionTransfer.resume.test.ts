@@ -81,7 +81,7 @@ for (const gone of ["moved to another machine", "stopped"] as const) {
     const sessionId = `gone-${crypto.randomUUID()}`;
     const inFlight = new Map<string, Promise<boolean>>();
     const other = defer(), later = other.promise.then(() => false), own = Promise.resolve(true);
-    noteResumeStopped(sessionId); // a stop from before the wait does not count
+    noteResumeStopped(sessionId); // a stop from before the resume began does not count
     inFlight.set(sessionId, later);
     const claim = resumeClaim(sessionId, inFlight, new Map(), () => own, () => 10, async () => gone === "stopped");
     const look = lookThenClaim(async () => false, Boolean, claim);

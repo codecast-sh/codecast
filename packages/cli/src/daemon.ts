@@ -6718,13 +6718,19 @@ export function derivedPaneNamesForConversation(conversationId: string): string[
   return Object.keys(LOCAL_AGENT_CLIENTS).map((agent) => `cc-${agent}-${convSuffix}`);
 }
 
+/** A sweep's end: a resume in flight is not joined, and launches nothing. A sweep counts itself first too, or a resume waiting on the one it kills wakes uncounted. */
+function dropResumeInFlight(sessionId: string): void {
+  resumeInFlight.delete(sessionId);
+  resumeInFlightStarted.delete(sessionId);
+  noteResumeStopped(sessionId);
+}
 // Everything killConversationBackends clears per session, in one place so the
 // owner-defer sweep can't drift from it. resumeInFlight matters most: a resume
 // that passed the lifecycle/owner gates BEFORE the kill is still holding a
 // promise, and leaving its entry behind lets the next delivery join that stale
-// promise and adopt the pane it recreates. (This narrows the window; it cannot
-// cancel a resume already in flight — one that lands after the sweep is caught by
-// the next health check or reaper pass.)
+// promise and adopt the pane it recreates. The count stops one that has not made
+// its pane yet; one that lands after the sweep is caught by the next health check
+// or reaper pass.
 export function clearSessionTrackingForKill(sessionId: string | null | undefined): void {
   if (!sessionId) return;
   // NOTE on restartingSessionIds: killConversationBackends never cleared it, and
@@ -6739,9 +6745,7 @@ export function clearSessionTrackingForKill(sessionId: string | null | undefined
   forgetHibernationPark(sessionId);
   resumeSessionCache.delete(sessionId);
   sessionProcessCache.delete(sessionId);
-  resumeInFlight.delete(sessionId);
-  resumeInFlightStarted.delete(sessionId);
-  noteResumeStopped(sessionId);
+  dropResumeInFlight(sessionId);
   restartingSessionIds.delete(sessionId);
   awaitingAskUserQuestion.delete(sessionId);
   openPermissionDialogs.delete(sessionId);
@@ -6875,6 +6879,7 @@ async function killConversationBackends(
   // start_session so "one backend per conversation" is enforced identically
   // -- and so a split-brained conversation gets BOTH backends killed, not
   // just the first one matched.
+  noteResumeStopped(buildReverseConversationCache(readConversationCache())[conversationId] ?? sessionIdHint);
   const teardown = await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true, keepSdkBinding: true, keepCodexResume: true, keepTurnClaims: opts.keepTurnClaims });
   if (teardown.killedAppServer && teardown.appServerThreadId) {
     if (syncServiceRef) {
@@ -6978,8 +6983,7 @@ async function killConversationBackends(
     // Its browser tabs too: a killed agent never drives them again. Not awaited.
     void reapOrphanEngines(sessionId).catch((e) => reaperLog(`engine reap for ${shortId(sessionId)} failed: ${(e as Error)?.message ?? e}`, false));
     sessionProcessCache.delete(sessionId);
-    resumeInFlight.delete(sessionId);
-    resumeInFlightStarted.delete(sessionId);
+    dropResumeInFlight(sessionId);
   }
 
   // Last-resort sweep of anything still standing locally: a second pane for this
@@ -7033,6 +7037,7 @@ async function killConversationBackendsForAgentSwitch(
   const cache = readConversationCache();
   const sessionId = buildReverseConversationCache(cache)[conversationId] ?? sessionIdHint;
   const startedTmux = startedSessionTmux.get(conversationId)?.tmuxSession;
+  noteResumeStopped(sessionId);
   const teardown = await teardownConversationBackendsLive(conversationId, "continues", { interruptActiveTurn: true });
   let result = teardown.killedAppServer
     ? "killed_app_server"
@@ -9054,8 +9059,7 @@ async function executeRemoteCommand(
         if (parsed.switch_agent === true && conversationId && resumeAgentType !== "codex") {
           const targetAgent: AgentClientId = resumeAgentType || "claude";
           log(`[REMOTE] Agent switch conv=${conversationId.slice(0, 12)} ${sessionId.slice(0, 8)} → ${targetAgent}`);
-          resumeInFlight.delete(sessionId);
-          resumeInFlightStarted.delete(sessionId);
+          dropResumeInFlight(sessionId);
           conversationResumeFailures.delete(conversationId);
           // Interrupt the old backend for real. Dropping the live map (or the
           // persisted record) without a turn interrupt leaves a Codex
@@ -20963,6 +20967,7 @@ async function stopOutsideTree(sessionId: string, procs: ResourceProcess[]): Pro
 }
 
 async function stopLocalSessionBackends(conversationId: string, sessionId: string | undefined, fate: SessionFate): Promise<void> {
+  noteResumeStopped(sessionId);
   await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true }).catch(() => {});
   if (!sessionId) return;
   // Same borrowed-pid hazard as killConversationBackends, and the same TWO unsafe
@@ -21001,8 +21006,7 @@ async function stopLocalSessionBackends(conversationId: string, sessionId: strin
   stopCodexPermissionPoller(sessionId);
   forgetHibernationPark(sessionId);
   sessionProcessCache.delete(sessionId);
-  resumeInFlight.delete(sessionId);
-  resumeInFlightStarted.delete(sessionId);
+  dropResumeInFlight(sessionId);
   try {
     for (const tmuxName of await findTmuxSessionsById(sessionId, tmuxExec)) {
       if (!validateTmuxTarget(tmuxName)) continue;
@@ -26885,11 +26889,12 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     (l) => !!l.tmuxTarget || liveOutsideTmux(l),
     opts?.claim,
   );
-  if (live === "closed") {
-    logDelivery(`Not resuming ${resumeShortId(sessionId)}: it was stopped or moved away while another resume of it ran`);
+  const standDown = () => {
+    logDelivery(`Not resuming ${resumeShortId(sessionId)}: it was stopped or moved away meanwhile`);
     resumeTransferCancelledAt.set(requestedId, ++resumeTransferEpoch); // resumeOrRepair neither repairs nor rebuilds it
     return false;
-  }
+  };
+  if (live === "closed") return standDown();
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
@@ -26898,6 +26903,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     await relocateForeignOccupant(tmuxSession, sessionId, agentType);
     await assertResumePaneReplaceable(tmuxSession);
     try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
+    if (opts?.claim?.stopped()) return standDown();
 
     try {
       await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd]);

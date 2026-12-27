@@ -5,7 +5,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { hibernationConcurrencyForTests as h, killLocalPanesForConversation, resumeOrRepair, RESUME_IN_FLIGHT_TIMEOUT_MS, trackSessionPaneForTests } from "./daemon.js";
+import { executeRemoteCommandForTests, hibernationConcurrencyForTests as h, killLocalPanesForConversation, resumeOrRepair, RESUME_IN_FLIGHT_TIMEOUT_MS, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
+import { deviceId } from "./remote/device.js";
 import { resumeStallsForTests as stalls } from "./resumeClaim.js";
 import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
@@ -116,6 +117,54 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
       expect(launches(id)).toBe(1);
     } finally { fs.writeFileSync(claude, ready); }
   }, 120_000);
+
+  // How `cast migrate` stops a session: this machine still owns it, so only the counted stop says it is leaving.
+  const panes = (id: string) => (tmuxRun(["list-sessions", "-F", "#{session_name} #{@codecast_session_id}"]).stdout?.toString() ?? "").split("\n").filter((l) => l.includes(` ${id}`));
+  const quiesced = async (run: (quiesce: (id: string) => Promise<void>) => Promise<void>) => {
+    const reports: string[] = [];
+    const server = Bun.serve({ port: 0, fetch: async (r) => { reports.push(await r.text()); return Response.json({ claimed: true }); } });
+    const url = `http://127.0.0.1:${server.port}`;
+    setSyncServiceForTests(new Proxy({}, { get: (_t, k) => k === "then" ? undefined : async () =>
+      k === "getConversationOwnerInfo" ? { ownerDeviceId: deviceId(), ownerIsRemote: false } : null }) as any);
+    try {
+      await run(async (id) => {
+        await executeRemoteCommandForTests("cmd-q", "quiesce_session", { convex_url: url, site_url: url, auth_token: "t" } as any,
+          JSON.stringify({ conversation_id: `conv-${id}`, session_id: id, mode: "force" }));
+        expect(reports.join()).toContain("quiesced");
+      });
+    } finally { setSyncServiceForTests(null); server.stop(true); }
+  };
+
+  test("quiesced for a move while it waits for the later one: it starts nothing", () => quiesced(async (quiesce) => {
+    const id = newSession(), stall = stallFirst("beforeLook");
+    const first = resume(id);
+    await waitFor(stall.reached, { timeoutMs: 20_000 });
+    expireGuard(id);
+    const launching = stallFirst("afterLook");
+    const second = resume(id, "Hostname check waiting");
+    await waitFor(launching.reached, { timeoutMs: 20_000 });
+    stall.open();
+    await new Promise((r) => setTimeout(r, 2_000));
+    launching.open();
+    await waitFor(() => launches(id) === 1, { timeoutMs: 20_000 });
+    await quiesce(id);
+    await Promise.all([first, second]);
+    expect(launches(id)).toBe(1);
+    expect(panes(id)).toEqual([]);
+  }), 150_000);
+
+  for (const side of ["beforeLook", "afterLook"] as const) {
+    test(`quiesced for a move ${side === "beforeLook" ? "before" : "after"} its last look, with no other resume: it starts nothing`, () => quiesced(async (quiesce) => {
+      const id = newSession(), stall = stallFirst(side);
+      const only = resumeOrRepair(id, () => resume(id), async () => { throw new Error("repaired"); });
+      await waitFor(stall.reached, { timeoutMs: 20_000 });
+      await quiesce(id);
+      stall.open();
+      expect(await only).toBe("cancelled");
+      expect(launches(id)).toBe(0);
+      expect(panes(id)).toEqual([]);
+    }), 90_000);
+  }
 
   test("after its last look: the guard is held through the launch, so the later one waits", async () => {
     h.setTransferTouchMs(10);
