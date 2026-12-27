@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { performMirrorAdvance, planMirrorAdvance, applyMirrorPlan, performBackfillScopes, dropMirroredMessage, updateMirroredMessage, MIRROR_WINDOW_MS, MIRROR_LIVE_SLACK_MS } from "./searchMirror";
+import { performMirrorAdvance, planMirrorAdvance, applyMirrorPlan, performBackfillScopes, dropMirroredMessage, updateMirroredMessage, performAlignRows, MAX_ALIGN_ROWS, MIRROR_WINDOW_MS, MIRROR_LIVE_SLACK_MS } from "./searchMirror";
 
 // ── In-memory Convex-ish ctx ─────────────────────────────────────────────────
 // Same pattern as notifications.needsInput.test.ts: a fake ctx.db faithful
@@ -437,4 +437,62 @@ test("a message rewritten between plan and apply is copied as it stands now", as
     await applyMirrorPlan(ctx, plan);
     expect(tables.message_search_recent.map((r) => r.content)).toEqual(["new words"]);
   }
+});
+
+describe("performAlignRows", () => {
+  const ids = ["stale", "same", "emptied", "gone", "unmirrored"] as any[];
+  const seed = () => {
+    const at = NOW - 86_400_000;
+    const copy = (id: string, content: string) => ({
+      _id: `r_${id}`, message_id: id, conversation_id: "conv_1", role: "assistant", content,
+      timestamp: at, source_created_at: at, user_id: "user_a", team_id: "team_x",
+    });
+    return createCtx({
+      messages: [
+        msg("stale", at, { content: "new words" }),
+        msg("same", at, { content: "same words" }),
+        msg("emptied", at, { content: "" }),
+        msg("unmirrored", at, { content: "never copied" }),
+      ],
+      message_search_recent: [copy("stale", "old words"), copy("same", "same words"), copy("emptied", "old words"), copy("gone", "old words")],
+    });
+  };
+  const outcomes = [
+    { message_id: "stale", outcome: "updated" },
+    { message_id: "same", outcome: "unchanged" },
+    { message_id: "emptied", outcome: "removed" },
+    { message_id: "gone", outcome: "removed" },
+    { message_id: "unmirrored", outcome: "no_row" },
+  ];
+  const counts = { updated: 1, unchanged: 1, removed: 2, no_row: 1 };
+
+  test("says what it would do and writes nothing unless told to", async () => {
+    const { ctx, tables } = seed();
+    const before = JSON.stringify(tables);
+    const res = await performAlignRows(ctx, { message_ids: ids });
+    expect(res).toEqual({ dry_run: true, ...counts, rows: outcomes } as any);
+    expect(JSON.stringify(res)).not.toContain("words");
+    expect(JSON.stringify(tables)).toBe(before);
+  });
+
+  test("brings each row to its message as it stands now, keeps the owner, and changes nothing again", async () => {
+    const { ctx, tables } = seed();
+    expect(await performAlignRows(ctx, { message_ids: ids, dry_run: false })).toEqual({ dry_run: false, ...counts, rows: outcomes } as any);
+    expect(tables.message_search_recent.map((r) => [r.message_id, r.content, r.user_id, r.team_id])).toEqual([
+      ["stale", "new words", "user_a", "team_x"],
+      ["same", "same words", "user_a", "team_x"],
+    ]);
+    const after = JSON.stringify(tables);
+    expect(await performAlignRows(ctx, { message_ids: ids, dry_run: false })).toMatchObject({ updated: 0, removed: 0, unchanged: 2, no_row: 3 });
+    expect(JSON.stringify(tables)).toBe(after);
+  });
+
+  test("refuses more than a call's worth before touching anything, and takes a repeated id once", async () => {
+    const { ctx, tables } = seed();
+    const before = JSON.stringify(tables);
+    const many = Array.from({ length: MAX_ALIGN_ROWS + 1 }, () => "stale") as any[];
+    await expect(performAlignRows(ctx, { message_ids: many, dry_run: false })).rejects.toThrow("At most 25");
+    expect(JSON.stringify(tables)).toBe(before);
+    expect((await performAlignRows(ctx, { message_ids: ["stale", "stale"] as any[] })).rows).toHaveLength(1);
+  });
 });

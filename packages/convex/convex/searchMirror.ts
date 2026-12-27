@@ -343,10 +343,58 @@ export async function updateMirroredMessage(
   const onlyGrew = !!is && is.content.startsWith(was?.content ?? "");
   if (onlyGrew && before._creationTime > Date.now() - SETTLE_AHEAD_MS) return;
   const row = await mirrorRowOf(ctx.db, before._id);
-  if (!row) return;
-  if (!is) await ctx.db.delete(row._id);
-  else if (!sameMirrorRow(row, is)) await ctx.db.patch(row._id, is);
+  if (row) await alignMirrorRow(ctx.db, row, is);
 }
+
+// Brings one row to what its message holds now (null: nothing to search), and
+// says what that took. With `write` false it only says.
+async function alignMirrorRow(
+  db: Pick<MirrorDb, "patch" | "delete">,
+  row: Doc<"message_search_recent">,
+  fields: ReturnType<typeof mirrorFieldsOf>,
+  write = true,
+): Promise<"unchanged" | "updated" | "removed"> {
+  if (!fields) {
+    if (write) await db.delete(row._id);
+    return "removed";
+  }
+  if (sameMirrorRow(row, fields)) return "unchanged";
+  if (write) await db.patch(row._id, fields);
+  return "updated";
+}
+
+// Repairs named rows by hand: each takes its message's text as it stands now,
+// or goes when the message is gone or has none left. A message without a row is
+// reported and left alone, since only the walk creates rows. A dry run unless
+// told otherwise, safe to run again, and the answer names ids, never text:
+//   packages/convex/run.sh searchMirror:alignRows '{"message_ids":["..."]}'
+//   packages/convex/run.sh searchMirror:alignRows '{"message_ids":["..."],"dry_run":false}'
+export const MAX_ALIGN_ROWS = 25;
+
+export async function performAlignRows(
+  ctx: { db: Pick<MirrorDb, "query" | "get" | "patch" | "delete"> },
+  args: { message_ids: Id<"messages">[]; dry_run?: boolean },
+) {
+  if (args.message_ids.length > MAX_ALIGN_ROWS) {
+    throw new Error(`At most ${MAX_ALIGN_ROWS} messages per call, got ${args.message_ids.length}`);
+  }
+  const dryRun = args.dry_run !== false;
+  const counts = { unchanged: 0, updated: 0, removed: 0, no_row: 0 };
+  const rows: { message_id: Id<"messages">; outcome: keyof typeof counts }[] = [];
+  for (const messageId of new Set(args.message_ids)) {
+    const row = await mirrorRowOf(ctx.db, messageId);
+    const msg = row && (await ctx.db.get(messageId));
+    const outcome = row ? await alignMirrorRow(ctx.db, row, msg && mirrorFieldsOf(msg), !dryRun) : "no_row";
+    counts[outcome]++;
+    rows.push({ message_id: messageId, outcome });
+  }
+  return { dry_run: dryRun, ...counts, rows };
+}
+
+export const alignRows = internalMutation({
+  args: { message_ids: v.array(v.id("messages")), dry_run: v.optional(v.boolean()) },
+  handler: async (ctx, args) => performAlignRows(ctx, args),
+});
 
 export const planAdvance = internalQuery({
   args: { batch: v.optional(v.number()), now: v.number() },
