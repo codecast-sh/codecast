@@ -104,8 +104,6 @@ const LISTED: Record<string, Array<[string, number, string]>> = {
   "computer/screenshotFile.ts": [["SCREENSHOT_TTL_MS) fs.rmSync(file", 1, "sweepScreenshots asks before it starts"]],
   "ciRun/cache.ts": [["e.lastModified < week", 1, "a cache, made again on a miss"]],
   "ciRun/command.ts": [
-    ["for (const stale of", 1, "a results folder the caller named, used again"],
-    ["not_triggered", 1, "a results folder with no results"],
     ["rmSync(jobFile", 1, "the hand-over to the runner"],
   ],
   "ciRun/executor.ts": [
@@ -121,6 +119,7 @@ const LISTED: Record<string, Array<[string, number, string]>> = {
   "ciRun/host.ts": [
     ["rmSync(file, ", 1, "a lock"],
     ["rmSync(got.file", 1, "a lock"],
+    ["renameSync(f, path.join(aside", 1, "clearResults asks first, and moves them aside on a held host"],
     ["rmSync(f, { force: true });", 2, "which host to pass over for a while"],
   ],
   "ciRun/run.ts": [
@@ -224,18 +223,30 @@ test("a clean-up by age, size or number anywhere else asks, or is listed with wh
   }), LISTED_BY_AGE);
 });
 
-test("a log that is started over is set aside first", () => {
-  const over = /\b(?:openSync|writeFileSync)\((?:log|logPath|logFile|LOG_FILE)\b.*"w"/;
-  for (const file of files) {
+/** Logs started empty with nothing to set aside: `file` → why. */
+const NEW_LOGS: Record<string, string> = {
+  "interactiveJob.ts": "in a folder this call made",
+  "run/runnerSlots.ts": "the output of installing dependencies again, in the working area of runs",
+  "workspace/setup.ts": "named by its time",
+};
+
+test("a log that is started over, anywhere in the CLI, is set aside first", () => {
+  const over = /\bopenSync\((?:log|logPath|logFile|LOG_FILE)\b.*"w"|\bwriteFileSync\((?:log|logPath|logFile|LOG_FILE),|\bcreateWriteStream\((?:log|logPath|logFile|LOG_FILE)\b(?!.*"a")/;
+  const all = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((f) => isSource(f) && !/^(?:bench|test-helpers)\//.test(f)).sort();
+  const found = new Set<string>();
+  for (const file of all) {
     const lines = codeLines(fs.readFileSync(path.join(SRC, file), "utf-8"));
     lines.forEach(({ line, n }, i) => {
-      if (over.test(line) && !lines.slice(Math.max(0, i - 3), i).some((l) => /\bdropRecordFile\(|renameSync\(log\b/.test(l.line))) throw new Error(`${file}:${n} starts a log over without setting the last one aside`);
+      if (!over.test(line)) return;
+      if (NEW_LOGS[file]) return void found.add(file);
+      if (!lines.slice(Math.max(0, i - 3), i).some((l) => /\bdropRecordFile\(|renameSync\(log\b/.test(l.line))) throw new Error(`${file}:${n} starts a log over without setting the last one aside (startLogOver does)`);
     });
   }
+  expect([...found].sort()).toEqual(Object.keys(NEW_LOGS).sort());
 });
 
 test("the clean-ups that ask once still ask before their first deletion", () => {
-  for (const [file, fn] of [["daemon.ts", "sweepStatusLineStamps"], ["run/records.ts", "pruneRecords"], ["computer/screenshotFile.ts", "sweepScreenshots"], ["tempFiles.ts", "sweepTempDir"], ["momentsHost.ts", "pruneHostMoments"], ["land/levelConflicts.ts", "pruneStale"], ["cloud/placementProgress.ts", "savePlacementTimings"], ["checkBun.ts", "writeBunResult"], ["ciRun/executor.ts", "sweepStaleHomes"], ["ciRun/executor.ts", "reapWhenGone"]] as const) {
+  for (const [file, fn] of [["daemon.ts", "sweepStatusLineStamps"], ["run/records.ts", "pruneRecords"], ["computer/screenshotFile.ts", "sweepScreenshots"], ["tempFiles.ts", "sweepTempDir"], ["momentsHost.ts", "pruneHostMoments"], ["land/levelConflicts.ts", "pruneStale"], ["cloud/placementProgress.ts", "savePlacementTimings"], ["checkBun.ts", "writeBunResult"], ["ciRun/executor.ts", "sweepStaleHomes"], ["ciRun/executor.ts", "reapWhenGone"], ["ciRun/host.ts", "clearResults"]] as const) {
     const src = fs.readFileSync(path.join(SRC, file), "utf-8");
     const from = src.indexOf(`function ${fn}(`);
     const body = src.slice(from, src.indexOf("\n}\n", from));

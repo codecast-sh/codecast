@@ -11,7 +11,7 @@
  * real logged-in profile should be watchable: the human can see what it is
  * doing and take the wheel. `--headless` is available for unattended runs.
  */
-import { dropRecordFile, mayDelete } from "../workspace/recordHold.js";
+import { startLogOver } from "../workspace/recordHold.js";
 import { spawnScoped } from "../memoryScope.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -379,10 +379,8 @@ export async function launchManagedChrome(opts: LaunchOptions): Promise<number> 
   // /dev/shm is 64MB on a stock cloud image and Chrome dies silently when it fills.
   if (linux) args.splice(args.length - 1, 0, "--disable-dev-shm-usage");
   const env = linux?.display ? { ...process.env, DISPLAY: linux.display } : process.env;
-  // Chrome's own account of a launch that dies; the error below quotes its tail.
-  const logPath = path.join(opts.userDataDir, "..", `${path.basename(opts.userDataDir)}.chrome.log`);
-  if (!mayDelete(logPath)) dropRecordFile(logPath, "logs");
-  const logFd = useOpenFor(bin, opts) ? "ignore" : fs.openSync(logPath, "w");
+  const logPath = path.join(opts.userDataDir, "..", `${path.basename(opts.userDataDir)}.chrome.log`); // Chrome's own account of a launch that dies; the error below quotes its tail
+  const logFd = useOpenFor(bin, opts) ? "ignore" : startLogOver(logPath);
 
   // On macOS, spawning an app bundle's binary makes the OS activate it, so a
   // launch yanks the screen away from whatever the human is doing. `open -g`

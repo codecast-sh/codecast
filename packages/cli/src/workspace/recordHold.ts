@@ -34,6 +34,13 @@ export function dropRecordFile(file: string, kind: string): void {
   } catch { /* stays where it is */ }
 }
 
+/** Open the log `file` empty for a new run. While it is held the last run's is set aside first, or added to when that fails. */
+export function startLogOver(file: string): number {
+  if (mayDelete(file)) return fs.openSync(file, "w");
+  dropRecordFile(file, "logs");
+  return fs.openSync(file, "a");
+}
+
 /** dropRecordFile off the event loop. Throws as unlink does when the file is gone. */
 export async function dropRecordFileAsync(file: string, kind: string): Promise<void> {
   if (mayDelete(file)) return fs.promises.unlink(file);

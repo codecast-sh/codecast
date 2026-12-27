@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { ownTempFolder } from "../test-helpers/ownTempFolder.js";
 import { reapWhenGone, sweepStaleHomes } from "../ciRun/executor.js";
+import { clearResults } from "../ciRun/host.js";
 import { cleanupDeadHost } from "../claudeSdk/client.js";
 import { sdkHostPaths } from "../claudeSdk/paths.js";
 import { SCREENSHOT_TTL_MS, sweepScreenshots } from "../computer/screenshotFile.js";
@@ -22,10 +23,11 @@ import { dropRecord, listRecords, pruneRecords, recordFile, saveRecord, type Run
 import { appendStatusSpool, listStatusSpools, SPOOL_MAX_BYTES, SPOOL_TTL_MS, statusSpoolPath, sweepStatusSpools } from "../statusSpool.js";
 import { STATUSLINE_STAMP_DIR } from "../statuslineHook.js";
 import { agentTempDir, sweepTempDir, TEMP_TTL_MS } from "../tempFiles.js";
+import { runCheck } from "../workflow/personalCheck.js";
 import { startRunPane } from "../workflow/runResume.js";
 import { shadowDir, pruneHostMoments } from "../momentsHost.js";
 import { describeRoom, keptRoom, LOW_ROOM_BYTES, reportHeldRoom } from "./heldRoom.js";
-import { dropRecordFile, dropRecordFileAsync, keptDir, mayDelete, numberLog } from "./recordHold.js";
+import { dropRecordFile, dropRecordFileAsync, keptDir, mayDelete, numberLog, startLogOver } from "./recordHold.js";
 import { treePolicyFile } from "./treePolicy.js";
 
 ownTempFolder();
@@ -195,6 +197,44 @@ test.each([[true, HELD[0]![1]], [false, null]] as const)("clean-ups by age or nu
   for (let i = 0; i < 52; i++) savePlacementTimings(`c${i}`, { steps: [], started_at: 0, at: 0 } as never);
   expect([moment, conflict].map((f) => fs.existsSync(f))).toEqual([held, held]);
   expect(fs.readdirSync(placementTimingsDir())).toHaveLength(held ? 52 : 50);
+});
+
+test.each([[true, HELD[0]![1]], [true, HELD[1]![1]], [false, null]] as const)("a second CI run into the same folder starts empty, held: %s", (held, list) => {
+  setList(list);
+  const out = path.join(dir, "ci", "abc-linux");
+  const earlier = () => fs.readdirSync(path.dirname(out)).filter((n) => n.startsWith("abc-linux.earlier-")).map((n) => path.join(path.dirname(out), n));
+  clearResults(out);
+  for (const run of ["first", "second"]) {
+    put("ci/abc-linux/jobs/test.log", run);
+    put("ci/abc-linux/verdict.json", run);
+    put("ci/abc-linux/theirs.txt", "a person's own file");
+    clearResults(out);
+    expect(fs.readdirSync(out)).toEqual(["theirs.txt"]);
+  }
+  clearResults(out);
+  expect(earlier().map((d) => [fs.readFileSync(path.join(d, "verdict.json"), "utf-8"), fs.readFileSync(path.join(d, "jobs", "test.log"), "utf-8")]).sort())
+    .toEqual(held ? [["first", "first"], ["second", "second"]] : []);
+});
+
+test.each([[true, HELD[0]![1]], [false, null]] as const)("a check's second round reports only its own output, held: %s", (held, list) => {
+  setList(list);
+  const spec = (run: string, cwd = ".") => JSON.stringify({ outcome: "found", note: "", commands: [{ run, cwd }] });
+  const at = { tree: dir, dir: path.join(dir, "checks") };
+  const tail = (s: string) => { const r = runCheck({ spec: s, ...at }); if (typeof r === "string") throw new Error(r); return r.results[0]!.tail.trim(); };
+  expect(tail(spec("echo one"))).toBe("one");
+  expect(tail(spec("echo two"))).toBe("two");
+  expect(tail(spec("echo three", "gone"))).toContain("no directory");
+  expect(aside("logs").map((n) => fs.readFileSync(path.join(keptDir("logs"), n), "utf-8").trim())).toEqual(held ? ["one", "two"] : []);
+});
+
+test("a held log that cannot be set aside is added to", () => {
+  setList(HELD[0]![1]);
+  fs.writeFileSync(keptDir(), "a file where the folder should be");
+  const f = put("start.log", "one\n");
+  const fd = startLogOver(f);
+  fs.writeSync(fd, "two\n");
+  fs.closeSync(fd);
+  expect(fs.readFileSync(f, "utf-8")).toBe("one\ntwo\n");
 });
 
 test("a held path covers its own records and leaves the rest of the machine as it was", () => {

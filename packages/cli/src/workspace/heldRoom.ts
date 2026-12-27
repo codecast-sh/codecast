@@ -28,6 +28,7 @@ const PLACES: Array<{ what: string; paths: () => string[] }> = [
   { what: "set aside", paths: () => [keptDir()] },
   { what: "browser folders", paths: () => [codecastPath("browser", "engine", "sessions"), ...named(os.tmpdir(), (n) => n.startsWith("agent-browser-profile-"))] },
   { what: "pictures", paths: () => [path.join(os.tmpdir(), "codecast-computer"), codecastPath("tmp")] },
+  { what: "CI results", paths: () => [path.join(os.homedir(), "ci", "runs"), path.join(os.tmpdir(), "castci")] },
   { what: "CI homes and test values", paths: () => named(os.tmpdir(), (n) => n.startsWith("castci-home-") || n.startsWith("cast-cases-")) },
 ];
 
