@@ -488,13 +488,12 @@ export const createSessionFromCli = mutation({
     // owners starts a plain worker. A hand whose spawner acts for the role is
     // the role's start (role_started), stamped on every team.
     // The gate reads the flag on the spawner, the role acting; who owns the
-    // new session reads it on the new row (below).
-    const ownersModel = !!spawner && await ownersModelOn(ctx, spawner);
-    const spawnerActs = !!spawner && actsForRole(spawner);
+    // new session reads it on the new row (below). The card sweep's starts for
+    // a session go through the same gate (gateStart).
     // A seat handing off starts the role's next seat, not a hand: the role
     // moves to it (handoff.applyHandoffLink), so it is neither gated nor filed under the role.
-    const roleGate = (ownersModel && !spawnerActs) || (handoffFrom && await liveSeatRole(ctx, handoffFrom)) ? null : await gateHandStart(ctx, spawner);
-    const roleStarted = !!roleGate && spawnerActs;
+    const roleGate = handoffFrom && await liveSeatRole(ctx, handoffFrom) ? null : await gateStart(ctx, spawner);
+    const roleStarted = !!roleGate?.roleStarted;
     // A hand is a worker of the session that started it: nested under it, so
     // its settle wakes that session (workerSettle.tellParent) and the session
     // reads and steers it like any worker. Its prompt is the spawner's brief,
@@ -568,8 +567,8 @@ export const createSessionFromCli = mutation({
     }
     // A role's own hand takes no person owner from its run under the feature: it is the role's.
     if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
-    if (roleGate) await recordHandStart(ctx, roleGate, conversationId, roleStarted);
-    if (roleGate || args.unattended) await ctx.db.patch(conversationId, { unattended: true });
+    if (roleGate) await recordStart(ctx, roleGate, conversationId);
+    if (args.unattended) await ctx.db.patch(conversationId, { unattended: true });
     if (args.fire_and_forget) await markFireAndForget(ctx, userId, conversationId);
     // A team-owned session keeps each person's stash on their own triage row, as `cast stash` writes it.
     else if (args.stashed) {
@@ -663,11 +662,30 @@ export async function createFireAndForget(
 // (org-staffing.md S23.1), and under its daily hand limit. The new session is filed under the role (it
 // reports to it and shows under it on the org page) and the cap counter
 // advances. A person spawning from a plain terminal is unaffected.
-export async function gateHandStart(ctx: { db: any }, spawner: any | null): Promise<any | null> {
-  const role = spawner ? await roleOfConversation(ctx, spawner) : null;
-  if (!role) return null;
-  await gateRoleCaps(ctx, role);
-  return role;
+// One decision for every start made for a session: its own spawn, and the
+// readers the card sweep starts for it (cardRescue.ts).
+export type RoleStart = { role: any; roleStarted: boolean };
+
+/** The role a start by `spawner` counts for, and whether the role itself starts it. Null: no role's limits apply. */
+export async function roleOfStart(ctx: { db: any }, spawner: any | null): Promise<RoleStart | null> {
+  if (!spawner) return null;
+  const roleStarted = actsForRole(spawner);
+  if (!roleStarted && await ownersModelOn(ctx, spawner)) return null;
+  const role = await roleOfConversation(ctx, spawner);
+  return role ? { role, roleStarted } : null;
+}
+
+/** roleOfStart, refusing (by throwing) `count` starts the role may not make now. */
+export async function gateStart(ctx: { db: any }, spawner: any | null, count = 1): Promise<RoleStart | null> {
+  const start = await roleOfStart(ctx, spawner);
+  if (start) await gateRoleCaps(ctx, start.role, { count });
+  return start;
+}
+
+/** Counts a gated start and files the new session under its role; nobody watches it. */
+export async function recordStart(ctx: { db: any }, start: RoleStart, conversationId: Id<"conversations">): Promise<void> {
+  await recordHandStart(ctx, start.role, conversationId, start.roleStarted);
+  await ctx.db.patch(conversationId, { unattended: true });
 }
 
 // The task a review hand judges and the role doing its work: the role of the
@@ -711,25 +729,47 @@ async function resolveReviewTarget(ctx: { db: any }, userId: Id<"users">, shortI
   return { task, role: null };
 }
 
-export async function gateRoleCaps(ctx: { db: any }, role: any, opts: { review?: boolean } = {}): Promise<void> {
-  if (role.status === "paused") throw new Error(`${role.name} (@${role.handle}) is paused: no new hands until a person resumes it`);
-  if (role.status === "retired") throw new Error(`${role.name} (@${role.handle}) is retired`);
+/** Why a role may not start `count` more sessions now, or null. `limit`: its day is used up, so the start is free again
+ *  after midnight UTC; otherwise a person has to change something, a daily limit that `count` never fits included.
+ *  `planned` are sessions the caller already starts for it, and `reads` keeps today's use, for a caller that asks about
+ *  many starts at once. */
+export async function startRefusal(
+  ctx: { db: any },
+  role: any,
+  opts: { review?: boolean; count?: number; planned?: number; reads?: Map<string, Promise<number>> } = {},
+): Promise<{ limit: boolean; message: string } | null> {
+  const no = (message: string, limit = false) => ({ limit, message: `${role.name} (@${role.handle}) ${message}` });
+  if (role.status === "paused") return no("is paused: no new hands until a person resumes it");
+  if (role.status === "retired") return no("is retired");
   // Off, the role recommends and a person starts the work; it never asks a
   // person to change its own settings (S23.1), so the message names no verb.
   // A review hand is not the role's start, so the switch does not gate it.
-  if (!opts.review && !roleStartsOnItsOwn(role)) {
-    throw new Error(`${role.name} (@${role.handle}) does not start work on its own; say in one line that this needs starting and recommend it`);
-  }
+  if (!opts.review && !roleStartsOnItsOwn(role)) return no("does not start work on its own; say in one line that this needs starting and recommend it");
   const now = Date.now();
   const caps = capsFor(role);
-  if (caps.hands_per_day != null && atCap(await roleHandsToday(ctx, role, now), caps.hands_per_day)) {
-    throw new Error(`${role.name} (@${role.handle}) reached today's limit of ${caps.hands_per_day} hands; write one line in the brief, pin that you are waiting for tomorrow, and wait`);
+  const count = opts.count ?? 1;
+  // A used-up day is worth waiting for only when a fresh one has room: no limit, whichever is judged first, rules the start out for good.
+  const resets = count <= (caps.hands_per_day ?? Infinity) && (caps.tokens_per_day ?? Infinity) > 0;
+  const used = (what: "hands" | "tokens", read: () => Promise<number>) => {
+    const key = `${what}:${role._id}`;
+    const known = opts.reads?.get(key) ?? read();
+    opts.reads?.set(key, known);
+    return known;
+  };
+  if (caps.hands_per_day != null && atCap(await used("hands", () => roleHandsToday(ctx, role, now)) + (opts.planned ?? 0) + count - 1, caps.hands_per_day)) {
+    return no(`reached today's limit of ${caps.hands_per_day} hands; write one line in the brief, pin that you are waiting for tomorrow, and wait`, resets);
   }
   // Tokens are read only for a role with a token limit: their rows change with
   // every transcript sync, and a spawn that reads them races every station.
-  if (caps.tokens_per_day != null && atCap(await roleTokensToday(ctx, role._id, now), caps.tokens_per_day)) {
-    throw new Error(`${role.name} (@${role.handle}) reached today's limit; write one line in the brief, pin that you are waiting for tomorrow, and wait`);
+  if (caps.tokens_per_day != null && atCap(await used("tokens", () => roleTokensToday(ctx, role._id, now)), caps.tokens_per_day)) {
+    return no("reached today's limit; write one line in the brief, pin that you are waiting for tomorrow, and wait", resets);
   }
+  return null;
+}
+
+export async function gateRoleCaps(ctx: { db: any }, role: any, opts: { review?: boolean; count?: number } = {}): Promise<void> {
+  const refusal = await startRefusal(ctx, role, opts);
+  if (refusal) throw new Error(refusal.message);
 }
 
 // One row per hand, never a write to the role: concurrent spawns under one
