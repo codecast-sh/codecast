@@ -21,6 +21,7 @@ import { DeployedIn } from "../line/widgets/DeployedIn";
 import { DecisionSource } from "./DecisionSource";
 import "../line/workspace/workspace.css";
 import { OptionPages } from "./OptionPages";
+import { CardUntil } from "./CardUntil";
 import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
@@ -142,6 +143,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               {meta}
             </>
           )}
+          <CardUntil decision={decision} className="mt-3" />
           <HandoffNote decision={decision} className="mt-3" />
         </header>
 
