@@ -75,6 +75,8 @@ export type QueueItem = {
   impact?: number;
   impactReason?: string;
   createdAt: number;
+  // The time the card is good until (source "decide" only).
+  until?: SessionDecisionItem["until"];
   // conversation.message_count at ask time (source "decide") — with the live
   // session row's count, "messages since the ask".
   askedMessageCount?: number;
@@ -366,6 +368,7 @@ export function decisionQueueItems(
       impact: d.impact,
       impactReason: d.impact_reason,
       createdAt: d.created_at,
+      until: d.until,
       askedMessageCount: d.asked_message_count,
       decisionId: d._id,
       heldByRole: d.holder?.kind === "role",

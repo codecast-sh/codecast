@@ -1,5 +1,6 @@
 "use client";
 
+import { CardUntilFact } from "./CardUntil";
 import { useMemo } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -182,7 +183,7 @@ export function InboxDecisionQueue({
               >
                 <span className={`w-5 shrink-0 text-center tabular-nums font-mono text-mark ${lit ? "text-sol-cyan" : "text-sol-text-dim"}`}>{n}</span>
                 <span className="truncate">{g.card}</span>
-                <span className="ml-auto shrink-0 pl-1 tabular-nums text-meta text-sol-text-dim" title={`Asked ${new Date(item.createdAt).toLocaleString()}`} data-decision-queue-age>{compactAge(now - item.createdAt)}</span>
+                <CardUntilFact decision={item} now={now} /><span className="ml-auto shrink-0 pl-1 tabular-nums text-meta text-sol-text-dim" title={`Asked ${new Date(item.createdAt).toLocaleString()}`} data-decision-queue-age>{compactAge(now - item.createdAt)}</span>
               </Link>
             </div>
           );
@@ -212,7 +213,7 @@ export function InboxDecisionQueue({
                   <span className={`w-5 shrink-0 text-center tabular-nums font-mono text-mark ${here ? "text-sol-cyan" : "text-sol-text-dim"}`}>{n}</span>
                   <span className="truncate">{item.source === "permission" ? `Permission: ${item.question}` : item.question}</span>
                   {item.heldByRole && <span className="shrink-0 text-meta text-sol-text-dim">lead</span>}
-                  <span className="ml-auto shrink-0 pl-1 tabular-nums text-meta text-sol-text-dim" title={`Asked ${new Date(item.createdAt).toLocaleString()}`} data-decision-queue-age>{compactAge(now - item.createdAt)}</span>
+                  <CardUntilFact decision={item} now={now} /><span className="ml-auto shrink-0 pl-1 tabular-nums text-meta text-sol-text-dim" title={`Asked ${new Date(item.createdAt).toLocaleString()}`} data-decision-queue-age>{compactAge(now - item.createdAt)}</span>
                 </>
               );
               const data = { "data-decision-queue-row": n, "data-here": here ? "true" : undefined };
