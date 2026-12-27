@@ -19,6 +19,8 @@ import { DecisionQueueList } from "./DecisionQueueList";
 import { DecisionDocument } from "./DecisionDocument";
 import { DecisionList } from "./DecisionList";
 import { matchesDecisionSearch } from "../../lib/decisions/decisionSearchText";
+import { answeredInView } from "../../lib/decisions/answeredReads";
+import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { AnsweredFeed } from "./AnsweredFeed";
 import { TeamAreaControls } from "./DecisionAreas";
 import { LineDecision } from "../line/widgets/LineDecision";
@@ -81,6 +83,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   const feed = answeredTab && mode !== "list";
   // Answered reaches back past the store's week a page at a time, and its search asks the server too.
   const history = useAnsweredHistory(answeredTab ? rows.workspaceKey : null);
+  const now = useCoarseNow(60_000);
   const search = useAnsweredSearch(answeredTab ? rows.workspaceKey : null);
   const searching = answeredTab && search.typed.trim().length > 0;
   const serverSearch = useMemo(() => ({
@@ -91,8 +94,8 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
   // Unsearched, Answered reads back unbroken in the feed and the list alike: an older card a search brought waits for
   // the walk to reach it.
   const shown = useMemo(() => (answeredTab && !searching
-    ? { ...rows, workspace: rows.workspace.filter((d) => d.status !== "answered" || (d.resolved_at ?? d.created_at) >= history.reachedBack) }
-    : rows), [rows, answeredTab, searching, history.reachedBack]);
+    ? { ...rows, workspace: rows.workspace.filter((d) => answeredInView(d, history.reachedBack, now)) }
+    : rows), [rows, answeredTab, searching, history.reachedBack, now]);
   // A search whose answer for the typed words is still on its way is not done, so the feed says it is searching.
   const older = searching
     ? { load: search.more, done: search.done && !search.pendingFor(search.typed), loading: search.loading, failed: search.failed }

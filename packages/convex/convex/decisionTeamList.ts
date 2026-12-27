@@ -56,7 +56,7 @@ async function answeredRowsForViewer(ctx: Ctx, userId: Id<"users">, workspace: s
   return decisionRowsForViewer(ctx, userId, standing, (r) => inQueueAsTheQueueSays(ctx, r, userId), { team_workspace: workspace });
 }
 
-const EMPTY_PAGE = { page: [], isDone: true, continueCursor: "", reached: null };
+const EMPTY_PAGE = { page: [], isDone: true, continueCursor: "" };
 
 /** The rows the Team view lists for one workspace key, before the per-viewer stamps. A team's come off its own rows
  *  (session_decisions.team_id, lib/decisionTeam.ts): open ones by by_team_status_created, the week's answers by
@@ -138,8 +138,7 @@ export const listAnsweredPage = query({
         .withIndex("by_user_status_resolved", (q) => q.eq("user_id", userId).eq("status", "answered").lt("resolved_at", args.before))
         .order("desc").paginate(args.paginationOpts);
     // How far back this page read, readable or not, so the client can drop what it holds in that range and was not sent.
-    const reached = result.page.length ? result.page[result.page.length - 1].resolved_at ?? null : null;
-    return { page: await answeredRowsForViewer(ctx, userId, args.workspace, where.team, result.page), isDone: result.isDone, continueCursor: result.continueCursor, reached };
+    return { page: await answeredRowsForViewer(ctx, userId, args.workspace, where.team, result.page), isDone: result.isDone, continueCursor: result.continueCursor };
   },
 });
 

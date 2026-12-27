@@ -80,13 +80,13 @@ describe("the Answered view past the week", () => {
     expect(await walk(as(mate), `team:${team}`)).toContain("Private");
   });
 
-  test("a page says how far back it read, so the client can drop what that range no longer holds", async () => {
+  test("a page tells a teammate nothing of a private session's card it skipped, not even when it was answered", async () => {
     const { decide, shared, hidden, team, me, as } = await setup();
     await decide(shared, { question: "Readable", resolved_at: BEFORE - DAY });
     await decide(hidden, { question: "Private", resolved_at: BEFORE - 2 * DAY });
     const res: any = await as(me).query(api.decisionTeamList.listAnsweredPage, { workspace: `team:${team}`, before: BEFORE, paginationOpts: { numItems: 10, cursor: null } });
     expect(res.page.map((r: any) => r.question)).toEqual(["Readable"]);
-    expect(res.reached).toBe(BEFORE - 2 * DAY);
+    expect(Object.keys(res).sort()).toEqual(["continueCursor", "isDone", "page"]);
     expect(res.page[0].team_workspace).toBe(`team:${team}`);
   });
 
