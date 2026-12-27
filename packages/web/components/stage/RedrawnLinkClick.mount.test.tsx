@@ -1,5 +1,6 @@
 // One click on a link in an unfocused pane opens it in the app, even when the
-// pane taking focus redraws the link away before its handler runs.
+// pane taking focus redraws the link away before its handler runs, or the link
+// is a raw anchor with no handler at all.
 //
 // The field case (2026-12-26): a published page's pane focused beside a busy
 // conversation. A click on a session pill in the conversation focused its pane
@@ -35,6 +36,10 @@ mock.module("../RoutePane", () => ({
       {/* An entity pill's shape: the link keeps its element, the icon in it does not. */}
       <Link href={TO} data-pill><span data-icon key={String(isActive)}>i</span>in</Link>
       <a href={OUT} data-out>out</a>
+      {/* No handler of its own: what a session's name on a chat message was. */}
+      <a href={TO} data-raw>raw</a>
+      <a href="/pricing" data-public>public</a>
+      <a href={TO} target="_blank" data-blank>blank</a>
     </div>
   ),
 }));
@@ -110,4 +115,19 @@ test("a redrawn link that leaves the app stays the browser's to follow", async (
   redraws = true;
   const { handled, redrawn } = await clickUnfocused("[data-out]");
   expect({ handled, redrawn }).toEqual({ handled: false, redrawn: true });
+});
+
+test("a raw in-app link with no handler opens in the app instead of reloading it", async () => {
+  redraws = false;
+  const { handled } = await clickUnfocused("[data-raw]");
+  expect(handled).toBe(true);
+  expect(leaves().map((l) => l.path)).toEqual([TO, "/docs"]);
+});
+
+test("a raw link to a page outside the shell, or to a new window, stays the browser's to follow", async () => {
+  redraws = false;
+  expect((await clickUnfocused("[data-public]")).handled).toBe(false);
+  await page?.unmount();
+  uninstall();
+  expect((await clickUnfocused("[data-blank]")).handled).toBe(false);
 });
