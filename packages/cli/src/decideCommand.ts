@@ -1105,7 +1105,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       // The short id is the handle for edit/cancel/answer; the web renders
       // the row as a card keyed by the id, so both appear in the transcript.
       console.log(fmt.muted(`  id: ${decisionHandle(result)}`));
-      if (terms.until) console.log(fmt.muted(`  ${describeUntil(terms.until)}`));
+      // Asked again, the card may keep a sentence and a move this ask did not send.
+      if (terms.until) console.log(fmt.muted(`  ${result.updated ? `good until ${untilTime(terms.until.at)}` : describeUntil(terms.until)}`));
       if (result.category) {
         console.log(fmt.muted(`  category: ${result.category}${category && category !== result.category ? ` (proposed ${category})` : ""}`));
       }
