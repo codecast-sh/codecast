@@ -1,36 +1,36 @@
 
 ## Thread state
 
-Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
+Pin a short state on this session saying where the work stands. The human reads it on the inbox card and above the composer.
 
-**End every turn by declaring who acts next** with `--status`. The person runs many sessions and reads this to know which ones are stuck without them. Ask what is left of the work they asked for, and whose move it is:
+**End every turn by declaring who acts next** with `--status`. It files the session in their inbox: ask what is left of the work they asked for, and whose move it is.
 
-- `blocked`: something they asked for is left, and only a person can move it (a choice, an answer, access, a step by hand). Files under **Needs You**, whether or not other work goes on meanwhile.
-- `done`: nothing they asked for is left. Offers, optional extras, problems you noticed and work another session owns go in your reply and leave this done; read at leisure.
-- `dormant`: something is left, and a machine or another session moves next (a trigger you armed, a background task, a session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
+- `blocked`: something is left that only a person can move (a choice, an answer, access, a step by hand) and no decision card or other session already asks for. Files under **Needs You**, even while other work goes on.
+- `done`: nothing they asked for is left. Offers and problems you noticed leave it done.
+- `dormant`: something is left and will wake you (a trigger you armed, a background task, another session's reply, a queued decision, a blocker on the task you hold). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 
-`done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
+`done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down: declare again each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
 
-The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
+The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then, only when they carry something:
 
-- `You:` one line for each thing you need from them, the most pressing first. Their inbox card shows it, so they should be able to act on it without opening the session: write the question or step itself rather than where to find it, the choices with the one you recommend, what waits on it and by when. Never a command to type. One session carries an ask: when another session or a decision card already has it, name that as what you wait on instead of asking again. Take a line out once it is settled
+- `You:` one line for each thing you need from them, the most pressing first, written to be acted on from the inbox card alone: the question or step itself, the choices and your pick, what waits on it and by when. Never a command to type
 - `Done:` what is finished, short items joined by ` · `; proof counts ("tests green")
 - `Next:` what happens next and when, in local time: the running job, your next step, or what wakes you
 
-Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one, and never repeat the first line or write a line that says "nothing".
+Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one. Never repeat the first line or write a line that says "nothing".
 
 ```bash
 cast state --status done "Shipped: all four fixes verified in the browser"
-cast state --status dormant - <<'EOF'   # multi-line, exact newlines preserved
+cast state --status dormant - <<'EOF'
 Waiting on CI for the sync fix
 Done: fix pushed · unit tests green
 Next: 3 PM re-check, then merge if green
 EOF
 cast state --status blocked - <<'EOF'
-Checkout is ready to release except for one price
-You: pick who pays the new price, new customers only (my pick) or everyone from January. The 5 PM release waits on it
-Next: set the price you pick, release, then check a real order
+Checkout is ready except for one price
+You: who pays the new price, new customers only (my pick) or everyone? The 5 PM release waits on it
+Next: release, then check a real order
 EOF
 ```
 

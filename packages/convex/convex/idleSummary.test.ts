@@ -87,10 +87,11 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(buildSettlePrompt(tail)).not.toContain("The status the agent pinned");
   });
 
-  test("parses the reply and ignores anything but the four verdicts", () => {
+  test("parses the reply and ignores anything but the four verdicts, a stall being its person's to restart", () => {
     expect(parseSettleReply("ASKED: fix login\nLEFT: nothing\nVERDICT: done\nNEED: none\nSUMMARY: Shipped the fix")).toEqual({ verdict: "done", need: null, summary: "Shipped the fix" });
     expect(parseSettleReply("VERDICT: needs input\nNEED: decision\nSUMMARY: Choose an option")).toEqual({ verdict: "needs_input", need: "decision", summary: "Choose an option" });
     expect(parseSettleReply("VERDICT: machine wait\nSUMMARY: Waiting on CI").verdict).toBe("machine_wait");
+    expect(parseSettleReply("VERDICT: stalled\nNEED: none\nSUMMARY: Tell it to run the native build")).toEqual({ verdict: "needs_input", need: null, summary: "Tell it to run the native build" });
     // A stale "dormant" (older prompt) is not a verdict: the row keeps its needs-input default.
     expect(parseSettleReply("VERDICT: dormant\nSUMMARY: Waiting on CI").verdict).toBeNull();
     expect(parseSettleVerdict("DONE")).toBe("done");
@@ -248,12 +249,11 @@ describe("classifySettle gate", () => {
     return await t.mutation(internal.idleSummary.classifySettle, { conversation_id });
   };
 
-  test("checks done claims and expired waits, leaves fresh parks alone", async () => {
+  test("a done claim gets the call; a dormant or waiting one does not", async () => {
     expect(await run("done")).toEqual({ scheduled: true });
     expect(await run("idle")).toEqual({ scheduled: true });
-    expect(await run("dormant", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
-    expect(await run("waiting", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
-    expect(await run("dormant")).toEqual({ scheduled: true });
+    expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("waiting")).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
   });
 
