@@ -49,7 +49,10 @@ jobs:
   release:
     # Only a dry run may build another branch, so a branch never publishes.
     if: github.ref == 'refs/heads/main' || inputs.dry_run
-    runs-on: macos-15
+    # Intel on purpose, as cut-cli-release.yml: GitHub's arm64 Macs run short, and on Dec 27 2026 four cuts in a row
+    # never got one. The app is still built for arm64 alone, so nothing here can start it; the steps below read its
+    # architecture instead.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       # The commit named when the cut was dispatched, not main when a runner frees up.
@@ -152,7 +155,7 @@ jobs:
           jq --arg v "$RELEASE_VERSION" '.version = $v' package.json > package.json.tmp
           mv package.json.tmp package.json
           source ../../scripts/dmg-build-env.sh
-          PATH="$DMG_BUILD_PATH" npm run build -- --publish never
+          PATH="$DMG_BUILD_PATH" npm run build -- --arm64 --publish never
 
       - name: Remove the signing keychain and key
         if: always()
@@ -175,6 +178,13 @@ jobs:
           info=$(codesign -dvv "$app" 2>&1)
           grep -q "^TeamIdentifier=$SIGN_TEAM_ID$" <<<"$info"
           grep -q "^Authority=$SIGN_IDENTITY$" <<<"$info"
+          # A part built for the build machine's processor alone would install fine and fail on every user's Mac.
+          for bin in "$app/Contents/MacOS/Codecast" \
+            "$app/Contents/Resources/app.asar.unpacked/native/notifications.node" \
+            "$app/Contents/Resources/appshim/CodecastAppShim" \
+            "$app/Contents/Resources/micwatch/CodecastMicUsers"; do
+            lipo "$bin" -verify_arch arm64 || { echo "::error::$bin has no arm64 code: $(lipo -archs "$bin")"; exit 1; }
+          done
           xcrun stapler validate "$app"
           spctl -a -vv -t exec "$app"
           actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
