@@ -23,6 +23,7 @@ import { dropRecord, listRecords, pruneRecords, recordFile, saveRecord, type Run
 import { appendStatusSpool, listStatusSpools, SPOOL_MAX_BYTES, SPOOL_TTL_MS, statusSpoolPath, sweepStatusSpools } from "../statusSpool.js";
 import { STATUSLINE_STAMP_DIR } from "../statuslineHook.js";
 import { agentTempDir, sweepTempDir, TEMP_TTL_MS } from "../tempFiles.js";
+import { executeCommand } from "../workflow/commandStation.js";
 import { runCheck } from "../workflow/personalCheck.js";
 import { startRunPane } from "../workflow/runResume.js";
 import { shadowDir, pruneHostMoments } from "../momentsHost.js";
@@ -225,6 +226,22 @@ test.each([[true, HELD[0]![1]], [false, null]] as const)("a check's second round
   expect(tail(spec("echo two"))).toBe("two");
   expect(tail(spec("echo three", "gone"))).toContain("no directory");
   expect(aside("logs").map((n) => fs.readFileSync(path.join(keptDir("logs"), n), "utf-8").trim())).toEqual(held ? ["one", "two"] : []);
+});
+
+test.each([[true, HELD[0]![1]], [true, HELD[1]![1]], [false, null]] as const)("a flow step's second visit, held: %s", async (held, list) => {
+  setList(list);
+  const run = path.join(dir, "run-files");
+  fs.mkdirSync(run);
+  const step = (script: string) => executeCommand({ id: "rebase", type: "command", script } as never, { run_dir: run }, dir);
+  const check = (words: string) => `dir=$run_dir\necho ${words} > "$dir/rebase-check.log" 2>&1\nout() { echo ${words} > "$1"; }\nout "$dir/rebase-install.log"`;
+  expect(await step(check("first"))).toBe("success");
+  expect(await step(check("second"))).toBe("success");
+  // A later step reads the log where it was, and one that names none keeps nothing.
+  expect(await step('grep -q second "$run_dir/rebase-check.log"')).toBe("success");
+  expect(await step("true")).toBe("success");
+  const kept = aside("logs").map((n) => `${n.split(".log")[0]}: ${fs.readFileSync(path.join(keptDir("logs"), n), "utf-8").trim()}`);
+  expect(kept).toEqual(held ? ["rebase-check: first", "rebase-check: second", "rebase-install: first"] : []);
+  expect(fs.readFileSync(path.join(run, "rebase-check.log"), "utf-8").trim()).toBe("second");
 });
 
 test("a held log that cannot be set aside is added to", () => {

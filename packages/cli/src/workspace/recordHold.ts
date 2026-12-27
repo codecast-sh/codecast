@@ -41,6 +41,24 @@ export function startLogOver(file: string): number {
   return fs.openSync(file, "a");
 }
 
+/**
+ * Before a run's station script starts: copy the logs it names in the run's folder aside while they are held, since a
+ * second visit starts them over with `>`. Copied and not moved, so a later station still reads each where it was.
+ */
+export function keepStationLogs(script: string, runDir: string | undefined): void {
+  if (!runDir || mayDelete(runDir)) return;
+  for (const name of new Set(script.match(/[\w.-]+\.(?:log|out)\b/g))) {
+    const log = path.join(runDir, name);
+    try {
+      if (!fs.statSync(log, { throwIfNoEntry: false })?.size) continue;
+      fs.mkdirSync(keptDir("logs"), { recursive: true, mode: 0o700 });
+      fs.copyFileSync(log, path.join(keptDir("logs"), keptName(log)), fs.constants.COPYFILE_FICLONE);
+    } catch (err) {
+      console.error(`${log} could not be kept before the next run of its step: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
 /** dropRecordFile off the event loop. Throws as unlink does when the file is gone. */
 export async function dropRecordFileAsync(file: string, kind: string): Promise<void> {
   if (mayDelete(file)) return fs.promises.unlink(file);

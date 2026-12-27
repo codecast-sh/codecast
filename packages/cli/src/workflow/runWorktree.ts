@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { c } from "../colors.js";
 import { execFileSync, spawnSync } from "../proc.js";
+import { keepStationLogs } from "../workspace/recordHold.js";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
 
 const NAMES_TREE = /\$(?:worktree\b|\{worktree\})/;
@@ -214,6 +215,7 @@ export async function freeRunPreview(cwd: string, context: Record<string, string
   if (!dir || !fs.existsSync(path.join(dir, "preview.ran"))) return false;
   const [{ LINE_TEMPLATE_FILES }, { expandScriptVars }, { lineCommandEnv }] = await Promise.all([import("./templates.js"), import("./commandStation.js"), import("../lineProfile.js")]);
   const script = `${LINE_TEMPLATE_FILES["prototype/down.sh"]}\ndir=$run_dir\nfree_preview\n[ "$freed" = true ]\n`;
+  keepStationLogs(script, dir);
   const r = spawnSync("bash", ["-c", expandScriptVars(script, context)], { cwd, env: { ...process.env, ...lineCommandEnv(context) }, encoding: "utf-8" });
   if (r.status === 0) {
     console.log(`${c.dim}Freed the run's preview${c.reset}`);

@@ -231,8 +231,8 @@ const NEW_LOGS: Record<string, string> = {
 };
 
 test("a log that is started over, anywhere in the CLI, is set aside first", () => {
-  const over = /\bopenSync\((?:log|logPath|logFile|LOG_FILE)\b.*"w"|\bwriteFileSync\((?:log|logPath|logFile|LOG_FILE),|\bcreateWriteStream\((?:log|logPath|logFile|LOG_FILE)\b(?!.*"a")/;
-  const all = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((f) => isSource(f) && !/^(?:bench|test-helpers)\//.test(f)).sort();
+  const over = /\bopenSync\((?:log|logPath|logFile|LOG_FILE)\b.*"w"|\bwriteFileSync\((?:log|logPath|logFile|LOG_FILE),(?!.*flag: "a")|\bcreateWriteStream\((?:log|logPath|logFile|LOG_FILE)\b(?!.*"a")/;
+  const all = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((f) => isSource(f) && !/^(?:bench|test-helpers)\//.test(f)).concat("../../../scripts/ci/local-main-check.ts").sort();
   const found = new Set<string>();
   for (const file of all) {
     const lines = codeLines(fs.readFileSync(path.join(SRC, file), "utf-8"));
@@ -243,6 +243,26 @@ test("a log that is started over, anywhere in the CLI, is set aside first", () =
     });
   }
   expect([...found].sort()).toEqual(Object.keys(NEW_LOGS).sort());
+});
+
+test("a station script's logs are kept before it runs again", () => {
+  // Every place that runs one keeps its logs first (keepStationLogs).
+  const runs = /"-c", (?:expandScriptVars\(|script\])/;
+  const runners = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((f) => isSource(f) && /expandScriptVars/.test(fs.readFileSync(path.join(SRC, f), "utf-8")) && runs.test(fs.readFileSync(path.join(SRC, f), "utf-8"))).sort();
+  expect(runners).toEqual(["lineReplay.ts", "workflow/commandStation.ts", "workflow/resumeFailed.ts", "workflow/runWorktree.ts"]);
+  for (const f of runners) expect([f, fs.readFileSync(path.join(SRC, f), "utf-8").match(/^ +keepStationLogs\(/gm)?.length]).toEqual([f, 1]);
+  // It finds a log by its name in the script, so a script may send output only to a log of the run's folder it names,
+  // or to a variable the script sets to one.
+  const repo = path.resolve(SRC, "../../..");
+  const scripts = [path.join(SRC, "workflow/templates"), path.join(repo, ".codecast/flows")].flatMap((d) => (fs.readdirSync(d, { recursive: true }) as string[]).filter((f) => /\.(?:sh|cast)$/.test(f)).map((f) => path.join(d, f)));
+  let seen = 0;
+  for (const file of scripts) {
+    for (const [line, target] of fs.readFileSync(file, "utf-8").replaceAll('\\"', '"').matchAll(/(?<![>&=-])>\s*"?([^\s">&;|)]*(?:\.(?:log|out)\b|(?<=[$_{])log\b)[^\s">&;|)]*)/g)) {
+      seen++;
+      expect([path.basename(file), line, /^\$(?:d|dir|run_dir)\/[\w.-]+\.(?:log|out)$|^\$\{scratch_log\}$/.test(target!)]).toEqual([path.basename(file), line, true]);
+    }
+  }
+  expect(seen).toBeGreaterThan(15);
 });
 
 test("the clean-ups that ask once still ask before their first deletion", () => {

@@ -8,6 +8,7 @@ import { CARRIED_OUTCOME, STATION_OUTCOME_ENV } from "@codecast/shared/contracts
 import { spawn } from "../proc.js";
 import { spawnScoped } from "../memoryScope.js";
 import { lineCommandEnv } from "../lineProfile.js";
+import { keepStationLogs } from "../workspace/recordHold.js";
 import { c } from "../colors.js";
 import { extractJsonOutput, lookupContextVar } from "./condition";
 import { keepEnds } from "./keepEnds";
@@ -262,6 +263,7 @@ export async function executeCommand(
   env: Record<string, string> = {},
 ): Promise<NodeOutcome> {
   const script = expandScriptVars(node.script!, context);
+  keepStationLogs(node.script!, context["run_dir"]);
   console.log(`${c.dim}  $ ${script.split('\n')[0]}${script.includes('\n') ? '...' : ''}${c.reset}`);
   const graceMs = watch.graceMs ?? STATION_KILL_GRACE_MS;
   void reapDeadRunnerStations(undefined, graceMs).catch(() => {});
