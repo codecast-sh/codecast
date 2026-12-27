@@ -26,6 +26,11 @@ describe("naming a machine", () => {
     expect(matchDevices(named, "work").map((d) => d.device_id)).toEqual(["28d80e225ed21f45"]);
   });
 
+  test("a cloud host answers to its instance name after a person renames it", () => {
+    const named = roster.map((d) => d.device_id === "28d80e225ed21f45" ? { ...d, display_name: "Codecast Worker 6", cloud_host: { name: "pl1327-a" } } : d);
+    expect(matchDevices(named, "pl1327-a").map((d) => d.device_id)).toEqual(["28d80e225ed21f45"]);
+  });
+
   test("an exact shown name wins over a longer one that contains it", () => {
     expect(matchDevices(roster, "Mac-mini").map((d) => d.device_id)).toEqual(["0c621d6e4176bed7"]);
   });
