@@ -15,7 +15,7 @@ useSandbox();
 
 describe("a placed run's refreeze", () => {
   /** A session's change to a.txt frozen in `laptop`, and a run of it started on `box`, whose worktree is `tree`. */
-  async function placedWorld(name: string) {
+  async function placedWorld(name: string, only?: string[]) {
     freshState();
     const origin = path.join(sandbox, `${name}-origin.git`);
     const laptop = path.join(sandbox, `${name}-laptop`);
@@ -42,7 +42,7 @@ describe("a placed run's refreeze", () => {
     };
     edit("a.txt", "one\nfirst try\nthree\n");
     const slug = `change-${name}`;
-    const placed = { ...(await freezeSessionChange(laptop, conversation.slice(0, 10), { branch: `codecast/${slug}`, worktree: slug })), conversation, pushed: true };
+    const placed = { ...(await freezeSessionChange(laptop, conversation.slice(0, 10), { branch: `codecast/${slug}`, worktree: slug, only })), conversation, pushed: true };
     expect(pushChangeBranch(laptop, placed)).toBeNull();
 
     const tree = path.join(sandbox, `${name}-tree`);
@@ -58,7 +58,7 @@ describe("a placed run's refreeze", () => {
     };
     const first = (await start()).tip;
     expect(first).toBe(placed.tip);
-    const sendBack = async () => (await refreezePlacedChange(laptop, placed)).tip;
+    const sendBack = async (since?: number) => (await refreezePlacedChange(laptop, placed, since)).tip;
     const onBox = () => git(box, "rev-parse", placed.branch);
     const read = (file: string) => fs.readFileSync(path.join(tree, file), "utf-8");
     /** Main moves on origin by a commit to m.txt; returns it, fetched on the box. */
@@ -92,6 +92,20 @@ describe("a placed run's refreeze", () => {
     const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
     expect(change.tip).toBe(fix);
     expect([w.read("a.txt"), w.read("b.txt")]).toEqual(["one\ntwo\nthree\n", "fix\n"]);
+  }, 180_000);
+
+  test("a file the fix adds outside --only goes in, that round and the next; one written before the brief stays out", async () => {
+    const w = await placedWorld("only", ["a.txt"]);
+    w.edit("m.txt", "other work\n");
+    // Edits are dated ten seconds back (placedWorld), and so is the brief between these two.
+    await Bun.sleep(50);
+    const brief = Date.now() - 10_000;
+    await Bun.sleep(50);
+    w.edit("b.txt", "fix\n");
+    const held = (tip: string) => ["a.txt", "b.txt", "m.txt"].map((f) => git(w.laptop, "show", `${tip}:${f}`));
+    expect(held(await w.sendBack(brief))).toEqual(["one\nfirst try\nthree", "fix", "base"]);
+    w.edit("a.txt", "one\nfixed\nthree\n");
+    expect(held(await w.sendBack())).toEqual(["one\nfixed\nthree", "fix", "base"]);
   }, 180_000);
 
   test("work made in the run's worktree since the freeze, committed or not, goes on top of the fix and of the next one", async () => {
