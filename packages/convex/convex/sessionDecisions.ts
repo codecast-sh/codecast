@@ -80,7 +80,7 @@ import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
-import { stopSparedReaders } from "./lib/closeAside";
+import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
@@ -1358,6 +1358,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
+    if (checked && await runOfStation(ctx, conversation)) await stopReplacedReaders(ctx, existing);
     const open_pages = await bindCardPages(ctx, existing._id);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
@@ -1622,6 +1623,7 @@ export const edit = mutation({
       ...joined,
       updated_at: now,
     });
+    if (reread && await runOfStation(ctx, await ctx.db.get(row.conversation_id))) await stopReplacedReaders(ctx, row);
     const open_pages = await bindCardPages(ctx, row._id);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {

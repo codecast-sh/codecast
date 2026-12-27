@@ -2,7 +2,7 @@
 // in flight. The web decides at the click (lib/sessionClose); this is the
 // server's own read of the row, so a close the client guessed wrong never cuts
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
-// closeInFlightReason. Pure reads, no writes; stopSparedReaders alone schedules.
+// closeInFlightReason. Pure reads, no writes; stopReaders alone schedules.
 import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
 import { cascadeTakesDownRow, goesDownWithLead, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { internal } from "../_generated/api";
@@ -46,11 +46,22 @@ export async function readersDone(ctx: { db: any }, askerId: unknown): Promise<S
   return new Set(cards.flatMap((c) => (c.checks ?? []).map((k) => String(k.conversation_id))));
 }
 
+async function stopReaders(ctx: { scheduler?: any }, seats: Array<{ conversation_id: Doc<"conversations">["_id"] }>, unlessSeatedOn?: Doc<"session_decisions">["_id"]): Promise<void> {
+  for (const id of new Set(seats.map((s) => s.conversation_id))) await ctx.scheduler?.runAfter(0, internal.cardRescue.stopReader, { conversation_id: id, ...(unlessSeatedOn ? { unless_seated_on: unlessSeatedOn } : {}) });
+}
+
 /** A card resolved while it was still being read, its asker already stopped: the readers that stop spared have nothing
  *  left to read and nobody left to stop them. A live asker's readers end with it. */
 export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: Doc<"session_decisions">): Promise<void> {
   if (!owing(row).length || !(await ctx.db.get(row.conversation_id))?.inbox_killed_at) return;
-  for (const r of owing(row)) await ctx.scheduler?.runAfter(0, internal.cardRescue.stopReader, { conversation_id: r.conversation_id });
+  await stopReaders(ctx, owing(row));
+}
+
+/** A station's card that became a new version, as it stood before: the readers it had are done, whether they answered
+ *  or not, unless one is seated on the new version by the time the stop runs. The new version no longer names them, so
+ *  the station's end could not tell them from the sessions it leaves running (outlivesStation). */
+export async function stopReplacedReaders(ctx: { scheduler?: any }, before: Doc<"session_decisions">): Promise<void> {
+  await stopReaders(ctx, [...(before.readers ?? []), ...(before.checks ?? [])], before._id);
 }
 
 /** The nested sessions a station's end leaves running when its run stops the
