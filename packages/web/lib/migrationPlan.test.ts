@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { RESUME_STILL_QUEUED } from "@codecast/shared/contracts/moveRehearsal";
 import { batchLooksUnclaimed, conversationMigrationOf, eligibilityFor, migrationMoveView, MIGRATION_DONE_LINGER_MS, type MigrationBatch, type MigrationCandidate, type MigrationDevice } from "./migrationPlan";
 
 // The panel's eligibility mirror of convex/sessionMigrations planMigration:
@@ -64,7 +65,22 @@ describe("migrationMoveView", () => {
 
   test("a running move names its destination and phase, and can be cancelled only before copying starts", () => {
     expect(view(batch({}))).toMatchObject({ phase: "moving", label: "Moving to Main Mac", detail: "copying work and transcript", cancellable: false, startedAt: NOW - 30_000 });
-    expect(view(batch({ status: "waiting_idle" }))).toMatchObject({ detail: "waiting for the current turn to end", cancellable: true });
+    expect(view(batch({ status: "waiting_idle" }, { wait_for_idle_ms: 60_000 }))).toMatchObject({ detail: "waiting for this turn", cancellable: true, step: 0 });
+    expect(view(batch({ stage: "copying the conversation" }))).toMatchObject({ detail: "copying the conversation", step: 2, waitEndsAt: null, canMoveNow: false });
+  });
+
+  test("the wait for the turn counts down, and one session's move can skip it", () => {
+    const waiting = { status: "waiting_idle" };
+    expect(view(batch(waiting, { wait_for_idle_ms: 60_000 }))).toMatchObject({ waitEndsAt: NOW + 30_000, canMoveNow: true });
+    expect(view(batch(waiting, { wait_for_idle_ms: 60_000, resource_offload: {} as any }))).toMatchObject({ canMoveNow: false });
+    const two = batch(waiting, { wait_for_idle_ms: 60_000 });
+    expect(view({ ...two, rows: [...two.rows, { ...two.rows[0], migration_id: "r2", conversation_id: "c2" }] })).toMatchObject({ canMoveNow: false });
+  });
+
+  test("Move now and Cancel show the moment they are pressed", () => {
+    const waiting = { status: "waiting_idle" };
+    expect(view(batch(waiting, { wait_for_idle_ms: 0 }))).toMatchObject({ detail: "interrupting the turn", canMoveNow: false, cancellable: false, waitEndsAt: null });
+    expect(view(batch(waiting, { wait_for_idle_ms: 60_000, cancelled_at: NOW }))).toMatchObject({ detail: "cancelling", canMoveNow: false, cancellable: false, waitEndsAt: null });
   });
 
   test("a queued move nobody picked up warns about the machine that should run it", () => {
@@ -76,6 +92,11 @@ describe("migrationMoveView", () => {
     expect(view(batch({ status: "done", finished_at: NOW - MIGRATION_DONE_LINGER_MS - 1 }))).toBeNull();
     expect(view(batch({ status: "failed", error: "worktree pull failed", finished_at: NOW }))).toEqual({ phase: "failed", label: "Move to Main Mac failed · worktree pull failed" });
     expect(view(batch({ status: "queued" }, { cancelled_at: NOW }))).toBeNull();
+  });
+
+  test("a move whose destination has not started the session never says it is running there", () => {
+    const landed = view(batch({ status: "done", stage: `moved to Main Mac; ${RESUME_STILL_QUEUED}`, finished_at: NOW - 60_000 }));
+    expect(landed).toEqual({ phase: "done", label: "Moved to Main Mac · not started there yet, a message starts it" });
   });
 
   test("the newest batch holding the conversation wins", () => {

@@ -6,6 +6,8 @@
  * what the confirm dialog says. Pure, so it is testable.
  */
 
+import { RESUME_STILL_QUEUED } from "@codecast/shared/contracts/moveRehearsal";
+
 export type MigrationCandidate = {
   _id: string;
   short_id: string | null;
@@ -128,6 +130,7 @@ export type MigrationBatch = {
   updated_at: number;
   cancelled_at: number | null;
   wait_for_idle_ms: number;
+  interrupt_on_timeout?: boolean;
   concurrency: number;
   executor_device_ids: string[];
   total: number;
@@ -188,8 +191,20 @@ export function conversationMigrationOf(
 export const MIGRATION_DONE_LINGER_MS = 8_000;
 export const MIGRATION_FAILED_LINGER_MS = 10 * 60_000;
 
+/** The steps a move passes through, in order, as its banner draws them. */
+export const MOVE_STEPS = ["Finish turn", "Stop", "Copy", "Start"] as const;
+const STEP_OF: Partial<Record<MigrationRowStatus, number>> = { queued: 0, waiting_idle: 0, quiescing: 1, transferring: 2, switching: 3, resuming: 3 };
+
 export type MigrationMoveView =
-  | { phase: "moving"; status: MigrationRowStatus; label: string; detail: string | null; tone: "active" | "warn"; startedAt: number; cancellable: boolean }
+  | {
+      phase: "moving"; status: MigrationRowStatus; label: string; detail: string | null; tone: "active" | "warn"; startedAt: number; cancellable: boolean;
+      /** Index into MOVE_STEPS. */
+      step: number;
+      /** When the wait for the turn runs out; null outside that wait. */
+      waitEndsAt: number | null;
+      /** The person can end the wait: this move is one session and still waits. */
+      canMoveNow: boolean;
+    }
   | { phase: "done"; label: string }
   | { phase: "failed"; label: string };
 
@@ -208,6 +223,10 @@ export function migrationMoveView(
   if (!m) return null;
   const status = effectiveRowStatus(m.batch, m.row);
   const settledAt = m.row.finished_at ?? m.row.updated_at;
+  // Landed on a machine that has not started it: that stays up, and never reads as running.
+  if (status === "done" && m.row.stage?.endsWith(RESUME_STILL_QUEUED)) {
+    return now - settledAt < MIGRATION_FAILED_LINGER_MS ? { phase: "done", label: `Moved to ${names.dest} · not started there yet, a message starts it` } : null;
+  }
   if (status === "done") return now - settledAt < MIGRATION_DONE_LINGER_MS ? { phase: "done", label: `Now running on ${names.dest}` } : null;
   if (status === "cancelled") return null;
   if (status === "failed") {
@@ -215,12 +234,16 @@ export function migrationMoveView(
       ? { phase: "failed", label: `Move to ${names.dest} failed${m.row.error ? ` · ${m.row.error}` : ""}` }
       : null;
   }
+  // Cancel and Move now show at once; the runner acts on them at its next poll.
+  const waiting = status === "waiting_idle";
+  const cancelling = waiting && !!m.batch.cancelled_at;
+  const hurried = waiting && m.batch.wait_for_idle_ms === 0;
   const unclaimed = status === "queued" && batchLooksUnclaimed(m.batch, now);
   const detail: Record<Exclude<MigrationRowStatus, "done" | "failed" | "cancelled">, string> = {
     queued: unclaimed ? `waiting for ${names.executor} to start it` : "starting",
-    waiting_idle: "waiting for the current turn to end",
+    waiting_idle: cancelling ? "cancelling" : hurried ? "interrupting the turn" : "waiting for this turn",
     quiescing: `stopping the agent on ${names.from}`,
-    transferring: "copying work and transcript",
+    transferring: m.row.stage || "copying work and transcript",
     switching: "handing off",
     resuming: `starting on ${names.dest}`,
   };
@@ -231,6 +254,9 @@ export function migrationMoveView(
     detail: detail[status],
     tone: unclaimed ? "warn" : "active",
     startedAt: m.row.started_at ?? m.batch.created_at,
-    cancellable: status === "queued" || status === "waiting_idle",
+    cancellable: !cancelling && !hurried && (status === "queued" || waiting),
+    step: STEP_OF[status] ?? 0,
+    waitEndsAt: waiting && !cancelling && !hurried ? (m.row.started_at ?? m.batch.created_at) + m.batch.wait_for_idle_ms : null,
+    canMoveNow: waiting && !cancelling && !hurried && !m.batch.resource_offload && m.batch.rows.length === 1,
   };
 }
