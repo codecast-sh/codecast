@@ -9,7 +9,8 @@ import { diskProbe, type DiskSpace } from "../diskFull.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser.js";
 import { runWorkflow } from "./runner.js";
-import { NO_SLOT, roundWaitWords, withRoundPlace, withStationSlot } from "./stationSlot.js";
+import { NO_SLOT, withStationSlot } from "./stationSlot.js";
+import { roundWaitWords, runRoundInLine, withRoundPlace } from "./roundPlace.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { machineSlotDir } from "../machineSlot.js";
 import type { WorkflowNode } from "./types.js";
@@ -356,7 +357,7 @@ describe("machine_slot= in a flow", () => {
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_cii"`))).toEqual([`s [machine_slot="local_cii"]: local_cii names no machine slot; the slots: local_ci, worktree, materialize, change_checks`]);
     // The typecheck watchers' count is a machine cap, but not one a station takes a place in.
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="check"`))).toEqual([`s [machine_slot="check"]: check names no machine slot; the slots: local_ci, worktree, materialize, change_checks`]);
-    expect(validateWorkflow(graph(`prompt="Do it", machine_slot="local_ci"`))).toEqual([`s [machine_slot="local_ci"]: only a command station (shape=parallelogram) takes a machine slot`]);
+    expect(validateWorkflow(graph(`prompt="Do it", machine_slot="local_ci"`))).toEqual([`s [machine_slot="local_ci"]: only a command station (shape=parallelogram), or a fan-out (shape=component) for its whole round, takes a machine slot`]);
   });
 
   test("no_slot= names a station of the flow, on a station that takes a machine slot", () => {
@@ -451,6 +452,22 @@ describe("a fan-out's round place", () => {
     over = true;
     expect(await r.done).toBeNull();
     expect(order).toEqual([]);
+  }, 30_000);
+
+  test("the run's page hears the machine by its name, each place, and who put the run first", async () => {
+    const held = await acquireFileSlot(machineSlotDir(SLOT), 1);
+    const told: string[] = [];
+    let by: string | null = null;
+    const done = runRoundInLine(fan(), async () => "success" as const, { what: "r", returning: false, watch: {}, first: () => by, list: async () => ({ runs: [{ runner_device_name: "Worker 9" }] }), report: async (l) => { told.push(l); } });
+    await pollUntil(() => told.length === 1, "its place to be told", { ms: 10_000 });
+    by = "Ada";
+    await pollUntil(() => told.length === 2, "who put it first to be told", { ms: 10_000 });
+    held();
+    expect(await done).toBe("success");
+    const full = "(all 1 change_checks slots on this machine are taken)";
+    expect(told).toEqual([`Waiting for room on Worker 9: 1st in line ${full}`, `Waiting for room on Worker 9: 1st in line, put first by Ada ${full}`, "Put first in line by Ada"]);
+    // One already over joins no line.
+    expect(await runRoundInLine(fan(), async () => "success", { what: "r", returning: false, watch: { ended: async () => true }, first: () => null, list: async () => null, report: async () => {} })).toBeNull();
   }, 30_000);
 
   test("places read in words", () => {

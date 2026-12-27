@@ -27,7 +27,8 @@ import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
 import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError } from "./startFacts";
 import { keepEnds } from "./keepEnds";
 import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
-import { NO_SLOT, withRoundPlace, withStationSlot } from "./stationSlot";
+import { NO_SLOT, withStationSlot } from "./stationSlot";
+import { runRoundInLine } from "./roundPlace";
 import { branchWords, changesAsked, freshVerdict } from "./queuedStop";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
@@ -1746,34 +1747,15 @@ function stationWatch(options: RunOptions): StationWatch {
   };
 }
 
-/**
- * A fan-out's round, once the run holds the machine's place for it when the fan-out asks for one (stationSlot.ts
- * withRoundPlace). The wait is said on the fan-out's own step, by the name people know the machine by.
- */
+/** A fan-out's round, once the run holds the machine's place for it when the fan-out asks for one (roundPlace.ts). */
 async function executeRound(node: WorkflowNode, graph: WorkflowGraph, state: WorkflowRunState, cwd: string, options: RunOptions, again: boolean, checkpoint: () => void): Promise<NodeOutcome> {
   const round = () => executeFanout(node, graph, state, cwd, options, checkpoint);
   if (!node.machine_slot) return round();
-  const watch = stationWatch(options);
-  // Asked once before the line is joined, so a run put first already joins at the front.
-  await watch.ended?.();
-  stopIfEnded(options);
-  const listed = options.runId ? await cliCall(options, "/cli/workflow-runs/list", { run_id: options.runId, limit: 1, slim: true }) : null;
-  const machine = String(listed?.runs?.[0]?.runner_device_name ?? "") || (await import("../remote/device.js")).deviceLabel();
-  // One report at a time, the newest line last: two in flight could land the older one on the page.
-  let reports: Promise<unknown> = Promise.resolve();
-  const outcome = await withRoundPlace(node, round, {
-    what: slotHolder(node, options),
-    machine: () => machine,
-    returning: again || options.resumed?.node_id === node.id,
-    first: () => options.roundFirst ?? null,
-    say: (line) => {
-      const first = options.roundFirst;
-      const result_preview = line ?? (first ? `Put first in line by ${first}` : "");
-      reports = reports.then(() => reportProgress(options, { current_node_id: node.id, node_id: node.id, node_status: "running", result_preview }));
-    },
-    watch,
+  const outcome = await runRoundInLine(node, round, {
+    what: slotHolder(node, options), returning: again || options.resumed?.node_id === node.id, watch: stationWatch(options), first: () => options.roundFirst ?? null,
+    list: async () => (options.runId ? await cliCall(options, "/cli/workflow-runs/list", { run_id: options.runId, limit: 1, slim: true }) : null),
+    report: (line) => reportProgress(options, { current_node_id: node.id, node_id: node.id, node_status: "running", result_preview: line }),
   });
-  await reports;
   stopIfEnded(options);
   return outcome ?? "failure";
 }
