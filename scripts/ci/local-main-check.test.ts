@@ -1,10 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { check, type Settled, heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runAlone, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
+import { isolateCodecastDir } from "../../packages/cli/src/test-helpers/codecastDir";
 import type { Alone } from "./local-flaky";
+
+// The check asks whether this machine is held, and on one that is keeps its old logs in the codecast folder.
+const codecastDir = isolateCodecastDir("local-main-check-");
+afterAll(codecastDir.restore);
 
 const MAIN = "aaaaaaaaa1111";
 const FILE = "packages/cli/src/x.test.ts";
