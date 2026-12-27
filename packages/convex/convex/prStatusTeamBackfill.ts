@@ -41,7 +41,9 @@ export const run = internalMutation({
       } else {
         totals[undoBefore === undefined ? "filled" : "cleared"]++;
         const { team_id: _team, ...bare } = status;
-        if (!dryRun) await ctx.db.patch(pr.shepherd_conversation_id!, { pr_status: undoBefore === undefined ? { ...bare, team_id: pr.team_id } : bare });
+        // The team here is the pull request's own, on its line. The session's own team and visibility stay as they are.
+        const line = undoBefore === undefined ? { ...bare, team_id: pr.team_id } : bare;
+        if (!dryRun) await ctx.db.patch(pr.shepherd_conversation_id!, { pr_status: line });
       }
     }
     const done = page.isDone && !stopped;
