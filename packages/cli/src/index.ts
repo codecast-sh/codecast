@@ -886,20 +886,18 @@ async function fetchAllMessages(
 }
 
 const CODECAST_SLASH_COMMAND = `---
-description: Get codecast dashboard and share links for current session (user)
+description: Get the codecast address of the current session (user)
 allowed-tools: ["Bash"]
 ---
 
-Run this command to get codecast links for the current session:
+Run this command to get the current session's codecast address:
 
 \`\`\`bash
 cast links
 \`\`\`
 
 The output shows:
-- **Session**: Title or identifier of the found session
-- **Dashboard**: URL to view the session on codecast.sh
-- **Share**: URL to share with others
+- **Session**: Title or identifier of the found session, with its address on codecast.sh below. It opens for people who may read the session
 
 Check that the "Session:" line matches this conversation's topic. If it shows a different/old session, tell the user to try \`cast links -s <session-id>\` with the correct session ID from \`ls ~/.claude/projects/*/\`.
 
@@ -9999,11 +9997,11 @@ program
 program
   .command("links")
   .description(
-    "Get dashboard and share URLs for the current session\n\n" +
+    "Print the current session's address, for people who may already read it\n\n" +
     "For another session by its short id, use `cast link <id>` (the URL) or\n" +
-    "`cast share <id>` (a share link).\n\n" +
+    "`cast share <id>` (a public link: anyone with it can read the session).\n\n" +
     "Examples:\n" +
-    "  cast links              # Get links for current project\n" +
+    "  cast links              # this session's title and address\n" +
     "  cast links --json       # Output as JSON\n" +
     "  cast links -s 6f81d21a-19c9-4fa4-bb76-8c50e746a09b   # by agent session UUID"
   )
@@ -10179,7 +10177,7 @@ program
       } else {
         const context = result.title || result.slug || sessionId.slice(0, 8);
         console.log(`\nSession: ${context}`);
-        console.log(`Share Link: ${result.dashboard_url}`);
+        console.log(`  ${result.dashboard_url}`);
       }
     } catch (error) {
       console.error("Failed to get links:", error instanceof Error ? error.message : error);
