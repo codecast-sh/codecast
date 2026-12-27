@@ -35,7 +35,7 @@ export function dropRecordFile(file: string, kind: string): void {
 }
 
 /** The folder's names, read the first time they are asked for and not again. */
-const namesOnce = (dir: string): (() => string[]) => {
+export const namesOnce = (dir: string): (() => string[]) => {
   let names: string[] | undefined;
   return () => (names ??= (() => { try { return fs.readdirSync(dir); } catch { return []; } })());
 };
@@ -50,15 +50,15 @@ const keptNamesOf = (dir: string, names: string[], file: string): string[] => {
  * While the host is held, give each of `files` a second name (a hard link) under keptDir(kind), for records a process
  * running older code deletes at its end: the name keeps the file as it is now, or as it grows when it is appended to.
  * A file one of the kept names already points at gets no other, so asking again for an unchanged file adds nothing; the
- * folder, which can hold many thousands of names, is read only for a file with a second name somewhere, once per call.
+ * folder, which can hold many thousands of names, is read only for a file with a second name somewhere, once per call,
+ * or once for many calls that pass the same `names` (namesOnce(keptDir(kind))).
  * Nothing in kept is replaced. Links work within one file system only; what gets no name is said in one line of `log`,
  * by file name and error code, and the rest goes on. Returns the files that got no name and have none.
  */
-export function keepSecondNames(files: string[], kind: string, log: (line: string) => void): string[] {
+export function keepSecondNames(files: string[], kind: string, log: (line: string) => void, names = namesOnce(keptDir(kind))): string[] {
   const missed: string[] = [];
   const failed: string[] = [];
   const dir = keptDir(kind);
-  const names = namesOnce(dir);
   for (const file of files) {
     try {
       if (mayDelete(file)) continue;

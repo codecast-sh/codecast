@@ -14,8 +14,8 @@ import * as path from "node:path";
 import { stopLaunchdJob } from "../launchdJob.js";
 import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, readHostState, type SdkHostClient } from "./client.js";
 import type { SdkLaunchSpec } from "./options.js";
-import { sdkHostDir, writeFileAtomic } from "./paths.js";
-import { keepRecordText, keepSecondNames } from "../workspace/recordHold.js";
+import { sdkHostDir, sdkHostPaths, writeFileAtomic } from "./paths.js";
+import { keepRecordText, keepSecondNames, keptDir, namesOnce } from "../workspace/recordHold.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
 import { MINIMUM_CLAUDE_VERSION, versionAtLeast } from "./session.js";
@@ -430,15 +430,14 @@ export class ClaudeSdkBackend {
 
   /**
    * On a held machine, the files of a host this daemon did not start. One started before 1.1.766 deletes its spec and
-   * state when its session ends, hold or not, so they get second names in kept now, and again as it says it is ending,
-   * which it does after writing its last state and before it deletes anything: a hold set meanwhile counts too. A state
-   * gone by then is kept as the daemon received it. A host on newer code sets its own files aside, and its names here
-   * point at the same files.
+   * state when its session ends, hold or not. reattachAll and stopHost give them second names in kept (keepHostFiles);
+   * here they get them again as it says it is ending, which it does after writing its last state and before it deletes
+   * anything, so a hold set meanwhile counts too. A state gone by then is kept as the daemon received it. A host on newer
+   * code sets its own files aside, and its names here point at the same files.
    */
   private keepFilesOf(client: SdkHostClient): void {
     try {
       const { spec, state, log } = client.paths;
-      keepSecondNames([spec, state, log], "claude-sdk", this.deps.log);
       let last = client.state;
       client.on("state", (s) => { last = s; });
       client.once("gone", () => {
@@ -446,6 +445,14 @@ export class ClaudeSdkBackend {
           if (keepSecondNames([spec, state, log], "claude-sdk", this.deps.log).includes(state) && last) keepRecordText(state, JSON.stringify(last), "claude-sdk", this.deps.log);
         } catch {}
       });
+    } catch {}
+  }
+
+  /** On a held machine, second names in kept for a host's spec, state and log, attached or not (keepFilesOf). */
+  private keepHostFiles(hostId: string, names?: () => string[]): void {
+    try {
+      const p = sdkHostPaths(hostId, this.dir);
+      keepSecondNames([p.spec, p.state, p.log], "claude-sdk", this.deps.log, names);
     } catch {}
   }
 
@@ -646,6 +653,8 @@ export class ClaudeSdkBackend {
   private async stopHost(conversationId: string): Promise<boolean> {
     const l = this.live.get(conversationId);
     const hostId = this.bindings.get(conversationId)?.hostId;
+    // Before the request or the signal: an old host deletes its files as it ends, attached or not.
+    if (hostId) this.keepHostFiles(hostId);
     const hostState = hostId ? readHostState(hostId, this.dir) : null;
     const pid = hostState?.pid;
     const alive = async () => !!pid && !!hostId && await hostProcessAlive(pid, hostId, this.dir);
@@ -692,6 +701,9 @@ export class ClaudeSdkBackend {
   /** Reattach every host a previous daemon left running. Hosts that died stay bound and resume on demand. */
   async reattachAll(): Promise<string[]> {
     const attached: string[] = [];
+    // Before any attach, which can wait a minute per host: every bound host's files, with the kept folder read once.
+    const names = namesOnce(keptDir("claude-sdk"));
+    for (const b of this.bindings.values()) this.keepHostFiles(b.hostId, names);
     for (const [conv, b] of this.bindings) {
       const state = readHostState(b.hostId, this.dir);
       if (!state || !(await hostProcessAlive(state.pid, b.hostId, this.dir))) {
@@ -742,7 +754,10 @@ export class ClaudeSdkBackend {
     return stopped;
   }
 
-  /** A live host that did not answer the reattach (a loaded machine) is asked again, with backoff, while its process lives. */
+  /**
+   * A live host that did not answer the reattach (a loaded machine) is asked again, with backoff, while its process lives.
+   * One that ends meanwhile has its files from reattachAll's pass, but not its very last state, written as it ended.
+   */
   private retryAttach(conversationId: string, delayMs: number): void {
     setTimeout(() => {
       void (async () => {

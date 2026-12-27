@@ -41,7 +41,7 @@ function world(): FakeWorld {
 }
 
 /** A daemon's backend over `w`, launching old hosts; `log` gathers its lines. */
-const daemon = (w: FakeWorld, log: string[] = []) => makeBackend(w, () => null, { log: (l) => log.push(l) }, OLD_HOST, 60_000);
+const daemon = (w: FakeWorld, log: string[] = [], attachTimeoutMs?: number) => makeBackend(w, () => null, { log: (l) => log.push(l) }, OLD_HOST, 60_000, attachTimeoutMs);
 
 /** A daemon starts an old host and exits; returns the host's files and pid. */
 async function oldHostRunning(w: FakeWorld) {
@@ -175,6 +175,56 @@ describe("a host from before the update, on a held machine", () => {
     await pollUntil(() => readHostState(w.spec().sessionId, w.hostDir)?.pid !== h.pid && fs.existsSync(h.paths.spec), "the new host", { ms: 60_000 });
     expect(namesOf(h.paths.spec).map(read)).toContain(h.spec);
     expect(namesOf(h.paths.state).map(read)).toContain(h.state);
+  }, T);
+});
+
+describe("a host from before the update that no daemon is attached to", () => {
+  test("a stop by signal keeps its spec and its state as it was before the signal", async () => {
+    hold();
+    const w = world();
+    const h = await oldHostRunning(w);
+    const d = daemon(w);
+    expect(d.backend.isRunning("conv1")).toBe(false);
+    expect(await d.backend.stop("conv1", { forget: false })).toBe(true);
+    await ended(h, w);
+    expect(namesOf(h.paths.spec).map(read)).toEqual([h.spec]);
+    expect(namesOf(h.paths.state).map(read)).toContain(h.state);
+  }, T);
+
+  test("a host that does not answer the reattach has its files kept, and keeps its spec when it ends by itself", async () => {
+    hold();
+    const w = world();
+    const h = await oldHostRunning(w);
+    fs.writeFileSync(`${h.paths.spec}.mute`, "");
+    const d = daemon(w, [], 1_000);
+    expect(await d.backend.reattachAll()).toEqual([]);
+    expect(d.backend.isRunning("conv1")).toBe(false);
+    expect(namesOf(h.paths.spec).map(read)).toEqual([h.spec]);
+    expect(namesOf(h.paths.state).map(read)).toEqual([h.state]);
+    expect(namesOf(h.paths.log).length).toBe(1);
+    process.kill(h.pid, "SIGUSR2");
+    await ended(h, w);
+    expect(namesOf(h.paths.spec).map(read)).toEqual([h.spec]);
+  }, T);
+
+  test("stopping a host the server retired keeps its spec and state", async () => {
+    hold();
+    const w = world();
+    const h = await oldHostRunning(w);
+    const d = daemon(w);
+    expect(await d.backend.stopRetiredHosts(async () => true, (c) => d.backend.stop(c, { forget: false }))).toEqual(["conv1"]);
+    await ended(h, w);
+    expect(namesOf(h.paths.spec).map(read)).toEqual([h.spec]);
+    expect(namesOf(h.paths.state).map(read)).toContain(h.state);
+  }, T);
+
+  test("on a machine that is not held, a stop keeps nothing", async () => {
+    const w = world();
+    const h = await oldHostRunning(w);
+    const d = daemon(w);
+    expect(await d.backend.stop("conv1", { forget: false })).toBe(true);
+    await ended(h, w);
+    expect(fs.existsSync(keptDir())).toBe(false);
   }, T);
 });
 
