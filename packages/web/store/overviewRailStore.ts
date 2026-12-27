@@ -5,7 +5,7 @@
 // where it docks only once asked for on this device, and one too narrow to dock
 // it at all, where asking lays it over that one conversation.
 import { create } from "zustand";
-import { sessionWorkspaceOf } from "../hooks/useRepoFlows";
+import { sessionWorkspaceOf } from "../lib/sessionFlowWorkspace";
 import { workspaceKeyHasFeatureIn } from "../lib/teamFeatureRule";
 import { resolveOverviewOpen } from "../lib/uiPrefDefaults";
 import { useDiffViewerStore } from "./diffViewerStore";
