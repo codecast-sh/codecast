@@ -44,6 +44,7 @@ import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotio
 import { injectPageTheme } from "@codecast/shared/render";
 import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
 import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
+import { SHOWN_BATCH, SHOWN_PAGES, type ShownAt } from "./lib/pagesShown";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -790,6 +791,29 @@ export const setAudience = action({
     const { skip, done, ...row } = page!;
     const word = args.audience === "team" ? (done ? "closed" : "would_close") : done ? "opened" : "would_open";
     return { ...row, result: skip ?? word };
+  },
+});
+
+/**
+ * Which of `slugs`, pages of the caller's own, a decision shows that the page was not asked with (lib/pagesShown). One
+ * call reads up to SHOWN_BATCH decisions and hands back where to go on; `next` null means all were read. The account is
+ * the token's, and the decisions are its own and its teams'.
+ */
+export const pagesShown = action({
+  args: { api_token: v.string(), slugs: v.array(v.string()), next: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ shown: string[]; next: string | null }> => {
+    const who = await ctx.runQuery(internal.artifacts.verify, { api_token: args.api_token });
+    if (!who) throw new Error("Unauthorized");
+    if (args.slugs.length > SHOWN_PAGES) throw new Error(`At most ${SHOWN_PAGES} pages a call`);
+    const shown = new Set<string>();
+    let at: ShownAt | null = args.next ? JSON.parse(args.next) : { team: null, status: 0, cursor: null };
+    for (let left = SHOWN_BATCH; at && left > 0; ) {
+      const step: { shown: string[]; read: number; next: ShownAt | null } = await ctx.runQuery(internal.artifacts.shownElsewhere, { user_id: who.user_id, slugs: args.slugs, limit: left, at });
+      for (const slug of step.shown) shown.add(slug);
+      left -= step.read;
+      at = step.next;
+    }
+    return { shown: [...shown], next: at && JSON.stringify(at) };
   },
 });
 
