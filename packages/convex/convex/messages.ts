@@ -1085,26 +1085,14 @@ export const addMessage = mutation({
       }
     }
 
+    const echoed = args.role === "user" ? legacyEchoRows(await pendingRowsForEcho(ctx, args.conversation_id), safeContent, msgTimestamp, new Set()) : [];
+    const matchingPending = echoed.find((row) => !row.echo_message_id);
     if (args.role === "user") {
-      const hasContent = !!safeContent?.trim();
-      const hasImages = args.images && args.images.length > 0;
-      const hasToolResults = !!args.tool_results && args.tool_results.length > 0;
-      if ((hasContent || hasImages) && !hasToolResults) {
-        const recentMessages = await ctx.db
-          .query("messages")
-          .withIndex("by_conversation_timestamp", (q) =>
-            q.eq("conversation_id", args.conversation_id)
-          )
-          .order("desc")
-          .take(5);
-        const dup = findDuplicateUserRow(
-          recentMessages,
-          { content: safeContent, timestamp: msgTimestamp, tool_results: args.tool_results, images: args.images },
-          redactSecrets,
-        );
-        if (dup) {
-          return dup._id;
-        }
+      const stored = await foldIntoStoredUserRow(ctx, args.conversation_id,
+        { content: safeContent, timestamp: msgTimestamp, tool_results: args.tool_results, images: args.images }, echoed, matchingPending);
+      if (stored) {
+        if (matchingPending) await failBypassedInjectedMessages(ctx, args.conversation_id, matchingPending.created_at);
+        return stored;
       }
     }
 
@@ -1112,10 +1100,7 @@ export const addMessage = mutation({
     let contentToStore = safeContent;
     let clientIdToStore: string | undefined;
     let fromUserIdToStore: Id<"users"> | undefined;
-    let matchingPending: Doc<"pending_messages"> | undefined;
     if (args.role === "user") {
-      const pendingMsgs = await pendingRowsForEcho(ctx, args.conversation_id);
-      matchingPending = findEchoedPendingMessage(pendingMsgs, safeContent, msgTimestamp);
       if (matchingPending) {
         contentToStore = redactSecrets(matchingPending.content);
         clientIdToStore = matchingPending.client_id;
@@ -1153,9 +1138,7 @@ export const addMessage = mutation({
     });
     if (matchingPending) {
       await settleEchoedPending(ctx, matchingPending, messageId);
-      if (isOwnRow(matchingPending, args.conversation_id)) {
-        await failBypassedInjectedMessages(ctx, args.conversation_id, matchingPending.created_at);
-      }
+      await failBypassedInjectedMessages(ctx, args.conversation_id, matchingPending.created_at);
     }
     const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: args.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
@@ -1571,13 +1554,56 @@ export function findDuplicateUserRow<T extends UserDedupeRow>(
   const hasImages = !!incoming.images && incoming.images.length > 0;
   if (!content && !hasImages) return undefined;
   const window = content ? 5 * 60 * 1000 : 30_000;
-  return recent.find(
-    (r) =>
-      r.role === "user" &&
-      !(r.tool_results && r.tool_results.length > 0) &&
-      normalize(r.content || "").trim() === content &&
-      Math.abs(incoming.timestamp - r.timestamp) < window,
-  );
+  const apart = (r: T) => Math.abs(incoming.timestamp - r.timestamp);
+  return recent
+    .filter(
+      (r) =>
+        r.role === "user" &&
+        !(r.tool_results && r.tool_results.length > 0) &&
+        normalize(r.content || "").trim() === content &&
+        apart(r) < window,
+    )
+    .sort((a, b) => apart(a) - apart(b))[0];
+}
+
+/**
+ * The stored row a user turn is a second upload of, with the turn's images and
+ * deliveries put on it, or null when the turn is a message of its own.
+ *
+ * One message can arrive under two uuids: first without its image, or because
+ * a busy Claude records it twice. The same words can also be two messages, and
+ * the delivery tells them apart. A turn whose delivery (`primary`) no message
+ * took yet is folded only into a row that no delivery put there; every row a
+ * delivery put there carries its sender. A send with a client id folds only
+ * into the row holding that id. A turn whose delivery is already on a message
+ * is another upload of that message.
+ */
+async function foldIntoStoredUserRow(
+  ctx: MutationCtx,
+  conversationId: Id<"conversations">,
+  turn: { content?: string; timestamp: number; tool_results?: unknown[]; images?: Doc<"messages">["images"] },
+  echoed: readonly Doc<"pending_messages">[],
+  primary: Doc<"pending_messages"> | undefined,
+): Promise<Id<"messages"> | null> {
+  if (turn.tool_results?.length || !(turn.content?.trim() || turn.images?.length)) return null;
+  const recent = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversationId))
+    .order("desc")
+    .take(5);
+  const holders = new Set(echoed.map((row) => row.echo_message_id && String(row.echo_message_id)));
+  const candidates = !primary ? recent.filter((m) => holders.has(String(m._id)))
+    : primary.client_id ? recent.filter((m) => m.client_id === primary.client_id)
+    : recent.filter((m) => !m.from_user_id && !m.client_id);
+  const dup = findDuplicateUserRow(candidates, turn, redactSecrets)
+    ?? (primary ? undefined : findDuplicateUserRow(recent, turn, redactSecrets));
+  if (!dup) return null;
+  if (turn.images?.length && !dup.images?.length) {
+    const patch = { images: turn.images };
+    await ctx.db.patch(dup._id, { ...patch, ...navPromptPatch(dup, patch) });
+  }
+  if (echoed.length) await settleEchoesOn(ctx, dup, echoed, primary);
+  return dup._id;
 }
 
 // An empty batch is a no-op (false); an oversized one is refused before any
@@ -1738,9 +1764,8 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       ...tr,
       content: redactSecrets(tr.content),
     }));
-    // Resolve the exact pending intent before duplicate suppression. Two
-    // identical user sends with different client ids are distinct durable
-    // commands and need distinct transcript relations for v2 coverage.
+    // The delivery is resolved before the duplicate check, which needs it to
+    // tell a second message from a second upload (foldIntoStoredUserRow).
     const echoed = msg.role !== "user" ? []
       : args.echo_ids ? await stampedEchoRows(ctx, conversation, msg.delivery_ids, consumedPendingIds)
       : legacyEchoRows(pendingMsgs, safeContent, msgTimestamp, consumedPendingIds);
@@ -1816,42 +1841,12 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     }
 
     if (msg.role === "user") {
-      const hasContent = !!safeContent?.trim();
-      const hasImages = msg.images && msg.images.length > 0;
-      const hasToolResults = !!msg.tool_results && msg.tool_results.length > 0;
-      if ((hasContent || hasImages) && !hasToolResults) {
-        const recentMessages = await ctx.db
-          .query("messages")
-          .withIndex("by_conversation_timestamp", (q) =>
-            q.eq("conversation_id", args.conversation_id)
-          )
-          .order("desc")
-          .take(5);
-        const dup = findDuplicateUserRow(
-          recentMessages,
-          { content: safeContent, timestamp: msgTimestamp, tool_results: msg.tool_results, images: msg.images },
-          redactSecrets,
-        );
-        if (dup && (!matchingPending?.client_id ||
-          dup.client_id === matchingPending.client_id)) {
-          // If incoming message has images/tool_results that the existing doesn't, patch them in.
-          // This handles the race where a fast sync path stores the message without images,
-          // and the image-aware sync arrives later matching by content dedup.
-          const patch: Record<string, unknown> = {};
-          if (msg.images && msg.images.length > 0 && (!dup.images || dup.images.length === 0)) {
-            patch.images = msg.images;
-          }
-          if (msg.tool_results && msg.tool_results.length > 0 && (!dup.tool_results || dup.tool_results.length === 0)) {
-            patch.tool_results = safeToolResults;
-          }
-          if (Object.keys(patch).length > 0) {
-            await ctx.db.patch(dup._id, { ...patch, ...navPromptPatch(dup, patch) });
-          }
-          consumeEchoed();
-          if (echoed.length) await settleEchoesOn(ctx, dup, echoed, matchingPending);
-          ids.push(dup._id);
-          continue;
-        }
+      const stored = await foldIntoStoredUserRow(ctx, args.conversation_id,
+        { content: safeContent, timestamp: msgTimestamp, tool_results: msg.tool_results, images: msg.images as Doc<"messages">["images"] }, echoed, matchingPending);
+      if (stored) {
+        consumeEchoed();
+        ids.push(stored);
+        continue;
       }
     }
 
