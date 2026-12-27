@@ -148,7 +148,7 @@ function standingAt(bucket: Entry[], text: string, at: number): Entry | undefine
       hiShared = shared;
     }
   }
-  let entry = bucket[lo];
+  let entry: Entry | undefined = bucket[lo];
   while (entry && entry.value.length > loShared) entry = entry.within;
   return entry;
 }

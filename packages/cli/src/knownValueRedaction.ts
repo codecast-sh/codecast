@@ -492,7 +492,7 @@ export class KnownValueStore {
     return values;
   }
 
-  /** Collect the values again and install a matcher for them, all in one go. For a start, when the list is short; rebuildSoon does it on a running daemon. */
+  /** Collect the values again and install a matcher for them, all in one go: at a start, and for the Vault's whole first list after it. rebuildSoon does it on a running daemon. */
   rebuild(): KnownValueMatcher {
     try {
       const values = this.collect();
