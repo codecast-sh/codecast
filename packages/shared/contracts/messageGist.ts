@@ -6,7 +6,9 @@ import { plainAgentLine } from "./plainText";
 import { parseScheduledTask } from "./roleCard";
 import { withoutStashedRunNote } from "./triggerLifecycle";
 
-/** How long the summary may run, in characters: two lines of the row. */
+/** How long a summary is, in words: two or three lines of the row. The prompt asks for it and the evals hold it. */
+export const GIST_WORDS = 28;
+/** The same length in characters, for a message shown in its own words. */
 export const GIST_CHARS = 180;
 
 /** What was sent, out of the envelope it arrived in and without the text codecast adds for the agent: what a summary is written from. */

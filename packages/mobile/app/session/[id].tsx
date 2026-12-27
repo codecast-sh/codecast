@@ -983,7 +983,7 @@ function QuietRow({ icon, accent, head, gist, opens, timestamp, testID, children
           <RNView style={{ flexShrink: 1, minWidth: 0 }}>{head}</RNView>
           {timestamp != null && timestamp > 0 && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
         </RNView>
-        {!!gist && <RNText style={styles.quietRowGist} numberOfLines={3}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
+        {!!gist && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
         <RNView style={styles.quietRowToggle}>
           <RNText style={styles.quietRowToggleText}>{open ? 'Hide' : 'Show'} {opens}</RNText>
           <Feather name={open ? 'chevron-up' : 'chevron-down'} size={12} color={Theme.textMuted} />

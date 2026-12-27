@@ -2,7 +2,7 @@
 // trigger firing, a role's wake), as a small row: a glyph, who it is from, a
 // summary of what was sent, when, and a labelled control that opens the whole
 // thing in place. It is quieter than a turn, but the summary is there to be
-// read, so it takes the text's own ink and a second line when it needs one.
+// read, so it takes the text's own ink and as many lines as it needs.
 import { useContext, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { parseSearchTerms } from "@codecast/shared/search";
