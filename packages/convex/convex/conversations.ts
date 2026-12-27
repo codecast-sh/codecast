@@ -102,7 +102,7 @@ import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwn
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
-import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
+import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, stampWorkItems, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
 import { handoffsByParent, listedHandoff, listingRule, nestedOnParentCard, newestChildren, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -132,7 +132,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
-import { activeTeamMembershipFor, canAccessConversation, childrenForReader, conversationAccessMemo, isExpiredTemporary, prStatusOverlay, rememberSessionId, stampPrStatus, teamReadLevelMemo } from "./lib/access";
+import { activeTeamMembershipFor, canAccessConversation, childrenForReader, conversationAccessMemo, isExpiredTemporary, planLineFor, prStatusOverlay, rememberSessionId, stampPrStatus, teamReadLevelMemo, workIdsOverlay, workItemsOverlay } from "./lib/access";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
@@ -2095,22 +2095,6 @@ export const getConversation = query({
       || (conversation.slug ? formatSlugAsTitle(conversation.slug) : null)
       || "New Session";
 
-    // active_plan / active_task are team-scoped work items. A share-token guest
-    // (accessLevel "shared") must never receive them — only an owner or a
-    // team-visible viewer.
-    const hasFullAccess = accessLevel === "owner" || accessLevel === "team";
-    let active_plan = null;
-    if (hasFullAccess && conversation.active_plan_id) {
-      const plan = await ctx.db.get(conversation.active_plan_id);
-      if (plan) active_plan = { _id: plan._id, short_id: plan.short_id, title: plan.title, status: plan.status };
-    }
-
-    let active_task = null;
-    if (hasFullAccess && conversation.active_task_id) {
-      const task = await ctx.db.get(conversation.active_task_id);
-      if (task) active_task = { _id: task._id, short_id: task.short_id, title: task.title, status: task.status };
-    }
-
     return sanitizeConvexObjectKeys({
       ...conversationForAccess(conversation, accessLevel, authUserId),
       ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
@@ -2121,8 +2105,7 @@ export const getConversation = query({
       user: await conversationAuthorForAccess(user, accessLevel, personNamer(ctx, authUserId)),
       has_more_above: hasMore,
       oldest_timestamp: oldestTimestamp,
-      active_plan,
-      active_task,
+      ...(await workItemsOverlay(ctx, authUserId, accessLevel, conversation)),
     });
   },
 });
@@ -2609,18 +2592,6 @@ export const getConversationWithMeta = query({
       effective_team_visibility = effectiveMembershipVisibility(membership, conversation.started_at) as any;
     }
 
-    let active_plan = null;
-    if (hasFullAccess && conversation.active_plan_id) {
-      const plan = await ctx.db.get(conversation.active_plan_id);
-      if (plan) active_plan = { _id: plan._id, short_id: plan.short_id, title: plan.title, status: plan.status };
-    }
-
-    let active_task = null;
-    if (hasFullAccess && conversation.active_task_id) {
-      const task = await ctx.db.get(conversation.active_task_id);
-      if (task) active_task = { _id: task._id, short_id: task.short_id, title: task.title, status: task.status };
-    }
-
     // Strip the large on-demand field (available_skills). git_diff /
     // git_diff_staged now live in conversation_git_diffs, not on the doc.
     const {
@@ -2680,8 +2651,7 @@ export const getConversationWithMeta = query({
       handed_off_from_details: handedOffFromDetails,
       handed_off_to_details: handedOffToDetails,
       main_divergent_previews_by_fork: mainDivergentPreviewsByFork,
-      active_plan,
-      active_task,
+      ...(await workItemsOverlay(ctx, authUserId, access, conversation)),
     });
   },
 });
@@ -3078,6 +3048,9 @@ export const listConversations = query({
     }
 
     const namer = personNamer(ctx, userId);
+    // A session linked to a row passes on its own, never on the row's word.
+    const listed = listingRule(ctx, userId);
+    const getListed = async (id: any): Promise<any> => { const doc = id ? await ctx.db.get(id) : null; return doc && (await listed(doc)) ? doc : null; };
     const conversationsWithUsers = await Promise.all(
       resultConversations.map(async (c) => {
         const conversationUser =
@@ -3323,9 +3296,12 @@ export const listConversations = query({
           }
         }
         if (parentConversationId) {
-          const parentConv = await ctx.db.get(parentConversationId as Id<"conversations">);
+          const parentConv = await getListed(parentConversationId);
           if (parentConv) {
             parentTitle = parentConv.title || "New Session";
+          } else {
+            // Only the row's own link stays (the web nests by it), never an id found through a message or the spawner.
+            parentConversationId = c.parent_conversation_id || null;
           }
         }
 
@@ -3358,11 +3334,11 @@ export const listConversations = query({
           anchor_id: c.anchor_id ?? null,
           is_own: c.user_id.toString() === userId.toString(),
           parent_conversation_id: visibilityMode === "full" ? parentConversationId : null,
-          spawned_by_conversation_id: visibilityMode === "full" ? (c.spawned_by_conversation_id || null) : null,
+          spawned_by_conversation_id: visibilityMode === "full" && (await getListed(c.spawned_by_conversation_id)) ? c.spawned_by_conversation_id : null,
           handed_off_from_conversation_id: visibilityMode === "full" ? (c.handed_off_from_conversation_id || null) : null,
           handed_off_to_conversation_id: visibilityMode === "full" ? (c.handed_off_to_conversation_id || null) : null,
-          handed_off_from_details: visibilityMode === "full" ? await handoffLinkDetails((id) => ctx.db.get(id), c.handed_off_from_conversation_id) : null,
-          handed_off_to_details: visibilityMode === "full" ? await handoffLinkDetails((id) => ctx.db.get(id), c.handed_off_to_conversation_id) : null,
+          handed_off_from_details: visibilityMode === "full" ? await handoffLinkDetails(getListed, c.handed_off_from_conversation_id) : null,
+          handed_off_to_details: visibilityMode === "full" ? await handoffLinkDetails(getListed, c.handed_off_to_conversation_id) : null,
           parent_message_uuid: c.parent_message_uuid || null,
           is_subagent: !!(c.is_subagent || (c.parent_conversation_id && !c.parent_message_uuid)),
           is_workflow_sub: c.is_workflow_sub || false,
@@ -3399,20 +3375,22 @@ export const listConversations = query({
 
     const sortedConvs = conversationsWithUsers.sort((a, b) => (b as { updated_at: number }).updated_at - (a as { updated_at: number }).updated_at);
 
+    // A row names its plan only where the row is shown in full, and only a plan the reader may open.
+    const planIdOf = (c: any): string | null => (c.visibility_mode === "full" || c.visibility_mode === "detailed") && c.active_plan_id ? c.active_plan_id.toString() : null;
     const planIds = new Set<string>();
     for (const c of sortedConvs) {
-      const pid = (c as any).active_plan_id;
-      if (pid) planIds.add(pid.toString());
+      const pid = planIdOf(c);
+      if (pid) planIds.add(pid);
     }
     const planCache = new Map<string, { _id: string; short_id: string; title: string; status: string }>();
     for (const pid of planIds) {
-      const p = await ctx.db.get(pid as any);
-      if (p) planCache.set(pid, { _id: (p as any)._id, short_id: (p as any).short_id, title: (p as any).title, status: (p as any).status });
+      const line = await planLineFor(ctx, userId, await ctx.db.get(pid as any));
+      if (line) planCache.set(pid, line);
     }
-    const enriched = sortedConvs.map((c: any) => ({
-      ...c,
-      active_plan: c.active_plan_id ? planCache.get(c.active_plan_id.toString()) || null : null,
-    }));
+    const enriched = sortedConvs.map((c: any) => {
+      const active_plan = planCache.get(planIdOf(c) ?? "") ?? null;
+      return { ...c, active_plan, active_plan_id: active_plan?._id ?? null };
+    });
 
     return {
       conversations: enriched,
@@ -3682,6 +3660,7 @@ export const getConversationPublic = query({
         ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
         ...(await prStatusOverlay(ctx, authUserId, accessLevel, conversation)),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
+        ...(await workIdsOverlay(ctx, authUserId, accessLevel, conversation)),
         title,
         messages: sortedMessages,
         user: await conversationAuthorForAccess(user, accessLevel, personNamer(ctx, authUserId)),
@@ -8590,6 +8569,7 @@ export async function stampInboxViewerFields(
   if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
   if (row.session_error) row.session_error = await maskedSessionError(getDoc, viewerId, conv, sessionErrorFor(conv.session_error, readsSessionAccount(viewerId, conv.user_id, author), sessionAccountNames(conv)));
   await stampPrStatus(row, conv, viewerId, getDoc);
+  await stampWorkItems(row, conv, viewerId, getDoc);
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
