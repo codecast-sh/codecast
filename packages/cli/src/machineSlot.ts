@@ -17,9 +17,9 @@
 
 import { ciPlaces } from "./memoryScope.js";
 import * as os from "node:os";
-import { acquireFileSlot, listFileSlots, type SlotEntry } from "./lockFile.js";
+import { acquireFileSlot, listFileSlots, SLOT_RANK, type SlotEntry, type SlotRank } from "./lockFile.js";
 import { codecastPath } from "./codecastDir.js";
-import { MACHINE_SLOTS, machineCap, type MachineCapKey } from "./machineCaps.js";
+import { MACHINE_CAPS, MACHINE_SLOTS, machineCap, type MachineCapKey } from "./machineCaps.js";
 import { machineMemoryProbe, underPressure } from "./watcherMemory.js";
 import { diskRoomShort } from "./diskFull.js";
 
@@ -39,17 +39,19 @@ export type SlotTaken = { release: () => void } | { release: null; why: string }
  * Take a place in slot `name`, waiting up to `waitMs` (forever when unset).
  * `setAside` may also take the one place kept beyond the cap and waits ahead
  * of every other holder (a deploy's tree: materializeSlot.ts makingWithin).
+ * `rank` moves it up the line (SLOT_RANK), asked before every try, and `onAhead`
+ * hears after each how many wait ahead of it. A cap changed meanwhile counts.
  * `onWait` hears, once, why it waits; a wait that runs out, or that `stop`
  * gives up, comes back with why instead of a release. The place is also given
  * back when the process exits, and, unless `signals` is false, when it takes
  * a signal (lockFile.ts acquireFileLock re-raises it after).
  */
-export async function takeMachineSlot(name: string, opts: { waitMs?: number; what: string; onWait?: (why: string) => void; signals?: boolean; stop?: () => boolean; setAside?: boolean }): Promise<SlotTaken> {
-  const cap = machineCap(name as MachineCapKey);
+export async function takeMachineSlot(name: string, opts: { waitMs?: number; what: string; onWait?: (why: string) => void; signals?: boolean; stop?: () => boolean; setAside?: boolean; rank?: () => SlotRank; onAhead?: (ahead: number, why: string) => void }): Promise<SlotTaken> {
+  let cap = machineCap(name as MachineCapKey);
   // One place beyond the cap is set aside for `setAside` holders, who also wait ahead of everyone else. Memory short
   // still leaves one place for all.
-  const places = cap + (opts.setAside ? 1 : 0);
-  const taken = (verb: string) => `all ${cap} ${name} slots on this machine${opts.setAside ? " and the one kept for deploys" : ""} ${verb} taken`;
+  const places = () => cap + (opts.setAside ? 1 : 0);
+  const taken = (verb: string) => cap === 0 ? `this machine takes no ${MACHINE_CAPS[name as MachineCapKey].what} now` : `all ${cap} ${name} slots on this machine${opts.setAside ? " and the one kept for deploys" : ""} ${verb} taken`;
   let pressure = false;
   let diskShort: string | null = null;
   let sharedRoom = Infinity;
@@ -57,24 +59,27 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
   const room = () => {
     if (Date.now() - checkedAt >= PRESSURE_RECHECK_MS) {
       checkedAt = Date.now();
+      cap = machineCap(name as MachineCapKey);
       const memory = machineMemoryProbe.read();
       pressure = !!memory && underPressure(memory, os.totalmem());
       if (name === "local_ci") diskShort = diskRoomShort(process.cwd());
     }
     if (diskShort) return 0;
     if (name === "local_ci") sharedRoom = ciPlaces();
-    return Math.min(sharedRoom, pressure ? 1 : places);
+    return Math.min(sharedRoom, pressure ? Math.min(1, places()) : places());
   };
+  const why = () => (diskShort ? `the disk is short of room (${diskShort})` : sharedRoom === 0 ? "the shared memory limit has too little room for Local CI" : pressure ? "the machine is short of memory" : taken("are"));
   try {
     const release = await acquireFileSlot(machineSlotDir(name), places, {
-      priority: opts.setAside,
+      rank: opts.rank ?? (() => (opts.setAside ? SLOT_RANK.ahead : SLOT_RANK.usual)),
       waitMs: opts.waitMs,
       room,
       stop: opts.stop,
       signals: opts.signals,
       describe: `${name} slots`,
       what: opts.what,
-      onWait: () => opts.onWait?.(diskShort ? `the disk is short of room (${diskShort})` : sharedRoom === 0 ? "the shared memory limit has too little room for Local CI" : pressure ? "the machine is short of memory" : taken("are")),
+      onWait: () => opts.onWait?.(why()),
+      onAhead: opts.onAhead && ((ahead) => opts.onAhead!(ahead, why())),
     });
     return { release };
   } catch (err) {

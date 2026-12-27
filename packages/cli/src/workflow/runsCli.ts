@@ -279,6 +279,19 @@ export function cancelRefusal(run: Pick<RunListRow, "workflow_slug" | "workflow_
   return `this run carries session ${owner.slice(0, 7)}'s change, so only that session or a person may cancel it (a person: from the run's page). Changes go out on their own; there is no queue to keep.`;
 }
 
+/** `cast slot first <run>`: ahead of every other run in its machine's line for a check round. */
+export async function putRunFirst(deps: PublishDeps, ref: string, options: { json?: boolean }): Promise<void> {
+  const run = await runByRef(deps, ref).catch((e: Error) => fail(e.message));
+  if (!run) fail(`${ref} has no run`);
+  const from = deps.detectCurrentSessionId() ?? undefined;
+  const r = await apiPost(deps, "/cli/workflow-runs/first", { run_id: run._id, ...(from ? { from_session: from } : {}) }, { exitOnError: false }).catch((e: Error) => fail(e.message));
+  if (options.json) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+  console.log(`${c.green}ok${c.reset} ${ref} goes first on its machine for each check round, from its next look within 30 s; its page says who put it there (${r.by}). A round already running is not stopped.`);
+}
+
 /** `cast workflow cancel <run>`. */
 export async function cancelRun(deps: PublishDeps, ref: string, options: { json?: boolean; reason?: string }): Promise<void> {
   const run = await runByRef(deps, ref).catch((e: Error) => fail(e.message));

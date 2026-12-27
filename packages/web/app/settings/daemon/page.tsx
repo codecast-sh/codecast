@@ -2,7 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import { autoUpdateLock, useDevicePolicy } from "../../../lib/managedPolicy";
-import { Cpu, RefreshCw, History } from "lucide-react";
+import { Cpu, RefreshCw, History, ListOrdered } from "lucide-react";
 import { selfUpdateBlocked } from "@codecast/convex/convex/lib/deviceUpdate";
 import { useInboxStore } from "../../../store/inboxStore";
 import { ConsequentialSwitch } from "../../../components/consequential/ConsequentialSwitch";
@@ -30,6 +30,7 @@ export default function DaemonPage() {
         <>
           <StatusSection d={d} />
           <RewindSection d={d} panel={panel} />
+          <ChangeRunsSection d={d} />
           <UpdatesSection d={d} panel={panel} />
         </>
       )}
@@ -122,6 +123,22 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
             )}
           />
         )}
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
+
+/** How many change runs the machine checks at once. The machine's own setting, read here. */
+function ChangeRunsSection({ d }: { d: Device }) {
+  const n = d.settings?.change_checks_per_machine;
+  if (n === undefined) return null;
+  return (
+    <SettingsSection title="Change runs" icon={ListOrdered} description="A change run typechecks, tests and reviews its change on one machine. Set how many do so at once with cast config change_checks.per_machine on that machine.">
+      <SettingsRow
+        label="Checked at once"
+        description={n === 0 ? "None. A run sent here is refused as it starts, with the machines that take one." : "Further runs wait in line, and each run's page shows its place."}
+      >
+        <StatePill tone={n === 0 ? "muted" : "info"}>{n === 0 ? "None" : String(n)}</StatePill>
       </SettingsRow>
     </SettingsSection>
   );

@@ -238,6 +238,8 @@ export function registerDevicesCommand(program: Command): void {
         `auto-update ${s.auto_update === false ? "off" : "on"}`,
         `stable ${s.stable_mode ?? "off"}${s.stable_global ? " (global)" : ""}`,
       ].join(", "));
+      const rounds = s.change_checks_per_machine;
+      if (rounds !== undefined) row("change runs", rounds === 0 ? fmt.warning("none (change_checks.per_machine is 0)") : `${rounds} checked at once, the rest wait in line`);
       if (on.length) row("snippets", on.join(", "));
       row("keys", (d.managed_provider_ids?.length ?? 0) ? d.managed_provider_ids.join(", ") : fmt.muted("none managed"));
       const hold = syncHoldOf(d);

@@ -2,7 +2,8 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { acquireFileLock, acquireFileSlot, listFileSlots } from "./lockFile.js";
+import { acquireFileLock, acquireFileSlot, listFileSlots, SLOT_RANK, type SlotRank } from "./lockFile.js";
+import { processStartOf } from "./processStart.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slots-"));
@@ -200,4 +201,65 @@ test("a waiter that takes its place between a racer's look at the queue and at t
     (await heldA!)();
     fs.rmSync(d, { recursive: true, force: true });
   }
+});
+
+/** A fresh slot directory, and its removal. */
+const slotDirOf = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `slots-${name}-`));
+
+test("a place whose pid now belongs to another process is free, and one with no start to compare is kept", async () => {
+  const d = slotDirOf("reused");
+  const lock = path.join(d, "slot-0.lock");
+  // This process is alive under the pid, but started at another time than the holder that stamped the lock.
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now(), what: "dead runner", started: "another start" }));
+  expect(listFileSlots(d).holding).toEqual([]);
+  (await acquireFileSlot(d, 1, { waitMs: 2_000, pollMs: 25 }))();
+  // The same process, and a holder from a cast that stamped no start: both keep their place.
+  for (const started of [processStartOf(process.pid)!, undefined]) {
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now(), what: "alive", started }));
+    expect(listFileSlots(d).holding.map((h) => h.what)).toEqual(["alive"]);
+    await expect(acquireFileSlot(d, 1, { waitMs: 100, pollMs: 25 })).rejects.toThrow("are taken");
+  }
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("a holder stamps when it started", async () => {
+  const d = slotDirOf("stamp");
+  const release = await acquireFileSlot(d, 1);
+  expect(JSON.parse(fs.readFileSync(path.join(d, "slot-0.lock"), "utf-8")).started).toBe(processStartOf(process.pid));
+  release();
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("a higher rank starts first, and a waiter moved up while it waits passes those ahead of it", async () => {
+  const d = slotDirOf("rank");
+  const order: string[] = [];
+  const ahead: Record<string, number> = {};
+  const held = await acquireFileSlot(d, 1);
+  const wait = async (tag: string, rank: () => SlotRank) => {
+    const n = listFileSlots(d).waiting.length;
+    const got = acquireFileSlot(d, 1, { what: tag, pollMs: 20, rank, onAhead: (a) => { ahead[tag] = a; } }).then((r) => { order.push(tag); r(); });
+    await pollUntil(() => listFileSlots(d).waiting.length === n + 1, `${tag} to queue`, { ms: 10_000 });
+    return { got }; // wrapped: a promise returned bare would be waited for here
+  };
+  let moved: SlotRank = SLOT_RANK.usual;
+  const all = [await wait("one", () => SLOT_RANK.usual), await wait("late", () => moved), await wait("returning", () => SLOT_RANK.ahead)];
+  await pollUntil(() => ahead.one === 1 && ahead.late === 2 && ahead.returning === 0, "each to know its place", { ms: 10_000 });
+  moved = SLOT_RANK.first;
+  await pollUntil(() => ahead.one === 2 && ahead.late === 0 && ahead.returning === 1, "the moved one to lead", { ms: 10_000 });
+  held();
+  await Promise.all(all.map((w) => w.got));
+  expect(order).toEqual(["late", "returning", "one"]);
+  expect(fs.readdirSync(path.join(d, "waiting"))).toEqual([]);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("a cap raised while a caller waits lets it in", async () => {
+  const d = slotDirOf("cap");
+  let cap = 0;
+  let waited = false;
+  const got = acquireFileSlot(d, () => cap, { pollMs: 20, onWait: () => { waited = true; } });
+  await pollUntil(() => waited, "the caller to wait", { ms: 10_000 });
+  cap = 1;
+  (await got)();
+  fs.rmSync(d, { recursive: true, force: true });
 });

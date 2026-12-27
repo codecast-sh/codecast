@@ -84,7 +84,7 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
       place_origin: originOf(s.top) ?? undefined,
       workflow_name: starts.name,
       // A role's own review backend takes its review station, as `cast workflow run` gives it.
-      nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent })),
+      nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent, ...(n.machine_slot ? { machine_slot: n.machine_slot } : {}) })),
       ...(serves ? { serves: true } : {}),
     });
     if (place?.refusal) throw new Error(`✗ The run cannot start on ${s.placedOn.name}: ${place.refusal}`);

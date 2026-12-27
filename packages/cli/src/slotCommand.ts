@@ -11,6 +11,7 @@ import { parseDuration } from "@codecast/shared/contracts/moments";
 import { commandGroup } from "./commandGroupLookup.js";
 import { spawn } from "./proc.js";
 import { EXIT_BUSY, printHint } from "./infraExit.js";
+import type { PublishDeps } from "./castApi.js";
 import { listMachineSlots, machineSlotProblem, takeMachineSlot } from "./machineSlot.js";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -78,7 +79,7 @@ export function runSlotLs(o: { json?: boolean }): void {
   console.log(o.json ? JSON.stringify(slots, null, 2) : renderSlots(slots));
 }
 
-export function registerSlotCommand(program: Command): void {
+export function registerSlotCommand(program: Command, deps: PublishDeps): void {
   const slot = program.command("slot").description(commandGroup("slot").description);
   slot.command("run")
     .description("Run a command once it holds a place in a slot, and give the place back when it ends; a wait that runs out exits 75")
@@ -90,4 +91,8 @@ export function registerSlotCommand(program: Command): void {
     .description("Each slot's cap, holders and waiters")
     .option("--json", "Print them as JSON")
     .action((o: { json?: boolean }) => runSlotLs(o));
+  slot.command("first <run>")
+    .description("Put a change run first in its machine's line for a check round (change_checks), whichever machine it is on; its page says who did. <run> is its task (ct-N) or a run id")
+    .option("--json", "Print the answer as JSON")
+    .action(async (ref: string, o: { json?: boolean }) => (await import("./workflow/runsCli.js")).putRunFirst(deps, ref, o));
 }

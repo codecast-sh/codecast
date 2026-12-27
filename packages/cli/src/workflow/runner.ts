@@ -27,7 +27,7 @@ import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
 import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError } from "./startFacts";
 import { keepEnds } from "./keepEnds";
 import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
-import { NO_SLOT, withStationSlot } from "./stationSlot";
+import { NO_SLOT, withRoundPlace, withStationSlot } from "./stationSlot";
 import { branchWords, changesAsked, freshVerdict } from "./queuedStop";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
@@ -1422,6 +1422,8 @@ async function executeFanout(
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend && branch.backend !== "builtin") outcome = await executeCliAgent(branch, graph, ctx, cwd, options);
     else if (branch.type === "agent" || branch.type === "prompt") outcome = await executeAgent(branch, graph, ctx, cwd, options);
     else outcome = "success";
+    // A branch that never got its machine slot is no failure of the change: its step says the round went on without it.
+    if (outcome === NO_SLOT) ctx[`${branch.id}.output`] = `${ctx[`${branch.id}.output`] ?? ""} The round went on without ${branch.label}.`.trim();
     // Only the branch's own keys flow back; a shared draft would let branches
     // overwrite each other's last_error.
     for (const [k, v] of Object.entries(ctx)) {
@@ -1729,6 +1731,8 @@ export interface RunOptions {
   pinnedFlowVersions?: () => Promise<string | null>;
   /** Set when the server answers a report with the run already over (workflow_runs runOver): why it ended. */
   endedOnServer?: string;
+  /** Who put this run first in its machine's line (`cast slot first`), as the server last said. */
+  roundFirst?: string | null;
 }
 
 /** The run ended on the server while this runner drove it (a person stopped it, its problem closed). */
@@ -1762,7 +1766,9 @@ function stationWatch(options: RunOptions): StationWatch {
   const runId = options.runId;
   return {
     ended: async () => {
-      const status = (await cliCall(options, "/cli/workflow-runs/poll-gate", { run_id: runId }))?.status;
+      const said = await cliCall(options, "/cli/workflow-runs/poll-gate", { run_id: runId });
+      const status = said?.status;
+      if (status) options.roundFirst = said.round_first?.by ?? null;
       if (status !== "completed" && status !== "failed") return false;
       options.endedOnServer ??= `the run is ${status}`;
       return true;
@@ -1771,6 +1777,38 @@ function stationWatch(options: RunOptions): StationWatch {
     // a second "running" report restarts the station's clock and posts it as started again (updateProgress).
     ...(options.taskId ? { silent: (note: string) => void runComment(options, "note", `${note}: ${runPageUrl(runId)}`) } : {}),
   };
+}
+
+/**
+ * A fan-out's round, once the run holds the machine's place for it when the fan-out asks for one (stationSlot.ts
+ * withRoundPlace). The wait is said on the fan-out's own step, by the name people know the machine by.
+ */
+async function executeRound(node: WorkflowNode, graph: WorkflowGraph, state: WorkflowRunState, cwd: string, options: RunOptions, again: boolean, checkpoint: () => void): Promise<NodeOutcome> {
+  const round = () => executeFanout(node, graph, state, cwd, options, checkpoint);
+  if (!node.machine_slot) return round();
+  const watch = stationWatch(options);
+  // Asked once before the line is joined, so a run put first already joins at the front.
+  await watch.ended?.();
+  stopIfEnded(options);
+  const listed = options.runId ? await cliCall(options, "/cli/workflow-runs/list", { run_id: options.runId, limit: 1, slim: true }) : null;
+  const machine = String(listed?.runs?.[0]?.runner_device_name ?? "") || (await import("../remote/device.js")).deviceLabel();
+  // One report at a time, the newest line last: two in flight could land the older one on the page.
+  let reports: Promise<unknown> = Promise.resolve();
+  const outcome = await withRoundPlace(node, round, {
+    what: slotHolder(node, options),
+    machine: () => machine,
+    returning: again || options.resumed?.node_id === node.id,
+    first: () => options.roundFirst ?? null,
+    say: (line) => {
+      const first = options.roundFirst;
+      const result_preview = line ?? (first ? `Put first in line by ${first}` : "");
+      reports = reports.then(() => reportProgress(options, { current_node_id: node.id, node_id: node.id, node_status: "running", result_preview }));
+    },
+    watch,
+  });
+  await reports;
+  stopIfEnded(options);
+  return outcome ?? "failure";
 }
 
 /** A run's pinned flow versions as one comparable string. */
@@ -2719,7 +2757,7 @@ async function runNodeLoop(
     } else if (current.type === "human") {
       outcome = await executeHumanGate(current, graph, state.context);
     } else if (current.type === "parallel_fanout") {
-      outcome = await executeFanout(current, graph, state, cwd, options, () => checkpoint());
+      outcome = await executeRound(current, graph, state, cwd, options, visits > 1, () => checkpoint());
     } else if (current.type === "parallel_fanin") {
       // The fanin carries its fanout's outcome: a failed branch is what its edges route on.
       outcome = state.context[`${current.id}.fanout_outcome`] === "failure" ? "failure" : "success";

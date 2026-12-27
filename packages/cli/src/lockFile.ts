@@ -26,6 +26,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { processStartOf } from "./processStart.js";
 import { isPidAlive } from "./workspace/chrome.js";
 
 // How long a lock file may stay unreadable before it counts as a corpse rather
@@ -62,7 +63,7 @@ function lockFileAgeMs(lockFile: string): number {
  * live pid (real.test.ts's 8-writer claim test, red twice in CI at 10.2s).
  */
 function lockHolder(lockFile: string, staleMs: number): Holder {
-  let holder: { pid?: number; at?: number } | null = null;
+  let holder: { pid?: number; at?: number; started?: string } | null = null;
   try {
     holder = JSON.parse(fs.readFileSync(lockFile, "utf-8"));
   } catch {
@@ -74,8 +75,16 @@ function lockHolder(lockFile: string, staleMs: number): Holder {
     if (ageMs < HOLDER_STAMP_GRACE_MS) return "young";
   }
   holder ??= {};
-  if (!holder.pid || !isPidAlive(holder.pid) || !holder.at || Date.now() - holder.at > staleMs) return "stale";
+  if (!holder.pid || !isPidAlive(holder.pid) || pidReused(holder.pid, holder.started) || !holder.at || Date.now() - holder.at > staleMs) return "stale";
   return { pid: holder.pid, at: holder.at };
+}
+
+/** Whether `pid` is another process than the one that stamped `started`. A stamp without one (a lock that expires by
+ *  age, or an older cast's), and a start nothing can say, read as the same process: a live holder never loses its lock. */
+function pidReused(pid: number, started: unknown): boolean {
+  if (typeof started !== "string" || !started) return false;
+  const now = processStartOf(pid);
+  return now !== null && now !== started;
 }
 
 type Holder = { pid: number; at: number } | "stale" | "young" | "gone";
@@ -372,6 +381,9 @@ export interface FileLockOptions {
   /** The slot waiter's ticket this lock ends (acquireFileSlot), stamped so a racer still seeing the ticket counts its
    *  holder once, as a holder, and not also as a waiter ahead of it. */
   ticket?: string;
+  /** When this process started (processStartOf), for a lock with no staleness bound: its pid alone would keep it held
+   *  for as long as whichever process the OS gave that pid next. */
+  started?: string;
 }
 
 /** Take `lockFile` exclusively. Resolves to the release function. */
@@ -383,7 +395,7 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
   let announced = false;
   let stamp: string;
   for (;;) {
-    stamp = newStamp({ ...(opts.what ? { what: opts.what } : {}), ...(opts.ticket ? { ticket: opts.ticket } : {}) });
+    stamp = newStamp({ ...(opts.what ? { what: opts.what } : {}), ...(opts.ticket ? { ticket: opts.ticket } : {}), ...(opts.started ? { started: opts.started } : {}) });
     const got = tryLock(stamp);
     if (got === "taken") break;
     if (got === "again") continue;
@@ -424,6 +436,13 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
 /** `ticket`, on a holder: the waiting ticket its lock ended (FileLockOptions.ticket). */
 export type SlotEntry = { pid: number; at: number; what?: string; ticket?: string };
 
+/** Where a waiter stands before its arrival counts: ahead of every waiter of a lower rank. */
+export const SLOT_RANK = { usual: 0, ahead: 1, first: 2 } as const;
+export type SlotRank = (typeof SLOT_RANK)[keyof typeof SLOT_RANK];
+type Ticket = Partial<SlotEntry> & { arrived?: number; rank?: number; priority?: boolean };
+/** A ticket's rank; `priority` is how an older cast, waiting beside this one, says it stands ahead. */
+const rankOf = (t: Ticket): number => (typeof t.rank === "number" ? t.rank : t.priority ? SLOT_RANK.ahead : SLOT_RANK.usual);
+
 /** A waiter refreshes its ticket on every try, so a ticket older than this was left by one that died. Its pid alone
  *  cannot say so: the OS hands a dead waiter's pid to another process, and that ticket then stood ahead of every
  *  newcomer for hours. */
@@ -441,7 +460,7 @@ const liveEntries = (files: string[], read: (f: string) => unknown, fresh: (f: s
   files.flatMap((f) => {
     try {
       const e = read(f) as Partial<SlotEntry>;
-      return typeof e.pid === "number" && isPidAlive(e.pid) && fresh(f) ? [{ pid: e.pid, at: Number(e.at) || 0, ...(e.what ? { what: String(e.what) } : {}), ...(e.ticket ? { ticket: String(e.ticket) } : {}) }] : [];
+      return typeof e.pid === "number" && isPidAlive(e.pid) && !pidReused(e.pid, (e as { started?: unknown }).started) && fresh(f) ? [{ pid: e.pid, at: Number(e.at) || 0, ...(e.what ? { what: String(e.what) } : {}), ...(e.ticket ? { ticket: String(e.ticket) } : {}) }] : [];
     } catch {
       return [];
     }
@@ -463,19 +482,18 @@ export function listFileSlots(dir: string): { holding: SlotEntry[]; waiting: Slo
 /** When a waiter arrived, to the microsecond, comparable across processes: `at` alone ties for two arrivals in one ms. */
 const arrivalNow = (): number => performance.timeOrigin + performance.now();
 
-/** The tickets of live waiters in `waitingDir` that stand ahead of `ticket`: those that came before it (arrival, then
- *  file name), with a priority waiter ahead of every other kind and behind only priority waiters that came first. */
-function waitersAhead(waitingDir: string, ticket: string, arrived: number, onlyPriority = false): string[] {
+/** The tickets of live waiters in `waitingDir` that stand ahead of `ticket`: those of a higher rank, and of its own
+ *  rank those that came before it (arrival, then file name). */
+function waitersAhead(waitingDir: string, ticket: string, arrived: number, rank: number): string[] {
   const mine = path.basename(ticket);
   let names: string[] = [];
   try { names = fs.readdirSync(waitingDir).filter((f) => f.endsWith(".json") && f !== mine); } catch { return []; }
   return names.filter((name) => {
     try {
-      const e = JSON.parse(fs.readFileSync(path.join(waitingDir, name), "utf-8")) as Partial<SlotEntry> & { arrived?: number; priority?: boolean };
-      if (onlyPriority && !e.priority) return false;
+      const e = JSON.parse(fs.readFileSync(path.join(waitingDir, name), "utf-8")) as Ticket;
       const theirs = Number(e.arrived ?? e.at) || 0;
-      const before = (!onlyPriority && !!e.priority) || theirs < arrived || (theirs === arrived && name < mine);
-      return typeof e.pid === "number" && isPidAlive(e.pid) && ticketFresh(path.join(waitingDir, name)) && before;
+      const before = rankOf(e) !== rank ? rankOf(e) > rank : theirs < arrived || (theirs === arrived && name < mine);
+      return before && typeof e.pid === "number" && isPidAlive(e.pid) && ticketFresh(path.join(waitingDir, name));
     } catch {
       return false; // gone, or mid-write: a ticket is written before its owner's first try, so it is not ahead yet
     }
@@ -493,7 +511,8 @@ function waitersAhead(waitingDir: string, ticket: string, arrived: number, onlyP
  */
 export async function acquireFileSlot(
   dir: string,
-  slots: number,
+  /** How many places; asked before every try when a function, for a wait that outlasts a change of the cap. */
+  slots: number | (() => number),
   opts: {
     waitMs?: number; onWait?: () => void; describe?: string; what?: string; signals?: boolean;
     /** How many of the slots the machine can hold now (fewer when memory is short), asked before every try: a place
@@ -503,8 +522,10 @@ export async function acquireFileSlot(
     stop?: () => boolean;
     /** How long a waiter sleeps between tries (default 1 s). */
     pollMs?: number;
-    /** Only other priority waiters stand ahead of this one, and it stands ahead of every waiter that is not one. */
-    priority?: boolean;
+    /** Where this waiter stands (SLOT_RANK, default usual), asked before every try: it can be moved up while it waits. */
+    rank?: () => SlotRank;
+    /** After every try that found no place: how many live waiters stand ahead of this one. */
+    onAhead?: (ahead: number) => void;
   } = {},
 ): Promise<() => void> {
   const deadline = Date.now() + (opts.waitMs ?? Number.POSITIVE_INFINITY);
@@ -512,10 +533,19 @@ export async function acquireFileSlot(
   const ticket = path.join(waitingDir, `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
   const arrived = arrivalNow();
   const leave = () => fs.rmSync(ticket, { force: true });
+  let rank: SlotRank = opts.rank?.() ?? SLOT_RANK.usual;
+  const at = Date.now();
+  // Renamed over, so a waiter that reads it while this one moves up finds a whole ticket. `priority` is for an older cast.
+  const writeTicket = () => {
+    const next = `${ticket}.next`;
+    fs.writeFileSync(next, JSON.stringify({ pid: process.pid, at, arrived, rank, ...(opts.what ? { what: opts.what } : {}), ...(rank > SLOT_RANK.usual ? { priority: true } : {}) }), { mode: 0o600 });
+    fs.renameSync(next, ticket);
+  };
+  const started = processStartOf(process.pid) ?? undefined;
   let announced = false;
   try {
     fs.mkdirSync(waitingDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(ticket, JSON.stringify({ pid: process.pid, at: Date.now(), arrived, ...(opts.what ? { what: opts.what } : {}), ...(opts.priority ? { priority: true } : {}) }), { mode: 0o600 });
+    writeTicket();
     process.once("exit", leave);
     for (;;) {
       if (opts.stop?.()) throw new Error(`the wait for ${opts.describe ?? "a slot"} was given up`);
@@ -525,25 +555,32 @@ export async function acquireFileSlot(
       } catch {
         /* a ticket that cannot be stamped reads as gone to others, never as ahead */
       }
-      const room = Math.min(slots, opts.room?.() ?? slots);
+      const wanted = opts.rank?.() ?? rank;
+      if (wanted !== rank) {
+        rank = wanted;
+        writeTicket();
+      }
+      const places = typeof slots === "function" ? slots() : slots;
+      const room = Math.min(places, opts.room?.() ?? places);
       // The queue first, then the holders, each counted once: a waiter whose lock names a ticket read here is a holder,
       // and one that took its place between the reads still shows in one of them (its ticket goes only after its lock).
-      const ahead = waitersAhead(waitingDir, ticket, arrived, opts.priority);
+      const ahead = waitersAhead(waitingDir, ticket, arrived, rank);
       const holding = listFileSlots(dir).holding;
       const free = room - holding.length;
       const open = free > 0 && ahead.filter((t) => !holding.some((h) => h.ticket === t)).length < free ? room : 0;
       for (let i = 0; i < open; i++) {
         try {
-          return await acquireFileLock(path.join(dir, `slot-${i}.lock`), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, describe: opts.describe, what: opts.what, signals: opts.signals, ticket: path.basename(ticket) });
+          return await acquireFileLock(path.join(dir, `slot-${i}.lock`), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, describe: opts.describe, what: opts.what, signals: opts.signals, ticket: path.basename(ticket), started });
         } catch {
           /* held by a live process */
         }
       }
-      if (Date.now() > deadline) throw new Error(`all ${slots} ${opts.describe ?? "slots"} are taken; try again later`);
+      if (Date.now() > deadline) throw new Error(`all ${places} ${opts.describe ?? "slots"} are taken; try again later`);
       if (!announced) {
         announced = true;
         opts.onWait?.();
       }
+      opts.onAhead?.(ahead.filter((t) => !holding.some((h) => h.ticket === t)).length);
       await sleep(opts.pollMs ?? 1_000);
     }
   } finally {

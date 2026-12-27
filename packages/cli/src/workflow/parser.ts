@@ -567,7 +567,7 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
       errors.push(`Command node '${node.id}' has no script attribute`);
     }
     if (node.machine_slot !== undefined) {
-      if (node.type !== "command") errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: only a command station (shape=parallelogram) takes a machine slot`);
+      if (node.type !== "command" && node.type !== "parallel_fanout") errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: only a command station (shape=parallelogram), or a fan-out (shape=component) for its whole round, takes a machine slot`);
       else {
         const problem = machineSlotProblem(node.machine_slot);
         if (problem) errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: ${problem}`);
@@ -576,7 +576,8 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     // The name is the incident's key (convex flowStops.ts): one spelling, so two flows naming one breakage meet.
     if (typeof node.shared === "string" && !/^[a-z0-9_]+$/.test(node.shared)) errors.push(`${node.id} [shared="${node.shared}"]: name the breakage in lowercase letters, digits and _ (shared="main_red"), or shared=true for the exit's own id`);
     if (node.resume !== undefined && !node.stop) errors.push(`${node.id} [resume="${node.resume}"]: only a stop exit (stop=) says where a run stopped there resumes`);
-    if (node.no_slot !== undefined && node.machine_slot === undefined) errors.push(`${node.id} [no_slot="${node.no_slot}"]: only a station that takes a machine slot (machine_slot=) can end no_slot`);
+    if (node.no_slot !== undefined && node.type === "parallel_fanout") errors.push(`${node.id} [no_slot="${node.no_slot}"]: a fan-out waits for its machine slot until it has one, so it never ends no_slot`);
+    else if (node.no_slot !== undefined && node.machine_slot === undefined) errors.push(`${node.id} [no_slot="${node.no_slot}"]: only a station that takes a machine slot (machine_slot=) can end no_slot`);
     if (node.type === "call" && !node.prompt) {
       errors.push(`Call node '${node.id}' has no prompt attribute`);
     }
