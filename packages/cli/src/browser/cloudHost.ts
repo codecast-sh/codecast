@@ -37,7 +37,7 @@ import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
-import { isCiReservation } from "@codecast/shared/contracts";
+import { isCiReservation, isRecordsReservation } from "@codecast/shared/contracts";
 import type { HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
@@ -235,6 +235,16 @@ export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
  */
 export async function reachableCredentialHosts(also: RemoteHost[] = []): Promise<RemoteHost[]> {
   return reachableRemoteHosts(also, sshReachable, credentialPushHosts((await hostReservations()).map((r) => r.host)));
+}
+
+/**
+ * The reachable hosts the agent-login bundle goes to: those of reachableCredentialHosts but machines kept for their
+ * records (isRecordsReservation), which are left out before any connection is tried. The reservation is the one
+ * hostReservations reads, or the last one it recorded while the server is out of reach.
+ */
+export async function reachableAgentAuthHosts(also: RemoteHost[] = [], deps: { reach?: (h: RemoteHost) => Promise<boolean>; rows?: () => Promise<ReservationRow[]> } = {}): Promise<RemoteHost[]> {
+  const hosts = credentialPushHosts((await hostReservations(deps.rows)).map((r) => r.host)).filter((h) => !isRecordsReservation({ reserved_for: h.reservedFor }));
+  return reachableRemoteHosts(also, deps.reach ?? sshReachable, hosts);
 }
 
 /** resolveCloudHost with no host named, from fresh reservations. */
