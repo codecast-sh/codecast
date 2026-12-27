@@ -8,6 +8,7 @@
 // run's card, a card from before a task's close took back its cards
 // (sessionDecisions.withdrawClosedTaskAsks), or one whose close skipped that.
 // A killed or ended session is not told; the sweep counts its cards instead.
+// A card whose own time to answer has passed is told about here too (tellPassed.ts).
 import { v } from "convex/values";
 import { internalMutation } from "./functions";
 import type { Doc } from "./_generated/dataModel";
@@ -18,6 +19,7 @@ import { SUPERSEDED_WORDS, type Superseded } from "@codecast/shared/contracts/su
 import { decisionSuperseded, newLineMemo } from "./lib/superseded";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { enqueuePendingMessage } from "./pendingMessages";
+import { tellPassed } from "./tellPassed";
 
 const PAGE = 100;
 
@@ -69,6 +71,8 @@ export const tellHiddenCards = internalMutation({
     const memo = newLineMemo();
     const told: string[] = [];
     const unreached: string[] = [];
+    const passed: string[] = [];
+    const now = Date.now();
     const tell = async (d: Doc<"session_decisions">, session: Doc<"conversations"> | null, from: Doc<"users">["_id"], client_id: string, body: string, name: string) => {
       const handle = d.short_id ?? String(d._id);
       if (!reachable(session)) return void unreached.push(handle);
@@ -81,6 +85,7 @@ export const tellHiddenCards = internalMutation({
       );
     };
     for (const d of rows) {
+      if (await tellPassed(ctx, d, now)) passed.push(d.short_id ?? String(d._id));
       const run: Doc<"workflow_runs"> | null = d.workflow_run_id ? await ctx.db.get(d.workflow_run_id) : null;
       const task: Doc<"tasks"> | null = d.task_id ? await ctx.db.get(d.task_id) : run?.task_id ? await ctx.db.get(run.task_id) : null;
       const sender = run ? runSenderName(run.workflow_name ?? "flow", task?.short_id) : "codecast";
@@ -96,6 +101,6 @@ export const tellHiddenCards = internalMutation({
       await tell(d, session, run?.user_id ?? session?.user_id ?? d.user_id, `card-task-closed:${d._id}`, closedTaskLine(d, task, run), sender);
     }
     if (rows.length === PAGE) await ctx.scheduler.runAfter(0, (internal as any).hiddenCards.tellHiddenCards, { after: rows[rows.length - 1].created_at });
-    return { read: rows.length, told, unreached };
+    return { read: rows.length, told, unreached, passed };
   },
 });

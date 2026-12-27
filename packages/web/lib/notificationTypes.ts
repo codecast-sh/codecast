@@ -54,6 +54,7 @@ export const socialTypes = new Set([
   "decision_waiting",
   // A comment on a decision you own or discuss.
   "decision_comment",
+  "decision_time_moved",
   "team_join_request",
   "team_join_approved",
   "passkey_changed",
@@ -145,6 +146,7 @@ export const typeLabels: Record<string, string> = {
   decision_assigned: "gave you decisions in your areas",
   decision_waiting: "needs your decision",
   decision_comment: "commented on a decision",
+  decision_time_moved: "needs an answer sooner",
   team_join_request: "asked to join your team",
   team_join_approved: "let you into a team",
   passkey_changed: "changed your passkeys",
@@ -201,6 +203,7 @@ export const typeColors: Record<string, string> = {
   decision_assigned: "text-sol-yellow",
   decision_waiting: "text-sol-orange",
   decision_comment: "text-sol-blue",
+  decision_time_moved: "text-sol-orange",
   team_join_request: "text-sol-violet",
   team_join_approved: "text-sol-violet",
   passkey_changed: "text-red-400",
