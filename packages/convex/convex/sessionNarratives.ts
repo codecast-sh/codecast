@@ -135,7 +135,7 @@ export const start = internalQuery({
     const row = await readNarrativeRow(ctx, args.conversation_id);
     const conversation = await ctx.db.get(args.conversation_id);
     if (!row || !conversation || row.status !== "pending" || row.asked_at !== args.ask) return null;
-    return { count: conversation.message_count, previous: row.narrative ?? null, record: await recordOf(ctx, args.conversation_id) };
+    return { owner: conversation.user_id, count: conversation.message_count, previous: row.narrative ?? null, record: await recordOf(ctx, args.conversation_id) };
   },
 });
 

@@ -9,7 +9,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { ActionCtx } from "./_generated/server";
 import { streamMessageRows } from "./conversations";
-import { callModelMetered, type SurfaceRequest } from "./lib/anthropic";
+import { callModelMetered, estimatedUsage, type SurfaceRequest } from "./lib/anthropic";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { scanCursorValidator, type ScanCursor } from "./lib/conversationRead";
 import { CHAPTER_CHARS, MAX_CHAPTERS, RECENT_CHARS, boundRecord, chapterRequest, costOf, costOfLines, cutChapter, lineOf, narrativeRequest, readChapter, readNarrative, type ChapterNote, type Narrative, type NarrativeRecord, type RecordLine } from "./lib/sessionNarrative";
@@ -94,7 +94,7 @@ async function readLines(ctx: ActionCtx, id: Id<"conversations">, from: { after?
   return { lines: [...opening, ...newest.reverse()] };
 }
 
-type Start = { count: number; previous: Doc<"session_narratives">["narrative"] | null; record: Doc<"session_narrative_records"> | null } | null;
+type Start = { owner: Id<"users">; count: number; previous: Doc<"session_narratives">["narrative"] | null; record: Doc<"session_narrative_records"> | null } | null;
 
 /** The overview on the row as the model wrote it, for the next write to keep what still holds. */
 const asWritten = (o: NonNullable<Doc<"session_narratives">["narrative"]>): Partial<Narrative> => ({
@@ -109,8 +109,16 @@ export const write = internalAction({
   args: { conversation_id: v.id("conversations"), ask: v.number() },
   handler: async (ctx, { conversation_id, ask }): Promise<void> => {
     const settle = (result: object) => ctx.runMutation((internal as any).sessionNarratives.settle, { conversation_id, ask, ...result });
-    const model = async (request: SurfaceRequest): Promise<string> => {
+    // Every call is counted on the session's owner, failed ones too, so what overviews cost a person in a day can be read in PostHog.
+    const model = async (owner: Id<"users">, kind: "notes" | "overview", request: SurfaceRequest): Promise<string> => {
       const answer = await callModelMetered({ ...request, label: "Session overview", timeout_ms: MODEL_MS, gate: { ctx, scope: { conversationId: conversation_id } } });
+      // A call that timed out or dropped may have been billed without saying so: its prompt stands in.
+      const usage = answer.usage ?? (answer.transient ? estimatedUsage(request.system, request.prompt) : { input_tokens: 0, output_tokens: 0 });
+      await ctx.scheduler.runAfter(0, internal.analytics.capture, {
+        event: "session_overview_model_call",
+        distinctId: owner.toString(),
+        properties: { kind, model: request.model, ok: !!answer.reply, estimated: !answer.usage, ...usage },
+      });
       if (!answer.reply) throw new Error("MODEL_FAILED");
       return answer.reply.text;
     };
@@ -129,7 +137,7 @@ export const write = internalAction({
       }
       for (let i = 0; i < chapters.length; i += AT_ONCE) {
         const batch = chapters.slice(i, i + AT_ONCE);
-        const taken = await Promise.all(batch.map(async (c) => readChapter(await model(chapterRequest(c)), c)));
+        const taken = await Promise.all(batch.map(async (c) => readChapter(await model(from.owner, "notes", chapterRequest(c)), c)));
         if (taken.some((t) => !t)) throw new Error("NOTES_UNREADABLE");
         ({ said, notes } = boundRecord([...said, ...batch.flat().filter((l) => l.from === "person" || l.n === 1).map(withoutRow)], [...notes, ...taken.flatMap((t) => t!)]));
         const last = batch[batch.length - 1].at(-1)!;
@@ -143,7 +151,7 @@ export const write = internalAction({
       // A line in full wins over the note taken from it.
       const shown = new Map<number, RecordLine | ChapterNote>([...notes, ...said, ...record.recent].map((l) => [l.n, l]));
       if (!shown.size) return void (await settle({ error_code: "EMPTY" }));
-      const written = readNarrative(await model(narrativeRequest({ ...record, previous: from.previous ? (asWritten(from.previous) as Narrative) : null })), record);
+      const written = readNarrative(await model(from.owner, "overview", narrativeRequest({ ...record, previous: from.previous ? (asWritten(from.previous) as Narrative) : null })), record);
       if (!written) throw new Error("UNREADABLE");
       const ref = (n: number) => ({ message_id: shown.get(n)!.id, at: shown.get(n)!.at });
       await settle({

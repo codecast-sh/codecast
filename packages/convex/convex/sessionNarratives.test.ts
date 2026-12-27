@@ -2,6 +2,8 @@
 // is a stubbed Messages API, never a real call.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
+import { CODECAST_EVENTS } from "@codecast/shared/analytics";
+import { validateEvent } from "@platform/analytics/catalog";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -156,6 +158,31 @@ describe("session overview", () => {
     expect(row).toMatchObject({ status: "failed", error_code: "UNREADABLE", narrative: { headline: "The mute button works." } });
     await s.touch(s.owner);
     expect(prompts).toHaveLength(2);
+  });
+
+  test("every model call is counted on the owner, a failed one too", async () => {
+    const calls = async () => (await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name.startsWith("analytics")).map((f) => f.args[0] as any);
+    const s = await seed({ long: Math.ceil((CHAPTER_CHARS + RECENT_CHARS) / 1000) });
+    await s.touch(s.mate);
+    await s.settled();
+    const written = await calls();
+    expect(written.length).toBe(prompts.length);
+    expect(new Set(written.map((c) => c.distinctId))).toEqual(new Set([String(s.owner)]));
+    expect(written.map((c) => c.properties.kind).sort()).toEqual([...Array(prompts.length - 1).fill("notes"), "overview"]);
+    expect(written[0].properties).toMatchObject({ ok: true, estimated: false, input_tokens: 10, output_tokens: 5 });
+    for (const c of written) expect(validateEvent(CODECAST_EVENTS, c.event, c.properties).ok).toBe(true);
+
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init: { body: string }) => {
+      if (String(url).endsWith("/v1/messages")) throw new Error("dropped");
+      return real(url as string, init);
+    }) as unknown as typeof fetch;
+    const lost = await seed();
+    await lost.touch(lost.owner);
+    expect((await lost.settled()).status).toBe("failed");
+    const [failed] = (await lost.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name.startsWith("analytics"));
+    expect((failed.args[0] as any).properties).toMatchObject({ kind: "overview", ok: false, estimated: true, output_tokens: 0 });
+    expect((failed.args[0] as any).properties.input_tokens).toBeGreaterThan(100);
   });
 
   test("a long session is put into notes once; the next write reads the notes and only what came since", async () => {
