@@ -646,6 +646,7 @@ describe("which builds embed the macOS helpers", () => {
 // provisionMacHost, the Linux agent box via provisionLinuxHost) go through this
 // one function, so both are driven here with their own host shape.
 describe("pushCodecastConfig", () => {
+  const HELD_CONFIG = { auto_update: false };
   const macHost: RemoteHost = { address: "10.0.0.7", user: "m1", keyPath: "/k", remoteBaseDir: "/Users/m1/work" };
   const linuxHost: RemoteHost = { address: "10.0.0.9", user: "ubuntu", keyPath: "/k", remoteBaseDir: "/home/ubuntu/work", homeDir: "/home/ubuntu" };
   const UNBOUND = "0123abcd";
@@ -671,6 +672,14 @@ describe("pushCodecastConfig", () => {
       expect(minted).toEqual([]);
       expect(shipped[0].host).toBe(host);
       expect(shipped[0].cfg).toMatchObject({ user_id: "u1", auth_token: UNBOUND, convex_url: "https://x.convex.cloud", team_id: "t1", sync_mode: "all" });
+    });
+
+    test(`${kind}: a held machine's push arrives with automatic updates off; any other says nothing about them`, async () => {
+      const { deps, shipped } = harness(encryptToken(UNBOUND), "hostdevice1234");
+      await pushCodecastConfig(host, deps, HELD_CONFIG);
+      await pushCodecastConfig(host, deps);
+      expect(shipped[0].cfg.auto_update).toBe(false);
+      expect(shipped[1].cfg).not.toHaveProperty("auto_update");
     });
 
     test(`${kind}: a bound laptop token is never copied; the host gets a token minted for its device`, async () => {
