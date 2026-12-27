@@ -471,12 +471,16 @@ export interface RestoreResult {
  * natively — git already does this better than a patch can.
  *
  * Returns null when no snapshot exists for the session (the normal case for a
- * source on an older CLI): the caller keeps the plain clone.
+ * source on an older CLI), or when the repository takes none: only a remote
+ * that asks for a sign-in gets new ones (pushWipSnapshot), so one found on
+ * another is old, and restoring it would put the clone behind work pushed
+ * since. The caller keeps the plain clone.
  */
 export async function restoreWipSnapshot(
   cwd: string,
-  opts: { remote: string; conversationId: string },
+  opts: { remote: string; conversationId: string; /** The question asked of the remote's server, for tests. */ fetchImpl?: typeof fetch },
 ): Promise<RestoreResult | null> {
+  if ((await remoteReaders(cwd, opts.remote, opts.fetchImpl)) !== "signed_in") return null;
   const ref = wipRef(opts.conversationId);
   // Fetch into the same ref name locally so the object is reachable and named.
   if ((await gitTry(cwd, ["fetch", "--force", opts.remote, `${ref}:${ref}`])) === null) return null;
