@@ -32,6 +32,7 @@ function deps(overrides: Partial<GitPlaneDeps> = {}): GitPlaneDeps & { usable: s
     resolveCanonical: async () => undefined,
     onRemoteUsable: (root) => usable.push(root),
     log: () => {},
+    refreshReservation: async () => {},
     ...overrides,
   };
 }
