@@ -3891,12 +3891,15 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     [conversation?._id],
   );
   // The server's view of this conversation's queued sends, read while any wait: a held one says why under its bubble.
-  const hasPendingSends = useInboxStore((s) => (s.pendingMessages[conversation?._id ?? ''] ?? []).length > 0);
+  const hasPendingSends = useInboxStore((s) => {
+    const cid = conversation?._id ?? '';
+    return (s.pendingMessages[cid] ?? []).length > 0 || !!s.sessions[cid]?.has_pending || !!s.conversations[cid]?.has_pending_messages;
+  });
   const tmuxPane = useInboxStore((s) => (conversation?._id ? ((s.sessions[conversation._id] as any)?.tmux_session ?? (s.conversations[conversation._id] as any)?.tmux_session ?? null) : null) as string | null);
   // Also read while a pane exists, not only while this phone has sends in
   // flight: a message sent from the desktop and held for a dialog must offer
   // the terminal here too.
-  const conversationPending = usePendingMessageStatus(conversation?._id && isConvexId(conversation._id) ? conversation._id : null, hasPendingSends || !!conversation?.has_pending_messages || (!!tmuxPane && !!conversation?.is_own && conversation?.status !== 'completed'));
+  const conversationPending = usePendingMessageStatus(conversation?._id && isConvexId(conversation._id) ? conversation._id : null, hasPendingSends || (!!tmuxPane && !!conversation?.is_own && conversation?.status !== 'completed'));
   // The live terminal, for what the transcript cannot show. A stuck session
   // writes no transcript, so this never waits on recent activity: a pane on
   // a session of yours, in a binary that can draw it, not ended.
