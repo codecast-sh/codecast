@@ -58,16 +58,31 @@ extension AppDelegate {
 
     /// The cookies into the store (replacing the old ones), then the page.
     func proxyInstall(_ cookies: [HTTPCookie]) {
-        let store = Self.proxyDataStore.httpCookieStore
-        for old in proxy.install(cookies) { store.delete(old, completionHandler: nil) }
+        for old in proxy.install(cookies) { proxyDelete(old) }
         let turn = proxy.turn
         shimLog("proxy: \(ProxyCookies.summary(cookies))")
         pageState = nil
-        // The page loads once every cookie is in the store, unless a stop came first.
+        // The store does not promise an order. A delete of an earlier stop that ends late would take
+        // a new cookie of the same name away, so the new ones go in once everything before has ended.
+        proxyWrites.notify(queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.proxy.installing, self.proxy.turn == turn else { return }
+                self.proxyStore(cookies, turn: turn)
+            }
+        }
+    }
+
+    /// Puts the cookies in; the page loads once every one is in the store, unless a stop came first.
+    private func proxyStore(_ cookies: [HTTPCookie], turn: Int) {
         let group = DispatchGroup()
+        let writes = proxyWrites
         for cookie in cookies {
             group.enter()
-            store.setCookie(cookie) { group.leave() }
+            writes.enter()
+            Self.proxyDataStore.httpCookieStore.setCookie(cookie) {
+                group.leave()
+                writes.leave()
+            }
         }
         group.notify(queue: .main) { [weak self] in
             MainActor.assumeIsolated {
@@ -77,15 +92,25 @@ extension AppDelegate {
         }
     }
 
+    /// Every delete goes through here, so that an install can wait for it.
+    private func proxyDelete(_ cookie: HTTPCookie) {
+        let writes = proxyWrites
+        writes.enter()
+        Self.proxyDataStore.httpCookieStore.delete(cookie) { writes.leave() }
+    }
+
     /// Deletes what the store may not keep (ProxyCookies.unwanted): on a stop everything,
     /// and whenever a cookie changes what the rule for the app's state says.
     func proxySweep(all: Bool = false) {
-        let store = Self.proxyDataStore.httpCookieStore
-        store.getAllCookies { [weak self] cookies in
+        let writes = proxyWrites
+        writes.enter()
+        Self.proxyDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+            // Left after its deletes have entered.
+            defer { writes.leave() }
             guard let self else { return }
             let all = all || !(self.proxy.ready || self.proxy.installing)
             for cookie in ProxyCookies.unwanted(cookies, pageHost: self.config.pageUrl.host ?? "", held: self.proxy.held, all: all) {
-                store.delete(cookie, completionHandler: nil)
+                self.proxyDelete(cookie)
             }
         }
     }
@@ -99,8 +124,7 @@ extension AppDelegate {
     /// Deletes the cookies and blanks the page, so nothing of the app runs on a pass it no longer holds.
     /// An answer still on its way can bring another one: the store's observer sweeps again.
     func proxyDrop(stopping: Bool) {
-        let store = Self.proxyDataStore.httpCookieStore
-        for cookie in proxy.drop(stopping: stopping) { store.delete(cookie, completionHandler: nil) }
+        for cookie in proxy.drop(stopping: stopping) { proxyDelete(cookie) }
         pageRetry?.invalidate()
         pageRetry = nil
         let blank = URLRequest(url: URL(string: "about:blank")!)

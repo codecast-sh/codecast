@@ -676,7 +676,9 @@ codecast-sh/codecast#693 ("B").
   includes cookies the proxy set on the app's own requests (a sliding renewal) and
   the page's own. The store's observer sweeps again when an answer still on its way
   brings one. A stop that comes while the cookies are going into the store wins:
-  the page does not load (`ProxyState.stored`). Until the shim holds a cookie the
+  the page does not load (`ProxyState.stored`). New cookies go in only once every
+  earlier change of the store has ended (`proxyWrites`), since a late delete would
+  take a new cookie of the same name with it. Until the shim holds a cookie the
   tray loads nothing either, and a click on it shows the window with the words.
   `{state:"ok"}` after a stop asks again.
 - **Cookies the proxy sets in the app.** They come from the network, past the rules

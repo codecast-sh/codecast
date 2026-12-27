@@ -59,6 +59,18 @@ test("without the cookie the tray loads nothing, and a stop empties the store", 
   assert.match(page, /if self\.proxy\.stored\(turn\) \{ self\.proxyLoadPage\(\) \} else/, "a stop before the cookies are in the store wins");
 });
 
+test("a new cookie goes in only after every earlier change of the store has ended", () => {
+  const page = fs.readFileSync(path.join(SOURCES, "ProxyPage.swift"), "utf8");
+  const part = (from, to) => page.slice(page.indexOf(from), page.indexOf(to));
+  const install = part("func proxyInstall", "private func proxyStore");
+  assert.match(install, /proxyWrites\.notify\(queue: \.main\)[\s\S]*self\.proxy\.installing, self\.proxy\.turn == turn[\s\S]*self\.proxyStore\(cookies, turn: turn\)/);
+  assert.equal(page.match(/\.setCookie\(/g).length, 1, "one place stores a cookie");
+  assert.match(part("private func proxyStore", "private func proxyDelete"), /writes\.enter\(\)[\s\S]*\.setCookie\(cookie\)/);
+  assert.equal(page.match(/httpCookieStore\.delete\(|store\.delete\(/g).length, 1, "one place deletes a cookie, and an install waits for it");
+  assert.match(part("private func proxyDelete", "func proxySweep"), /writes\.enter\(\)[\s\S]*\.delete\(cookie\) \{ writes\.leave\(\) \}/);
+  assert.match(part("func proxySweep", "func proxyLoadPage"), /writes\.enter\(\)[\s\S]*getAllCookies[\s\S]*defer \{ writes\.leave\(\) \}/);
+});
+
 test("the shim's web views use the store that writes nothing, and only apps behind a proxy do", () => {
   const page = fs.readFileSync(path.join(SOURCES, "ProxyPage.swift"), "utf8");
   assert.match(page, /static let proxyDataStore = WKWebsiteDataStore\.nonPersistent\(\)/);

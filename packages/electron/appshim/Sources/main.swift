@@ -86,6 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// The proxy's cookie and what the shim is doing about it (ProxyPage.swift).
     var proxy = ProxyState()
     var proxyCookieObserver: ProxyCookieObserver?
+    /// The changes to the cookie store that have not finished (proxyInstall waits for them).
+    let proxyWrites = DispatchGroup()
     /// The main-frame request of each web view that has no answer yet (proxySignIn).
     var unanswered: [ObjectIdentifier: WKNavigation] = [:]
     lazy var proxyWatchHandler: ProxyWatchHandler = {
