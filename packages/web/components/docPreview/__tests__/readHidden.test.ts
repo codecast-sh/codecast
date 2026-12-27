@@ -177,7 +177,7 @@ describe("a note with a custom mark", () => {
       const own = (id: number, mark: string) => `<w:r>${rPr}${ref(id)}<w:t>${mark}</w:t></w:r>`;
       const next = (id: number, mark: string) => `<w:r>${rPr}${ref(id)}</w:r><w:r>${rPr}<w:t>${mark}</w:t></w:r>`;
       for (const place of [own, next]) {
-        for (const [one, two] of [["*1", "*2"], ["\u20201", "\u20202"]]) {
+        for (const [one, two] of [["*1", "*2"], ["\u20201", "\u20202"], ["*1)", "*2)"], ["\u20201.", "\u20202."], ["*1a", "*1b"], ["*1-1", "*1-2"]]) {
           const data = await read(p(r("Price"), place(2, one), r(" and cost"), place(3, two)), { ...parts, styles });
           expect(marks(data)).toEqual([one, two]);
           expect(data.notes.map((n) => n.label)).toEqual([one, two]);
