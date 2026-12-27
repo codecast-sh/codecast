@@ -84,6 +84,8 @@ enum ClientCertHooks {
         static let complete = NSSelectorFromString("URLSession:task:didCompleteWithError:")
         static let redirect = NSSelectorFromString("URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:")
         static let challenge = NSSelectorFromString("URLSession:task:didReceiveChallenge:completionHandler:")
+        /// The same question for a whole session. Never added: a handler that has it is declined.
+        static let sessionChallenge = NSSelectorFromString("URLSession:didReceiveChallenge:completionHandler:")
     }
 
     private typealias ChallengeBlock = @convention(block) (AnyObject, URLSession, URLSessionTask, URLAuthenticationChallenge, @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) -> Void
@@ -99,7 +101,7 @@ enum ClientCertHooks {
     /// Whether `handler` has every method the fetch hook wraps or adds to, and none that already answers a certificate request.
     static func fetchSelectorsPresent(in handler: AnyClass) -> Bool {
         [Sel.send, Sel.cancel, Sel.invalidate, Sel.complete, Sel.redirect].allSatisfy { class_getInstanceMethod(handler, $0) != nil }
-            && class_getInstanceMethod(handler, Sel.challenge) == nil
+            && [Sel.challenge, Sel.sessionChallenge].allSatisfy { class_getInstanceMethod(handler, $0) == nil }
     }
 
     private final class Companion {

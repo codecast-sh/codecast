@@ -255,6 +255,11 @@ func runHooksTests() {
     class_addMethod(answering, NSSelectorFromString("URLSession:task:didReceiveChallenge:completionHandler:"), imp_implementationWithBlock(answer), "v@:@@@@?")
     objc_registerClassPair(answering)
     check(!ClientCertHooks.fetchSelectorsPresent(in: answering), "a handler that answers certificate requests itself is declined")
+    let sessionAnswering: AnyClass = objc_allocateClassPair(StandInHandler.self, "HookSessionAnsweringHandler", 0)!
+    let sessionAnswer: @convention(block) (AnyObject, URLSession, URLAuthenticationChallenge, @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) -> Void = { _, _, _, done in done(.performDefaultHandling, nil) }
+    class_addMethod(sessionAnswering, NSSelectorFromString("URLSession:didReceiveChallenge:completionHandler:"), imp_implementationWithBlock(sessionAnswer), "v@:@@@?")
+    objc_registerClassPair(sessionAnswering)
+    check(!ClientCertHooks.fetchSelectorsPresent(in: sessionAnswering), "and so is one that answers them for its whole session")
     check(ClientCertHooks.installed().fetch == false, "nothing is installed before a launch arms an origin")
 
     let installed = ClientCertHooks.install()
