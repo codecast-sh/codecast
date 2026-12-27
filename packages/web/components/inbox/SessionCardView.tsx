@@ -606,7 +606,7 @@ export function SessionCardView({
                   </span>
                 )}
                 {needWord && <span data-sv-need className={`shrink-0 text-meta font-semibold ${THREAD_STATE_STATUS_META.blocked.dot}`}>{needWord}</span>}
-                <span className={`min-w-0 text-meta leading-snug text-sol-text-secondary ${sectionStatus === "blocked" ? "line-clamp-2" : "truncate"}`}>
+                <span className={`min-w-0 text-meta ${sectionStatus === "blocked" ? "line-clamp-2" : "truncate"} leading-snug text-sol-text-secondary`}>
                   {stateView.cardLine}
                 </span>
               </div>
