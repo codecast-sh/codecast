@@ -396,12 +396,11 @@ describe("vault values", () => {
 
       const waiting = Array.from({ length: 20 }, () => store.refreshVault());
       held = [{ name: "prod-db", value: "rotated-Db-Pw-000111" }];
-      const rebuild = spyOn(store, "rebuild");
+      const installs = spyOn(store as any, "install");
       land(true);
       await Promise.all(waiting);
-      const matchers = new Set(rebuild.mock.results.map((r) => r.value));
-      expect(matchers.size).toBe(1);
-      expect(matchers.has(first)).toBe(false);
+      expect(installs).toHaveBeenCalledTimes(1);
+      expect(store.rebuild()).not.toBe(first);
       expect(redactKnownValues("opaque-Db-Pw-7731xyz rotated-Db-Pw-000111")).toBe("opaque-Db-Pw-7731xyz [redacted:known:prod-db]");
 
       // A new name for the same value is a change too: the marker carries it.
@@ -444,18 +443,19 @@ describe("one build per change of the Vault", () => {
       if (server.fail) throw new Error("offline");
       return Response.json(url.endsWith("/redaction-version") ? { version: answer.version } : answer);
     }) as unknown as typeof globalThis.fetch;
-    // Each distinct matcher a rebuild left installed is one build.
-    const matchers = new Set<unknown>();
+    // Each installed matcher is one build.
+    let builds = 0;
     const during: { of: (() => void) | null } = { of: null };
     const store = new KnownValueStore({
       ...emptyHome(),
       env: () => { during.of?.(); return {}; },
       vault: vaultRedactionSource({ endpoint: () => ({ siteUrl: "https://b.test", apiToken: "t" }), fetch }),
     });
-    const rebuild = store.rebuild.bind(store);
-    store.rebuild = () => { const m = rebuild(); matchers.add(m); return m; };
+    const inner = store as any;
+    const install = inner.install.bind(store);
+    inner.install = (...args: unknown[]) => { builds++; install(...args); };
     const change = (...secrets: number[]) => { server.version++; server.secrets = secrets; };
-    return { server, store, change, release, during, builds: () => matchers.size, reset: () => matchers.clear() };
+    return { server, store, change, release, during, builds: () => builds, reset: () => { builds = 0; } };
   };
 
   test("twenty callers, one change: one build, and each resolves with the new value in force", async () => {
