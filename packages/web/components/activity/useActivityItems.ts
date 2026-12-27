@@ -106,7 +106,7 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
           status,
           now,
           live,
-          stateLine: threadStateView(own, own.message_count, now)?.cardLine,
+          stateLine: threadStateView(own, own.message_count, now, status === "needs_you" ? "blocked" : undefined)?.cardLine,
           summary: sessionCardSummary(own),
           prompt: null,
           hosted,

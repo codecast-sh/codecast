@@ -57,6 +57,7 @@
     "./contracts/commitDiffs": "./contracts/commitDiffs.ts",
     "./contracts/orgProposal": "./contracts/orgProposal.ts",
     "./contracts/inboxPlacement": "./contracts/inboxPlacement.ts",
+    "./contracts/settleAsk": "./contracts/settleAsk.ts",
     "./contracts/dormantWake": "./contracts/dormantWake.ts",
     "./contracts/sessionActivity": "./contracts/sessionActivity.ts",
     "./contracts/shipRun": "./contracts/shipRun.ts",

@@ -1,3 +1,4 @@
+import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
@@ -8917,6 +8918,7 @@ async function enrichInboxSessionRow(
     inbox_rest: userRestStampOf(conv)?.rest ?? null,
     inbox_rest_at: userRestStampOf(conv)?.at ?? null,
     settle_verdict: isSettleVerdictCurrent(conv) ? (conv.settle_verdict ?? null) : null,
+    settle_ask: currentSettleAsk(conv, isSettleVerdictCurrent(conv)),
     is_pinned: pinned,
     inbox_pinned_at: conv.inbox_pinned_at ?? null,
     inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
@@ -9180,6 +9182,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     last_turn_origin: child.last_turn_origin ?? null,
     loop_state: child.loop_state && child.loop_state.status !== "stopped" ? child.loop_state : null,
     settle_verdict: isSettleVerdictCurrent(child) ? (child.settle_verdict ?? null) : null,
+    settle_ask: currentSettleAsk(child, isSettleVerdictCurrent(child)),
     is_idle: childIsIdle,
     awaiting_input: false,
     is_unresponsive: false,

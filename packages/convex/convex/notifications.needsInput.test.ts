@@ -242,6 +242,8 @@ describe("needs-input push — AskUserQuestion", () => {
     expect(tables.conversations[0].needs_input_notified_key).toBe("5:awaiting_input");
     expect(tables.push_outbox.length).toBe(1);
     expect(tables.push_outbox[0].body).toBe("Deploy to prod?");
+    // The card names the question too.
+    expect(tables.conversations[0]).toMatchObject({ settle_verdict: "needs_input", settle_ask: { need: "answer", text: "Deploy to prod?" } });
   });
 
   test("an answered poll (tool_result is newer) does not push", async () => {

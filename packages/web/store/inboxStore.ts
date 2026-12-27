@@ -1,3 +1,4 @@
+import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
 import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
 import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark"; import { leavesFieldsOut } from "@codecast/shared/contracts/decisionForm";
@@ -836,6 +837,8 @@ export type InboxSession = ToolBlockerRow & {
   // The settle classifier's verdict for the CURRENT settle (server nulls a
   // stale one), consulted only when the agent made no declaration of its own.
   settle_verdict?: "done" | "needs_input" | "machine_wait" | "dormant" | null;
+  /** What that verdict says the session needs from the person. */
+  settle_ask?: SettleAsk | null;
   is_pinned?: boolean;
   // When the user pinned this session (Date.now() ms). Drives a stable order in
   // the Pinned group so cards don't reshuffle on agent status churn.
