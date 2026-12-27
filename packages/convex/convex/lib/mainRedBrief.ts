@@ -145,7 +145,7 @@ export async function brief(ctx: any, h: Doc<"main_ci_runs">, p: MainRedPayload,
     const commit = await commitBySha(ctx, p.repo, p.culprit_sha);
     const conv = await sessionToTell(ctx, commit, h);
     if (conv) await tell(conv);
-    else await task(await memberByLogin(ctx, commit?.author_login, h.workspace), `Fix red ${p.branch}: ${p.culprit_sha.slice(0, 7)} broke CI`);
+    else await task(await memberByLogin(ctx, commit?.author_login, h.workspace), `Fix red ${p.branch}: one commit broke CI`);
   } else if (p.candidates.length <= MAX_BRIEFED_CANDIDATES) {
     for (const sha of p.candidates) {
       const conv = await sessionToTell(ctx, await commitBySha(ctx, p.repo, sha), h);
@@ -153,8 +153,7 @@ export async function brief(ctx: any, h: Doc<"main_ci_runs">, p: MainRedPayload,
     }
   } else {
     const newest = await commitBySha(ctx, p.repo, p.candidates[p.candidates.length - 1]!);
-    const first = p.candidates[0]!.slice(0, 7);
-    await task(await memberByLogin(ctx, newest?.pushed_by, h.workspace), `Find which of ${p.candidates.length} commits broke ${p.branch}: ${first}..${p.culprit_sha.slice(0, 7)}`);
+    await task(await memberByLogin(ctx, newest?.pushed_by, h.workspace), `Find which of ${p.candidates.length} commits broke ${p.branch}`);
   }
   if (now.length) {
     const row = await ctx.db.get(redId);

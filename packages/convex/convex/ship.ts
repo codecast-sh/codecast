@@ -54,6 +54,12 @@ type Gathered = {
   trial: boolean;
 };
 
+/** The ship session's name: the change in words. The target's label opens with its id, which a title never carries. */
+export function shipTitle(got: Pick<Gathered, "facts" | "task" | "work" | "pr">): string {
+  const named = { pull_request: got.pr, task: got.task, conversation: got.work }[got.facts.target.kind];
+  return ["Ship", named?.title?.trim()].filter(Boolean).join(" · ").slice(0, 80);
+}
+
 function profileFacts(project: any): ShipProfileFacts | null {
   const p = project?.line_profile;
   if (!p?.commands) return null;
@@ -288,7 +294,7 @@ export async function startShipCore(
     targetDeviceId,
     projectPath: got.facts.projectPath ?? undefined,
     gitRoot: got.work?.git_root ?? got.facts.projectPath ?? undefined,
-    title: `Ship · ${plan.label}`.slice(0, 80),
+    title: shipTitle(got),
     prompt: shipBrief(plan, got.facts),
     subagentFields: parent ? { parent_conversation_id: parent._id, is_subagent: true } : null,
     spawnerConversationId: opts.requester?._id,

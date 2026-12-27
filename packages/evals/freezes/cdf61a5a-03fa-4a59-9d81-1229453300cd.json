@@ -1,0 +1,26 @@
+{
+  "name": "title worker-brief-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:worker-brief-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:worker-brief-by-id",
+    "title": "title worker-brief-by-id"
+  },
+  "asOf": "2026-01-15T15:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/worker-brief-by-id.json"
+  },
+  "judge": "the title and the short title name the refund amount on annual plans, and carry no task, session, decision, pull request or commit id",
+  "notes": null,
+  "tags": [],
+  "id": "cdf61a5a-03fa-4a59-9d81-1229453300cd",
+  "createdAt": "2026-12-27T19:00:00.000Z"
+}

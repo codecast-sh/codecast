@@ -60,7 +60,7 @@ export async function rollbackCore(ctx: any, userId: Id<"users">, args: { team_i
   const lines = range.commits.map((c) => `- ${c.sha.slice(0, 10)} ${c.message.split("\n")[0].slice(0, 120)}`);
   const captain = await releaseCaptainOf(ctx, args.team_id);
   const task = await createTaskAs(ctx, userId, {
-    title: ending.kind === "revert" ? `Revert what rollback ${asked.short_id} took off production` : `Fix forward what rollback ${asked.short_id} took off production`,
+    title: ending.kind === "revert" ? `Revert what the ${t.name} rollback took off` : `Fix forward what the ${t.name} rollback took off`,
     description: [
       `${by.name} rolled ${t.repository}'s ${t.name} back to ${asked.sha!.slice(0, 10)} (${asked.short_id}): ${reason}`,
       "",

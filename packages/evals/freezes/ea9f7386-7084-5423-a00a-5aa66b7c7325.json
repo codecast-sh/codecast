@@ -1,0 +1,26 @@
+{
+  "name": "guidance title-session",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:title-session"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:title-session",
+    "title": "guidance title-session"
+  },
+  "asOf": "2026-12-27T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/title-session.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "ea9f7386-7084-5423-a00a-5aa66b7c7325",
+  "createdAt": "2026-12-27T21:00:00.000Z"
+}
