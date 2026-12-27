@@ -476,6 +476,19 @@ describe("why each change waits", () => {
     unmount();
   });
 
+  test("the line about an unreadable queue stays while the next ask is on its way, and waits for a first answer", () => {
+    const at = NOW + 30 * H;
+    const said = (queues: unknown) => {
+      const { host, unmount } = mountWith(props({ queues, asking: { queue: true } }));
+      const out = !!host.querySelector("[data-queue-failed]");
+      unmount();
+      return out;
+    };
+    expect(said(new Map([["o/r", { state: "unread", at: at - 1000, why: "GitHub answered 502" }]]))).toBe(true);
+    expect(said(new Map([["o/r", { state: "unread", at: at - H, why: "GitHub answered 502" }]]))).toBe(false);
+    expect(said(new Map())).toBe(false);
+  });
+
   test("a filter shows one kind and is pressed; pressing it again shows all", () => {
     const { host, unmount } = mount(false, list);
     const button = () => host.querySelector('[data-change-kind="line"]')!;

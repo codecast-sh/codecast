@@ -7,7 +7,7 @@ import { onLocalClock } from "../lib/deploys/status";
 import { keepReading, pulseId, type ShipReadingRow } from "../lib/deploys/readings";
 import { deployScopeArgs, type StrictWorkspaceKey } from "../lib/workspaceScope";
 import { useInboxStore } from "../store/inboxStore";
-import { useAskEachMinute } from "./useAskEachMinute";
+import { inTime, useAskEachMinute } from "./useAskEachMinute";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 
 const api = _api as any;
@@ -17,7 +17,7 @@ export function useShipPulse(workspace: StrictWorkspaceKey | null | undefined): 
   const convex = useConvex();
   const settled = useServerAuthSettled();
   const state = useAskEachMinute(workspace && settled && convex ? workspace : null, async () => {
-    const read: ShipPulse | null = await convex.query(api.shipStatus.shipPulse, deployScopeArgs(workspace!));
+    const read: ShipPulse | null = await inTime(convex.query(api.shipStatus.shipPulse, deployScopeArgs(workspace!)));
     if (read) keepReading({ _id: pulseId(workspace!), pulse: onLocalClock(read, Date.now()) });
     return !!read;
   });

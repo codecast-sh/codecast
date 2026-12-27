@@ -23,7 +23,7 @@ import type { MergeQueueRead } from "@codecast/shared/contracts/mergeQueue";
 import type { MergeQueues } from "../../hooks/useMergeQueues";
 import { useInboxStore } from "../../store/inboxStore";
 import { blockedWaitOf, runAskOf, type AskRow, type SessionAsk } from "../../lib/ship/sessionAsk";
-import { CHANGE_KINDS, KIND_WORDS, changeStatus, drivenSteps, evidenceOf, kindCounts, openPrStatus, pulseOf, queueNow, pulseNow, type Asking, type ChangeKind, type ChangeStatus } from "../../lib/deploys/status";
+import { CHANGE_KINDS, KIND_WORDS, changeStatus, drivenSteps, evidenceOf, freshQueue, kindCounts, openPrStatus, pulseOf, queueNow, pulseNow, type Asking, type ChangeKind, type ChangeStatus } from "../../lib/deploys/status";
 import { reviewOnHead } from "../../lib/ship/changePage";
 import { ChangeFacts, RunDetails } from "./ChangeFacts";
 import { RepoTag } from "./RepoFace";
@@ -115,7 +115,7 @@ export function ShippingColumn({ runs, shippers, error, pulse = null, pulseFaile
   const standing = [...moving.map(stand), ...quietStanding.filter(isHeld)];
   const quiet = quietStanding.filter((x) => !isHeld(x));
   const counts = kindCounts(standing.map((x) => x.status));
-  const queuesLost = asking?.queue ? [] : repositories.flatMap((x) => { const read = queueNow(queues?.get(normalizeRepository(x)), now); return read?.state === "unread" ? [`${repositories.length > 1 ? `${x}: ` : ""}${read.why}`] : []; });
+  const queuesLost = repositories.flatMap((x) => { const last = queues?.get(normalizeRepository(x)), read = queueNow(last, now); return read?.state === "unread" && (!asking?.queue || freshQueue(last, now)) ? [`${repositories.length > 1 ? `${x}: ` : ""}${read.why}`] : []; });
   const [only, setOnly] = useState<ChangeKind | null>(null);
   // A filter whose last change moved on shows everything again rather than an empty column.
   const picked = only && counts[only] ? only : null;

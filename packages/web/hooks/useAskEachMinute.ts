@@ -6,12 +6,19 @@ import { subscribeCoarseTick } from "./useCoarseNow";
 import { useWatchEffect } from "./useWatchEffect";
 
 const EVERY_MS = 60_000;
-/** An offline client's call never settles: one unanswered this long counts as failed, and the next minute asks again. */
+/** An offline client's call never settles: one unanswered this long is lost, and the next minute asks again. */
 const LOST_MS = 20_000;
+
+/** The call's answer, or a rejection once it is lost. */
+export function inTime<T>(call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const lost = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("No answer came")), LOST_MS); });
+  return Promise.race([call, lost]).finally(() => clearTimeout(timer));
+}
 
 /**
  * `asking`: an answer is on its way and none was lost since the last one came. `failed`: the last ask was refused or
- * lost, until one is answered. `ask` resolves to whether it was answered. `key` names everything it reads; null (nothing
+ * lost, until one is answered. `ask` resolves to whether it was answered, its calls held to `inTime`. `key` names everything it reads; null (nothing
  * may be asked yet) asks nothing and stays `asking`.
  */
 export function useAskEachMinute(key: string | null, ask: () => Promise<boolean>): { asking: boolean; failed: boolean } {
@@ -27,9 +34,7 @@ export function useAskEachMinute(key: string | null, ask: () => Promise<boolean>
       if (busy || document.visibilityState === "hidden") return;
       busy = true;
       say("asking");
-      let timer: ReturnType<typeof setTimeout>;
-      const lost = new Promise<boolean>((done) => { timer = setTimeout(() => done(false), LOST_MS); });
-      Promise.race([ask(), lost]).then((ok) => say(ok ? "answered" : "failed"), () => say("failed")).finally(() => { clearTimeout(timer); busy = false; });
+      ask().then((ok) => say(ok ? "answered" : "failed"), () => say("failed")).finally(() => { busy = false; });
     };
     go();
     const stop = subscribeCoarseTick(EVERY_MS, go);
