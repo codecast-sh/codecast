@@ -419,6 +419,18 @@ export function cloudCopyFiles(localGitRoot: string, left: string[] = [], opts: 
   });
 }
 
+/** What a start from this checkout copies as setup files and what stays: a file the snapshot left for its name only stays when it is not copied beside it. */
+export function cloudCopyPlan(root: string, skipped: Skipped[] = [], opts: { namedOnly?: boolean } = {}): { files: string[]; stays: Skipped[] } {
+  const kept: string[] = [];
+  const files = cloudCopyFiles(root, kept, opts);
+  const stays = skipped.filter((s) => s.reason !== "credential" || !files.includes(s.path));
+  for (const file of kept) {
+    const rel = path.relative(fs.realpathSync(root), file);
+    if (!stays.some((s) => s.reason === "credential" && s.path === rel)) stays.push({ path: rel, reason: "credential" });
+  }
+  return { files, stays };
+}
+
 const receiveFile = `
 try {
 const fs = require("node:fs"), path = require("node:path");
@@ -496,12 +508,8 @@ export function stageCloudInputs(
   }
   const root = fs.realpathSync(localGitRoot);
   // A start that moved to another machine than the one asked for takes only the credential files the project names.
-  const kept: string[] = [];
-  const files = cloudCopyFiles(root, kept, { namedOnly: opts.moved });
-  const left = [...new Set([
-    ...(opts.seed?.skipped ?? []).filter((s) => s.reason === "credential" && !files.includes(s.path)).map((s) => path.join(root, s.path)),
-    ...kept,
-  ])];
+  const { files, stays } = cloudCopyPlan(root, opts.seed?.skipped, { namedOnly: opts.moved });
+  const left = stays.filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
   reportLeft(left, opts.warn);
   const names = leaveBehindNames();
   if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {

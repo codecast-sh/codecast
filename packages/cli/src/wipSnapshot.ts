@@ -22,10 +22,10 @@
  *    binaries; unpushed commits ride along as ancestors of its parent. Nothing is
  *    reconstructed from tool calls, so bash-mediated and hand edits are included —
  *    the tree is ground truth, an edit log is a story about it.
- * 3. SECRETS CANNOT TRAVEL. `git add -A` respects .gitignore, so a gitignored
- *    .env is excluded by git itself. This is stronger than a deny list: there is
- *    no list to keep current and no bug that could add one. A secret written to
- *    a file git does not ignore (`cast vault get x > creds.json`) is caught
+ * 3. SECRETS STAY. `git add -A` respects .gitignore, and an .env file git does
+ *    not track is left out whether or not anyone ignored it (isEnvFilePath).
+ *    Nothing is pushed unless the remote asks a stranger to sign in
+ *    (remoteReaders.ts). A secret written to another file git does not ignore (`cast vault get x > creds.json`) is caught
  *    before the push instead: knownValuesInPush reads every file the push would
  *    upload for the daemon's known values (the Vault's among them), and the
  *    daemon holds the push back while one is there.
@@ -55,7 +55,7 @@ const execFileAsync = promisify(execFile);
  * `ls-remote --heads` does not list it. Not refs/heads/* — see property 4. */
 export const WIP_REF_PREFIX = "refs/codecast/wip";
 
-export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine. Snapshots of a public repository stay on that machine.";
+export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine. Snapshots stay on that machine when the repository is public or codecast cannot confirm it is private.";
 
 export const BRANCH_TRAILER = "codecast-branch";
 
