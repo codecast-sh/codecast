@@ -1129,6 +1129,7 @@ decides it (`packages/web/lib/deploys/status.ts` `changeStatus`,
 | Moving | a session or a machine is seen at work, or it waits for something that is due |
 | In the merge line | it waits its turn, listed in the line's order |
 | On hold | someone stopped or dropped it, or its task has an open blocker (`blocked_by`, `waits`) |
+| Checking | a reading below that could change its kind is on its way and none recent enough is held |
 
 A kind comes from recorded facts only: codecast's own "Cancelled by user"
 prefix, blockers, the merge line, wakes, times. What a person or an agent
@@ -1152,7 +1153,13 @@ different places:
 - `shipStatus.shipQueue` (asked the same way) reads a repository's own
   merge queue from the commit at `refs/line/queue/main` on GitHub, for a
   viewer who may read that repository. Codecast keeps no copy, so the queue,
-  this page and any script that reads the ref agree.
+  this page and any script that reads the ref agree. A repository codecast has
+  no access to on GitHub answers `no_access`, apart from a read that failed:
+  a stall there still shows, saying that a place in a queue would not.
+
+The two polled readings are kept in the store (`shipReadings`), each stamped
+when it was read, so a revisit draws the last one at once. One older than five
+minutes no longer speaks of now.
 
 Where that queue exists its entry decides the place, the ready time, the test
 group and the hold, before anything the driver's session does: the queue lands

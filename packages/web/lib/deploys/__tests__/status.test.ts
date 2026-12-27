@@ -185,7 +185,7 @@ test("open pull requests: draft on hold, red failed, CI running moves, green wai
   const pr = (extra: object) => openPrStatus({ repository: "o/r", number: 1, title: "x", state: "open", author_github_username: "ana", ...extra } as any, null).kind;
   const all = [pr({ draft: true }), pr({ checks_state: "failure" }), pr({ checks_state: "pending" }), pr({ checks_state: "success" })];
   expect(all).toEqual(["held", "failed", "moving", "person"]);
-  expect(kindCounts(all.map((k) => ({ kind: k })))).toEqual({ stalled: 0, failed: 1, person: 1, limit: 0, unknown: 0, moving: 1, line: 0, held: 1 });
+  expect(kindCounts(all.map((k) => ({ kind: k })))).toEqual({ stalled: 0, failed: 1, person: 1, limit: 0, unknown: 0, moving: 1, line: 0, held: 1, reading: 0 });
 });
 
 test("stations: in order, timed only from both ends, a segment's own node left out", () => {
@@ -262,6 +262,30 @@ describe("the repository's own merge queue", () => {
   test("a queue nobody works is stalled; one with no claim just now is not", () => {
     expect(on(read({ worker: { id: "w", until: NOW - 20 * MIN } })).kind).toBe("stalled");
     expect(on(read({ worker: undefined })).kind).toBe("line");
+  });
+
+  test("a first read still on its way is neither an answer nor a failure, and one that failed is no longer on its way", () => {
+    const say = (o: Partial<Parameters<typeof changeStatus>[1]>, extra: Record<string, unknown> = {}) => changeStatus(driven(extra), { now: NOW, queue: null, pulse: null, ...o });
+    const both = { pulse: true, queue: true };
+    const old = queueOnLocalClock(read(), NOW - 6 * MIN);
+    for (const s of [say({ asking: both }), say({ asking: both, queue: old, pulse: { ...dead, at: NOW - 9 * MIN } }), say({ asking: { pulse: true }, queue: { state: "none", at: NOW } }), say({ asking: { queue: true }, pulse: dead }), say({ asking: both }, { review: { verdict: "approve", at: NOW - MIN } })]) {
+      expect(s).toMatchObject({ kind: "reading", state: { tone: "muted" } });
+      expect(s.why).toStartWith("Reading its ");
+    }
+    // What is known already, and a reading recent enough to speak of now, say so while the next is asked for.
+    expect(say({ asking: both, queue: read() })).toMatchObject({ kind: "line", approved: true });
+    expect(say({ asking: both, queue: { state: "none", at: NOW - 4 * MIN }, pulse: dead }).kind).toBe("stalled");
+    expect(say({ asking: both }, { waiting_on_session: { conversation_id: "s", blocked: true, since: NOW - MIN, note: "Which one?" } }).kind).toBe("person");
+    expect(changeStatus(run({ status: "failed", fail_reason: "x" }), { now: NOW, queue: null, asking: both }).kind).toBe("failed");
+    expect(say({ asking: {} })).toMatchObject({ kind: "unknown" });
+    expect(say({ asking: {} }).why).toContain("could not be read");
+  });
+
+  test("a repository codecast has no access to hides no stall, and says what it could not check", () => {
+    const none = { state: "no_access", at: NOW, why: "Codecast has no GitHub access to this repository" } as const;
+    expect(on(none, dead)).toMatchObject({ kind: "stalled", state: { word: "Stalled" } });
+    expect(on(none, dead).why).toContain("no access to this repository on GitHub");
+    expect(on(none, pulse({ session: life() })).why ?? "").not.toContain("could not be read");
   });
 
   test("a queue that could not be read, was not read yet or was read too long ago is never no place", () => {

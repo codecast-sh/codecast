@@ -29,8 +29,9 @@ import { ageShort } from "../../lib/lineFlow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDeployDetail, useSyncDeployDetail } from "../../hooks/useDeployDetail";
 import { changeGroups, devPushWords, hasChangeNames, originWords, shownNames, type ChangeGroup } from "./deployRecord";
-import { CommitReach, ReachList, ServiceProofs } from "./ChangeFacts";
-import { serviceProof } from "../../lib/deploys/status";
+import { CommitReach, ReachList } from "./ChangeFacts";
+import { ServiceProofs } from "../../lib/deploys/serviceProofs";
+import { serviceProof, type Asking } from "../../lib/deploys/status";
 import { ShippingColumn } from "./ShippingColumn";
 import { RepoTag } from "./RepoFace";
 import { EntityIdPill } from "../EntityIdPill";
@@ -78,6 +79,7 @@ export type DeploysBoardProps = {
   pulseFailed?: boolean;
   /** Each repository's merge queue as last read (hooks/useMergeQueues). */
   queues?: MergeQueues | null;
+  asking?: Asking;
   /** The target repository's pull requests the store holds (Shipping draws the open ones no run carries); null while unread. */
   prs: ReadonlyArray<OpenPr> | null;
   /** The open pull requests could not be read: Shipping says so, and a link is placed without them. */
@@ -230,7 +232,7 @@ export function DeploysBoard(p: DeploysBoardProps) {
       <div className="dpp-body">
         {showShipping ? (
           <div className="dpp-col" data-deploy-col="before">
-            <ShippingColumn runs={runs} shippers={shippers ?? []} error={!!p.shippingError} pulse={p.pulse} pulseFailed={p.pulseFailed} queues={p.queues} prs={p.prs} prsFailed={!!p.prsFailed} checkouts={p.checkouts} repositories={repositories} tagIn={tagged ? t.workspace : null} now={now} me={me} meLogin={p.meLogin} mine={mine} focus={focus} onMain={board.onMain} landedPrs={board.landedPrs} />
+            <ShippingColumn runs={runs} shippers={shippers ?? []} error={!!p.shippingError} pulse={p.pulse} pulseFailed={p.pulseFailed} queues={p.queues} asking={p.asking} prs={p.prs} prsFailed={!!p.prsFailed} checkouts={p.checkouts} repositories={repositories} tagIn={tagged ? t.workspace : null} now={now} me={me} meLogin={p.meLogin} mine={mine} focus={focus} onMain={board.onMain} landedPrs={board.landedPrs} />
           </div>
         ) : null}
         <div className="dpp-col" data-deploy-col="after">

@@ -37,8 +37,9 @@ export interface MergeQueue {
   landed: Array<{ task: string; sha: string; as: string; at: number }>;
 }
 
-/** `none`: the repository keeps no such queue. `unread`: it could not be read, so nothing is known of anyone's place. */
-export type MergeQueueRead = { state: "read"; queue: MergeQueue } | { state: "none"; at: number } | { state: "unread"; at: number; why: string };
+/** `none`: the repository keeps no such queue. `unread`: it could not be read this time, so nothing is known of anyone's
+ *  place. `no_access`: codecast, or the viewer, cannot read the repository on GitHub, which lasts until someone gives it access. */
+export type MergeQueueRead = { state: "read"; queue: MergeQueue } | { state: "none"; at: number } | { state: "unread" | "no_access"; at: number; why: string };
 
 const HOLDS: ReadonlySet<string> = new Set<QueueHoldKind>(["red", "conflict", "moved", "empty", "unread", "dropped", "refused", "unapproved"]);
 const num = (x: unknown): number | null => (typeof x === "number" && Number.isFinite(x) ? x : null);

@@ -468,6 +468,14 @@ describe("why each change waits", () => {
     unmount();
   });
 
+  test("a change on hold counts among those shown, alone too", () => {
+    const held = list.find((r) => r._id === "r-held")!;
+    const { host, unmount } = mountWith(props({ shipping: { runs: [{ ...held, updated_at: NOW }], shippers: [] }, now: NOW + 2 * H }));
+    expect(host.querySelector("[data-deploy-shipping-count]")!.textContent).toBe("1 change");
+    expect(host.textContent).not.toContain("Nothing shipping right now");
+    unmount();
+  });
+
   test("a filter shows one kind and is pressed; pressing it again shows all", () => {
     const { host, unmount } = mount(false, list);
     const button = () => host.querySelector('[data-change-kind="line"]')!;
@@ -494,7 +502,7 @@ describe("why each change waits", () => {
 });
 
 test("the newest deploy reads Live now only once its service answered with its version", async () => {
-  const { ServiceProofs } = await import("../ChangeFacts");
+  const { ServiceProofs } = await import("../../../lib/deploys/serviceProofs");
   const pill = (state: string) => {
     const host = document.createElement("div");
     document.body.appendChild(host);

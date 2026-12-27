@@ -131,6 +131,7 @@ export const DATA_SCOPE = {
   deployLines: "entity",
   shippingRuns: "workspace",
   shippingShippers: "workspace",
+  shipReadings: "entity",
   liveFlows: "workspace",
   sessionFlows: "workspace",
   flowMaps: "workspace",

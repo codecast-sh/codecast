@@ -31,8 +31,9 @@ export const PULSE_FRESH_MS = 5 * 60_000;
 /** A service's live version is read every five minutes; a reading older than this no longer confirms it. */
 export const READ_STALE_MS = 20 * 60_000;
 
-/** In the order the column lists them: what needs someone first, what is on hold on purpose last. */
-export const CHANGE_KINDS = ["stalled", "failed", "person", "limit", "unknown", "moving", "line", "held"] as const;
+/** In the order the column lists them: what needs someone first, what is on hold on purpose after what goes on, and last
+ *  the ones whose signs are still being read for the first time. */
+export const CHANGE_KINDS = ["stalled", "failed", "person", "limit", "unknown", "moving", "line", "held", "reading"] as const;
 export type ChangeKind = (typeof CHANGE_KINDS)[number];
 
 export const KIND_WORDS: Record<ChangeKind, { word: string; sub: string }> = {
@@ -44,6 +45,7 @@ export const KIND_WORDS: Record<ChangeKind, { word: string; sub: string }> = {
   moving: { word: "Moving", sub: "at work, or waiting for something due" },
   line: { word: "In the merge line", sub: "waiting to land; one push can carry several" },
   held: { word: "On hold", sub: "someone stopped or parked it" },
+  reading: { word: "Checking", sub: "reading whether these move" },
 };
 
 /** Who acts next: something that opens (a session, a decision, a task), or a name. */
@@ -108,18 +110,24 @@ function sessionOnClock(x: ShipSession, by: number): ShipSession {
   };
 }
 
-/** The queue as of now: a reading too old to speak of now is one that could not be made. Null: not asked yet. */
+const queueReadAt = (r: MergeQueueRead) => (r.state === "read" ? r.queue.at : r.at);
+const freshQueue = (r: MergeQueueRead | null | undefined, now: number) => !!r && now - queueReadAt(r) <= PULSE_FRESH_MS;
+
+/** The queue as of now: a reading too old to speak of now is one that could not be made. Null: none was made. */
 export function queueNow(r: MergeQueueRead | null | undefined, now: number): MergeQueueRead | null {
-  if (!r) return null;
-  const at = r.state === "read" ? r.queue.at : r.at;
-  return now - at > PULSE_FRESH_MS ? { state: "unread", at, why: `Last read ${mins(now - at)} ago` } : r;
+  if (!r || freshQueue(r, now)) return r ?? null;
+  return { state: "unread", at: queueReadAt(r), why: `Last read ${mins(now - queueReadAt(r))} ago` };
 }
 
-/** The run's signs of life, when they were read recently enough to speak of now. */
-export function pulseOf(pulse: ShipPulse | null | undefined, runId: string, now: number): ShipPulseRun | null {
-  if (!pulse || now - pulse.at > PULSE_FRESH_MS) return null;
-  return pulse.runs.find((r) => r.run_id === runId) ?? null;
-}
+/** The signs of life, when they were read recently enough to speak of now. */
+export const pulseNow = (pulse: ShipPulse | null | undefined, now: number): ShipPulse | null => (pulse && now - pulse.at <= PULSE_FRESH_MS ? pulse : null);
+
+/** The run's own in them. */
+export const pulseOf = (pulse: ShipPulse | null | undefined, runId: string, now: number): ShipPulseRun | null =>
+  pulseNow(pulse, now)?.runs.find((r) => r.run_id === runId) ?? null;
+
+/** Which readings are being asked for with no answer yet. One that failed is not among them. */
+export type Asking = { pulse?: boolean; queue?: boolean };
 
 /** The station the run stands at, as its row reports it. */
 const stationOf = (run: Pick<ShippingRun, "node_statuses" | "current_node_id">) => run.node_statuses.find((n) => n.node_id === run.current_node_id) ?? null;
@@ -173,13 +181,28 @@ function inQueue(e: MergeQueueEntry, q: { of: number; worked_until: number | nul
 }
 
 const UNREAD_PLACE = "The merge queue could not be read, so whether it stands in line is not known.";
+const NO_ACCESS_PLACE = "Codecast has no access to this repository on GitHub, so a place in a merge queue there would not show.";
 
 /**
  * Where a Ship run stands. `queue` is its repository's merge queue, where a landing one session drives waits; what it says
  * of a change comes before what its session does, since a place there outlives the session. `pulse` is the page's last reading of its signs of life: without one, a run that a machine or
  * a session should be working is "unknown". `ask`: the card its session asked a person with.
+ * `asking`: a reading still on its way. What it could change is "reading" until it comes, never called unreadable.
  */
-export function changeStatus(run: ShippingRun, o: { now: number; queue: MergeQueueRead | null; pulse?: ShipPulse | null; ask?: SessionAsk | null }): ChangeStatus {
+export function changeStatus(run: ShippingRun, o: { now: number; queue: MergeQueueRead | null; pulse?: ShipPulse | null; ask?: SessionAsk | null; asking?: Asking }): ChangeStatus {
+  const status = judged(run, o);
+  if (run.status !== "running" || !o.asking) return status;
+  // A place in the queue is judged before anything its session does, so nothing the session shows is final without it.
+  const place = !!o.asking.queue && !freshQueue(o.queue, o.now) && queueDecides(run) && (status.kind === "stalled" || status.kind === "unknown" || status.kind === "moving");
+  const life = !!o.asking.pulse && !pulseNow(o.pulse, o.now) && status.kind === "unknown";
+  if (!place && !life) return status;
+  return { ...status, kind: "reading", state: { word: status.kind === "stalled" ? "Checking" : status.state.word, tone: "muted" }, why: place && !life ? "Reading its place in the merge queue" : "Reading its activity" };
+}
+
+/** A run whose landing one session drives and nobody else holds: the queue's record can say more of it than its session. */
+const queueDecides = (run: ShippingRun) => run.status === "running" && !!stationOf(run)?.driven && !run.waiting_on_session;
+
+function judged(run: ShippingRun, o: { now: number; queue: MergeQueueRead | null; pulse?: ShipPulse | null; ask?: SessionAsk | null }): ChangeStatus {
   const queue = queueNow(o.queue, o.now);
   const q = queue?.state === "read" ? queue.queue : null;
   const entry = q && queueEntryOf(q, run);
@@ -197,7 +220,9 @@ export function changeStatus(run: ShippingRun, o: { now: number; queue: MergeQue
   }
   const status = runStatus(run, o, run.status === "running" ? entry?.hold ?? null : null);
   // Without the queue, a driver gone quiet may have left its change safely in line: that is not a stall anyone has seen.
-  if (queue?.state !== "none" && !q && run.status === "running" && stationOf(run)?.driven && !run.waiting_on_session) {
+  // A repository codecast cannot reach never answers, so there the stall stands, with what it could not check.
+  if (queue?.state !== "none" && !q && queueDecides(run)) {
+    if (queue?.state === "no_access") return status.kind === "stalled" ? { ...status, why: `${status.why}. ${NO_ACCESS_PLACE}` } : status;
     if (status.kind === "stalled") return { ...status, kind: "unknown", state: { word: "Can't tell", tone: "muted" }, why: `${status.why}. ${UNREAD_PLACE}` };
     if (run.review?.verdict === "approve" && status.state.word === APPROVED) return { ...status, state: { ...status.state, word: "Approved" }, why: [status.why, UNREAD_PLACE].filter(Boolean).join(" ") };
   }
@@ -305,7 +330,7 @@ function runStatus(run: ShippingRun, o: { now: number; pulse?: ShipPulse | null;
   const stage = queueHold ? { state: { word: QUEUE_HOLDS[queueHold.kind], tone: "orange" as const }, next: queueHold.kind === "dropped" ? "Nothing: it was decided not to land it" : "Its session deals with it, and it keeps its place in line" } : stageOf(run, base);
   const from = queueHold?.at ?? wait?.since ?? since;
   const reason = queueHold?.why ?? wait?.note ?? null;
-  if (!life) return { kind: "unknown", state: { ...stage.state, tone: "muted" }, why: o.pulse && now - o.pulse.at <= PULSE_FRESH_MS ? "Nothing recorded says whether it is being worked on" : "Its activity could not be read, so whether it moves is not known", owner: worker, next: stage.next, since: from };
+  if (!life) return { kind: "unknown", state: { ...stage.state, tone: "muted" }, why: pulseNow(o.pulse, now) ? "Nothing recorded says whether it is being worked on" : "Its activity could not be read, so whether it moves is not known", owner: worker, next: stage.next, since: from };
   if (!party) {
     // A station with no session is a machine's own work: its heartbeat is the sign, and none was found.
     if (life.machine) return { kind: "moving", state: stage.state, why: queueHold?.why ?? null, owner: null, next: stage.next, since: from };

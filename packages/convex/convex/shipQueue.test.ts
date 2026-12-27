@@ -21,9 +21,10 @@ describe("readMergeQueue", () => {
   });
   test("a viewer without the repository never reaches GitHub", async () => {
     seen.length = 0;
-    expect((await read(null, answer(200, {}))).state).toBe("unread");
-    expect((await read({ team_id: "t" }, answer(200, {}))).state).toBe("unread");
-    expect((await read(app, answer(200, {}), "a/b/../c")).state).toBe("unread");
+    // No access lasts, so it is told apart from a read that failed this time.
+    expect((await read(null, answer(200, {}))).state).toBe("no_access");
+    expect((await read({ team_id: "t" }, answer(200, {}))).state).toBe("no_access");
+    expect((await read(app, answer(200, {}), "a/b/../c")).state).toBe("no_access");
     expect(seen).toEqual([]);
   });
   test("only GitHub's own word that the ref is absent is no queue", async () => {

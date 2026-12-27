@@ -312,14 +312,13 @@ export function sessionTargets(conversationId: string, targets: ReadonlyArray<De
 }
 
 
-/** A target's display order: going out, failed, waiting (most commits first), then the ones whose deploys carried the most commits on record, then by name. */
+/** A target's display order: going out, failed, waiting (most commits first), then the rest by name. */
 export function orderTargets(targets: ReadonlyArray<DeployTargetRow>, deploys: ReadonlyArray<TeamDeployRow>): DeployTargetRow[] {
   const rank: Record<TargetTone, number> = { going: 0, failed: 1, waiting: 2, current: 3, unknown: 4 };
-  const sent = (t: DeployTargetRow) => deploys.reduce((n, d) => n + (d.target === t.name && d.repository === t.repository ? d.commits ?? 0 : 0), 0);
   return [...targets].sort((a, b) => {
     const ta = targetTone(a, targetNow(a, deploys));
     const tb = targetTone(b, targetNow(b, deploys));
-    return rank[ta] - rank[tb] || b.queue.commits - a.queue.commits || sent(b) - sent(a) || a.name.localeCompare(b.name);
+    return rank[ta] - rank[tb] || b.queue.commits - a.queue.commits || a.name.localeCompare(b.name);
   });
 }
 
