@@ -32,13 +32,17 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { ActionCtx, MutationCtx } from "./_generated/server";
 import type { FunctionReturnType } from "convex/server";
-import { action, internalAction, internalMutation, internalQuery, query } from "./functions";
+import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import type { BillingRedirect } from "./billing";
+import { forbidden, getUserOrToken, requireUserOrToken } from "./lib/auth";
 import { siteUrl } from "./lib/siteUrl";
+import { isStaff } from "./lib/staff";
 import {
+  MAX_FREE_CAPACITY_OVERRIDE,
   STARTER_FREE_CAPACITY,
   TEAM_SEATS_KIND,
   countSeats,
+  effectiveFreeCapacity,
   grandfathered,
   isLapsed,
   isSeatPrice,
@@ -97,6 +101,7 @@ export const getSeatState = query({
     if (!team || team.deleted_at) return null;
     const row = await teamSubscriptionRow(ctx, team_id);
     const counts = await countSeats(ctx, team);
+    const freeCapacity = effectiveFreeCapacity(row);
     const plan = seatPlan(row);
     const old = plan === "starter" && grandfathered(row, counts, Date.now(), env.grandfatherUntil);
     return {
@@ -109,11 +114,11 @@ export const getSeatState = query({
       cancel_at_period_end: !!row?.cancel_at_period_end,
       members: counts.members,
       pending: counts.pending,
-      free_capacity: STARTER_FREE_CAPACITY,
+      free_capacity: freeCapacity,
       grandfathered: old,
       grandfathered_until: env.grandfatherUntil ?? null,
-      full: plan === "starter" && !old && counts.members + counts.pending >= STARTER_FREE_CAPACITY,
-      needs_pro: plan === "starter" && !old && counts.members > STARTER_FREE_CAPACITY,
+      full: plan === "starter" && !old && counts.members + counts.pending >= freeCapacity,
+      needs_pro: plan === "starter" && !old && counts.members > freeCapacity,
       team_name: team.name,
       is_admin: membership.role === "admin",
       has_billing: !!row?.stripe_customer_id,
@@ -429,5 +434,123 @@ export const syncSeats = internalAction({
       console.warn(`[seat-billing] team=${team_id} reason=${reason}: seat sync could not reach Stripe: ${error instanceof Error ? error.message : String(error)}`);
       return "refresh_failed";
     }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Staff free-seat overrides
+
+export type StaffSeatTeamRow = {
+  _id: Id<"teams">;
+  name: string;
+  members: number;
+  pending: number;
+  plan: SeatPlan;
+  free_capacity: number;
+  has_override: boolean;
+  free_capacity_set_at: number | null;
+};
+
+/** Staff-only team lookup for `/admin/team-seats`: matches active teams by
+ *  name substring so an operator can pick the exact team by id before changing
+ *  its free seat capacity. Returns no emails, Stripe ids or member lists. */
+export const staffSearchTeamsForSeats = query({
+  args: {
+    query: v.string(),
+    api_token: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    { query: raw, api_token },
+  ): Promise<{ isStaff: boolean; teams: StaffSeatTeamRow[] }> => {
+    const userId = await getUserOrToken(ctx, api_token);
+    if (!userId || !isStaff(await ctx.db.get(userId))) {
+      return { isStaff: false, teams: [] };
+    }
+    const needle = raw.trim().toLowerCase();
+    if (!needle) return { isStaff: true, teams: [] };
+    const matches = (await ctx.db.query("teams").collect())
+      .filter((t) => !t.deleted_at && t.name.toLowerCase().includes(needle))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, 20);
+    const teams = await Promise.all(
+      matches.map(async (team) => {
+        const row = await teamSubscriptionRow(ctx, team._id);
+        const counts = await countSeats(ctx, team);
+        return {
+          _id: team._id,
+          name: team.name,
+          members: counts.members,
+          pending: counts.pending,
+          plan: seatPlan(row),
+          free_capacity: effectiveFreeCapacity(row),
+          has_override: row?.free_capacity !== undefined,
+          free_capacity_set_at: row?.free_capacity_set_at ?? null,
+        };
+      }),
+    );
+    return { isStaff: true, teams };
+  },
+});
+
+/** Staff-only: raise a team's Starter free seat capacity (up to
+ *  `MAX_FREE_CAPACITY_OVERRIDE`), or pass `null` (or `STARTER_FREE_CAPACITY`)
+ *  to clear the override and return to the default Starter limit. Records who
+ *  set it and when on `team_subscriptions`, creating the row if needed. */
+export const setFreeCapacity = mutation({
+  args: {
+    team_id: v.id("teams"),
+    free_capacity: v.union(v.number(), v.null()),
+    api_token: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserOrToken(ctx, args.api_token);
+    const actor = await ctx.db.get(userId);
+    if (!actor || !isStaff(actor)) {
+      throw forbidden("Staff access required");
+    }
+    const team = await ctx.db.get(args.team_id);
+    if (!team || team.deleted_at) {
+      throw new Error("Team not found");
+    }
+    let nextOverride: number | undefined;
+    if (args.free_capacity === null) {
+      nextOverride = undefined;
+    } else {
+      if (
+        !Number.isInteger(args.free_capacity) ||
+        args.free_capacity < STARTER_FREE_CAPACITY ||
+        args.free_capacity > MAX_FREE_CAPACITY_OVERRIDE
+      ) {
+        throw new Error(
+          `free_capacity must be null or an integer between ${STARTER_FREE_CAPACITY} and ${MAX_FREE_CAPACITY_OVERRIDE}`,
+        );
+      }
+      nextOverride = args.free_capacity > STARTER_FREE_CAPACITY ? args.free_capacity : undefined;
+    }
+    const before = await teamSubscriptionRow(ctx, team._id);
+    const beforeCapacity = effectiveFreeCapacity(before);
+    const now = Date.now();
+    await upsertRow(ctx, team._id, {
+      free_capacity: nextOverride,
+      free_capacity_set_by: userId,
+      free_capacity_set_at: now,
+    });
+    const counts = await countSeats(ctx, team);
+    const afterCapacity = nextOverride ?? STARTER_FREE_CAPACITY;
+    console.log(
+      `[seat-billing] staff free_capacity team=${team._id} actor=${userId} ${beforeCapacity} -> ${afterCapacity} members=${counts.members} pending=${counts.pending}`,
+    );
+    return {
+      team_id: team._id,
+      team_name: team.name,
+      members: counts.members,
+      pending: counts.pending,
+      free_capacity_before: beforeCapacity,
+      free_capacity_after: afterCapacity,
+      has_override: nextOverride !== undefined,
+      set_by: userId,
+      set_at: now,
+    };
   },
 });

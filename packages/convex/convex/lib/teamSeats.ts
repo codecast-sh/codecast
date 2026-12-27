@@ -38,6 +38,20 @@ import { internal } from "../_generated/api";
 
 export const STARTER_FREE_CAPACITY = 3;
 
+/** Upper bound for a staff free-seat override (`team_subscriptions.free_capacity`). */
+export const MAX_FREE_CAPACITY_OVERRIDE = 100;
+
+/** Free seat capacity for a team: `STARTER_FREE_CAPACITY`, or a higher staff
+ *  override on its `team_subscriptions` row (capped at `MAX_FREE_CAPACITY_OVERRIDE`). */
+export function effectiveFreeCapacity(
+  row: Pick<Doc<"team_subscriptions">, "free_capacity"> | null | undefined,
+): number {
+  const override = row?.free_capacity;
+  if (typeof override !== "number" || !Number.isFinite(override)) return STARTER_FREE_CAPACITY;
+  const whole = Math.floor(override);
+  return whole > STARTER_FREE_CAPACITY ? Math.min(whole, MAX_FREE_CAPACITY_OVERRIDE) : STARTER_FREE_CAPACITY;
+}
+
 /** `metadata.kind` on a team's seat subscription (and its checkout): how the
  *  shared Stripe webhook tells it from a hosted-assistant plan. */
 export const TEAM_SEATS_KIND = "team_seats";
@@ -127,7 +141,7 @@ export type SeatDecision =
 
 export interface SeatInput {
   on: boolean;
-  row: Pick<Doc<"team_subscriptions">, "subscription_status" | "subscription_read_at" | "refresh_failed_at" | "checkout_started_at" | "checkout_seats" | "grandfathered_at" | "stripe_customer_id"> | null;
+  row: Pick<Doc<"team_subscriptions">, "subscription_status" | "subscription_read_at" | "refresh_failed_at" | "checkout_started_at" | "checkout_seats" | "grandfathered_at" | "stripe_customer_id" | "free_capacity"> | null;
   counts: SeatCounts;
   /** Seats the operation adds: 1 for an invite or a join. */
   adding: number;
@@ -136,15 +150,15 @@ export interface SeatInput {
   grandfatherUntil?: number;
 }
 
-export function seatLimit(code: SeatLimit["code"], counts: SeatCounts): SeatLimit {
+export function seatLimit(code: SeatLimit["code"], counts: SeatCounts, freeCapacity = STARTER_FREE_CAPACITY): SeatLimit {
   return {
     code,
     message: code === "subscription_lapsed"
-      ? `The team's Pro plan has lapsed. Starter is free for up to ${STARTER_FREE_CAPACITY} members and pending invites; renew Pro to add more.`
-      : `Starter is free for up to ${STARTER_FREE_CAPACITY} members and pending invites. Upgrade to Pro to add more.`,
+      ? `The team's Pro plan has lapsed. Starter is free for up to ${freeCapacity} members and pending invites; renew Pro to add more.`
+      : `Starter is free for up to ${freeCapacity} members and pending invites. Upgrade to Pro to add more.`,
     current_seats: counts.members,
     pending_invites: counts.pending,
-    free_capacity: STARTER_FREE_CAPACITY,
+    free_capacity: freeCapacity,
     action_label: code === "subscription_lapsed" ? "Renew Pro" : "Upgrade to Pro",
   };
 }
@@ -167,9 +181,9 @@ export function grandfathered(row: SeatInput["row"], counts: SeatCounts, now: nu
   if (row?.grandfathered_at) return true;
   // Join requests are left out: anyone with a proven address can file one, and
   // they would otherwise push a team over capacity and stamp it for good.
-  // A team that opened checkout has met the gate: seats a checkout let in
-  // while it was landing never grandfather it either.
-  if (row?.stripe_customer_id || row?.checkout_started_at) return false;
+  // A team that opened checkout or holds an explicit staff free_capacity
+  // override has met the gate: seats added under either never grandfather it.
+  if (row?.stripe_customer_id || row?.checkout_started_at || row?.free_capacity !== undefined) return false;
   return counts.members + counts.pending - (counts.requests ?? 0) > STARTER_FREE_CAPACITY;
 }
 
@@ -177,22 +191,23 @@ export function grandfathered(row: SeatInput["row"], counts: SeatCounts, now: nu
  *  seats it is for plus the one seat the upgrade was opened to add, so an
  *  abandoned checkout cannot admit a crowd. The window opens once per team
  *  until a subscription lands (teamBilling.markCheckoutStarted). */
-function checkoutCovers(row: SeatInput["row"], counts: SeatCounts, adding: number, now: number): boolean {
+function checkoutCovers(row: SeatInput["row"], counts: SeatCounts, adding: number, now: number, freeCapacity: number): boolean {
   if (!row?.checkout_started_at || now - row.checkout_started_at >= CHECKOUT_GRACE_MS) return false;
-  return counts.members + adding <= Math.max(STARTER_FREE_CAPACITY, row.checkout_seats ?? 0) + 1;
+  return counts.members + adding <= Math.max(freeCapacity, row.checkout_seats ?? 0) + 1;
 }
 
 /** The pure decision; `checkSeat` adds the reads, the stamp and the log. */
 export function decideSeat({ on, row, counts, adding, now, grandfatherUntil }: SeatInput): SeatDecision {
   if (!on) return { kind: "allowed", plan: "starter", why: "billing_off" };
   if (seatPlan(row) === "pro") return { kind: "allowed", plan: "pro", why: "subscribed" };
-  if (counts.members + counts.pending + adding <= STARTER_FREE_CAPACITY) return { kind: "allowed", plan: "starter", why: "within_free" };
+  const freeCapacity = effectiveFreeCapacity(row);
+  if (counts.members + counts.pending + adding <= freeCapacity) return { kind: "allowed", plan: "starter", why: "within_free" };
   if (grandfathered(row, counts, now, grandfatherUntil)) return { kind: "allowed", plan: "starter", why: "grandfathered" };
   const status = row?.subscription_status;
   if (row?.refresh_failed_at && row.refresh_failed_at > (row.subscription_read_at ?? 0)) return { kind: "fail_open", why: "plan_unconfirmed" };
   if (status === "incomplete") return { kind: "fail_open", why: "payment_processing" };
-  if (!isLapsed(status) && checkoutCovers(row, counts, adding, now)) return { kind: "fail_open", why: "checkout_pending" };
-  return { kind: "blocked", limit: seatLimit(isLapsed(status) ? "subscription_lapsed" : "upgrade_required", counts) };
+  if (!isLapsed(status) && checkoutCovers(row, counts, adding, now, freeCapacity)) return { kind: "fail_open", why: "checkout_pending" };
+  return { kind: "blocked", limit: seatLimit(isLapsed(status) ? "subscription_lapsed" : "upgrade_required", counts, freeCapacity) };
 }
 
 type Ctx = QueryCtx | MutationCtx;

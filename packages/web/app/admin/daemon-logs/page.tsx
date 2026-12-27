@@ -6,6 +6,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import type { FunctionReturnType } from "convex/server";
 import { AuthGuard } from "../../../components/AuthGuard";
+import { AdminTabs, TeamSeatsPanel } from "../../../components/admin/TeamSeatsPanel";
 import { toast } from "sonner";
 import { Button } from "../../../components/ui/button";
 
@@ -525,6 +526,8 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 }
 
 function AdminDaemonLogs() {
+  const [adminTab, setAdminTab] = useState<"logs" | "seats">(() =>
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "seats" ? "seats" : "logs");
   const [selectedUserId, setSelectedUserId] = useState<Id<"users"> | undefined>();
   const [levelFilter, setLevelFilter] = useState<LogLevel | "all">("all");
   const [timeFilter, setTimeFilter] = useState<TimeFilter>("24h");
@@ -634,17 +637,17 @@ function AdminDaemonLogs() {
         {/* Header */}
         <div className="flex items-center gap-4 mb-4">
           <h1 className="text-lg font-medium tracking-tight">Daemon Admin</h1>
-          <div className="flex items-center gap-3 text-xs text-sol-text-muted tabular-nums">
-            <span>
-              <span className="text-sol-green">{onlineTotal}</span>/{totalUsers} online
-            </span>
-            <span className="text-sol-text-dim">|</span>
-            <span>{filteredLogs.length} logs</span>
-          </div>
+          <AdminTabs tab={adminTab} onTab={setAdminTab} />
+          {adminTab === "logs" && (
+            <div className="flex items-center gap-3 text-xs text-sol-text-muted tabular-nums">
+              <span><span className="text-sol-green">{onlineTotal}</span>/{totalUsers} online</span>
+              <span className="text-sol-text-dim">|</span>
+              <span>{filteredLogs.length} logs</span>
+            </div>
+          )}
         </div>
 
-        {/* Stats row: a window card applies that window */}
-        {stats && (
+        {adminTab === "logs" && stats && (
           <div className="grid grid-cols-[1fr_1fr_1fr_1.6fr] gap-3">
             {([
               { label: "1h", data: stats.lastHour },
@@ -704,7 +707,10 @@ function AdminDaemonLogs() {
         )}
       </div>
 
-      {/* Main grid: each column scrolls on its own inside the viewport */}
+      {adminTab === "seats" ? (
+        <div className="flex-1 min-h-0 overflow-y-auto"><TeamSeatsPanel /></div>
+      ) : (
+      /* Main grid: each column scrolls on its own inside the viewport */
       <div className="flex-1 min-h-0 w-full max-w-[1600px] mx-auto px-6 pb-6 grid grid-cols-[minmax(13rem,320px)_minmax(0,1fr)] gap-4">
         {/* Users */}
         <div className="flex flex-col min-h-0 bg-sol-bg-alt rounded-lg border border-sol-border overflow-hidden">
@@ -866,6 +872,7 @@ function AdminDaemonLogs() {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

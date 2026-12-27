@@ -705,6 +705,13 @@ export default defineSchema({
     // The team was already over the free capacity when seat billing first
     // judged it: it keeps adding seats without a plan.
     grandfathered_at: v.optional(v.number()),
+    // Staff override (teamBilling.setFreeCapacity): raises this team's Starter
+    // free seat capacity above STARTER_FREE_CAPACITY (members + pending
+    // invites), up to MAX_FREE_CAPACITY_OVERRIDE. Overrides the default cap
+    // and a lapsed plan up to this many seats; cleared with null.
+    free_capacity: v.optional(v.number()),
+    free_capacity_set_by: v.optional(v.id("users")),
+    free_capacity_set_at: v.optional(v.number()),
   })
     .index("by_team", ["team_id"])
     .index("by_customer", ["stripe_customer_id"]),
