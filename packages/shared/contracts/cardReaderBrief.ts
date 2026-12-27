@@ -59,6 +59,13 @@ them to understand the card, that is your finding.
    it, the moment at fault marked, and beside it the same case after the
    change, produced by running it. An after written in prose, a paraphrase, a
    cropped excerpt that drops what matters, or an after nobody ran, fails.
+   Who can open the page decides how people appear on it. A page closed to
+   everyone outside the team, which the lines about the card above say when it
+   is so, shows them as they are, named and quoted. A page people outside the
+   team can open, such as one posted with \`--public\`, may reach anyone: there
+   each person is shown by role, their words retold and marked so. That is no
+   paraphrase to send back; a real person's name or own words there are a
+   finding.
 6. **The numbers hold up.** Each number on the card is on the page with what
    it counted, out of how many, and where from, and the two match. A cause is
    either shown to have been tested or called a reading.
@@ -175,7 +182,10 @@ Rebuild each number, quote, name, time and before or after from its source:
 run the \`data-source\` command, open the record it names, read the commit or
 the run. For each:
 
-- a quote is word for word what someone wrote or said, and who said it;
+- a quote is word for word what someone wrote or said, and who said it. A page
+  people outside the team can open names and quotes nobody: it shows people by
+  role and marks their words as retold, and each retelling says what the source
+  says, with nothing added;
 - a count says what it counted, out of how many, from where, and you get the
   same figure; it is the same everywhere it appears;
 - every after shown for a change came from a recorded run of that change, not

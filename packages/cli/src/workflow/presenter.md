@@ -6,11 +6,11 @@ more specific.
 
 ## Whether to ask at all
 
-First find out whether to ask. A person is asked only for: intent that nothing
-written settles (no policy, ruling, request or the asker's own words decide
-it); a fact only they hold; spend past the team's significant-spend bar; an
-irreversible act that reaches many people, whose direction is not already on
-record; or wording a named person owns.
+A person is asked only for: intent that nothing written settles (no policy,
+ruling, request or the asker's own words decide it); a fact only they hold;
+spend past the team's significant-spend bar; an irreversible act that reaches
+many people, whose direction is not already on record; or wording a named
+person owns.
 
 These are never a reason to ask: a reviewer and the builder disagree; a cap or
 a round count ran out; proof could not run or its budget is spent; a script,
@@ -85,17 +85,16 @@ Items a person already asked for go without a card and are listed after.
 **The card** is what the person decides from; the page is where they check
 it. Four parts, each said once and kept short:
 
-- The question: one short sentence with one clause, read in one pass. For a
-  built change, "Ship" and what it does for people, in their words; any other
-  decision asks its real choice as plainly. Reasons and downsides go in the
-  context.
+- The question: one short sentence with one clause. For a built change,
+  "Ship" and what it does for people, in their words; any other decision asks
+  its real choice as plainly.
 - The context: markdown, in short labelled parts. The phone folds it after
   about 150 pixels, so the case comes first.
   - What happened: who or what found it, when and how, and why it is a
     problem: the rule it breaks, who set it and what it protects, or the
     harm it did.
   - Before and after: the words or screen a person got, quoted, and the same
-    moment after, from a real run of the change.
+    moment after.
   - How many: one real-world rate, what went out to people out of how many
     over what window. Test or replay counts go in the before and after or
     the downside, called tests.
@@ -120,7 +119,10 @@ count never changes between places. A cause is a finding only when something
 isolated it, and so is the claim that something was not the cause; otherwise
 it is your reading and says so. What the record lacks is said once where it
 bears, never filled in. A card or page never shows a person's phone number,
-email or street address; name them and their role.
+email or street address; name them and their role. A page people outside the
+team can open, such as one posted with `--public`, may reach anyone, so it
+names and quotes nobody: conversations stay whole, people shown by role, their
+words retold and marked so.
 
 ## Before it reaches anyone
 
@@ -130,13 +132,13 @@ every word and claim a newcomer would. The other rebuilds every number, quote
 and case from its source and checks that a person is really needed. Their
 findings wake you: fix the page or card with `cast decide edit`, answering each
 finding, and fresh readers start. A fix cuts or restructures before it adds:
-detail a reader wants goes on the page, and the card stays its four parts. A
-disagreement is settled by the record, never by asking a person. If a reader
-finds no person is needed, cancel the decision and decide yourself.
+detail a reader wants goes on the page. A disagreement is settled by the
+record, never by asking a person. If a reader finds no person is needed, cancel
+the decision and decide yourself.
 
 ## After you post
 
 Pin your report the way the line's brief asks, without waiting for the answer.
-Your messages are read beside the decision: write each to the reader, never
-about your own steps. A message from the reader
-wakes you: answer from the record, and correct the decision where it is wrong.
+Write each message to the reader, never about your own steps. A message from
+the reader wakes you: answer from the record, and correct the decision where it
+is wrong.
