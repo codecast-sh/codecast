@@ -97,6 +97,41 @@ export async function folderOutsideHome(dir: string, home: string): Promise<bool
   return !!home && placeRefusal(await deepestRealPath(dir), await deepestRealPath(home)) === "outside";
 }
 
+/** This user's own temp folder on a Mac (/var/folders/<hash>/T), which macOS
+ *  empties on a restart. Null for a shared one such as /tmp. */
+export function ownTempDir(tmp = os.tmpdir(), platform: string = process.platform): string | null {
+  return platform === "darwin" && /^(\/private)?\/var\/folders\/[^/]+\/[^/]+\/T\/?$/.test(tmp) ? tmp : null;
+}
+
+/**
+ * A session's folder inside this user's own temp folder, made again once macOS
+ * has emptied it. The path names this user on this machine, so no other machine
+ * can have it, and a refusal would hold the session's messages for good. Null
+ * for any other folder, for a checkout (cloned, never replaced by an empty
+ * folder), and when the session's record cannot be read.
+ */
+export async function remakeOwnTempFolder(
+  recorded: string,
+  readRecord: () => Promise<{ git_root: string | null; git_remote_url: string | null } | null>,
+  log: (line: string) => void = () => {},
+  tmp: string | null = ownTempDir(),
+): Promise<string | null> {
+  if (!tmp || !path.isAbsolute(recorded)) return null;
+  const folder = path.resolve(recorded);
+  if (!(await deepestRealPath(folder)).startsWith((await deepestRealPath(tmp)) + path.sep)) return null;
+  const record = await readRecord().catch(() => null);
+  if (!record || record.git_remote_url || (record.git_root && path.resolve(record.git_root) !== folder)) return null;
+  const failed = await fs.promises.mkdir(folder, { recursive: true, mode: 0o700 }).then(() => null, (e: Error) => e.message);
+  log(`[FOLDER] ${recorded} was gone from this machine's temp folder; ${failed ? `it could not be made again: ${failed}` : "made it again, empty"}`);
+  return failed ? null : folder;
+}
+
+/** This machine's own address for a direct transfer, or null when it has none. */
+export async function directLink(): Promise<{ self: { ip: string; name: string } } | null> {
+  const self = selfTailnet(await localTailnetAsync());
+  return self ? { self: { ip: self.ip, name: self.name } } : null;
+}
+
 export type FolderPlan =
   | { ok: true; dir: string; entries: string[]; bytes: number; files: number }
   | { ok: false; reason: string; missing?: boolean };
