@@ -451,9 +451,10 @@ export type StaffSeatTeamRow = {
   free_capacity_set_at: number | null;
 };
 
-/** Staff-only team lookup for `/admin/team-seats`: matches active teams by
- *  name substring so an operator can pick the exact team by id before changing
- *  its free seat capacity. Returns no emails, Stripe ids or member lists. */
+/** Staff-only team lookup for `/admin/daemon-logs?tab=seats`: matches active
+ *  teams by name substring so an operator can pick the exact team by id before
+ *  changing its free seat capacity. Returns no emails, Stripe ids or member
+ *  lists. */
 export const staffSearchTeamsForSeats = query({
   args: {
     query: v.string(),
@@ -530,13 +531,18 @@ export const setFreeCapacity = mutation({
     }
     const before = await teamSubscriptionRow(ctx, team._id);
     const beforeCapacity = effectiveFreeCapacity(before);
+    const counts = await countSeats(ctx, team);
     const now = Date.now();
+    // A team the gate would already grandfather by count is stamped first,
+    // since setting free_capacity_set_at ends grandfathering by count
+    // (lib/teamSeats grandfathered), matching markCheckoutStarted.
+    const stamp = !before?.grandfathered_at && grandfathered(before, counts, now, seatBillingEnv().grandfatherUntil);
     await upsertRow(ctx, team._id, {
       free_capacity: nextOverride,
       free_capacity_set_by: userId,
       free_capacity_set_at: now,
+      ...(stamp ? { grandfathered_at: now } : {}),
     });
-    const counts = await countSeats(ctx, team);
     const afterCapacity = nextOverride ?? STARTER_FREE_CAPACITY;
     console.log(
       `[seat-billing] staff free_capacity team=${team._id} actor=${userId} ${beforeCapacity} -> ${afterCapacity} members=${counts.members} pending=${counts.pending}`,

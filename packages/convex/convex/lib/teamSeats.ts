@@ -141,7 +141,7 @@ export type SeatDecision =
 
 export interface SeatInput {
   on: boolean;
-  row: Pick<Doc<"team_subscriptions">, "subscription_status" | "subscription_read_at" | "refresh_failed_at" | "checkout_started_at" | "checkout_seats" | "grandfathered_at" | "stripe_customer_id" | "free_capacity"> | null;
+  row: Pick<Doc<"team_subscriptions">, "subscription_status" | "subscription_read_at" | "refresh_failed_at" | "checkout_started_at" | "checkout_seats" | "grandfathered_at" | "stripe_customer_id" | "free_capacity" | "free_capacity_set_at"> | null;
   counts: SeatCounts;
   /** Seats the operation adds: 1 for an invite or a join. */
   adding: number;
@@ -181,9 +181,15 @@ export function grandfathered(row: SeatInput["row"], counts: SeatCounts, now: nu
   if (row?.grandfathered_at) return true;
   // Join requests are left out: anyone with a proven address can file one, and
   // they would otherwise push a team over capacity and stamp it for good.
-  // A team that opened checkout or holds an explicit staff free_capacity
-  // override has met the gate: seats added under either never grandfather it.
-  if (row?.stripe_customer_id || row?.checkout_started_at || row?.free_capacity !== undefined) return false;
+  // A team that opened checkout or ever held a staff free_capacity override
+  // (marked by free_capacity_set_at, which stays when the override is cleared)
+  // has met the gate: seats added under either never grandfather it.
+  if (
+    row?.stripe_customer_id ||
+    row?.checkout_started_at ||
+    row?.free_capacity !== undefined ||
+    row?.free_capacity_set_at !== undefined
+  ) return false;
   return counts.members + counts.pending - (counts.requests ?? 0) > STARTER_FREE_CAPACITY;
 }
 

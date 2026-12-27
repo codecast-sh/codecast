@@ -1,6 +1,7 @@
 export const dynamic = "force-dynamic";
 
 import { useState, useMemo, useCallback, useRef } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
@@ -526,8 +527,12 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 }
 
 function AdminDaemonLogs() {
-  const [adminTab, setAdminTab] = useState<"logs" | "seats">(() =>
-    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "seats" ? "seats" : "logs");
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const adminTab: "logs" | "seats" = searchParams?.get("tab") === "seats" ? "seats" : "logs";
+  const setAdminTab = useCallback((next: "logs" | "seats") => {
+    router.replace(next === "seats" ? "/admin/daemon-logs?tab=seats" : "/admin/daemon-logs");
+  }, [router]);
   const [selectedUserId, setSelectedUserId] = useState<Id<"users"> | undefined>();
   const [levelFilter, setLevelFilter] = useState<LogLevel | "all">("all");
   const [timeFilter, setTimeFilter] = useState<TimeFilter>("24h");
