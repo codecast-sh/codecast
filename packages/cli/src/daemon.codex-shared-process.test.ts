@@ -215,7 +215,7 @@ describe("sessionProcessOwnership — the incident's own sessions", () => {
 
 describe("planSessionTeardown — what a kill may destroy", () => {
   // This is the seam. Both destructive sites (killConversationBackends,
-  // stopLocalSessionBackends) do TWO process-destroying things, and both must be
+  // stopSessionBackends) do TWO process-destroying things, and both must be
   // gated. An earlier revision guarded only reapPidTree and left the cached-resume
   // tmux kill wide open — resumeSessionCache is keyed by session id but its VALUE
   // can be the PARENT's tmux, because resolveLiveTmuxTarget fills it via the
@@ -267,7 +267,7 @@ describe("the guards are actually wired into the kill sites", () => {
   // Structural, on purpose. The previous revision of this file asserted only the
   // predicate, so a reviewer could DELETE both guards — reintroducing the whole
   // defect — and every test still passed. killConversationBackends and
-  // stopLocalSessionBackends take no deps object, and dependency-injecting a kill
+  // stopSessionBackends take no deps object, and dependency-injecting a kill
   // path purely for test convenience is the riskiest change available here, so
   // this checks the wiring at the source level instead.
   //
@@ -300,7 +300,7 @@ describe("the guards are actually wired into the kill sites", () => {
 
   for (const sig of [
     "async function killConversationBackends(",
-    "async function stopLocalSessionBackends(",
+    "async function stopSessionBackends(",
   ]) {
     const name = sig.replace("async function ", "").replace("(", "");
 
