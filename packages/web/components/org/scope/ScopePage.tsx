@@ -37,6 +37,7 @@ import { ConversationHeaderTitle } from "../../conversation/ConversationHeaderBa
 import { SeatLead } from "./SeatLead";
 import { RoleOffer } from "./RoleOffer";
 import { useDiffViewerStore } from "../../../store/diffViewerStore";
+import { useOverviewRailStore } from "../../../store/overviewRailStore";
 import { RoleFace } from "../RoleFace";
 import { RolePausedNote } from "../RolePausedNote";
 import { RoleFailoverLine } from "../RoleFailoverNote";
@@ -220,6 +221,15 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
     if (diffOpen && !diffWasOpen.current) setPanelOpen(false);
     diffWasOpen.current = diffOpen;
   }, [diffOpen]);
+  // Asking for the session overview puts the board away too, as it does the
+  // diff. Opening the board ends that ask, so the next press is a new one.
+  const overviewAsked = useOverviewRailStore((s) => !!standingId && s.peek === standingId);
+  const overviewWasAsked = useRef(overviewAsked);
+  useWatchEffect(() => {
+    if (overviewAsked && !overviewWasAsked.current) setPanelOpen(false);
+    overviewWasAsked.current = overviewAsked;
+  }, [overviewAsked]);
+  useWatchEffect(() => { if (panelOpen && overviewAsked) useOverviewRailStore.getState().setPeek(null); }, [panelOpen]);
   const { onSessionView, ...paneProps } = session ?? ({} as Partial<SeatSession>);
   const speaker = role ? role.name : anchor?.name ?? "the workspace agent";
   // The composer is Talk (F4.1): the host, the person the role reports to

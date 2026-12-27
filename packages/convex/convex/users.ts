@@ -1,3 +1,4 @@
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
@@ -2907,6 +2908,7 @@ async function deleteConversationsForPathInternal(
   for (const msg of msgs) {
     await ctx.db.delete(msg._id);
   }
+  await forgetNarrative(ctx, conv._id);
 
   if (msgs.length === MSG_BATCH) {
     return { conversationsDeleted: 0, messagesDeleted: msgs.length, hasMore: true };

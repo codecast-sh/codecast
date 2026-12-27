@@ -51,6 +51,7 @@ import { isCurrentBlock } from "./ccAccountsShared";
 import { safetyBlockPatch } from "./conversationSafety";
 import { stripContextTags, navPromptField, navPromptPatch } from "./userMessagesFilter";
 import { dropMirroredMessage } from "./searchMirror";
+import { forgetNarrative, retractFromNarrative, rewritesWords } from "./lib/sessionNarrativeTrigger";
 import { countMatches, drawnText, parseSearchTerms } from "@codecast/shared/search";
 import { listConversationPages, materializeConversationPages } from "./lib/conversationPages";
 import { batchHasLoopEvent, deriveLoopState } from "./loopState";
@@ -1066,7 +1067,9 @@ export const addMessage = mutation({
           await ctx.db.patch(existing._id, patch);
           // Same backfill watermark rule as addMessages: an edit far behind
           // the head is invisible to the live tail — bump the revision.
-          if (existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS) {
+          const behindHead = existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS;
+          if (rewritesWords(existing, patch, behindHead)) await forgetNarrative(ctx, args.conversation_id, existing.timestamp);
+          if (behindHead) {
             await ctx.db.patch(args.conversation_id, {
               transcript_revision: (conversation.transcript_revision ?? 0) + 1,
             });
@@ -1380,15 +1383,16 @@ export async function supersedeApiErrorBanners(
     .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversationId))
     .order("desc")
     .take(12);
-  let deleted = 0;
+  const removed: Array<{ timestamp: number }> = [];
   for (const r of recent) {
     if (r.timestamp < beforeTs && isBannerTurn(r) && classifyApiErrorBanner(r.content) !== "safety") {
       await ctx.db.delete(r._id);
       await dropMirroredMessage(ctx, r._id);
-      deleted++;
+      removed.push(r);
     }
   }
-  return deleted;
+  await retractFromNarrative(ctx, conversationId, removed);
+  return removed.length;
 }
 
 export const messageValidator = v.object({
@@ -1707,6 +1711,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   // the usage rollup: a resync must never count a turn twice.
   const insertedIndexes = new Set<number>();
   let oldRowEdits = 0;
+  let rewrittenSince = Infinity;
   let lastUserContentStored: string | undefined;
   // Track the newest own pending row settled by echo in this batch so we can
   // fail any earlier paste-verified "injected" row it bypassed.
@@ -1790,7 +1795,9 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
           // subscription — count it so the watermark bumps below. The margin
           // keeps ordinary streaming patches (which target the newest row)
           // from bumping the conversation doc on every flush.
-          if (existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS) {
+          const behindHead = existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS;
+          if (rewritesWords(existing, written, behindHead)) rewrittenSince = Math.min(rewrittenSince, existing.timestamp);
+          if (behindHead) {
             oldRowEdits++;
           }
         }
@@ -1923,6 +1930,8 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   // Each row's usage, and whether this batch is its first write (inserted, or
   // a hosted streamed row's final write): the one input both rollups below read.
   const usageRows = args.messages.map((m: any, i: number) => ({ usage: m.usage, api_message_id: m.api_message_id, inserted: insertedIndexes.has(i), model: m.model, timestamp: m.timestamp }));
+  if (rewrittenSince < Infinity) await forgetNarrative(ctx, args.conversation_id, rewrittenSince);
+
   if (insertedCount > 0) {
     const newMessageCount = conversation.message_count + insertedCount;
     const lastMsg = args.messages[args.messages.length - 1];
@@ -2259,6 +2268,7 @@ export const deleteMessagesByUuid = mutation({
     }
 
     if (deleted > 0) {
+      await forgetNarrative(ctx, args.conversation_id);
       await ctx.db.patch(args.conversation_id, {
         message_count: Math.max(0, conversation.message_count - deleted),
       });

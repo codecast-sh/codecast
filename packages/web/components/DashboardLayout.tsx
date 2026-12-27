@@ -142,6 +142,7 @@ import { useLocalAuth } from "../lib/localAuth";
 import { ModRuntimes } from "./mods/ModRuntimes";
 import { useSyncMods } from "../lib/mods/useMods";
 import { CommentsToggle } from "./CommentsToggle";
+import { OverviewToggle } from "./overview/OverviewToggle";
 import { lazyNamed } from "../lib/lazyNamed";
 import { InstalledAppsFacts } from "./installedApps/InstalledAppsFacts";
 import { ReadAloudRuntime } from "./readAloud/ReadAloudRuntime";
@@ -1435,6 +1436,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
           status={<HeaderStatus isOnInboxPage={isOnInboxPage} />}
           actions={<HeaderActions />}
           panels={<>
+            <OverviewToggle isOnConversationPage={isOnConversationPage} isOnInboxPage={isOnInboxPage} />
             <CommentsToggle isOnConversationPage={isOnConversationPage} isOnInboxPage={isOnInboxPage} />
             {!isMobile && (
               <ShortcutTooltip label="Toggle terminal" action="terminal.toggle">

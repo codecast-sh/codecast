@@ -21,6 +21,8 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["side_answers", "by_conversation_user"],
   ["session_recaps", "by_conversation_user_start"],
   ["message_gists", "by_conversation"],
+  ["session_narratives", "by_conversation"],
+  ["session_narrative_records", "by_conversation"],
   ["conversation_context", "by_conversation_id"],
   ["conversation_git_diffs", "by_conversation_id"],
   ["file_changes", "by_conversation_id"],

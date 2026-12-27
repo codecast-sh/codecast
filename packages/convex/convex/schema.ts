@@ -92,6 +92,7 @@ import { vaultAccessTables } from "./vaultAccessSchema";
 import { secretValueTables } from "./secretValuesSchema";
 import { accessLogTables } from "./accessLogSchema";
 import { sessionRecapTables } from "./sessionRecapsSchema";
+import { sessionNarrativeTables } from "./sessionNarrativesSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
 import { messageGistTables } from "./messageGistsSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
@@ -203,6 +204,7 @@ export default defineSchema({
   ...passkeyTables,
   ...accessLogTables,
   ...sessionRecapTables,
+  ...sessionNarrativeTables,
   ...teamReadKeyTables,
   ...messageGistTables,
   ...dataDeletionTables,
