@@ -5,6 +5,7 @@ import {
   type ProvisionReport, type provisionLinuxHost,
 } from "../../browser/provisionLinux.js";
 import { shq, type RemoteHost } from "../../remote/session-move.js";
+import { startHostHold } from "../recordsHold.js";
 import { devbox, READ_TIMEOUT_MS } from "./namespace.js";
 
 export const DAEMON_SERVICE = "codecast-daemon";
@@ -98,7 +99,18 @@ export async function provisionDevboxHost(
   deleteService(host.address, IDLE_SERVICE);
   devbox(idleServiceArgs(host.address));
 
-  const common = await castStep(host, opts, onProgress);
+  // A held machine hands its hold on (recordsHold.ts), as provisionLinuxHost does. Here the daemon is a Devbox service,
+  // which starts it again whenever it is gone.
+  const hold = startHostHold("linux", (script) => runScript(host, script, 120_000));
+  if (hold?.isNew) {
+    deleteService(host.address, DAEMON_SERVICE);
+    runScript(host, `if [ -x ${CAST} ]; then CODECAST_NO_AUTO_UPDATE=1 ${CAST} stop; fi`, 60_000);
+  }
+  const common = await castStep(host, { ...opts, hold }, onProgress);
+  if (hold) {
+    onProgress("keeping every record there, as here: setting it and reading it back…");
+    hold.beforeDaemon();
+  }
 
   let device = "daemon skipped";
   if (!opts.skipDaemon) {
