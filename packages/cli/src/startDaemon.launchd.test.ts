@@ -273,6 +273,7 @@ describe("a macOS restart ends on the new code", () => {
       BUILD_ID_VALUE_RE: /^[a-f0-9]{12}$/,
       daemonBuildUnchanged: (a: string, b: string) => a === b,
       ownsDaemonInstallation: () => true,
+      foreignService: () => null,
       DAEMON_STOP_SIGKILL_MS: 1000,
       CONFIG_DIR: "/fixture",
       UPDATE_IN_PROGRESS: "in progress",

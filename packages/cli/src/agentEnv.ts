@@ -184,13 +184,35 @@ export function ensureClaudeSettingsPersistence(home: string = process.env.HOME 
   return parsed.env?.[FORCE_PERSISTENCE_VAR] === "1" ? "already-pinned" : "left-alone";
 }
 
-/** The name /etc/passwd gives a uid: `name:x:uid:…`, the first line that carries it, as getpwuid reads it. */
+/** The /etc/passwd entry of a uid: `name:x:uid:…:home:shell`, the first line that carries it, as getpwuid reads it. */
+function passwdEntry(passwd: string, uid: number): string[] | null {
+  return passwd.split("\n").map((line) => line.split(":")).find(([name, , id]) => name && id === String(uid)) ?? null;
+}
+
 export function passwdName(passwd: string, uid: number): string | null {
-  for (const line of passwd.split("\n")) {
-    const [name, , id] = line.split(":");
-    if (name && id === String(uid)) return name;
+  return passwdEntry(passwd, uid)?.[0] ?? null;
+}
+
+/** The home folder an entry names. `id -P` on macOS prints more fields in the middle; home and shell are last in both. */
+export function passwdHome(passwd: string, uid: number): string | null {
+  return passwdEntry(passwd, uid)?.at(-2) || null;
+}
+
+let knownHome: string | null | undefined;
+
+/** The account's own home folder, whatever $HOME says (os.homedir() and Bun's os.userInfo() both follow $HOME). Null when nothing names it. */
+export function accountHome(): string | null {
+  if (knownHome !== undefined) return knownHome;
+  const uid = process.getuid?.();
+  if (uid === undefined) return (knownHome = null);
+  let home: string | null = null;
+  try { home = passwdHome(fs.readFileSync("/etc/passwd", "utf-8"), uid); } catch { /* ask below */ }
+  if (!home) {
+    const [command, args]: [string, string[]] = process.platform === "darwin" ? ["id", ["-P"]] : ["getent", ["passwd", String(uid)]];
+    const asked = spawnSync(command, args, { encoding: "utf-8", timeout: 5_000 });
+    home = asked.status === 0 ? passwdHome(String(asked.stdout), uid) : null;
   }
-  return null;
+  return (knownHome = home);
 }
 
 let known: string | undefined;
