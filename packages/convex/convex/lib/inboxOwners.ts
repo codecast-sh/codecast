@@ -58,6 +58,22 @@ export function inboxMemoGet(ctx: { db: any }): MemoGet {
   return withCtx(memoOf(ctx).get, ctx);
 }
 
+// A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,
+// and two rows asking for the same plan, task, workflow run or user must share
+// one read — every duplicate counts against the system-operation budget.
+export function makeMemoGet(ctx: any): MemoGet {
+  const cache = new Map<string, Promise<any>>();
+  return withCtx((id: any) => {
+    const key = id.toString();
+    let hit = cache.get(key);
+    if (!hit) {
+      hit = Promise.resolve(ctx.db.get(id)).catch(() => null);
+      cache.set(key, hit);
+    }
+    return hit;
+  }, ctx);
+}
+
 /** A user's team memberships, read once per call: the scan's team window
  *  (teamOwnerRowsForUser) and the personal owners check share the one read. */
 export function userMembershipsMemo(ctx: { db: any }, userId: Id<"users">): Promise<any[]> {
