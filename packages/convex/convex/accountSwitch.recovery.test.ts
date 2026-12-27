@@ -168,6 +168,132 @@ describe("Codex limit parks through the backend handler", () => {
   }
   const commandArgs = (f: any) => f.tables.daemon_commands.map((c: any) => JSON.parse(c.args));
 
+  for (const remote of [true, false]) {
+    test("resumes from the independent " + (remote ? "host" : "laptop") + " meter", async () => {
+      const f = codexFixture();
+      const account = { active_email: "local@example.org", profiles: [{ name: "local", email: "local@example.org",
+        usage: { fetched_at: f.now, weekly: { percent: 5, resets_at: f.now + 600_000 } } }] };
+      f.tables.devices.push({ _id: "devices_other", device_id: "other", is_remote: remote, user_id: "users_owner",
+        last_seen: f.now - 1, codex_accounts: account });
+      f.tables.conversations.push({ ...f.park(), pending_api_error_at: f.now - 1200000, owner_device_id: "other" });
+      expect(await f.run()).toMatchObject({ acted: "codex_continue" });
+      expect(f.tables.pending_messages).toHaveLength(1);
+    });
+  }
+
+  test("a host without inventory shares one recheck and gets a paced probe", async () => {
+    const f = codexFixture();
+    f.tables.devices.push({ _id: "devices_host", device_id: "host", is_remote: true, user_id: "users_owner", last_seen: f.now });
+    const park = { ...f.park(), owner_device_id: "host" };
+    f.tables.conversations.push(park);
+    await f.run();
+    await f.run();
+    expect(f.scheduled).toHaveLength(1);
+    park.pending_api_error_at = f.now - 1200000;
+    expect(await f.run()).toMatchObject({ acted: "codex_continue" });
+  });
+
+  for (const remote of [false, true]) test("a manual switch with recovery off waits for the selected " + (remote ? "host" : "laptop") + " login", async () => {
+    const f = codexFixture();
+    Object.assign(f.device, { cc_auto_switch: false, cc_auto_continue: false, cc_recovery_ask: false });
+    const accounts = (f.device as any).codex_accounts;
+    accounts.can_switch = true;
+    accounts.profiles.push({ name: "next", email: "next@example.org", usage: { fetched_at: f.now, weekly: { percent: 5 } } });
+    const host = { _id: "devices_host", device_id: "host", is_remote: true, user_id: "users_owner",
+      last_seen: f.now, codex_accounts: { active_email: accounts.active_email, profiles: [] } };
+    if (remote) f.tables.devices.push(host);
+    const park = { ...f.park(), owner_device_id: remote ? "host" : "mac" };
+    f.tables.conversations.push(park, f.park("another"));
+    const auth = { async getUserIdentity() { return { subject: "users_owner|session" }; } };
+    await (requestAccountSwitch as any)._handler({ db: f.db, auth, scheduler: f.scheduler }, {
+      device_id: "mac", continue_blocked: false, conversation_ids: [park._id],
+      continue_client_ids: { [park._id]: "manual" },
+      codex_switch: { profile: "next", from: accounts.active_email, to: "next@example.org" },
+    });
+    f.tables.daemon_commands[0].executed_at = f.now;
+    await f.run();
+    expect(f.tables.pending_messages).toHaveLength(0);
+    accounts.active_email = "next@example.org";
+    if (remote) {
+      await f.run();
+      expect(f.tables.pending_messages).toHaveLength(0);
+      host.codex_accounts.active_email = accounts.active_email;
+    }
+    await f.run();
+    await f.run();
+    expect(f.tables.pending_messages).toMatchObject([{ conversation_id: park._id, client_id: "manual" }]);
+    expect(f.tables.daemon_commands).toHaveLength(1);
+  });
+
+  test("ask mode offers a Codex switch and approval queues only the named login", async () => {
+    const f = codexFixture();
+    Object.assign(f.device, { cc_recovery_ask: true });
+    const accounts = (f.device as any).codex_accounts;
+    accounts.can_switch = true;
+    accounts.profiles.push({ name: "next", email: "next@example.org", usage: { fetched_at: f.now, weekly: { percent: 5 } } });
+    f.tables.conversations.push(f.park());
+    expect(await f.run()).toMatchObject({ acted: "codex_proposed" });
+    expect(f.tables.daemon_commands).toHaveLength(0);
+    const { profile, from, to } = f.device.cc_auto_switch_state.codex_proposal;
+    const auth = { async getUserIdentity() { return { subject: "users_owner|session" }; } };
+    const approve = () => (requestAccountSwitch as any)._handler({ db: f.db, auth, scheduler: f.scheduler }, {
+      device_id: "mac", continue_blocked: false, codex_switch: { profile, from, to }, request_id: "switch-id",
+    });
+    accounts.profiles[1].reserved_for = "review";
+    await expect(approve()).rejects.toThrow("unavailable");
+    delete accounts.profiles[1].reserved_for;
+    await approve();
+    await approve();
+    expect(commandArgs(f)).toEqual([{ codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.org" }, continue_blocked: false }]);
+    expect(f.device.cc_auto_switch_state.codex_proposal).toBeUndefined();
+  });
+
+  test("a refused switch leaves the target eligible after cooldown", async () => {
+    const f = codexFixture();
+    Object.assign(f.device, { cc_auto_switch: true, cc_recovery_ask: false });
+    const accounts = (f.device as any).codex_accounts;
+    accounts.can_switch = true;
+    accounts.profiles.push({ name: "next", email: "next@example.org", usage: { fetched_at: f.now, weekly: { percent: 5 } } });
+    f.tables.conversations.push(f.park());
+    expect(await f.run()).toMatchObject({ acted: "codex_switch" });
+    Object.assign(f.tables.daemon_commands[0], { error: "busy", executed_at: f.now });
+    f.device.cc_auto_switch_state.last_action_at = f.now - 600_000;
+    expect(await f.run()).toMatchObject({ acted: "codex_switch" });
+  });
+
+  test("auto switches first, then resumes unpinned Codex parks on fresh evidence", async () => {
+    const f = codexFixture();
+    Object.assign(f.device, { cc_auto_switch: true, cc_recovery_ask: false });
+    const host = { ...f.device, _id: "devices_remote", device_id: "remote", is_remote: true,
+      codex_accounts: { active_email: "codex@example.com", profiles: [] } };
+    f.tables.devices.push(host);
+    const accounts = (f.device as any).codex_accounts;
+    accounts.can_switch = true;
+    for (const [name, percent] of [["next", 5], ["busy", 80]] as const) {
+      accounts.profiles.push({ name, email: name + "@example.com", usage: {
+        fetched_at: f.now, session: { percent, resets_at: f.now + 600_000 },
+      } });
+    }
+    f.tables.conversations.push(f.park(), { ...f.park("pinned"), codex_profile: "busy" },
+      { ...f.park("remote"), owner_device_id: "remote" });
+    expect(await f.run()).toMatchObject({ acted: "codex_switch", profile: "next" });
+    expect(commandArgs(f)).toEqual([expect.objectContaining({
+      codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.com" },
+      continue_blocked: false,
+    })]);
+    expect(f.device.cc_auto_switch_state.codex_pending.keys).toContain("codex:next");
+    expect(f.scheduled.length).toBeGreaterThan(0);
+    // Simulate the scheduled check after the daemon reports its new login.
+    f.device.cc_auto_switch_state.last_action_at = f.now - 600_000;
+    accounts.active_email = "next@example.com";
+    accounts.active_since = f.now - 5_000;
+    // A host still reporting the old grant must not get a continue.
+    expect(await f.run()).toMatchObject({ acted: "codex_continue", conversations: 1 });
+    expect(f.tables.pending_messages[0].conversation_id).toBe("conversations_codex");
+    expect(f.device.cc_auto_switch_state.attempts.map((a: any) => a.profile)).toContain("codex:next");
+    expect(f.tables.pending_messages).toHaveLength(1);
+  });
+
   test("a parked Codex row reaches the loop instead of falling out as 'nothing blocked'", async () => {
     const f = codexFixture();
     f.tables.conversations.push(f.park());

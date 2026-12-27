@@ -4,17 +4,30 @@
 // target, that proposal is the account. Web's park card and the phone's
 // recovery banner both read and act through here.
 
-import { AUTO_CONTINUE_WINDOW_MS, AUTO_SWITCH_ATTEMPT_EVIDENCE_MS, fleetAccount, recoveryModeOf, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { AUTO_CONTINUE_WINDOW_MS, AUTO_SWITCH_ATTEMPT_EVIDENCE_MS, fleetAccount, followsCodexLogin, freshCodexMeter, recoveryModeOf, type CcUsage, type LoginDevice } from "@codecast/convex/convex/ccAccountsShared";
 import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, isUsageExhausted, peggedWindow, pendingProposal } from "@codecast/shared/contracts";
 import { commitModelChange } from "./modelSwitch";
 import { useInboxStore } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { requestAccountSwitchCommand } from "./sessionCommands";
 
-export type LimitProfile = { name: string; email?: string; usage?: CcUsage; login_expired_at?: number; setup_token?: { stored_at: number; expires_at: number } };
+export type LimitProfile = {
+  codexSwitch?: { deviceId: string; from: string };
+  reserved_for?: string;
+  name: string; email?: string; usage?: CcUsage; login_expired_at?: number; setup_token?: { stored_at: number; expires_at: number } };
 
 export function isCodexAgent(agentType: string | null | undefined): boolean {
   return agentType === "codex" || agentType === "codex_cli";
+}
+
+/** A managed host has the active grant only. Its primary owns the saved
+ * alternatives and recovery mode. Independent devices keep their own meter. */
+export function codexPoolDevice<D extends LoginDevice & { codex_switchable?: boolean; online?: boolean }>(
+  owner: D | undefined, devices: readonly D[],
+): D | undefined {
+  if (!owner?.is_remote || !owner.online) return owner;
+  const primary = devices.find(d => d.codex_switchable && d.online);
+  return primary && followsCodexLogin(owner.device_id, primary, devices) ? primary : owner;
 }
 
 /** The ChatGPT login a machine's Codex sessions run on. */
@@ -69,13 +82,19 @@ export function meterSeenOpenAt(usage: CcUsage | undefined, parkedAt: number, no
  *  that week is per account, so the pick must have room on it. Ranked without
  *  it, a Fable park pointed at an account whose Fable week was as spent as the
  *  one it left, while the one account with Fable left went unoffered
- *  (2026-11-22). A Codex session runs on the machine's ChatGPT login: no Claude
- *  account can continue it, so it has an active account and no best one. */
+ *  (2026-11-22). */
 export function limitContinueTarget(device: any, now: number, live: boolean, family?: string, agentType?: string | null): { fleetEmail?: string; active?: LimitProfile; best?: LimitProfile } {
   if (isCodexAgent(agentType)) {
     const codex = device?.codex_accounts;
     const active = codexActiveProfile(device);
-    return { fleetEmail: codex?.active_email ?? active?.email, active };
+    const from = codex?.active_email;
+    const current = { fleetEmail: from ?? active?.email, active };
+    if (!live || !from || !device.codex_switchable || !device.device_id || device.is_remote || !device.online) return current;
+    const saved: LimitProfile[] = codex.profiles ?? [];
+    const eligible = fallbackProfiles(saved.filter(p => freshCodexMeter(p.usage, now)), from, now);
+    const proposal = device.codex_proposal;
+    const pick = eligible.find(p => proposal?.from === from && proposal.profile === p.name && proposal.to === p.email) ?? eligible[0];
+    return pick ? { ...current, best: { ...pick, codexSwitch: { deviceId: device.device_id, from } } } : current;
   }
   const profiles: LimitProfile[] = device?.profiles ?? [];
   const fleetEmail = fleetAccount(device, now).email;
@@ -148,7 +167,7 @@ export function nothingToContinue(res: { conversations?: number; command_ids?: u
  * echo replaces the painted bubble. A refusal takes the paint back, and so
  * does an answer that nothing was left to continue.
  */
-export function continueOnAccount(conversationId: string, best: { name: string; email?: string }): void {
+export function continueOnAccount(conversationId: string, best: LimitProfile): void {
   if (!best.email) return;
   const store = useInboxStore.getState();
   const clientId = `acct-revive-${Math.random().toString(36).slice(2, 10)}-${conversationId}`;
@@ -159,11 +178,15 @@ export function continueOnAccount(conversationId: string, best: { name: string; 
     store.clearBlockedReviveRequested([conversationId]);
   };
   requestAccountSwitchCommand({
-    email: best.email,
+    ...(best.codexSwitch ? {
+      device_id: best.codexSwitch.deviceId,
+      codex_switch: { profile: best.name, from: best.codexSwitch.from, to: best.email },
+      continue_blocked: false,
+    } : { email: best.email }),
     conversation_ids: [conversationId],
     include_subagents: true,
     continue_client_ids: { [conversationId]: clientId },
-  }, { profile: best.name }).then(
+  }, best.codexSwitch ? { profile: "codex:" + best.name, email: best.email } : { profile: best.name }).then(
     (res) => { if (nothingToContinue(res)) takeBack(); },
     (err: unknown) => { if (!isParkedDispatchError(err)) takeBack(); },
   );

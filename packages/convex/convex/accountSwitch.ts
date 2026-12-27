@@ -20,6 +20,7 @@ import { findSessionCommandByRequest } from "./daemonCommandUtils";
 import { setDeviceAccountNames } from "./lib/deviceAccountNames";
 import { classifyApiErrorBanner, CONTINUE_BANNER_KINDS, newestSignificantMessage, isBannerTurn } from "./inboxFilters";
 import {
+  primaryOnlineDevice,
   actedBlockedConversations,
   skippedBlockedWorkers,
   blockedIncidentNotice,
@@ -33,6 +34,7 @@ import {
   AUTO_SWITCH_CONTINUE_KEY,
   AUTO_SWITCH_CODEX_CONTINUE_KEY,
   AUTO_SWITCH_PROBE_RETRY_MS,
+  AUTO_SWITCH_ATTEMPT_EVIDENCE_MS,
   resetCreditAttemptKey,
   authRestartAttemptKey,
   AUTO_CONTINUE_WINDOW_MS,
@@ -61,6 +63,8 @@ import {
   parkedOnActiveAccount,
   resumePinFor,
   activeCodexProfile,
+  freshCodexMeter,
+  followsCodexLogin,
   codexAccountNeedsRestart,
   listOnlineDevices,
   findFlowDevice,
@@ -344,8 +348,22 @@ export const continueAllBlocked = mutation({
 // daemon swaps (non-remote only — remotes run on a credential PUSHED from the
 // primary, never their own), kills those processes, then enqueues the
 // continues. With no `profile` this degrades to revive-only (kill + continue).
+function codexCommand(device: Doc<"devices">, profile: string, from: string, to: string, now: number) {
+  const accounts = device.codex_accounts;
+  const target = accounts?.profiles.find(p => p.name === profile);
+  if (device.is_remote || !accounts?.can_switch || !from || !to || from === to ||
+      accounts.active_email !== from || target?.email !== to || target.reserved_for) {
+    throw new Error("The Codex login changed or is unavailable. Choose an available account.");
+  }
+  return {
+    user_id: device.user_id, target_device_id: device.device_id, command: "switch_account" as const,
+    created_at: now, args: JSON.stringify({ codex_switch: { profile, from, to }, continue_blocked: false }),
+  };
+}
+
 export const requestAccountSwitch = mutation({
   args: {
+    codex_switch: v.optional(v.object({ profile: v.string(), from: v.string(), to: v.string() })),
     api_token: v.optional(v.string()),
     profile: v.optional(v.string()),
     // The target account's identity. Profile NAMES are machine-local aliases,
@@ -395,6 +413,45 @@ export const requestAccountSwitch = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
     if (replay) return { devices: 1, conversations: 0, unreachable: 0, command_ids: [replay._id], replayed: true };
+    if (args.codex_switch) {
+      if (!args.device_id || args.profile || args.email || args.continue_blocked !== false || args.dry_run) {
+        throw new Error("Choose one machine and one Codex profile");
+      }
+      const now = Date.now();
+      const { primary, online } = await listOnlineDevices(ctx, userId, now);
+      if (!primary || primary.device_id !== args.device_id) throw new Error("Switch Codex on the primary machine");
+      const { profile, from, to } = args.codex_switch;
+      let resume;
+      if (args.conversation_ids) {
+        if (args.conversation_ids.length !== 1) throw new Error("Choose one parked Codex session");
+        const id = args.conversation_ids[0];
+        const { blocked } = await listBlockedConversations(ctx, userId, true, false, null);
+        const park = blocked.find(c => c._id === id);
+        if (!park) return { devices: 0, conversations: 0, unreachable: 0, command_ids: [] };
+        if (park.agent_type !== "codex" || !onCodexLogin(park) || park.pending_api_error_kind !== "limit" ||
+            !followsCodexLogin(park.owner_device_id, primary, online)) {
+          throw new Error("Choose a Codex session on this machine’s login");
+        }
+        resume = { id, owner: park.owner_device_id ?? primary.device_id, parked_at: blockedAt(park), client_id: args.continue_client_ids?.[id] };
+      }
+      const current = primary.cc_auto_switch_state ?? {};
+      if (current.codex_pending && now - current.codex_pending.at < DAEMON_COMMAND_TTL_MS) {
+        throw new Error("A Codex switch is already in progress");
+      }
+      const command = await ctx.db.insert("daemon_commands", {
+        ...codexCommand(primary, profile, from, to, now), request_id: args.request_id,
+      });
+      const retry = now + (resume ? 5000 : AUTO_SWITCH_COOLDOWN_MS + 5000);
+      await ctx.db.patch(primary._id, { cc_auto_switch_state: {
+        ...current, codex_proposal: undefined,
+        codex_pending: { command, at: now, to, resume, keys: ["codex:" + profile] },
+        // A card press belongs to that session's command row. A fleet-wide
+        // action would tell every other parked session it was resuming too.
+        ...(resume ? {} : { last_action: "codex_switch:" + profile, last_action_at: now }),
+      } });
+      await ctx.scheduler.runAt(retry, internal.accountSwitch.autoSwitchCheck, { user_id: userId });
+      return { devices: 1, conversations: resume ? 1 : 0, unreachable: 0, command_ids: [command] };
+    }
     const { masks, wanted } = await requestedLogin(ctx, userId, args);
 
     const now = Date.now();
@@ -1691,9 +1748,36 @@ export const autoSwitchCheck = internalMutation({
     const mode = recoveryModeOf(primary);
     const askFirst = mode === "ask";
     const allowSwitch = mode === "auto";
-    if (mode === "off") return { acted: "off" };
-
     let state = primary.cc_auto_switch_state ?? {};
+    // A card press authorizes one continue even with automatic recovery off.
+    // The command receipt can precede the heartbeat that identifies the new
+    // login. Wait for both before deciding whether the process needs a restart.
+    const pendingMove = state.codex_pending;
+    if (pendingMove?.resume) {
+      const { id, owner, parked_at, client_id } = pendingMove.resume;
+      const command = await ctx.db.get(pendingMove.command);
+      const expired = now - pendingMove.at >= DAEMON_COMMAND_TTL_MS;
+      const ready = command?.executed_at && primary.codex_accounts?.active_email === pendingMove.to &&
+        followsCodexLogin(owner, primary, online);
+      if (!expired && command && !command.error && !ready) {
+        await ctx.scheduler.runAfter(5000, internal.accountSwitch.autoSwitchCheck, again);
+        return { acted: "wait" };
+      }
+      await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, codex_pending: undefined } });
+      if (mode !== "off") await ctx.scheduler.runAfter(AUTO_SWITCH_COOLDOWN_MS, internal.accountSwitch.autoSwitchCheck, again);
+      const park = [...listedAll.uncapped, ...listedAll.skipped].find(c => c._id === id);
+      if (!expired && ready && !command.error && park && blockedAt(park) === parked_at &&
+          park.agent_type === "codex" && onCodexLogin(park) && park.pending_api_error_kind === "limit" &&
+          (park.owner_device_id ?? primary.device_id) === owner) {
+        await insertSwitchCommands(ctx, args.user_id, {
+          profile: undefined, blocked: [park], online, primary, now, continueBlocked: true,
+          continueClientIds: client_id ? { [id]: client_id } : undefined,
+        });
+        return { acted: "codex_continue", conversations: 1 };
+      }
+      return { acted: "stay" };
+    }
+    if (mode === "off") return { acted: "off" };
     // Before any selection: a person's switch is still the account, including
     // while the fleet file has not moved yet. Acting here would resume the
     // parked sessions on the account they are leaving, or hop to another, and
@@ -1709,6 +1793,21 @@ export const autoSwitchCheck = internalMutation({
       decision: state.last_decision,
     };
     if (holdsManualTarget(manualHold) || awaitsManualTarget(manualHold)) return { acted: "stay" };
+    // Only a confirmed move spends the target for this incident. A refusal
+    // leaves it eligible, with the ordinary action cooldown between commands.
+    if (state.codex_pending) {
+      const pending = state.codex_pending;
+      const command = await ctx.db.get(pending.command);
+      const changed = primary.codex_accounts?.active_email === pending.to;
+      if (changed || command?.executed_at || command?.error || now - pending.at > DAEMON_COMMAND_TTL_MS) {
+        state = {
+          ...state, codex_pending: undefined,
+          attempts: changed || (command?.executed_at && !command.error)
+            ? appendAttempts(state.attempts ?? [], pending.keys, pending.at) : state.attempts,
+        };
+        await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
+      }
+    }
     const attempts = state.attempts ?? [];
     // Book the next check, unless one is already booked that lands sooner.
     const followUp = { ...again, sweep_at: args.sweep_at ?? now };
@@ -1775,6 +1874,12 @@ export const autoSwitchCheck = internalMutation({
     // cooldown, forever), and could spend a Claude account's week on sessions
     // a Claude switch cannot reach.
     const codexLimit = limitBlocked.filter((c) => c.agent_type === "codex");
+    const proposeCodex = async (proposal: typeof state.codex_proposal) => {
+      if (JSON.stringify(state.codex_proposal) === JSON.stringify(proposal)) return;
+      state = { ...state, codex_proposal: proposal };
+      await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
+    };
+    if (!askFirst || !codexLimit.length) await proposeCodex(undefined);
     // A park on one model's week ("Fable limit") moves the fleet only when
     // most of the fleet runs that model (fleetModels): one Fable session
     // hopped an Opus fleet across three accounts every few minutes
@@ -1876,37 +1981,88 @@ export const autoSwitchCheck = internalMutation({
       return at;
     };
 
-    // The Codex pass: the same decision, the Codex inventory, switching OFF.
-    // Codex account switching does not exist yet, so Codex's only recoveries
-    // are a plain continue once its own window rolls and the reset credit the
-    // active Codex account already holds — both local, neither spending
-    // another account's week. That is why it runs BEFORE the Claude flow: a
-    // Claude switch is the expensive move, and it cannot help a Codex session
-    // anyway. With no Codex park this is a no-op and the Claude flow below
-    // behaves exactly as it did.
-    //
-    // No parkedOnActiveAccount filter here: `cc_account` is only ever set on
-    // Claude sessions (the daemon gates the pin on agentType), so a Codex row
-    // never carries one and every Codex park is read — correctly, and as the
-    // only reading available — as the active Codex login's own.
-    //
-    // Returns null only when the Claude flow still has parks of its own to
-    // decide; when Codex is all that is parked it always answers, so the
-    // caller never reaches decideAutoSwitch with an empty target list.
+    // Keep account attempts separate even when two providers use the same
+    // profile name. Only the primary owns the grant. Remote followers get
+    // the updated login through the normal host transfer before their retry.
     const runCodexPass = async () => {
       const soleParks = targets.length === 0;
+      const accounts = primary.codex_accounts;
+      const from = accounts?.active_email;
+      // A separate laptop, or a host that kept its own login, cannot
+      // supply evidence about this grant or resume on its replacement.
+      const followers = codexLimit.filter(c => followsCodexLogin(c.owner_device_id, primary, online));
+      const resumeCodex = async (rows: typeof codexLimit, key: string) => {
+        const res = await continueLimitParks(ctx, args.user_id, { blocked: rows, online, primary, now });
+        if (res.probe) state = { ...state, limit_probe: res.probe, throttle_check_at: res.throttle_check_at };
+        await recordContinue(rows, res);
+        await recordAction("codex_continue", [key], await bookFollowUp(targets.length + codexLimit.length - rows.length));
+        return { acted: "codex_continue", conversations: rows.length, restarted: res.restarted };
+      };
+      // Other machines keep their own grant. A reading there can justify a
+      // continue there, never a change to the primary machine's account.
+      const independent = codexLimit.filter(c => !followers.includes(c));
+      const probeAt = now + AUTO_SWITCH_PROBE_RETRY_MS;
+      for (const owner of online) {
+        const rows = independent.filter(c => c.owner_device_id === owner.device_id);
+        if (!rows.length) continue;
+        const own = owner.codex_accounts;
+        const meter = own?.profiles.find(p => p.email === own.active_email)?.usage ?? owner.codex_usage;
+        const key = AUTO_SWITCH_CODEX_CONTINUE_KEY + ":" + owner.device_id;
+        const parkedAt = Math.max(...rows.map(blockedAt));
+        const last = attempts.filter(a => a.profile === key).reduce((t, a) => Math.max(t, a.at), 0);
+        if (meter && (meter.session || meter.weekly)) {
+          const decision = decideAutoSwitch({
+            now, parkedAt, activeEmail: owner.device_id, activeSince: own?.active_since,
+            profiles: [{ name: owner.device_id, email: owner.device_id, usage: meter }],
+            attempts, allowSwitch: false, continueKey: key,
+          });
+          if (decision.action === "continue") return resumeCodex(rows, key);
+        } else if (last < parkedAt && now - parkedAt >= AUTO_SWITCH_ATTEMPT_EVIDENCE_MS) {
+          // Older hosts publish no meters. Try one session once per incident.
+          return resumeCodex(rows.slice(0, 1), key);
+        }
+      }
+      if (!followers.length || state.codex_pending) {
+        await proposeCodex(undefined);
+        if (!soleParks) return { retry_at: probeAt };
+        await bookRecheck(probeAt);
+        return { acted: "wait", next_check_at: probeAt };
+      }
+      const candidates = accounts?.profiles ?? [];
+      const profiles = candidates.filter(p =>
+        p.email === from || freshCodexMeter(p.usage, now)
+      ).map(p => ({ ...p, name: "codex:" + p.name }));
       const codexDecision = decideAutoSwitch({
         now,
-        resetCredit: codexResetCreditOffer(primary, codexLimit),
-        parkedAt: Math.max(...codexLimit.map(blockedAt)),
+        resetCredit: codexResetCreditOffer(primary, followers),
+        parkedAt: Math.max(...followers.map(blockedAt)),
         activeEmail: primary.codex_accounts?.active_email,
         activeSince: primary.codex_accounts?.active_since,
-        profiles: primary.codex_accounts?.profiles ?? [],
+        profiles,
         attempts,
-        allowSwitch: false,
+        allowSwitch: (allowSwitch || askFirst) && !!accounts?.can_switch && !!from && candidates.filter(p => p.email === from).length === 1,
         continueKey: AUTO_SWITCH_CODEX_CONTINUE_KEY,
       });
 
+      if (codexDecision.action === "switch" && from) {
+        const target = accounts?.profiles.find(p => "codex:" + p.name === codexDecision.profile);
+        if (!target?.email) throw new Error("Missing Codex switch target");
+        if (askFirst) {
+          await proposeCodex({ profile: target.name, from, to: target.email, count: followers.length });
+          if (!soleParks) return { retry_at: probeAt };
+          await bookRecheck(probeAt);
+          return { acted: "codex_proposed", profile: target.name, conversations: followers.length };
+        }
+        const commandId = await ctx.db.insert("daemon_commands", codexCommand(primary, target.name, from, target.email, now));
+        const retryAt = now + AUTO_SWITCH_COOLDOWN_MS + 5_000;
+        const outgoing = profiles.filter(p => p.email === from).map(p => p.name);
+        state = { ...state, codex_pending: { command: commandId, at: now, keys: [codexDecision.profile, ...outgoing], to: target.email } };
+        await recordAction("codex_switch:" + target.name, [], retryAt);
+        await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
+        return { acted: "codex_switch", profile: target.name, conversations: followers.length, commandId };
+      }
+
+      await proposeCodex(undefined);
       if (codexDecision.action === "redeem_reset_credit") {
         // Spend the credit on the machine that holds the login, then revive the
         // parked sessions on the SAME account. The daemon owns both halves (it
@@ -1917,8 +2073,8 @@ export const autoSwitchCheck = internalMutation({
           command: "switch_account" as const,
           args: JSON.stringify({
             codex_reset_credit: { profile: codexDecision.profile },
-            conversation_ids: codexLimit.map((c) => c._id),
-            session_ids: Object.fromEntries(codexLimit.map((c) => [c._id, c.session_id])),
+            conversation_ids: followers.map((c) => c._id),
+            session_ids: Object.fromEntries(followers.map((c) => [c._id, c.session_id])),
             continue_blocked: true,
           }),
           created_at: now,
@@ -1933,25 +2089,17 @@ export const autoSwitchCheck = internalMutation({
         // A redeem that buys nothing must not strand the sessions.
         await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
         console.log(
-          `autoSwitchCheck: redeeming a Codex reset credit on "${codexDecision.profile}" for ${codexLimit.length} parked conversation(s)`,
+          `autoSwitchCheck: redeeming a Codex reset credit on "${codexDecision.profile}" for ${followers.length} parked conversation(s)`,
         );
-        return { acted: "redeem_reset_credit", profile: codexDecision.profile, conversations: codexLimit.length, commandId };
+        return { acted: "redeem_reset_credit", profile: codexDecision.profile, conversations: followers.length, commandId };
       }
 
-      if (codexDecision.action === "continue") {
-        const res = await continueLimitParks(ctx, args.user_id, { blocked: codexLimit, online, primary, now });
-        if (res.probe) state = { ...state, limit_probe: res.probe, throttle_check_at: res.throttle_check_at };
-        await recordContinue(codexLimit, res);
-        await recordAction("codex_continue", [AUTO_SWITCH_CODEX_CONTINUE_KEY], await bookFollowUp(targets.length));
-        console.log(`autoSwitchCheck: continuing ${res.probe ? 1 : codexLimit.length} of ${codexLimit.length} Codex limit-parked conversation(s)`);
-        return { acted: "codex_continue", conversations: codexLimit.length, restarted: res.restarted };
-      }
+      if (codexDecision.action === "continue") return resumeCodex(followers, AUTO_SWITCH_CODEX_CONTINUE_KEY);
 
       // Nothing to do for Codex right now, so hand back WHEN to look again:
       // Codex's own window reset, or the probe cadence.
-      const retryAt = codexDecision.action === "wait" || codexDecision.action === "exhausted"
-        ? codexDecision.retry_at
-        : now + AUTO_SWITCH_PROBE_RETRY_MS;
+      const retryAt = Math.min(independent.length ? probeAt : Infinity,
+        codexDecision.action === "wait" || codexDecision.action === "exhausted" ? codexDecision.retry_at : probeAt);
       // With Claude parks still to decide, that flow answers and owns the
       // booking — but it must book on the EARLIER of the two clocks. A Codex
       // park slept on the Claude account's reset would wait hours for a window
@@ -2522,6 +2670,7 @@ export const listAccountProfiles = query({
       .withIndex("by_user_id", (q) => q.eq("user_id", userId))
       .collect();
     const devices = ownDevices.map((d) => withPersonRecovery(d, user));
+    const primary = primaryOnlineDevice(devices.filter(d => isDeviceOnline(d, now)));
     // Old daemons report only the machine-wide codex_usage snapshot; shape it
     // as a single-profile inventory so the web renders one code path. The
     // legacy field names match the new usage shape except plan_type, which
@@ -2585,6 +2734,8 @@ export const listAccountProfiles = query({
           provider_key_pubkey: d.provider_key_pubkey,
           profiles: profilesOf.get(d.device_id) ?? [],
           codex_accounts: d.codex_accounts ?? legacyCodexAccounts(d.codex_usage),
+          codex_switchable: d.device_id === primary?.device_id && d.codex_accounts?.can_switch === true,
+          codex_proposal: d.cc_auto_switch_state?.codex_proposal,
           auto_switch: d.cc_auto_switch === true,
           auto_continue: isAutoContinueEnabled(d),
           ask_first: d.cc_recovery_ask === true,

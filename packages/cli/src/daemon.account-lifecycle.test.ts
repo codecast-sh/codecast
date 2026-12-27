@@ -25,7 +25,7 @@ function deferred() {
 
 const GB = 1024 ** 3;
 
-function harness() {
+function harness(refresh?: Promise<void>, drainFails = false) {
   const gate = new AccountLifecycleGate();
   const events: string[] = [];
   const now = 1_800_000_000_000;
@@ -129,7 +129,14 @@ function harness() {
     sendHeartbeat: async () => {},
     trackSwitchQueue, untrackSwitchQueue,
     pushCredentialToRemoteHosts: async () => {}, maintainCcUsageSnapshots: async () => {},
-    maintainCodexUsageSnapshot: async () => {},
+    codexUsageRefreshInFlight: refresh,
+    switchCodexAccount: (name: string, request: { from: string }) => {
+      if (request.from !== "current@example.org") throw new Error("stale request");
+      events.push("codex:" + name);
+    },
+    settleCodexMain: async () => { events.push("settled"); if (drainFails) throw Error("busy"); },
+    pushAgentAuthToRemoteHosts: async () => { events.push("push"); },
+    maintainCodexUsageSnapshot: async () => { events.push("meters"); },
   };
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(`
     ${ownedSource}
@@ -148,6 +155,32 @@ function harness() {
   };
   return { ...runtime, switchContinues, gate, state, hooks, events, resumeInFlight, resumeInFlightStarted, resumeSessionCache, hibernationInFlight, expectedHibernationExits };
 }
+
+test("a switch waits for a running probe and still propagates after a drain timeout", async () => {
+  const probe = deferred();
+  const h = harness(probe.promise, true);
+  const change = h.switchAccount({ codex_switch: { from: "current@example.org", profile: "next" } });
+  await Promise.resolve();
+  expect(h.events).toEqual([]);
+  probe.resolve();
+  const out = await change;
+  expect(out.error).toBeUndefined();
+  expect(JSON.parse(out.result!)).toEqual({ switched: "next", restart_pending: true });
+  expect(h.events).toEqual(["codex:next", "settled", "push", "meters"]);
+});
+
+test("Codex switch settles the server, pushes the new login and leaves continuation to the next check", async () => {
+  const h = harness();
+  const request = { profile: "next", from: "current@example.org", to: "next@example.org" };
+  const stale = await h.switchAccount({ codex_switch: { ...request, from: "old@example.org" } });
+  expect(stale.error).toBe("stale request");
+  expect(h.events).toEqual([]);
+  const out = await h.switchAccount({ codex_switch: request, continue_blocked: false });
+  expect(out.error).toBeUndefined();
+  expect(JSON.parse(out.result!)).toEqual({ switched: "next" });
+  expect(h.events).toEqual(["codex:next", "settled", "push", "meters"]);
+  expect(h.state.account).toBe("old");
+});
 
 test("account switch proceeds once Claude has spawned, without waiting for the prompt", async () => {
   const h = harness(), ready = deferred();

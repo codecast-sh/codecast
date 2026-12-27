@@ -327,6 +327,8 @@ export function profileLabel(name: string): string {
 
 /** The machine's `last_action` ("switch:<profile>", "manual", ...) as a phrase. */
 export function describeLastAction(lastAction: string, profiles: ReadonlyArray<{ name: string; email?: string | null }>): string {
+  if (lastAction.startsWith("codex_switch:")) return `switched Codex to ${lastAction.slice("codex_switch:".length)}`;
+  if (lastAction === "codex_continue") return "continued Codex sessions";
   return lastAction.startsWith("switch:")
     ? `switched to ${accountDisplayName(profiles, lastAction.slice("switch:".length))}`
     : lastAction;

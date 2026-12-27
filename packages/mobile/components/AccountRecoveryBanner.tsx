@@ -11,8 +11,9 @@ import { isBlockedConversation } from '@codecast/convex/convex/ccAccountsShared'
 import { standingLabel } from '@codecast/shared/contracts';
 import { reviveStampsOf, useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { continueOnAccount, continueOnModel, familyStandingLabel, limitContinueTarget, otherModelFor, parkedModelFamily } from '@codecast/web/lib/limitContinue';
+import { codexPoolDevice, isCodexAgent, continueOnAccount, continueOnModel, familyStandingLabel, limitContinueTarget, otherModelFor, parkedModelFamily } from '@codecast/web/lib/limitContinue';
 import { Text as RNText } from '@/components/Themed';
+import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { SignInSteps } from './accounts/SignInSteps';
@@ -30,7 +31,8 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
   const signIn = useClaudeSignIn();
   if (!blocked) return null;
 
-  const device = devices.find((d) => d.device_id === session.owner_device_id) ?? devices.find((d) => !d.is_remote && d.online);
+  const owner = devices.find((d) => d.device_id === session.owner_device_id);
+  const device = owner ?? devices.find((d) => !d.is_remote && d.online);
   const auth = session.pending_api_error_kind === 'auth';
   const restarting = !!reviveAt && now - reviveAt < 3 * 60_000;
 
@@ -63,7 +65,7 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
   // Only one model's week is out. That week is per account: another account
   // with room on it goes on with the same model; with none, the way on is
   // another model. The same actions as web's park card.
-  if (limitFamily) {
+  if (limitFamily && !isCodexAgent(session.agent_type)) {
     const other = otherModelFor(limitFamily);
     const family = `${limitFamily.charAt(0).toUpperCase()}${limitFamily.slice(1)}`;
     const { best: roomy } = limitContinueTarget(device, now, true, limitFamily);
@@ -95,8 +97,9 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
     );
   }
 
-  const { best } = limitContinueTarget(device, now, true, undefined, session.agent_type);
-  const canContinue = !!best?.email && !!device?.online && !device.is_remote;
+  const pool = isCodexAgent(session.agent_type) && session.owner_device_id ? codexPoolDevice(owner, devices) : device;
+  const { best } = limitContinueTarget(pool, now, !session.codex_profile, undefined, session.agent_type);
+  const canContinue = !!best?.email && !!pool?.online && !pool.is_remote;
   return (
     <Bar
       icon="hourglass-half"
@@ -105,7 +108,12 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
       onAction={() => {
         if (!canContinue) return router.push('/accounts');
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        continueOnAccount(conversationId, best!);
+        if (best?.codexSwitch) {
+          appAlert('Switch Codex and continue?', `Switch from ${best.codexSwitch.from} to ${best.email} on this machine and managed hosts, then continue this session.`, [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Switch and continue', onPress: () => continueOnAccount(conversationId, best) },
+          ]);
+        } else continueOnAccount(conversationId, best!);
       }}
       onMore={() => router.push('/accounts')}
     />

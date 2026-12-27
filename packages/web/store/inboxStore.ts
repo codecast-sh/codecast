@@ -273,6 +273,7 @@ export type TriggerEdit = {
 export type TriggerStripRequest = { convId: string; taskId: string | null; expand: boolean; nonce: number };
 /** accountSwitch.requestAccountSwitch's args, as the store action forwards them. */
 export type AccountSwitchArgs = {
+  codex_switch?: { profile: string; from: string; to: string };
   profile?: string;
   email?: string;
   device_id?: string;

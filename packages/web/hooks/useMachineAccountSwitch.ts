@@ -21,7 +21,7 @@ export { machineSwitchStatus, type MachineSwitchOutcome } from "./useMachineSwit
 // first.
 const announced = new Set<string>();
 
-export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?: string; launchProfile?: string }): {
+export function useMachineAccountSwitch(opts: { deviceId?: string; codex?: boolean; activeEmail?: string; launchProfile?: string }): {
   switchTo: (profile: string, email?: string) => Promise<void>;
   switching: string | null;
   /** The account being switched to, as a person reads it (its email). */
@@ -33,7 +33,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?:
   const deviceId = opts.deviceId ?? "";
   const state = useMachineSwitchState(opts);
   const { row, resolved, pending, label } = state;
-  const toastId = `acct-switch-${deviceId}`;
+  const toastId = `acct-switch-${opts.codex ? "codex-" : ""}${deviceId}`;
 
   useWatchEffect(() => {
     if (!row) return;
