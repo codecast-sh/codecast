@@ -1416,6 +1416,25 @@ describe("conversation-global ordered delivery", () => {
 
   // A resend follows the send's hide rule (wakeHideFields): a quiet handover or another session's message leaves a
   // hidden stash or a close out of sight, as the send itself did; an ordinary or a person's send shows the session.
+  test("a delivery and a risk resend that clear a stop each ask once for its triggers, as whoever wrote the message", async () => {
+    for (const human of [true, undefined]) {
+      const db = makeFakeDb(tables());
+      const asked: any[] = [];
+      const ctx: any = Object.assign(await initializeAndReady(db), { runMutation: async (_fn: any, args: any) => { asked.push(args); } });
+      const id = await enqueuePendingMessage(ctx, await db.get(CONVERSATION), USER, { content: "carry on", human, client_id: "wake" } as any);
+      const claimed = await claimDelivery(ctx, id);
+      expect(asked).toEqual([]);
+      const wake = { conversation_id: CONVERSATION, ...(human ? { person: USER } : {}) };
+      await db.patch(CONVERSATION, { inbox_killed_at: 1 });
+      const started = await startDeliveryInDb(ctx, USER, { ...fence(claimed.permit), now: 21 });
+      expect(asked).toEqual([wake]);
+      await markDeliveryAmbiguousInDb(ctx, USER, { ...fence(started), failureCode: "ACK_LOST", failureMessage: "the turn may have landed", now: 22 });
+      await db.patch(CONVERSATION, { inbox_killed_at: 1 });
+      await abandonAmbiguousAndResendInDb(ctx, USER, { ...fence(started), newClientId: "wake-again", resolutionEvidence: "user accepted duplicate-effect risk", now: 23 });
+      expect(asked).toEqual([wake, wake]);
+    }
+  });
+
   test("a risk resend keeps the send's hide rule: quiet and session messages stay out, ordinary and personal sends show it", async () => {
     const report = formatSessionMessage("jx7work", "Report: CI is green");
     const hiddenStash = { inbox_stashed_at: 50, inbox_stash_hidden: true }, closed = { inbox_dismissed_at: 40, inbox_closed_at: 40 };

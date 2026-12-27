@@ -14,6 +14,7 @@ const modules = {
   "./messages.ts": () => import("./messages"),
   "./conversations.ts": () => import("./conversations"),
   "./dispatch.ts": () => import("./dispatch"),
+  "./agentTasks.ts": () => import("./agentTasks"),
 };
 
 const TOKEN = "send-receipts-test-token";

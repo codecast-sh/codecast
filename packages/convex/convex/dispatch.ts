@@ -74,7 +74,7 @@ import { performCancelPeerTransfer, performDismissPeerTransfer } from "./peerTra
 import { writeObjectShareLink } from "./publicShare";
 import { setWeeklyCardEnabledFor, setWeeklyCardOptionsFor } from "./weeklyCards";
 import { deleteSessionAsOwner } from "./sessionDelete";
-import { reactivateTasksCanceledOnKill } from "./lib/agentTaskRows";
+import { rearmStoppedTriggers } from "./lib/agentTaskRows";
 import { canAccessDoc } from "./docs";
 import { requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { applyAsWebUser } from "./liveArtifacts";
@@ -606,7 +606,7 @@ export async function applyPatches(
         //
         // It does widen WHAT an un-kill does, on one path: a command-killed row
         // restored by a second-party OWNER now re-arms the RUNNER's schedules
-        // (the first reactivate call below scans doc.user_id, not the caller).
+        // (rearmStoppedTriggers scans doc.user_id, not the caller).
         // That is deliberate and symmetric — the owner already had exactly this
         // effect on the dismissed path, and the schedules a kill canceled are
         // the runner's by construction, so restoring without them would hand
@@ -615,9 +615,16 @@ export async function applyPatches(
           "inbox_dismissed_at" in (finalSafe as any) && !(finalSafe as any).inbox_dismissed_at;
         const clearsKilled =
           "inbox_killed_at" in (finalSafe as any) && !(finalSafe as any).inbox_killed_at;
+        // A session a machine's message already brought back keeps its stop
+        // record while triggers a person stopped are still down: the same
+        // gesture on it, which then clears only its stash, brings those back.
+        const clearsStashed =
+          "inbox_stashed_at" in (finalSafe as any) && !(finalSafe as any).inbox_stashed_at;
+        const stillOwed = !wasDismissed && !wasKilled && !!(doc as any).stop_record;
         if (
           table === "conversations" &&
-          ((clearsDismissed && wasDismissed) || (clearsKilled && wasKilled))
+          ((clearsDismissed && wasDismissed) || (clearsKilled && wasKilled) ||
+            (stillOwed && (clearsDismissed || clearsKilled || clearsStashed)))
         ) {
           // Un-kill the row server-side. The web's restore gesture only nulls
           // the two hide stamps, but shouldShowInInbox hides a row on
@@ -629,10 +636,7 @@ export async function applyPatches(
           if (wasKilled) {
             await ctx.db.patch(doc._id as Id<"conversations">, { inbox_killed_at: undefined });
           }
-          await reactivateTasksCanceledOnKill(ctx, (doc as any).user_id, doc._id as Id<"conversations">);
-          if ((doc as any).user_id?.toString() !== userId.toString()) {
-            await reactivateTasksCanceledOnKill(ctx, userId, doc._id as Id<"conversations">);
-          }
+          await rearmStoppedTriggers(ctx, doc as any, { by: userId });
         }
       } else {
         const existing = await ctx.db
