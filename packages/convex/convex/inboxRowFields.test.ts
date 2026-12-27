@@ -230,3 +230,35 @@ test("the handoff a parked session points to", async () => {
     expect([list, name, rowOf(mine[list], parents[name])?.implementation_session?.title]).toEqual([list, name, "newer handoff"]);
   }
 });
+
+// Assigning the newest handoff to a teammate takes it off the runner's inbox, not off the parent it carries on from.
+test("the handoff a session points to after a teammate takes it", async () => {
+  for (const ownersModel of [false, true]) {
+    const s = await seed();
+    const parents = await s.t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.patch(s.team, { features: { session_owners: ownersModel } } as any);
+      const session = (title: string, extra: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: s.ada, team_id: s.team, is_private: false, team_visibility: "full", agent_type: "claude_code", session_id: `${title} ${Math.random()}`, title,
+        started_at: now - HOUR, updated_at: now - HOUR, message_count: 4, last_message_role: "assistant", status: "active", ...extra,
+      } as any);
+      const out: Record<string, any> = {};
+      for (const [name, extra] of Object.entries({ open: {}, dismissed: { inbox_dismissed_at: now, status: "completed" }, stashed: { inbox_stashed_at: now } })) {
+        const parent = out[name] = await session(`${name} parent`, extra);
+        const handoff = { parent_conversation_id: parent, parent_message_uuid: "plan-handoff" };
+        await session("kept handoff", handoff);
+        const taken = await session("taken handoff", { ...handoff, owner_user_id: s.bo });
+        await ctx.db.insert("session_owners", { conversation_id: taken, user_id: s.bo, added_by: s.ada, added_at: now } as any);
+      }
+      return out;
+    });
+    const mine = await as(s, s.ada);
+    for (const list of ["inbox, liveness true", "inbox, liveness false"]) {
+      expect(mine[list], list).toBeDefined();
+      expect([ownersModel, list, (mine[list] as any).sessions.some((r: any) => r.title === "taken handoff")]).toEqual([ownersModel, list, false]);
+      for (const [name, id] of Object.entries(parents)) {
+        expect([ownersModel, list, name, rowOf(mine[list], id)?.implementation_session?.title]).toEqual([ownersModel, list, name, "taken handoff"]);
+      }
+    }
+  }
+});
