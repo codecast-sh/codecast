@@ -1104,19 +1104,15 @@ async function ensureReparentedCheckout(
     let restored: RestoredWork | undefined;
     let notRestored: string | undefined;
     if (conversationId) {
-      try {
-        const r = await restoreWipSnapshot(dest, { remote: "origin", conversationId });
-        if (r && "notRestored" in r) {
-          notRestored = r.notRestored;
-          log(`[REPARENT] snapshot for ${conversationId.slice(0, 12)} not restored: ${notRestored}`);
-        } else if (r) {
-          restored = { branch: r.branch, appliedWork: r.appliedWork, applyError: r.applyError };
-          log(
-            `[REPARENT] restored snapshot for ${conversationId.slice(0, 12)}: branch=${r.branch} work=${r.appliedWork ? "reapplied" : "none"}${r.applyError ? ` applyError=${r.applyError}` : ""}`,
-          );
-        }
-      } catch (e) {
-        log(`[REPARENT] snapshot restore failed: ${(e as Error)?.message ?? e}`);
+      const r = await restoreWipSnapshot(dest, { remote: "origin", conversationId });
+      if (r && "notRestored" in r) {
+        notRestored = r.notRestored;
+        log(`[REPARENT] snapshot for ${conversationId.slice(0, 12)} not restored: ${notRestored}${r.detail ? ` (${r.detail.slice(0, 300)})` : ""}`);
+      } else if (r) {
+        restored = { branch: r.branch, appliedWork: r.appliedWork, applyError: r.applyError };
+        log(
+          `[REPARENT] restored snapshot for ${conversationId.slice(0, 12)}: branch=${r.branch} work=${r.appliedWork ? "reapplied" : "none"}${r.applyError ? ` applyError=${r.applyError}` : ""}`,
+        );
       }
     }
     return { path: dest, cloned, remote, branch: readBranch(dest), restored, notRestored };

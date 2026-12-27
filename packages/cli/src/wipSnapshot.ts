@@ -454,6 +454,8 @@ export interface RestoreResult {
 /** A snapshot that is there, or may be, and was left where it is: the clone is untouched. */
 export interface NotRestored extends Partial<Record<keyof RestoreResult, undefined>> {
   notRestored: string;
+  /** What went wrong, for this machine's log only: it can name a path. */
+  detail?: string;
 }
 
 /** Asks again after each pause while `unclear`, so one lost answer does not decide. */
@@ -492,13 +494,21 @@ async function askAgain<T>(ask: () => Promise<T>, unclear: (answer: T) => boolea
  * there is old, and restoring it would put the clone behind work pushed since.
  * The caller keeps the plain clone.
  *
- * Without a clear answer from the remote, asked a few times, it restores
- * nothing and says so (`notRestored`), so the caller can tell the person.
+ * Without a clear answer from the remote, asked a few times, or when a step
+ * here fails, it says so (`notRestored`), so the caller can tell the person.
+ * It never throws.
  */
-export async function restoreWipSnapshot(
-  cwd: string,
-  opts: { remote: string; conversationId: string; /** The question asked of the remote's server, and the pauses before it is asked again, for tests. */ fetchImpl?: typeof fetch; pausesMs?: readonly number[] },
-): Promise<RestoreResult | NotRestored | null> {
+export async function restoreWipSnapshot(cwd: string, opts: RestoreOptions): Promise<RestoreResult | NotRestored | null> {
+  try {
+    return await restoreFromRemote(cwd, opts);
+  } catch (e) {
+    return { notRestored: "restoring it failed on this machine", detail: (e as Error)?.message ?? String(e) };
+  }
+}
+
+type RestoreOptions = { remote: string; conversationId: string; /** The question asked of the remote's server, and the pauses before it is asked again, for tests. */ fetchImpl?: typeof fetch; pausesMs?: readonly number[] };
+
+async function restoreFromRemote(cwd: string, opts: RestoreOptions): Promise<RestoreResult | NotRestored | null> {
   const ref = wipRef(opts.conversationId);
   const pauses = opts.pausesMs ?? [2_000, 5_000];
   const listed = await askAgain(() => gitTry(cwd, ["ls-remote", opts.remote, ref]), (a) => a === null, pauses);
@@ -513,16 +523,19 @@ export async function restoreWipSnapshot(
   }
 
   const sha = await gitTry(cwd, ["rev-parse", ref]);
-  if (!sha) return null;
 
-  const message = (await gitTry(cwd, ["show", "-s", "--format=%B", sha])) ?? "";
-  const branch = parseSnapshotTrailer(message, BRANCH_TRAILER);
+  const message = sha && (await gitTry(cwd, ["show", "-s", "--format=%B", sha]));
+  const branch = message && parseSnapshotTrailer(message, BRANCH_TRAILER);
   const base = await gitTry(cwd, ["rev-parse", `${sha}^`]);
-  if (!branch || !base) return null; // foreign/non-snapshot ref — leave the clone alone
+  if (!sha || !branch || !base) return { notRestored: `what the remote holds at ${ref} could not be read as a snapshot` }; // leave the clone alone
 
   // -B: create or reset the branch to the source's HEAD. Safe because this is a
   // fresh reparent checkout, not a tree anyone is working in.
-  if ((await gitTry(cwd, ["checkout", "-B", branch, base])) === null) return null;
+  try {
+    await git(cwd, ["checkout", "-B", branch, base]);
+  } catch (e) {
+    return { notRestored: `the remote holds a snapshot of it at ${ref}, but its branch could not be checked out here`, detail: (e as Error)?.message ?? String(e) };
+  }
 
   // Same tree as base = the source was clean. Nothing to reproduce, and skipping
   // the rewrite keeps a clean checkout untouched.
