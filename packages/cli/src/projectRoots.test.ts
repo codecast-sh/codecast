@@ -41,8 +41,8 @@ describe("repos kept in ~/git", () => {
   test("are projects, in both the sync and the async scan", async () => {
     const { enumerateLocalRootsAsync } = await import("./projectRoots");
     const home = tmpHome();
-    fs.mkdirSync(path.join(home, "git", "littlebird"), { recursive: true });
-    const want = path.join(home, "git", "littlebird");
+    fs.mkdirSync(path.join(home, "git", "meadowlark"), { recursive: true });
+    const want = path.join(home, "git", "meadowlark");
     expect(enumerateProjectRoots(home)).toContain(want);
     expect(await enumerateLocalRootsAsync(home)).toContain(want);
   });

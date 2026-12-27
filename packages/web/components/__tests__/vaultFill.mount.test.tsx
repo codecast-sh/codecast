@@ -286,6 +286,76 @@ test("a team sign-in: the check finds cookies, the share review opens, confirmin
   await t.unmount();
 });
 
+test("two laptops online: the button keeps its laptop, and a press survives their heartbeats", async () => {
+  const laptop = (n: number, last_seen: number) => ({ device_id: `dev-${n}`, label: `mbp-${n}`, online: true, is_remote: false, last_seen, ...(n === 2 ? { reserved_for: "own work" } : {}) });
+  // Each heartbeat puts the laptop that beat last at the head of the roster.
+  const beat = (first: number, second: number) => act(async () => useInboxStore.setState({ machineRoster: [laptop(1, first), laptop(2, second)] } as any));
+  await beat(1, 2);
+  // The person is at the second laptop, so its Chrome is the one meant, though it is reserved from new work.
+  useInboxStore.setState({ localDevice: { viewer: USER, deviceId: "dev-2" } } as any);
+  const fake = fakeConvex();
+  const t = await mount(<SigninRequestFill row={signinRow()} />, fake.client);
+  const face = () => t.q("[data-vault-signin-button]")!.getAttribute("data-vault-signin-button");
+  try {
+    expect(t.text()).toContain("From my Chrome on mbp-2");
+    await beat(3, 2);
+    expect(t.text()).toContain("From my Chrome on mbp-2");
+
+    await pressChrome(t);
+    // The press shows at once, before the server answers.
+    expect(face()).toBe("checking");
+    expect(t.text()).toContain("Waiting for mbp-2");
+    await beat(3, 4);
+    await act(async () => fake.calls[0]!.answer({ command_id: "cmd-check", label: "mbp-2" }));
+    await beat(5, 4);
+    expect(face()).toBe("checking");
+    // It misses a heartbeat while it reads Chrome.
+    await act(async () => useInboxStore.setState({ machineRoster: [laptop(1, 6), { ...laptop(2, 4), online: false }] } as any));
+    expect(face()).toBe("checking");
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-check" }, { result: JSON.stringify({ host: "vercel.com", cookies: 4 }) }));
+    await settle();
+    expect(t.q("[data-switch-review]")).not.toBeNull();
+    await beat(7, 6);
+    expect(t.q("[data-switch-review]")).not.toBeNull();
+    await act(async () => (t.q("[data-switch-confirm]") as HTMLButtonElement).click());
+    expect(fake.calls.map((c) => c.args.device_id)).toEqual(["dev-2", "dev-2"]);
+  } finally {
+    await t.unmount();
+    useInboxStore.setState({ localDevice: null } as any);
+  }
+});
+
+test("a checked laptop that goes offline: its 'not signed in' is never shown for another, a failure stays", async () => {
+  const laptop = (n: number, online: boolean) => ({ device_id: `dev-${n}`, label: `mbp-${n}`, online, is_remote: false, last_seen: n });
+  const roster = (second: boolean) => act(async () => useInboxStore.setState({ machineRoster: [laptop(1, true), laptop(2, second)] } as any));
+  useInboxStore.setState({ localDevice: { viewer: USER, deviceId: "dev-2" } } as any);
+  await roster(true);
+  const fake = fakeConvex();
+  const t = await mount(<SigninRequestFill row={signinRow()} />, fake.client);
+  try {
+    await pressChrome(t);
+    await act(async () => fake.calls[0]!.answer({ command_id: "cmd-out", label: "mbp-2" }));
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-out" }, { result: JSON.stringify({ host: "vercel.com", cookies: 0, profile: "Work" }) }));
+    await settle();
+    expect(t.text()).toContain("on mbp-2");
+    await roster(false);
+    await settle();
+    expect(t.q("[data-vault-signin-state]")).toBeNull();
+    expect(t.text()).toContain("From my Chrome on mbp-1");
+
+    await roster(true);
+    await pressChrome(t);
+    await act(async () => fake.calls[1]!.answer({ command_id: "cmd-gone", label: "mbp-2" }));
+    await roster(false);
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-gone" }, { error: "expired_ttl" }));
+    await settle();
+    expect(t.text()).toContain("mbp-2 never picked it up");
+  } finally {
+    await t.unmount();
+    useInboxStore.setState({ localDevice: null } as any);
+  }
+});
+
 test("backing out of the share review saves nothing", async () => {
   const fake = fakeConvex();
   const t = await mount(<SigninRequestFill row={signinRow()} />, fake.client);

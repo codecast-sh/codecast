@@ -80,7 +80,8 @@ export async function branchForRemovedTree(repoRoot: string, branch: string): Pr
     git("branch", branch, `${ARCHIVE_REF_PREFIX}${branch}`);
   }
   // git refuses to check a branch out again while it still lists the removed directory as its worktree.
-  git("worktree", "prune");
+  const { pruneWorktrees } = await import("../workspace/acquireLeftovers.js");
+  await pruneWorktrees(repoRoot);
   // A branch checked out in another worktree is another run's now (restoreRunTree): git would refuse it anyway.
   const { worktreeOf } = await import("../lineTrialBranch.js");
   return worktreeOf(repoRoot, branch) ? "taken" : "free";

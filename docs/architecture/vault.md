@@ -365,7 +365,7 @@ recorded. A message from another session brings that session's people, copied
 into the receiving session at the send (`recordOutsideInput`), so a read walks
 only its own lineage. An agent read of a
 restricted secret from a session holding input from someone without use on it
-files the Ask first card ("… · holds input from Bob, without access"), and an
+files the Ask first card, whose body names those people (never as who asked), and an
 approval covers only the people it named. Who approves any read card needs use
 on every secret it covers and is never a person it names. The boundary for a
 secret that must survive a hostile message is Ask first with a passkey.
@@ -593,18 +593,26 @@ An agent's read (`secrets.cliRead`, so `get`, `run`, `env`, `otp`, `cast dev`
 and the browser's sign-in alike) that includes an Ask first secret this
 conversation has no approval for returns no values. It files one decision
 for every such secret of the read together through `askCore` on the asking
-conversation, "<asker> asks to use <a>, <b> and <c>" (the asking session's
-title, else its short id), so one Approve, and at most one passkey, opens
+conversation, so one Approve, and at most one passkey, opens
 the whole set (a secret already waiting on an open decision stays on it)
 with Approve for this session / Deny, category `access` (a keyword may pin
 another category a person must answer), and returns `SecretNeedsApproval`: the
 decision ids and the dormant line. The CLI prints both on stderr and exits 3
 (`NEEDS_APPROVAL_EXIT`, `cli/src/secrets/approval.ts`); `run` never starts the
-command. The why goes in the decision's context, its first line, since it is
-the agent's own words: `--why` as given ("Why: ..."), else the read's purpose
-("To sign in to vercel.com."), then what Approve grants and for how long. A
-repeat read while the decision is open reuses it; a repeat with a new `--why`
-rewrites that context in place. A read with no session, or
+command. The card's words are `shared/contracts/keyAccessCard.ts`. The title
+asks to allow the key and quotes the session's `--why`, or says it gave
+none. The body leads with the risk, since a collapsed card shows only its first
+lines, then Approve, Deny, the whole reason when the title could not hold it, who has text in the session without
+use of the key, and the names and `sec-N` ids. The reason is an agent's text,
+maybe steered: `plainClaim` keeps it on one line inside quotes it cannot close,
+without markup, cut to a length, and `redactSecrets` runs over it first. What
+the key opens is its record's note, which people without use may not see, so it
+is not written on the card: `keyRecordFor` adds it to the detail of a viewer
+with use (`getWithDoc`). Two keys may be asked for with one reason, so these
+asks are `distinct` in `askCore`, never folded into a card with the same title.
+A repeat read while the decision is open reuses it; a repeat with a new `--why`
+rewrites the card in place, and the CLI asks for one when none, or fewer than
+three words, was given. A read with no session, or
 naming a conversation the caller does not own, is refused, so a token cannot
 borrow another session's approval.
 

@@ -50,7 +50,7 @@ import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, Ch
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
-import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
+import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
@@ -336,6 +336,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     !!isPending,
   );
   const messageReachedSession = pendingMessageReachedSession(messageId, conversationPending);
+  const unconfirmed = pendingMessageUnconfirmed(messageId, conversationPending);
   const holdReason = pendingMessageHoldReason(messageId, conversationPending);
   const holdScreen = pendingMessageHoldScreen(messageId, conversationPending);
   const [holdScreenOpen, setHoldScreenOpen] = useState(false);
@@ -368,6 +369,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     // however long that takes.
     bootGraceElapsed: hostedConversation && agentStatus === "waiting" ? false : bootGraceElapsed,
     messageReachedSession,
+    unconfirmed,
   });
   // Live restart progress, scoped to THIS click: the conversation feed carries the
   // last few kill/resume commands for the conversation, which can include rows
@@ -407,7 +409,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     setRetryWaitingLong(false);
     try {
       const retryClientId = pendingRetryClientId(messageId);
-      if (isPending && retryClientId && content.trim()) {
+      if (isPending && retryClientId && (content.trim() || unconfirmed)) {
         // The replay rule lives in the store (retryPendingSend); this bubble
         // only reports how it came out.
         const status = await retryPendingSend(conversationId, retryClientId, content);

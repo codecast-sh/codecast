@@ -125,4 +125,10 @@ export const conversationZhCN: Record<string, string> = {
   "{count} answered": "{count} 项已答复",
   "Go through them": "逐一查看",
   "Collapse": "收起",
+  // A closed picture: the box in its place, and the share dialog's count.
+  "This picture is only for people in its workspace": "此图片仅供其工作区成员查看",
+  "This picture could not be loaded": "无法加载此图片",
+  "Try again": "重试",
+  "100 or more pictures stay closed: people with only the link see a grey box in their place.": "有 100 张或更多图片保持关闭：仅持有链接的人会看到灰色方框。",
+  "{count, plural, one {1 picture stays closed: people with only the link see a grey box in its place.} other {# pictures stay closed: people with only the link see grey boxes in their place.}}": "{count, plural, other {# 张图片保持关闭：仅持有链接的人会看到灰色方框。}}",
 };

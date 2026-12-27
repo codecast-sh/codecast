@@ -90,7 +90,7 @@ test("a Ship with an owed eval unscored reads Ship after evals", async () => {
 
 test("each conversation shows the contact's situation above the words sent, what they leave out under them, and a finding without a quote reads as the finding (tc-18, tc-6)", async () => {
   const seen = [
-    { key: "a", title: "t", quote: "Piedmont is an M&A advisory firm, so this is an advisory route.", asked: "Fortune 1000 corp dev only", missing: "the member's corp-dev-only limit", at: 0 },
+    { key: "a", title: "t", quote: "Hillcrest is an M&A advisory firm, so this is an advisory route.", asked: "Fortune 1000 corp dev only", missing: "the member's corp-dev-only limit", at: 0 },
     { key: "b", title: "t", quote: "Union pitched a supplier when a client was asked for.", asked: "Clients, not suppliers", at: 0, finding: true },
   ];
   const { container, unmount } = await mount(<ChangeCardDecision card={{ ...base, examples: [] }} seen={seen} answer={null} />);
@@ -131,7 +131,7 @@ test("a replay proof with no real case shown says what ran on the Proof tile; To
   await unmount();
 });
 
-const example = { input: "Ryan accepted the 1:45pm slot Union offered", before: "I can't arrange a Zoom invitation for 1:45pm today.", after: "The 1:45pm meeting he was offered is booked.", note: "" };
+const example = { input: "Ivar accepted the 1:45pm slot Union offered", before: "I can't arrange a Zoom invitation for 1:45pm today.", after: "The 1:45pm meeting he was offered is booked.", note: "" };
 const proofOf = (name: string) => ({ before: [{ name, ok: false, detail: "RED: fails" }], after: [{ name, ok: true, detail: "GREEN: passes" }] });
 
 test("a code test passing reads Test passes in a neutral tone, and its cases read as what should happen, never as observed (tc-16)", async () => {
@@ -168,7 +168,7 @@ test("a problem left with no findings reads No current evidence in red and says 
 });
 
 test("the Conversations tile leads with what the change covers of the problem now, and a change that sends less shows what it stops, over what it was counted, and what the contact hears next (tc-3, tc-6, tc-14)", async () => {
-  const card: ChangeCard = { ...base, reach: { conversations: 6, of: 17 }, stops: { per_week: 4, what: "emails", next: "Steve hears from his caller on the next call, within 2 days", basis: "14 days, all contacts" } };
+  const card: ChangeCard = { ...base, reach: { conversations: 6, of: 17 }, stops: { per_week: 4, what: "emails", next: "Sten hears from his caller on the next call, within 2 days", basis: "14 days, all contacts" } };
   const { container, unmount } = await mount(<ChangeCardDecision card={card} live={17} answer={null} />);
   expect(container.querySelector("[data-card-reach]")!.textContent).toBe("6 of 17");
   expect(container.querySelector("[data-card-stops]")!.textContent).toBe("~4 emails/wk");

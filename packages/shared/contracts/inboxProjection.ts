@@ -15,6 +15,7 @@ import { isHostedAgentType } from "./agentClients";
 import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
 import { isUnservedSession, type MachineWaitRow } from "./machineWait";
+import { runsInParentProcess, type RunsInParentFacts } from "./runsInParent";
 import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
 export * from "./inboxFields";
@@ -1523,7 +1524,7 @@ export function isSessionIdle(input: SessionIdleInput): boolean {
     : !recentlyUpdated;
 }
 
-export interface LiveFactsRow extends MachineWaitRow {
+export interface LiveFactsRow extends MachineWaitRow, RunsInParentFacts {
   status?: string | null;
   agent_type?: string | null;
   updated_at: number;
@@ -1588,7 +1589,7 @@ export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
   const recentlyUpdated = t - row.updated_at < AGENT_IDLE_GRACE_MS;
   const lastRoleIsUser = !!row.last_role_is_user;
   const isUnresponsive = (agentStatus !== "hibernated" || hasPending) && isUnservedSession({
-    status: row.status ?? "active", agentType: row.agent_type, daemonAlive, lastRoleIsUser, hasPending, recentlyUpdated,
+    status: row.status ?? "active", agentType: row.agent_type, runsInParent: runsInParentProcess(row), daemonAlive, lastRoleIsUser, hasPending, recentlyUpdated,
   });
   let isIdle = isSessionIdle({
     agentStatus,

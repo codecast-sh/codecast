@@ -134,6 +134,7 @@ function realBackend(world: FakeWorld, over: Partial<ClaudeSdkBackendDeps> = {})
     resumeModelEffort: () => ({ model: [], effort: [] }),
     resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
+    placeTranscript: async () => {},
     ...over,
   };
   const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true, startTimeoutMs: 240_000, initTimeoutMs: 240_000 });

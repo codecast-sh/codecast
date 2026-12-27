@@ -17,6 +17,24 @@ export function isCredentialFilePath(rel: string): boolean {
     || CREDENTIAL_FILE_NAMES.includes(path.posix.basename(rel).toLowerCase());
 }
 
+const KEY_WORDS = "(?:api[-_]?key|key|token|secret|passw(?:or)?d|credential)s?";
+const KEY_FILE_NAME_RE = new RegExp(`^\\.?(?:(?:[\\w.-]+[-_.])?${KEY_WORDS}|(?:(?:api|access|auth|private|client|secret)[-_]?)?${KEY_WORDS}\\.txt)$`, "i");
+
+/** A file called just `key`, `token`, `api-key` or `secret.txt`, as tools that read ~/.config/<tool>/key name it. By its name alone, wherever it lies. */
+export function isKeyFileName(file: string): boolean {
+  return KEY_FILE_NAME_RE.test(path.posix.basename(file));
+}
+
+// A folder set aside for secrets, wherever it lies: an agent's, a skill's or a project's may hold a credential as well as
+// ~/.secrets. A skill or a source folder of such a name stays behind too, is named, and travels by its files' exact paths.
+// Exact folder names only: `design-tokens` or `secrets.d` is not covered. A path rule, not complete credential detection.
+const KEY_FOLDER_RE = /(?:^|\/)\.?(?:secrets?|credentials?|tokens?|keys)\//i;
+
+/** A key by its home-relative path: named like one, or in a folder set aside for secrets, whatever its own name. */
+export function isKeyPath(homeRel: string): boolean {
+  return isKeyFileName(homeRel) || KEY_FOLDER_RE.test(homeRel);
+}
+
 /** A vendor-shaped token written by hand for a test or a doc: an alphabet run, a repeated character, a placeholder word. */
 export function isPlaceholderToken(token: string): boolean {
   const t = token.toLowerCase();

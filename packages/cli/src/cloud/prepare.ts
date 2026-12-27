@@ -70,7 +70,7 @@ import { isGitHubHost, originHost } from "./gitOrigin.js";
 const AUTO_GRANT_RETRY_MS = 24 * 3600_000;
 import { requiredHostTools, runHostTools, summarizeHostTools, type HostToolRequirement, type HostToolsReport } from "./hostTools.js";
 import { readProjectRegistrations } from "./mirror/projectRefresh.js";
-import type { HostCastPlatform } from "../hosts/updateHost.js";
+import type { HostCastPlatform, StartOnHost } from "../hosts/updateHost.js";
 import { HostCastBehind } from "../hosts/installRelease.js";
 import {
   cloudCopyFiles,
@@ -440,7 +440,9 @@ export interface ReadyHostHomeOptions {
   toolsDeps?: ToolsForPrepareOptions["deps"];
   mirrorDeps?: MirrorForPrepareOptions["mirror"];
   /** Injection for tests: the host cast step (default: hosts/updateHost castForPrepare). */
-  castStep?: (host: RemoteHost, platform: HostCastPlatform, log: Progress) => string;
+  castStep?: CastStep;
+  /** The session this is for, named in the host's log if its daemon restarts (default: the one running this command). */
+  session?: string;
   /** Injection for tests: free bytes in the host home (default: `df` over ssh). */
   diskStep?: (host: RemoteHost) => number;
 }
@@ -457,7 +459,7 @@ export interface ReadyHostHomeReport {
   mirror: string;
   /** The host cast step's line, when the host is one this laptop registered. */
   cast?: string;
-  /** Why the host is still behind this laptop's cast, when it could not be brought up (HostCastBehind). */
+  /** Why no work may start on the host with the cast it runs (HostCastBehind). */
   castBehind?: string;
   /** The host git setup's result, when the step ran and the host answered. */
   git?: HostGitState;
@@ -530,31 +532,34 @@ export function gitForPrepare(
   return git;
 }
 
+/** hosts/updateHost castForPrepare, or a test's stand-in. */
+type CastStep = (host: RemoteHost, platform: HostCastPlatform, log: Progress, from: StartOnHost) => string | Promise<string>;
+
 /**
- * The cast step, first of the host-home steps: a host runs at least this
- * laptop's cast before anything starts there
+ * The cast step, first of the host-home steps: the host's cast is new enough
+ * for work to start there, updated first when the host takes automatic updates
  * (hosts/updateHost castForPrepare, which throws HostCastBehind otherwise).
- * Only a host this laptop registered is one it provisions and so keeps
- * current; for any other this is undefined.
+ * Only a host this laptop registered is one it provisions; for any other this
+ * is undefined.
  */
 export async function readyHostCast(
   host: RemoteHost,
   cloudId: string,
   log: Progress,
-  step?: (host: RemoteHost, platform: HostCastPlatform, log: Progress) => string,
+  opts: { step?: CastStep; session?: string } = {},
 ): Promise<string | undefined> {
   // `cast remote move` knows a host by its address, not its id.
   const entry = readHosts().find((h) => h.id === cloudId || h.address === cloudId);
   if (!entry) return undefined;
   // Lazy: hosts/updateHost reaches browser/provisionLinux, which imports this module.
   const { castForPrepare, hostCastPlatform } = await import("../hosts/updateHost.js");
-  return (step ?? castForPrepare)(host, hostCastPlatform(entry), log);
+  return (opts.step ?? castForPrepare)(host, hostCastPlatform(entry), log, { hostId: entry.id, deviceId: entry.deviceId, session: opts.session });
 }
 
 /**
  * The host-home steps every wake/prepare runs, in a fixed order, each
- * non-fatal and logged: (0) the host's cast brought up to this laptop's, so
- * the host half of every later step is current, (1) agent logins (the Claude credential, the agent
+ * non-fatal and logged: (0) the host's cast checked, and updated when the host
+ * takes automatic updates, (1) agent logins (the Claude credential, the agent
  * auth bundle with the repo checkout as codex trust path, then the tools
  * the repo and the mirrored home need), (2) host git readiness, (3) the
  * home mirror. Callers: prepareCloudHost, `cast cloud wake`,
@@ -572,13 +577,13 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
   }
   let logins: AgentLoginsReport | undefined;
   let tools: HostToolsReport | undefined;
-  // A host behind this laptop's cast does not stop the other steps (the next
+  // A host whose cast is too old does not stop the other steps (the next
   // attempt needs them anyway); the report carries it, and what was about to
   // start there refuses on it (wakeCloudHost).
   let cast: string | undefined;
   let castBehind: string | undefined;
   try {
-    cast = await readyHostCast(host, cloudId, log, opts.castStep);
+    cast = await readyHostCast(host, cloudId, log, { step: opts.castStep, session: opts.session });
   } catch (err) {
     if (!(err instanceof HostCastBehind)) throw err;
     castBehind = err.message;
@@ -620,6 +625,7 @@ export interface PrepareCloudHostOptions {
   onStep?: (step: CloudPlacementStep) => void;
   /** Injection for tests: the host cast step (readyHostHome's castStep). */
   castStep?: ReadyHostHomeOptions["castStep"];
+  session?: ReadyHostHomeOptions["session"];
 }
 
 /**
@@ -648,7 +654,7 @@ export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<Prep
   // Host-home steps BEFORE the checkout: the known_hosts pin and the device
   // key are what let the host's own clone/fetch succeed.
   opts.onStep?.("config");
-  const home = await readyHostHome(host, { localGitRoot: opts.repoRoot, repoPath, cloudId: up.id, onProgress: log, castStep: opts.castStep });
+  const home = await readyHostHome(host, { localGitRoot: opts.repoRoot, repoPath, cloudId: up.id, onProgress: log, castStep: opts.castStep, session: opts.session });
   if (home.castBehind) throw new HostCastBehind(home.castBehind);
   return { cloud: { ...up, deviceId }, host, deviceId, repoPath, repoRoot: opts.repoRoot, seedCwd: opts.seedCwd, previousAddress: cloud.address, ...(home.git ? { git: home.git } : {}) };
 }
@@ -837,6 +843,8 @@ export function armInterruptGuard(signals: NodeJS.Signals[] = ["SIGINT", "SIGTER
 }
 
 export interface AcquireRemoteOptions {
+  /** The start went to another machine than the one asked for: credential files the project only had guessed stay behind. */
+  moved?: boolean;
   onProgress?: Progress;
   /**
    * The registration barrier: awaited with the acquired target (the worktree
@@ -882,7 +890,7 @@ export async function acquireRemoteWorkspace(
   // A checkout seed's ref name and branch names are checked here, before
   // any ssh: a name git would refuse must not reserve anything on the host.
   const names = seed?.source === "checkout" ? (cloudSeedRef(name), seedBranchNames(seed.branch, name)) : null;
-  const inputRoot = stageCloudInputs(host, seedCwd, repoPath, name, { warn: opts.onProgress, seed });
+  const inputRoot = stageCloudInputs(host, seedCwd, repoPath, name, { warn: opts.onProgress, seed, moved: opts.moved });
   const sshRun = (command: string) => spawnSync("ssh", [...sshBase(host), sshDestination(host), command],
     { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 15 * 60_000, maxBuffer: 64 * 1024 * 1024 });
   const acquireArgs = `--input-root ${shq(inputRoot)} --skip-pool --json`;

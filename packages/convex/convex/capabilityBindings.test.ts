@@ -6,7 +6,7 @@ import {
   unbindCapability,
   grantConsent,
   listConsents,
-  sweepCapabilityEvents,
+  deleteOldCapabilityEvents,
   EVENT_RETENTION_MS,
 } from "./capabilities";
 import { ingestObservation } from "./capabilities";
@@ -130,7 +130,7 @@ describe("sweepCapabilityEvents", () => {
         { _id: "e_new", user_id: OWNER, kind: "apply", actor_user_id: OWNER, created_at: now - 1000 },
       ],
     });
-    const res = await (sweepCapabilityEvents as any)._handler(ctx(t), {});
+    const res = await deleteOldCapabilityEvents(ctx(t), false);
     expect(res.deleted).toBe(1);
     expect(t.capability_events.map((e: any) => e._id)).toEqual(["e_new"]);
   });

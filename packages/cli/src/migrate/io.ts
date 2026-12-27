@@ -183,7 +183,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
     hosts.set(deviceId, entry);
     return entry;
   };
-  // Hosts proven to run at least this laptop's cast in this batch.
+  // Hosts whose cast was found able to take a session (hostCastGap) in this batch.
   const castReady = new Set<string>();
   // Each session's footprint, read once by the rehearsal and used again for the host's tools.
   const footprints = new Map<string, Footprint>();
@@ -235,12 +235,12 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
 
     prepareHost: async (deviceId) => { await prepareHost(deviceId); },
     hostLoginGap: (deviceId) => hostLoginGap(async () => (await prepareHost(deviceId)).host),
-    hostCastGap: async (deviceId) => {
+    hostCastGap: async (deviceId, session) => {
       if (castReady.has(deviceId)) return null;
       const { cloud, host } = await prepareHost(deviceId);
       const { readyHostCast } = await import("../cloud/prepare.js");
       try {
-        await readyHostCast(host, cloud.id, (m) => log(`  ${m}`));
+        await readyHostCast(host, cloud.id, (m) => log(`  ${m}`), { session });
       } catch (err) {
         if (err instanceof HostCastBehind) return err.message;
         throw err;
@@ -287,7 +287,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
             const used = footprints.get(facts.session_id)?.tools ?? [];
             // The git step already ran in pushSession, with the moved repo in hand.
             await readyHostHome(host, {
-              localGitRoot: localRoot, repoPath, cloudId: cloud.id, skipGit: true, onProgress: (m) => log(`  ${m}`),
+              localGitRoot: localRoot, repoPath, cloudId: cloud.id, session: facts.session_id, skipGit: true, onProgress: (m) => log(`  ${m}`),
               extraTools: used.map((t) => ({ tool: t.tool, referenced_by: "this session ran it", ...(t.install ? { install: t.install } : {}) })),
             });
           } catch (err) {

@@ -3,16 +3,17 @@
  * `.codecast/check.toml` sets `checker = "bun"` at its top level. A tree
  * without that key keeps the watcher (check.ts); nothing here runs for it.
  *
- * `bun check` (bun 1.4.4 and later) runs TypeScript's native compiler on
- * several threads and checks a program in seconds, so there is nothing to keep
- * warm: each ask runs one check and the process exits. What the watcher's
+ * `bun check` runs TypeScript's native compiler on several threads. Each ask
+ * runs one check and the process exits; from bun 1.5 it saves what it learned
+ * (bunCachePath), so the next run checks only what changed. What the watcher's
  * machinery gives still applies. A run is a short-lived `cast check-watch
  * --bun` process that writes the same state file a watcher does, marked
  * `checker: "bun"` and never finished, so the machine counts it as a cold
  * build of its own kind: it waits in the same queue as watcher starts for one
  * of a few bun-run slots and for free memory (bunRunFits, checkCapacity.ts),
  * never stops a watcher to make room, and shows in `cast check-status`.
- * It records its peak memory under the project like a watcher's first pass.
+ * A whole check records its peak memory under the project like a watcher's
+ * first pass; a run off saved results does not.
  *
  * Asks share a run: an ask that finds a run of the same project in flight,
  * started on the tree as it is now (the same HEAD and the same uncommitted
@@ -40,6 +41,8 @@ import {
 export const CHECK_BUN_ENV = "CAST_CHECK_BUN";
 /** The first bun with `bun check`. */
 export const BUN_CHECK_MIN_VERSION = "1.4.4";
+/** The first bun whose saved results a run uses; an older one checks everything every time (1.4.4 has no --force to get past a cache). */
+export const BUN_CACHE_MIN_VERSION = "1.5.0";
 /** Threads each run uses: a check is one of several on a shared machine, never the only thing on it. */
 export const BUN_CHECK_THREADS = 4;
 
@@ -94,9 +97,14 @@ function bunVersion(bin: string): string | null {
 /** The key a project's bun run peaks are learned under, apart from its tsc watcher's: the two compilers need different memory. */
 export const bunPeakKey = (project: string): string => `${project}.bun-check`;
 
-/** The command a run executes. */
-export function bunCheckArgs(root: string, tsconfig: string): string[] {
-  return ["check", "-p", path.join(root, tsconfig), "--no-pretty", "--all", "--no-script", "--threads", String(BUN_CHECK_THREADS)];
+/** Where bun keeps a project's incremental results: beside the run's state, never in the tree. bun puts `.bun-check` before the extension it is given. */
+const BUN_CACHE = "cache";
+export const bunCachePath = (dir: string): string => path.join(dir, `${BUN_CACHE}.bun-check.tsbuildinfo`);
+
+/** The command a run executes. With `cache`, bun reads and saves its results in that folder; `fresh` then checks every file, whatever they say. */
+export function bunCheckArgs(root: string, tsconfig: string, o: { cache?: string; fresh?: boolean } = {}): string[] {
+  const cached = o.cache ? ["--incremental", `--tsBuildInfoFile=${path.join(o.cache, `${BUN_CACHE}.tsbuildinfo`)}`, ...(o.fresh ? ["--force"] : [])] : [];
+  return ["check", "-p", path.join(root, tsconfig), "--no-pretty", "--all", "--no-script", ...cached, "--threads", String(BUN_CHECK_THREADS)];
 }
 
 /** bun's environment for a run: CLAUDECODE or AGENT set switches its output to tagged blocks the parser does not read. */
@@ -220,7 +228,7 @@ function writeBunResult(dir: string, result: BunRunResult, now = Date.now()): vo
 // ---------------------------------------------------------------------------
 
 /** The foreground body of one bun run: check once, leave the result, exit. */
-export async function runBunCheck(root: string, project: string, tsconfig: string, bin: string, runId: string, signature?: (root: string) => string | null): Promise<void> {
+export async function runBunCheck(root: string, project: string, tsconfig: string, bin: string, runId: string, opts: { signature?: (root: string) => string | null; fresh?: boolean } = {}): Promise<void> {
   const dir = watchDir(root, project);
   fs.mkdirSync(dir, { recursive: true });
   const repo = repoOf(root);
@@ -233,7 +241,7 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
   };
   writeWatchState(dir, state);
   // Then the tree this run checks, before bun reads it, so a later ask on the same tree can share the run.
-  const tree = (signature ?? treeSignature)(root);
+  const tree = (opts.signature ?? treeSignature)(root);
   if (tree) writeWatchState(dir, Object.assign(state, { tree }));
   const finish = (result: Omit<BunRunResult, "runId" | "startedAt" | "finishedAt">): void => {
     writeBunResult(dir, { runId, startedAt, finishedAt: Date.now(), ...result });
@@ -243,7 +251,11 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
     unloadOwnLaunchdJob();
   };
   const oomBefore = oomKillCount();
-  const child = spawn(bin, bunCheckArgs(root, tsconfig), { cwd: path.dirname(path.join(root, tsconfig)), stdio: ["ignore", "pipe", "pipe"], env: bunCheckEnv() });
+  // A run off the cache takes a fraction of a whole check's memory (30 MB against 1 GB for the cli), so its peak
+  // must not teach admission what the next whole check needs.
+  const cache = versionAtLeast(bunVersion(bin) ?? "", BUN_CACHE_MIN_VERSION) ? dir : undefined;
+  const whole = !cache || !!opts.fresh || !fs.existsSync(bunCachePath(dir));
+  const child = spawn(bin, bunCheckArgs(root, tsconfig, { cache, fresh: opts.fresh }), { cwd: path.dirname(path.join(root, tsconfig)), stdio: ["ignore", "pipe", "pipe"], env: bunCheckEnv() });
   let peak = 0;
   const sample = () => { peak = Math.max(peak, peakOfPids([child.pid ?? 0])); };
   const sampler = setInterval(sample, 250);
@@ -282,7 +294,7 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
   const parsed = parseBunCheck(output, ended.code);
   if (parsed) {
     console.log(`bun check finished in ${took}: ${parsed.errors} error${parsed.errors === 1 ? "" : "s"}`);
-    recordPeak(repo, bunPeakKey(project), { at: Date.now(), bytes: peak, outcome: "clean", root });
+    if (whole) recordPeak(repo, bunPeakKey(project), { at: Date.now(), bytes: peak, outcome: "clean", root });
     return finish(parsed);
   }
   // Its own stuck timer's kill is not the machine's memory.
@@ -307,8 +319,8 @@ export function askCheck(target: CheckProject, root: string, opts: AskOpts): Pro
 }
 
 /** The body of `cast check-watch`: a watcher, or with --bun one bun run. */
-export function runCheckProcess(root: string, project: string, tsconfig: string, o: { bun?: string; run?: string }): Promise<void> {
-  return o.bun ? runBunCheck(root, project, tsconfig, o.bun, o.run ?? String(process.pid)) : runWatcher(root, project, tsconfig);
+export function runCheckProcess(root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean }): Promise<void> {
+  return o.bun ? runBunCheck(root, project, tsconfig, o.bun, o.run ?? String(process.pid), { fresh: o.fresh }) : runWatcher(root, project, tsconfig);
 }
 
 /**
@@ -330,7 +342,7 @@ export async function checkWithBun(
   const note = opts.note ?? (() => {});
   const kill = opts.kill ?? ((pid: number) => process.kill(pid, "SIGTERM"));
   const signature = opts.signature ?? treeSignature;
-  const start = opts.start ?? ((r: string, t: CheckProject, b: string, id: string) => startCheckProcess(r, t, ["--bun", b, "--run", id]));
+  const start = opts.start ?? ((r: string, t: CheckProject, b: string, id: string) => startCheckProcess(r, t, ["--bun", b, "--run", id, ...(opts.fresh ? ["--fresh"] : [])]));
   const elapsed = () => new CheckFailure(`the ${project} typecheck (bun check) is still running after ${Math.round(budget / 60_000)} min; the machine is loaded (${logPath(dir)})`, "wait-elapsed");
   let fresh = !!opts.fresh;
   for (;;) {

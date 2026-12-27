@@ -8,7 +8,10 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { consumePresence, presenceRefusal } from "./presence";
 import { isSessionOwner } from "../sessionOwners";
 import { roleFor } from "./secretAccess";
-import { atLeast } from "@codecast/shared/contracts/secretAccess";
+import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
+import { keyAccessBody, keyAccessTitle, keyRecordNote, type KeyAccessCard } from "@codecast/shared/contracts/keyAccessCard";
+import { redactSecrets } from "../redact";
+import { displayName } from "./displayNames";
 
 type Ctx = { db: any };
 type SecretRow = Doc<"secrets">;
@@ -174,60 +177,76 @@ export async function settleSecretApproval(
 
 // ── Ask first decisions ─────────────────────────────────────────────────────
 
-const PURPOSE_PHRASE: Record<SecretReadPurpose, string> = {
-  get: "read it",
-  run: "run a command with it",
-  env: "export it into a shell",
-  otp: "make a 2FA code",
-  signin: "sign in",
+const pendingOn = async (ctx: Ctx, decisionId: Id<"session_decisions">) => {
+  const pending = await pendingApprovals(ctx, decisionId);
+  const rows = await Promise.all(pending.map(async (approval) => ({ approval, secret: (await ctx.db.get(approval.secret_id)) as SecretRow | null })));
+  return rows.filter((r): r is { approval: Doc<"secret_approvals">; secret: SecretRow } => !!r.secret);
 };
 
-/** "a", "a and b", "a, b and c". */
-export const joinNames = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
-
-/** The secrets an Ask first decision still waits on: every pending approval filed on it. */
-export async function approvalSecrets(ctx: Ctx, decisionId: Id<"session_decisions">): Promise<SecretRow[]> {
-  const rows = await ctx.db.query("secret_approvals").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).collect();
-  const pending = rows.filter((a: Doc<"secret_approvals">) => a.status === "pending");
-  return (await Promise.all(pending.map((a: Doc<"secret_approvals">) => ctx.db.get(a.secret_id)))).filter(Boolean);
+/** The card's title and body for these secrets (shared/contracts/keyAccessCard.ts), with anything shaped like a credential taken out of the reason. */
+export async function approvalCard(
+  ctx: Ctx,
+  secrets: SecretRow[],
+  ask: { purpose: SecretReadPurpose; why?: string; outside: Id<"users">[]; conversation: { title?: string; short_id?: string } | null },
+): Promise<{ question: string; context_md: string }> {
+  const card: KeyAccessCard = {
+    secrets: secrets.map((r) => ({ name: r.name, short_id: r.short_id, kind: r.kind, restricted: isRestricted(r.access as any), sites: r.sites })),
+    purpose: ask.purpose,
+    why: ask.why === undefined ? undefined : redactSecrets(ask.why),
+    session: { title: ask.conversation?.title, short_id: ask.conversation?.short_id },
+    outside: await Promise.all(ask.outside.map(async (id) => displayName(await ctx.db.get(id)))),
+    hours: SECRET_APPROVAL_TTL_MS / 3_600_000,
+  };
+  return { question: keyAccessTitle(card), context_md: keyAccessBody(card) };
 }
 
-export const ASKS_TO_USE = " asks to use ";
-
-/** What Approve grants, naming every secret the decision covers. */
-function approvalSubject(rows: SecretRow[]): string {
-  const named = joinNames(rows.map((r) => `${r.name} (${r.short_id})`));
-  // What gated it: Ask first, or a restricted secret read from a session holding input from someone without access.
-  const why = rows.every((r) => r.ask_first) ? "Ask first in the Vault" : "restricted, and this session holds input from someone without access";
-  const subject = rows.length > 1 ? `${named} are ${why}. Approve lets this session read all of them` : `${named} is ${why}. Approve lets this session read it`;
-  return `${subject} until the session ends, for ${SECRET_APPROVAL_TTL_MS / 3_600_000} hours at most, and a new value asks again.`;
-}
-
-/** An Ask first decision's context: the agent's why first (its own words), then what Approve grants. */
-export function approvalContext(rows: SecretRow[], purpose: SecretReadPurpose, why: string | undefined): string {
-  const site = purpose === "signin" ? rows.find((r) => r.sites?.[0])?.sites?.[0] : undefined;
-  const reason = why?.trim() ? `Why: ${why.trim()}` : `To ${site ? `sign in to ${site}` : PURPOSE_PHRASE[purpose]}.`;
-  return `${reason}\n\n${approvalSubject(rows)}`;
+/** The reason on a card filed before its approvals kept one: its first paragraphs, after "Why: ". */
+function reasonInContext(context: string | undefined): string | undefined {
+  const cut = context?.lastIndexOf("\n\n") ?? -1;
+  return context?.startsWith("Why: ") && cut > 0 ? context.slice(5, cut) : undefined;
 }
 
 /**
  * Rewrite an open Ask first decision to the secrets it still waits on: its
- * question and context name only those, and it asks for Passkey only while
- * one of them has it on. False when none is left, so the caller withdraws it.
+ * title and body name only those, and it asks for Passkey only while one of
+ * them has it on. `said` is a newer reason, kept for the next rewrite. False
+ * when no secret is left, so the caller withdraws it.
  */
-export async function refreshApprovalDecision(ctx: Ctx, decisionId: Id<"session_decisions">): Promise<boolean> {
-  const rows = await approvalSecrets(ctx, decisionId);
-  if (!rows.length) return false;
+export async function refreshApprovalDecision(ctx: Ctx, decisionId: Id<"session_decisions">, said?: { purpose: SecretReadPurpose; why: string }): Promise<boolean> {
+  const pending = await pendingOn(ctx, decisionId);
+  if (!pending.length) return false;
   const decision = await ctx.db.get(decisionId);
   if (decision?.status !== "pending") return true;
-  const at = decision.question.indexOf(ASKS_TO_USE);
-  const question = at < 0 ? decision.question : decision.question.slice(0, at + ASKS_TO_USE.length) + joinNames(rows.map((r) => r.name));
-  const old = decision.context_md ?? "";
-  const cut = old.lastIndexOf("\n\n");
-  const context_md = `${cut < 0 ? old : old.slice(0, cut)}\n\n${approvalSubject(rows)}`;
-  const touch_id = rows.some((r) => r.touch_id) || undefined;
+  if (said) for (const { approval } of pending) await ctx.db.patch(approval._id, said);
+  const first = pending[0]!.approval;
+  const { question, context_md } = await approvalCard(ctx, pending.map((p) => p.secret), {
+    purpose: said?.purpose ?? first.purpose ?? "get",
+    why: said?.why ?? (first.purpose ? first.why : reasonInContext(decision.context_md)),
+    outside: distinctIds(pending.map((p) => p.approval.outside)),
+    conversation: await ctx.db.get(decision.conversation_id),
+  });
+  const touch_id = pending.some((p) => p.secret.touch_id) || undefined;
   if (question !== decision.question || context_md !== decision.context_md || touch_id !== decision.touch_id) {
     await ctx.db.patch(decisionId, { question, context_md, touch_id, updated_at: Date.now() });
   }
   return true;
+}
+
+/** Every id in these lists once, in order. */
+export const distinctIds = (lists: (Id<"users">[] | undefined)[]): Id<"users">[] => [...new Map(lists.flatMap((l) => l ?? []).map((id) => [String(id), id])).values()];
+
+/**
+ * What the secrets of a Vault card open, from their records, for this viewer.
+ * The card itself is read by everyone who may read the session, and a record's
+ * note is only for people who may use the secret, so the note is never written
+ * on the card: it is added to the detail each viewer reads, or left out.
+ */
+export async function keyRecordFor(ctx: Ctx, decisionId: Id<"session_decisions">, viewerId: Id<"users">): Promise<string | null> {
+  const approvals: Doc<"secret_approvals">[] = await ctx.db.query("secret_approvals").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).collect();
+  const asked = approvals.filter((a) => a.via !== "give");
+  if (!asked.length) return null;
+  const secrets: SecretRow[] = (await Promise.all(asked.map((a) => ctx.db.get(a.secret_id)))).filter(Boolean);
+  const roles = await Promise.all(secrets.map((r) => roleFor(ctx, viewerId, r)));
+  const usable = secrets.filter((_, i) => atLeast(roles[i]!, "use"));
+  return usable.length ? keyRecordNote(usable.map((r) => ({ name: r.name, note: r.note && redactSecrets(r.note) }))) : null;
 }

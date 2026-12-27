@@ -417,6 +417,8 @@ Run \`cast image shot.png\` to get a stable link and Markdown. A URL works in pl
 
 Embed the link with \`![alt](url)\` in a reply or message, or with \`<img src="url">\` in a canvas. The alt text is the caption, so write a real one. An image shows small and folds past a short height, which suits most screenshots; when its detail is the point, add a title: \`![alt](url "wide")\` spans the column and shows the whole image, \`"small"\` makes a thumbnail. Images in one paragraph sit side by side, so \`![before](u1) ![after](u2)\` reads as a comparison.
 
+An uploaded image opens for anyone who has its address. \`cast image --closed shot.png\` makes one that only signed-in people of this session's workspace can open; everyone else sees a grey box, also in a conversation shared by link. A pull request, a chat outside codecast and a published page cannot show a closed image. \`cast image get <url>\` downloads one you may open.
+
 Use \`cast image rm <url>\` to permanently delete your upload. Every page that embeds it loses the image.
 
 **Charts take every Observable Plot mark and transform by name**, so fit the form to the data: \`dot\`, \`boxY\`, \`density\`, \`cell\` heatmaps, stacked \`areaY\`, \`arrow\`, \`vector\`, and on. Multi-series: \`fill\`/\`stroke\` as a field plus \`"color":{"legend":true}\`; facet with \`fx\`/\`fy\`; aggregate with transforms (\`"transform":{"kind":"binX","out":{"y":"count"}}\`, likewise \`groupX\`, \`hexbin\`, \`dodgeX\`, \`windowY\`) rather than pre-summing. \`"tip":true\` on a mark shows each value on hover. \`"y":{"grid":true}\` adds gridlines.
@@ -472,7 +474,7 @@ EOF
 
 **Fork points.** \`--at <line>\` forks at another spot, \`-s <id>\` forks another session. One direction spins off a single branch while you continue. \`--all-branches\` leaves this thread out of the fan-out. Write each direction as a complete instruction for a thread reading it cold.
 
-**Cloud hosts.** \`--cloud\` on \`cast spawn\` or \`cast fork\` runs the session on the person's cloud host, starting from this checkout as it stands: uncommitted and gitignored files travel, dependency and build folders are rebuilt there. The host carries their agent config, shell, logins and CLIs; on it \`$CODECAST_CLOUD\` is \`1\`. A cloud session's folder can be kept in step with a copy on the laptop, both ways (\`cast sync start <session>\` from the laptop). When something you expect is missing on the host, \`cast sync status\` says why, and \`cast sync pull <path>\` fetches it from the laptop (a file that stayed there, one outside the repo, or \`--ref <branch>\` for a branch only the laptop has) rather than recreating it; \`cast sync push\` sends your changes to the laptop copy. A laptop folder the person approved with \`cast hosts reach\` is mounted on the host at its laptop path and has no copy: read and edit it there in place, and when it holds only a \`.cast-reach\` note the laptop is offline. What a repo needs on a host (system packages, services, setup commands) belongs in the \`[host]\` table of \`.codecast/workspace.toml\`, and what should or should not travel in its \`[sync]\` table.
+**Cloud hosts.** \`--cloud\` on \`cast spawn\` or \`cast fork\` runs the session on the person's cloud host, starting from this checkout as it stands: uncommitted and gitignored files travel, dependency and build folders are rebuilt there. Untracked files named like a credential (\`.env*\`, keys, \`credentials*.json\`) stay unless \`[setup] copy\` in \`.codecast/workspace.toml\` names them; without a list \`.env\` and \`.env.local\` still go, except when the start moved to another machine than the one asked for. The host carries their agent config, shell, logins and CLIs; on it \`$CODECAST_CLOUD\` is \`1\`. A cloud session's folder can be kept in step with a copy on the laptop, both ways (\`cast sync start <session>\` from the laptop). When something you expect is missing on the host, \`cast sync status\` says why, and \`cast sync pull <path>\` fetches it from the laptop (a file that stayed there, one outside the repo, or \`--ref <branch>\` for a branch only the laptop has) rather than recreating it; \`cast sync push\` sends your changes to the laptop copy. A laptop folder the person approved with \`cast hosts reach\` is mounted on the host at its laptop path and has no copy: read and edit it there in place, and when it holds only a \`.cast-reach\` note the laptop is offline. What a repo needs on a host (system packages, services, setup commands) belongs in the \`[host]\` table of \`.codecast/workspace.toml\`, and what should or should not travel in its \`[sync]\` table.
 
 **Labels** are the human's own filing, so add one only when the human asks, or to group two or more independent inbox sessions the human will watch together (a bakeoff's branches): \`cast fork --all-branches --label bakeoff-auth "<a>" "<b>"\` (without \`--all-branches\` this thread takes the first direction and only the rest are labeled), then \`cast sessions --label bakeoff-auth\`. Never label a single session or \`--subagent\` workers: workers already nest under you and are watched by ID, and a label holding none or one session is clutter the human clears by hand. A fork inherits its parent's label without a flag; \`--label\` creates the label if it is new.
 
@@ -514,36 +516,36 @@ export const STATE_SNIPPET_END = "<!-- /codecast-state -->";
 export const STATE_SNIPPET = `
 ## Thread state
 
-Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
+Pin a short state on this session saying where the work stands. The human reads it on the inbox card and above the composer.
 
-**End every turn by declaring who acts next** with \`--status\`. It decides where the session files in the human's inbox:
+**End every turn by declaring who acts next** with \`--status\`. It files the session in their inbox: ask what is left of the work they asked for, and whose move it is.
 
-- \`blocked\`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
-- \`done\`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
-- \`dormant\`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are \`blocked\`.
+- \`blocked\`: something is left that only a person can move (a choice, an answer, access, a step by hand). Files under **Needs You**, even while other work goes on.
+- \`done\`: nothing they asked for is left. Offers and problems you noticed leave it done.
+- \`dormant\`: something is left and will wake you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold). Only when you can **name the wake** in the text; if you can't say what resumes you, you are \`blocked\`.
 - \`working\` (the default): still moving.
 
-\`done\` and \`dormant\` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with \`cast decide\`, then declare dormant.
+\`done\` and \`dormant\` cover only the turn that declares them, and a message from the human takes the pin down: declare again each turn. Never park an ask in prose and go dormant: queue it with \`cast decide\`, then declare dormant.
 
-The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
+The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then, only when they carry something:
 
-- \`You:\` what the human must do or decide: the card, link or choice, never a command to type
+- \`You:\` one line for each thing you need from them, the most pressing first, written to be acted on from the inbox card alone: the question or step itself, the choices and your pick, what waits on it and by when. Never a command to type
 - \`Done:\` what is finished, short items joined by \` · \`; proof counts ("tests green")
 - \`Next:\` what happens next and when, in local time: the running job, your next step, or what wakes you
 
-Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one, and never repeat the first line or write a line that says "nothing".
+Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one. Never repeat the first line or write a line that says "nothing".
 
 \`\`\`bash
 cast state --status done "Shipped: all four fixes verified in the browser"
-cast state --status dormant - <<'EOF'   # multi-line, exact newlines preserved
+cast state --status dormant - <<'EOF'
 Waiting on CI for the sync fix
 Done: fix pushed · unit tests green
 Next: 3 PM re-check, then merge if green
 EOF
 cast state --status blocked - <<'EOF'
-Release is waiting on a signing key
-You: add it to the repo secrets: \`gh secret set SIGN_KEY < key.p12\`
-Next: re-run the release, then verify the download
+Checkout is ready except for one price
+You: who pays the new price, new customers only (my pick) or everyone? The 5 PM release waits on it
+Next: release, then check a real order
 EOF
 \`\`\`
 

@@ -11,9 +11,11 @@ dist/
 *.bun-build
 
 # Environment files
-.env
-.env.local
-.env.*.local
+# Every .env file in every folder stays out; the tracked templates and public build settings are named back in.
+.env*
+!.env.example
+!/packages/mobile/.env.production
+!/packages/playground/.env.production
 
 # IDE
 .vscode/
@@ -72,9 +74,6 @@ packages/web/binaries/
 packages/cli/daemon.js
 packages/cli/src/daemon.js
 
-# Deploy secrets
-.env.deploy
-
 # Deploy markers
 .last-mobile-ota
 .last-cli-deploy
@@ -100,8 +99,6 @@ TESTING_PERMISSIONS.md
 
 # Watchman transient cookies
 .watchman-cookie-*
-.env.local.deployhold*
-.env.local.runhold*
 
 # Local demo/marketing video renders (large media, never committed)
 videos/

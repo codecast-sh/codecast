@@ -366,23 +366,23 @@ describe("problemListName", () => {
     expect(problemListName({ title: "Not met: a long judge sentence ".repeat(5), name: "Grader scores calls off a gappy transcript" })).toBe("Grader scores calls off a gappy transcript");
   });
   test("a long title is cut at a whole sentence or clause, never mid-word, with id asides dropped", () => {
-    const keith = "Not met: Call grader scored Keith Conrad's Zoom (call 0b30cb37) off a transcript missing 03:38-09:00, so it critiques an ask the caller did make, though the caller said so";
-    const name = problemListName({ title: keith });
-    expect(name).not.toContain("0b30cb37");
+    const edwin = "Not met: Call grader scored Edwin Harrow's Zoom (call 0b1c2d3e) off a transcript missing 03:38-09:00, so it critiques an ask the caller did make, though the caller said so";
+    const name = problemListName({ title: edwin });
+    expect(name).not.toContain("0b1c2d3e");
     expect(name.length).toBeLessThanOrEqual(91);
     // A judge's "Not met:" stays: it is what makes a rule's words name a miss.
-    expect(name).toBe("Not met: Call grader scored Keith Conrad's Zoom off a transcript missing 03:38-09:00…");
+    expect(name).toBe("Not met: Call grader scored Edwin Harrow's Zoom off a transcript missing 03:38-09:00…");
     // A rule that ends by turning itself around keeps its turn (ct-59756): cut there, the name says the opposite.
     expect(problemListName({ title: "Not met: Having several introduction offers open with one contact is the designed pipeline, not a defect" }))
       .toBe("Not met: Having several introduction offers open with one contact is the designed pipeline, not a defect");
     expect(problemListName({ title: "Not met: An introduction email reaches both people and gives each what they need to act" })).toBe("Not met: An introduction email reaches both people and gives each what they need to act");
-    const samvit = "Samvit's ruling (#team thread 1791598261.885089, Oct 10 04:35Z): the prompt lets the agent offer a fee range the policy forbids, and nobody caught it for a week";
+    const samvit = "Samvit's ruling (#team thread 1791000000.000300, Oct 10 04:35Z): the prompt lets the agent offer a fee range the policy forbids, and nobody caught it for a week";
     expect(problemListName({ title: samvit })).toBe("Samvit's ruling: the prompt lets the agent offer a fee range the policy forbids…");
     expect(problemListName({ title: "Analyze dies before it reads the call" })).toBe("Analyze dies before it reads the call");
     // An "e.g." inside an aside is no sentence end, and a cut never leaves an aside open.
-    expect(problemListName({ title: "Revival call prep had Rob re-ask Lana Nieves things she had already answered (e.g. her budget and timing), and the card never showed it" })).toBe("Revival call prep had Rob re-ask Lana Nieves things she had already answered…");
-    expect(problemListName({ title: "Call brief put a review-only name (Jeff Londis, from the expert's notes) into the caller's script, and Rob read it out" })).toBe("Call brief put a review-only name into the caller's script, and Rob read it out");
-    expect(problemListName({ title: "Call grader scored Keith Conrad's Zoom off a transcript missing 03:38-09:00 (the live-feed dropped those minutes) and docked him" })).toBe("Call grader scored Keith Conrad's Zoom off a transcript missing 03:38-09:00 and docked him");
+    expect(problemListName({ title: "Revival call prep had Rob re-ask Vera Osgood things she had already answered (e.g. her budget and timing), and the card never showed it" })).toBe("Revival call prep had Rob re-ask Vera Osgood things she had already answered…");
+    expect(problemListName({ title: "Call brief put a review-only name (Hugo Marlow, from the expert's notes) into the caller's script, and Rob read it out" })).toBe("Call brief put a review-only name into the caller's script, and Rob read it out");
+    expect(problemListName({ title: "Call grader scored Edwin Harrow's Zoom off a transcript missing 03:38-09:00 (the live-feed dropped those minutes) and docked him" })).toBe("Call grader scored Edwin Harrow's Zoom off a transcript missing 03:38-09:00 and docked him");
   });
 });
 

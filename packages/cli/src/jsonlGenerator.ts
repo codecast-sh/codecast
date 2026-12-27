@@ -11,7 +11,8 @@ import * as crypto from "crypto";
 import { isCompactionSummaryMessage, isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { latestCompactionSummaryIndex, summaryCoverageEnd } from "./compactionCoverage.js";
 import { CODECAST_IMPORT_NOTICE_PREFIX } from "./parser";
-import { claudeProjectDirName, encodePiCwdSlug } from "./projectPathResolver.js";
+import { inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
+import { encodePiCwdSlug, localClaudeProjectDirName } from "./projectPathResolver.js";
 import { buildCodexImportContext, type CodexImportItem } from "./codexImportContext.js";
 
 const uuidv4 = () => crypto.randomUUID();
@@ -654,8 +655,8 @@ export function generateClaudeCodeJsonl(
 
 /** `projectsDir` is another config dir's projects tree (a provider profile's). */
 export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string, projectsDir?: string): { sessionId: string; filePath: string } {
-  const projectSlug = claudeProjectDirName(projectPath || process.cwd());
-  const projectDir = path.join(projectsDir ?? path.join(process.env.HOME!, ".claude", "projects"), projectSlug);
+  const projectSlug = localClaudeProjectDirName(projectPath || process.cwd());
+  const projectDir = path.join(projectsDir ?? inheritedClaudeProjectsDir(), projectSlug);
   fs.mkdirSync(projectDir, { recursive: true });
   const filePath = path.join(projectDir, `${sessionId}.jsonl`);
   fs.writeFileSync(filePath, jsonl);

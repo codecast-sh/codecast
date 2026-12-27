@@ -251,6 +251,10 @@ export const orgTables = {
       // The move changed the account it runs and bills under.
       cross_user: v.optional(v.boolean()),
     })),
+    // When the failover sweep last moved this role's standing session. It stays
+    // when `failover` is cleared, so the pause between two moves also holds
+    // after a move back by hand.
+    failover_moved_at: v.optional(v.number()),
     // When the hourly sweep first saw each goal in the brief (orgGoals.goalKey
     // to a time). A role rewrites its brief at every wake, so the brief's own
     // age says nothing about how long a goal has sat with nothing matched.

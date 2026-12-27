@@ -30,7 +30,8 @@ import { checkConversationAccess, isConversationOwner, teamVisibleConvTeam } fro
 import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
-import { canSendProductMessage, markPendingDelivered } from "./pendingMessages";
+import { canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
+import { isOwnRow, legacyEchoRows, pendingRowsForEcho, settleEchoedPending, settleEchoesOn, stampedEchoRows } from "./lib/echoSettle";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
 import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
 import { recordUsageDays, type UsageTurn } from "./lib/usageDaily";
@@ -653,10 +654,10 @@ export const getFileChangeBodies = query({
 // problem the diff viewer had with file changes, same answer: write one small
 // row per image at ingest, then read the list back independent of pagination.
 
-/** Server-side trust gate for markdown images in prose: our own storage origin
- *  only, matching latestImagePreviewUrl. The web also trusts its own web origin
- *  — a superset — so an image dropped here is one the client's own window
- *  extraction can still add back through the merge. */
+/** Markdown images in prose count only from our own storage origin, matching latestImagePreviewUrl.
+ *  The web also trusts its own origin, so the client's window extraction can still add those back in
+ *  the merge. A closed picture lives there and is never listed here: these rows also feed task
+ *  evidence, stories and mail, where nobody's sign-in is checked. */
 function isTrustedMarkdownImageSrc(src: string): boolean {
   const origin = trustedImageOrigin();
   if (!origin) return false;
@@ -859,90 +860,7 @@ export const backfillConversationImagesPage = internalMutation({
 });
 
 export { DELIVERED_ECHO_ADOPTION_WINDOW_MS, findEchoedPendingMessage, imageEchoMatchesPending, injectedImageRefs, injectedImageStorageIds, pendingImageStorageIds, resolveEchoImages };
-
-// The pending rows a transcript echo can adopt: every send queued for this
-// conversation, matched by findEchoedPendingMessage against the redacted echo.
-export async function pendingRowsForEcho(ctx: { db: any }, conversationId: Id<"conversations">): Promise<Doc<"pending_messages">[]> {
-  return await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
-}
-
-// The echo's ack, once findEchoedPendingMessage paired a transcript user turn
-// with the send it delivered. The echo is durable proof the agent received it,
-// so the row turns "delivered" here, atomic with the message write, so the ack
-// cannot be missed by a side channel and the 120s stuck reset stops
-// re-injecting it (delivered is terminal). Tying the row to its message keeps
-// a later identical send from re-adopting it (the delivered tier of the match
-// keys off echo_message_id); a row already tied keeps its first message.
-// Every adoption path (addMessage, and addMessages' insert and duplicate row)
-// goes through here.
-export async function settleEchoedPending(
-  ctx: { db: any },
-  pending: Doc<"pending_messages">,
-  messageId: Id<"messages">,
-): Promise<void> {
-  await markPendingDelivered(ctx, pending);
-  if (!pending.echo_message_id) await ctx.db.patch(pending._id, { echo_message_id: messageId });
-}
-
-// The pending rows a stamped turn names, read by id, each taken by one turn
-// of the batch. A row of another conversation the same person owns is one
-// the daemon delivered here on its behalf (a plan parent's message handed to
-// its child): it settles, but its client id and sender stay with its own
-// conversation (settleEchoesOn), so only this conversation's rows can be the
-// turn's primary.
-export async function stampedEchoRows(
-  ctx: { db: any },
-  conversation: { _id: Id<"conversations">; user_id: Id<"users"> },
-  deliveryIds: readonly string[] | undefined,
-  consumed: ReadonlySet<Id<"pending_messages">>,
-): Promise<Doc<"pending_messages">[]> {
-  const rows: Doc<"pending_messages">[] = [];
-  for (const raw of deliveryIds ?? []) {
-    const id = ctx.db.normalizeId("pending_messages", raw);
-    if (!id || consumed.has(id) || rows.some((r) => r._id === id)) continue;
-    const row = await ctx.db.get(id);
-    if (!row) continue;
-    if (String(row.conversation_id) === String(conversation._id)) rows.push(row);
-    else if (String(row.owner_user_id ?? row.from_user_id) === String(conversation.user_id)) rows.push(row);
-  }
-  return rows;
-}
-
-/** Whether a stamped row belongs to the conversation its echo landed in. */
-const isOwnRow = (row: Doc<"pending_messages">, conversationId: Id<"conversations">) =>
-  String(row.conversation_id) === String(conversationId);
-
-// A legacy batch's echo, paired by its words (see MessageBatch.echo_ids).
-function legacyEchoRows(
-  pendingMsgs: readonly Doc<"pending_messages">[],
-  content: string | undefined,
-  timestamp: number,
-  consumed: ReadonlySet<Id<"pending_messages">>,
-): Doc<"pending_messages">[] {
-  const row = pendingMsgs.length ? findEchoedPendingMessage(pendingMsgs, content, timestamp, consumed) : undefined;
-  return row ? [row] : [];
-}
-
-// Settle every delivery a turn echoes on the message that holds it. The
-// message takes the sender and client id of the first delivery no other
-// message took, only when it has none of its own.
-async function settleEchoesOn(
-  ctx: { db: any },
-  message: Doc<"messages">,
-  echoed: readonly Doc<"pending_messages">[],
-  primary: Doc<"pending_messages"> | undefined,
-): Promise<void> {
-  if (primary) {
-    const patch: Record<string, unknown> = {};
-    if (!message.client_id && primary.client_id) patch.client_id = primary.client_id;
-    if (!message.from_user_id && primary.from_user_id) patch.from_user_id = primary.from_user_id;
-    if (Object.keys(patch).length) await ctx.db.patch(message._id, patch);
-  }
-  for (const row of echoed) await settleEchoedPending(ctx, row, message._id);
-}
+export { pendingRowsForEcho, settleEchoedPending, stampedEchoRows };
 
 // A person typing into a team session's own terminal answers it too: their
 // words arrive here, not through a send, and the rest of the team's alerts
@@ -1233,7 +1151,12 @@ export const addMessage = mutation({
       covers_until: args.covers_until,
       ...navPromptField({ role: args.role, content: contentToStore, tool_results: safeToolResults, images, subtype: args.subtype }),
     });
-    if (matchingPending) await settleEchoedPending(ctx, matchingPending, messageId);
+    if (matchingPending) {
+      await settleEchoedPending(ctx, matchingPending, messageId);
+      if (isOwnRow(matchingPending, args.conversation_id)) {
+        await failBypassedInjectedMessages(ctx, args.conversation_id, matchingPending.created_at);
+      }
+    }
     const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: args.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
@@ -1785,6 +1708,9 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   const insertedIndexes = new Set<number>();
   let oldRowEdits = 0;
   let lastUserContentStored: string | undefined;
+  // Track the newest own pending row settled by echo in this batch so we can
+  // fail any earlier paste-verified "injected" row it bypassed.
+  let maxEchoedCreatedAt: number | undefined;
 
   // Collect pending_messages ONCE per batch instead of once per user message.
   // This was the dominant per-message read amplifier on the write hot-path —
@@ -1821,7 +1747,14 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     // The delivery the turn takes its sender, client id and words from: one
     // no other message took first, so a client id never lands on two rows.
     const matchingPending = echoed.find((row) => !row.echo_message_id && isOwnRow(row, args.conversation_id));
-    const consumeEchoed = () => { for (const row of echoed) consumedPendingIds.add(row._id); };
+    const consumeEchoed = () => {
+      for (const row of echoed) {
+        consumedPendingIds.add(row._id);
+        if (isOwnRow(row, args.conversation_id)) {
+          maxEchoedCreatedAt = maxEchoedCreatedAt === undefined ? row.created_at : Math.max(maxEchoedCreatedAt, row.created_at);
+        }
+      }
+    };
 
     if (msg.message_uuid) {
       const existing = await ctx.db
@@ -1981,6 +1914,10 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if (msg.role === "assistant") await markAnsweredReviewNotes(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp });
     if (msg.role === "assistant") await relayDecisionReplyIfAsked(ctx, args.conversation_id, { _id: messageId, content: contentToStore, timestamp: msgTimestamp, subtype: msg.subtype });
     if (msg.role === "user" && !isCompactionSummaryMessage(contentToStore)) lastUserContentStored = contentToStore;
+  }
+
+  if (maxEchoedCreatedAt !== undefined) {
+    await failBypassedInjectedMessages(ctx, args.conversation_id, maxEchoedCreatedAt);
   }
 
   // Each row's usage, and whether this batch is its first write (inserted, or

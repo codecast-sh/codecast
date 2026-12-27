@@ -210,6 +210,9 @@ export async function openCloudHosts(): Promise<CloudHost[]> {
   return (await hostReservations()).map((r) => r.host).filter((h) => !h.reservedFor);
 }
 
+/** Whether cast ever picks this host for a run that names none: Linux, the default a cloud session gets, with an address. A Mac host is used when named. */
+export const pickedUnnamed = (h: CloudHost): boolean => !!h.address && !isMacHost(h);
+
 /**
  * The registered hosts cast may send a run to on its own: those the server says are not reserved. Nobody watches where
  * such a run goes, so a host whose reservation cannot be told takes none.

@@ -21,6 +21,7 @@ import {
   VAULT_BODY_UPLOAD_PATH,
 } from "./lib/httpPaths";
 import { REPLAY_FRAME_ADMIT_PATH, REPLAY_PLAYER_MANIFEST_PATH } from "@codecast/shared/contracts/replayPlayer";
+import { CLOSED_PICTURE_REMOVE_PATH, CLOSED_PICTURE_ROUTE, CLOSED_PICTURE_UPLOAD_PATH } from "@codecast/shared/contracts/closedPictures";
 import { sha256Hex } from "./lib/awsSigV4";
 import { BRAND } from "./emails/render";
 import { internal, api } from "./_generated/api";
@@ -4107,6 +4108,11 @@ cliRoute("/cli/terminal/input", async (ctx, body) => ctx.runMutation(api.termina
 cliRoute("/cli/browser/frame", async (ctx, body) => ctx.runMutation(api.browserStream.cliPushBrowserFrame, body), { forwardDeviceId: true });
 
 http.route({ path: "/cli/images/upload", method: "POST", handler: lazyHttp(async () => (await import("./images")).upload) });
+// Closed pictures: the bytes come from one route that checks who asks on every request.
+http.route({ path: CLOSED_PICTURE_UPLOAD_PATH, method: "POST", handler: lazyHttp(async () => (await import("./closedPictures")).upload) });
+http.route({ pathPrefix: CLOSED_PICTURE_ROUTE, method: "GET", handler: lazyHttp(async () => (await import("./closedPictures")).serve) });
+http.route({ pathPrefix: CLOSED_PICTURE_ROUTE, method: "OPTIONS", handler: lazyHttp(async () => (await import("./closedPictures")).preflight) });
+cliRoute(CLOSED_PICTURE_REMOVE_PATH, (ctx, body) => ctx.runMutation(internal.closedPictures.remove, body));
 cliRoute("/cli/images/remove", (ctx, body) => ctx.runMutation(internal.images.remove, body));
 cliRoute("/cli/images/owned", (ctx, body) => ctx.runQuery(internal.images.owned, body));
 cliRoute("/cli/images/upload-url", async (ctx, body) => ctx.runMutation(api.images.generateUploadUrl, body));
@@ -4175,6 +4181,7 @@ for (const [path, kind, fn] of [
 for (const [path, kind, fn] of [["call", "runAction", "call"], ["describe", "runQuery", "definitions"], ["calls", "runQuery", "calls"]] as const) cliRoute(`/cli/mcp/${path}`, async (ctx, body) => ctx[kind]((api as any).mcpGateway[fn], body));
 
 cliRoute("/cli/artifacts/list", async (ctx, body) => ctx.runQuery(api.artifacts.listFromCLI, body));
+cliRoute("/cli/artifacts/audience", async (ctx, body) => ctx.runAction(api.artifactsHttp.setAudience, body));
 cliRoute("/cli/artifacts/delete", async (ctx, body) => ctx.runMutation(api.artifacts.deleteFromCLI, body));
 // Evidence (docs/architecture/the-line.md L6): `cast task handoff --page`
 // attaches an existing page to a task; `cast task show` and the task page

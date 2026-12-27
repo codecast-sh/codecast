@@ -21,7 +21,7 @@ describe("moveFindingLedger", () => {
 describe("askCauseLedger", () => {
   const { askCauseLedger } = require("../findingLedger") as typeof import("../findingLedger");
   test("a group of asks files as one new problem, or into the open problem its filed asks are on; every word a glance", () => {
-    const fresh = askCauseLedger({ cause: "No phone on file and email pitch unanswered", unfiled: ["Matthew Ca", "Philippe Cote-Leger"], filed: 0 });
+    const fresh = askCauseLedger({ cause: "No phone on file and email pitch unanswered", unfiled: ["Alister Vo", "Frederik West-Lundt"], filed: 0 });
     expect(fresh.confirm).toBe("File 2 as one problem");
     expect(fresh.figures.map((f) => `${f.value} ${f.label}`)).toEqual(["2 asks filed", "1 new problem"]);
     const into = askCauseLedger({ cause: "Email ceiling and no phone on file", unfiled: ["A", "B", "C", "D", "E", "F", "G"], filed: 3, into: "ct-57442" });

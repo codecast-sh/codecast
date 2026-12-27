@@ -28,7 +28,7 @@ import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFl
 import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
-import { deviceId as localDeviceId } from "./device.js";
+import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
@@ -40,6 +40,8 @@ import { remapContextPaths } from "../cloud/mirror/transform.js";
 import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
 export { cwdFromTranscript, resolveLocalSession, slugToCwd, type LocalSession } from "./localSession.js";
 import { GIT_PUSH } from "../gitPush.js";
+import { credentialPushScript, replaceFromStdin, shq } from "./credentialPush.js";
+export { shq };
 import { SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "./sharedHostGuard.js";
 
 export interface RemoteHost {
@@ -198,10 +200,6 @@ function rsyncFileInto(host: RemoteHost, localFile: string, remoteDir: string) {
 function rsyncFileDownInto(host: RemoteHost, remoteFile: string, localDir: string) {
   fs.mkdirSync(localDir, { recursive: true });
   execFileSync("rsync", ["-az", "-e", rsyncShell(host), `${sshDestination(host)}:${remoteFile}`, `${localDir.replace(/\/?$/, "/")}`], { stdio: "pipe" });
-}
-
-export function shq(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
 // --------------------------------------------------------------------------
@@ -634,21 +632,9 @@ export async function gitPullWorktree(
 // Auth: copy a FRESH credential to the remote
 // --------------------------------------------------------------------------
 
-/**
- * Remote shell that replaces `<dir>/<file>` with stdin (0600 via umask) by
- * renaming a finished temp file over it. A plain `cat > file` empties the file
- * the moment the shell opens it and refills it only when stdin arrives over
- * ssh, and a process reading it in between sees nothing: a line host's Build
- * hand read the credential in that gap on 2026-11-07 and stopped on "Not
- * logged in". A failed or cut-off transfer leaves the old file in place.
- */
-export function replaceFromStdin(dir: string, file: string): string {
-  return `umask 077; mkdir -p ${dir}; t=$(mktemp ${dir}/.cast-push.XXXXXX) && cat > "$t" && mv -f "$t" ${dir}/${file} || { rm -f "$t"; exit 1; }`;
-}
-
 /** ssh argv that writes stdin to the remote's credential file. */
 function credentialPushArgs(host: RemoteHost): string[] {
-  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}${replaceFromStdin("~/.claude", ".credentials.json")}`];
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}${credentialPushScript(deviceLabel())}`];
 }
 
 export interface CredentialPushOutcome {
@@ -1448,10 +1434,10 @@ export function loadRemoteHost(hostId?: string): RemoteHost {
  * The OWNERSHIP flip + resume is a separate Convex mutation the caller runs.
  */
 export async function performMoveToRemote(host: RemoteHost, sessionId: string): Promise<MoveResult> {
-  // A host behind this laptop's cast refuses the move before anything moves
+  // A host whose cast cannot take the session refuses the move before anything moves
   // (cloud/prepare.ts readyHostCast); readyHostHome below checks again.
   const { readyHostCast } = await import("../cloud/prepare.js");
-  await readyHostCast(host, host.address, (m) => console.error(`  ${m}`));
+  await readyHostCast(host, host.address, (m) => console.error(`  ${m}`), { session: sessionId });
   const move = await pushSession(sessionId, host);
   ensureRemoteClaudeReady(host, move.remoteCwd);
   // codex's folder trust for the moved dir (its own `[projects."…"]` table:
@@ -1466,7 +1452,7 @@ export async function performMoveToRemote(host: RemoteHost, sessionId: string): 
   try {
     const { readyHostHome } = await import("../cloud/prepare.js");
     // The git step already ran in pushSession, with the moved repo in hand.
-    await readyHostHome(host, { onProgress: (m) => console.error(`  ${m}`), skipGit: true });
+    await readyHostHome(host, { onProgress: (m) => console.error(`  ${m}`), skipGit: true, session: sessionId });
   } catch (err) {
     console.error(`WARNING: host home steps failed: ${err instanceof Error ? err.message : String(err)}`);
   }

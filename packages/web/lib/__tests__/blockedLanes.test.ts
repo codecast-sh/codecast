@@ -41,7 +41,7 @@ const laptop: LaneDevice = {
 const pool: LanePoolRow[] = [
   { mine: true, team_id: null, email: "claude@x.com", device_ids: ["mac"], usage: room(7) },
   { mine: true, team_id: null, email: "claude4@x.com", device_ids: ["mac"], usage: room(52) },
-  { mine: true, team_id: null, email: "r.cameron.musgrave@gmail.com", device_ids: ["mac"], usage: room(5) },
+  { mine: true, team_id: null, email: "refused@example.com", line_refused: true, device_ids: ["mac"], usage: room(5) },
   { mine: true, team_id: null, email: "petro@x.com", device_ids: null, usage: spent(150) },
 ];
 const devices = [host(1), host(2), laptop];

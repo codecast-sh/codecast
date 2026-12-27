@@ -235,7 +235,7 @@ async function executeCliAgent(
   console.log(`${c.dim}  backend: ${backend}, model: ${model}${c.reset}`);
 
   const runtime = detectRuntime();
-  const sessionName = `wf-${node.id}-${Date.now().toString(36).slice(-4)}`;
+  const sessionName = `wf-${node.id}-${crypto.randomUUID().slice(0, 8)}`;
 
   const handle = runtime.spawn({
     sessionName,

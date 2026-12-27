@@ -158,6 +158,11 @@ npx convex env set OPENAI_API_KEY "sk-..."
 npx convex env set GITHUB_APP_ID "123456"
 npx convex env set GITHUB_APP_PRIVATE_KEY "base64-encoded-pem"
 npx convex env set GITHUB_APP_WEBHOOK_SECRET "your-webhook-secret"
+
+# Claude accounts your line hosts are never moved onto: addresses separated by
+# commas, or "none". Needed only when cloud hosts run line work: until it is
+# set, each of them keeps the account it already runs.
+npx convex env set LINE_HOST_REFUSED_EMAILS "none"
 ```
 
 Sign-in also needs a key pair. `@convex-dev/auth` signs session tokens with `JWT_PRIVATE_KEY` and publishes the matching public key from `JWKS` at `/.well-known/jwks.json`, and without the private key every sign-in fails. Generate the pair once and set both (the local test stack does the same in `packages/web/scripts/rig/stack.mjs`):

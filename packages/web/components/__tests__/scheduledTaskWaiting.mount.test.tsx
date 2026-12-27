@@ -33,7 +33,8 @@ mock.module("../EntityIdPill", () => ({
   ...pills,
   EntityIdPill: ({ shortId }: { shortId: string }) => React.createElement("span", { "data-pill": shortId }, shortId),
 }));
-const { ScheduledTaskBlock } = await import("../conversation/blocks/systemBlocks");
+const { ScheduledTaskBlock, SessionMessageBlock } = await import("../conversation/blocks/systemBlocks");
+const { HighlightContext } = await import("../HighlightContext");
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 test("a needs-input run names the session, why it waits, for how long, its state line and the trigger", async () => {
@@ -50,11 +51,15 @@ test("a needs-input run names the session, why it waits, for how long, its state
   expect(line.getAttribute("data-waiting-session")).toBe("jx7781p");
   expect(line.textContent).toContain("is blocked");
   expect(line.textContent).toContain("for 12m");
-  expect(line.textContent).toContain("8 self-wake paths collapsed to 2");
+  // The trigger reads as its title and opens the trigger.
+  expect(host.querySelector("a[href='/triggers/tr-1168']")!.textContent).toBe("A session under you needs input");
+  // Its state line and the prompt open under the row.
+  expect(host.textContent).not.toContain("8 self-wake paths collapsed to 2");
+  await act(async () => (host.querySelector("[role=button]") as HTMLElement).click());
+  expect(host.textContent).toContain("8 self-wake paths collapsed to 2");
+  expect(host.textContent).toContain("A session that reports to you is waiting.");
   // The raw frame never leaks into the prompt text.
   expect(host.textContent).not.toContain("waiting-session");
-  // The trigger's pill names it and opens it.
-  expect(host.querySelector("[data-pill='tr-1168']")).not.toBeNull();
 });
 
 test("a role's run is one line at rest and opens inline to its card, the waiting state and the prompt", async () => {
@@ -101,4 +106,26 @@ test("a role's run that its turn left without a word is marked; an answered or p
   expect((await mount(true)).querySelector("[data-role-wake-unanswered]")!.textContent).toBe("no reply");
   expect((await mount(false)).querySelector("[data-role-wake-unanswered]")).toBeNull();
   expect((await mount()).querySelector("[data-role-wake-unanswered]")).toBeNull();
+});
+
+test("a closed row says what a press opens, and a search inside its hidden text opens it onto the match", async () => {
+  const body = "The queue is clear. A stale lease still lets the falcon build through, so main stays on hold until it is fixed. Please look at the lease check before the next landing and say what you find in the task.";
+  const trigger = formatScheduledTask({ title: "Queue watch", task_id: "rx3", trigger: "tr-9", body } as any);
+  const rows = (query?: string) => React.createElement(MemoryRouter, null, React.createElement(HighlightContext.Provider, { value: query },
+    React.createElement(SessionMessageBlock, { from: "jx7c6zk", body, timestamp: 1 }),
+    React.createElement(ScheduledTaskBlock, { content: trigger, timestamp: 1 })));
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const toggles = () => [...host.querySelectorAll("[data-quiet-row-toggle]")].map((t) => t.textContent);
+  await act(async () => root.render(rows()));
+  expect(toggles()).toEqual(["Show message", "Show prompt"]);
+  await act(async () => root.render(rows("falcon")));
+  expect(toggles()).toEqual(["Hide message", "Hide prompt"]);
+  expect(host.querySelectorAll("mark")).toHaveLength(2);
+  // A press closes an opened match, and the end of the search closes the rest.
+  await act(async () => (host.querySelector("[role=button]") as HTMLElement).click());
+  expect(toggles()).toEqual(["Show message", "Hide prompt"]);
+  await act(async () => root.render(rows()));
+  expect(toggles()).toEqual(["Show message", "Show prompt"]);
 });

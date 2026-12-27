@@ -170,6 +170,9 @@ export const deployTables = {
     // push: a commit on main; pull_request: a landing candidate (its branch in `landing`).
     event: v.union(v.literal("push"), v.literal("pull_request")),
     landing: v.optional(v.string()),
+    // The pull request a fork's head came from. Only the webhook path writes it, after GitHub confirmed its people's
+    // write access (ciForkGate.ts), and the host runs a sha off the repository's own branches only with it.
+    fork_pr: v.optional(v.number()),
     // The flow run that asked for a landing run (`cast ci request`, its station's run_id): the last to ask, when two did.
     // The pool serves the repository lease holder's run first (ciLeases.pending), matched by this against
     // repo_leases.holder_run_id, so its CI never waits behind landings of runs still waiting for the lease.
@@ -220,6 +223,17 @@ export const deployTables = {
     // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was
     // told. Absent once a host claims again.
     unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
+    // The branch's tip when the pool controller last looked (ciPool.ts watchMain): what landed since is queued from here.
+    seen_head: v.optional(v.string()),
+    // How those looks go (ciPool.recordLook), for the alert when none has worked for a while (ciUnclaimed.checkLooks):
+    // the last one that worked, when recording began, the last failure since one worked, and the standing alert with
+    // the time it counted from. `told` is absent once a look works again and that was said.
+    look: v.optional(v.object({
+      ok_at: v.optional(v.number()),
+      from: v.number(),
+      error: v.optional(v.object({ text: v.string(), at: v.number() })),
+      told: v.optional(v.object({ at: v.number(), since: v.number() })),
+    })),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),
@@ -302,6 +316,8 @@ export const deployTables = {
     // The workflow file (`.github/workflows/ci.yml`): what a candidate commit's runs are matched on.
     path: v.string(),
     run_id: v.string(),
+    // A run of codecast's own CI pool (mainRedRunner.ts), not of a GitHub workflow.
+    runner: v.optional(v.boolean()),
     attempt: v.number(),
     sha: v.string(),
     seq: v.number(),

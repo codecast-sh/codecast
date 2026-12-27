@@ -25,7 +25,7 @@ import { deepestRealPathSync } from "../realPath.js";
 import { gitSshUrl, remoteHome, shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
 import type { LiveSyncJobs } from "./liveSyncJobs.js";
-import { FETCH_EXCLUDED_NAMES, homeLoginReason } from "./mirror/discovery.js";
+import { CREDENTIAL_FILE_NAMES, homeLoginReason } from "./mirror/discovery.js";
 import { groupSyncSkipped, syncFetchable } from "@codecast/shared/contracts";
 import { GIT_PUSH } from "../gitPush.js";
 import { leftBehindInPath, refuseCommitsHolding } from "../remote/leaveBehind.js";
@@ -279,7 +279,7 @@ async function pullCheckout(args: SyncRequestArgs, host: RemoteHost, scope?: Syn
  * No `.git` goes from either: its objects can hold a file that stays here.
  */
 export function packCommand(fromRoot: string, rels: string[], outside: boolean): string {
-  const excludes = [".git", ...(outside ? FETCH_EXCLUDED_NAMES : [])].map((n) => `--exclude=${shq(n)}`).join(" ");
+  const excludes = [".git", ...(outside ? CREDENTIAL_FILE_NAMES : [])].map((n) => `--exclude=${shq(n)}`).join(" ");
   return `tar -C ${shq(fromRoot)} ${excludes} -cf - -- ${rels.map(shq).join(" ")}`;
 }
 

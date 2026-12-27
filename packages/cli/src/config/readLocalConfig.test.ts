@@ -57,7 +57,7 @@ describe("cast auth and cast login sign in through signInUrls", () => {
   for (const name of ["runAuth", "runLogin"]) {
     test(name, () => {
       const src = body(name);
-      expect(src).toContain("signInUrls(readManagedProfile(), readConfig())");
+      expect(src).toContain("signInUrls(readManagedProfile(), readConfigToEdit())");
       expect(src).not.toMatch(/\b(?:CONVEX_URL|WEB_URL)\b/);
       expect(src).not.toContain("https://codecast.sh");
     });

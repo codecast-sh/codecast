@@ -4,7 +4,7 @@ A Linux cloud host that several teammates use at once. Each person has their own
 
 ```bash
 cast hosts provision <id> --shared                                  # once, by the admin
-cast hosts provision <id> --add-user cam --github cameron417        # per person; re-run to refresh keys and tools
+cast hosts provision <id> --add-user sam --github sam-example       # per person; re-run to refresh keys and tools
 ```
 
 Code: `packages/cli/src/browser/sharedHost.ts` (script generators), `addUserToHost` and the `shared` branch of `provisionLinuxHost` in `browser/provisionLinux.ts`, and `remote/sharedHostGuard.ts` (the host-side push refusal).

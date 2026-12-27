@@ -15,6 +15,14 @@ const SKEW_MS = 5_000;
 // shortly after it and otherwise just says the session continued.
 export const RESUMED_MATCH_MS = 30 * 60_000;
 
+// How long a recovery can still be under way. The machine's record names no
+// sessions, so one that has not brought this session back by then either passed
+// it over or failed: the session is parked, and says so.
+export const RECOVERING_MAX_MS = 30 * 60_000;
+
+// What the recovery loop records for its Codex pass (accountSwitch.ts).
+const CODEX_ACTION_RE = /^(?:codex_|redeem_reset_credit:)/;
+
 export type LimitRecoveryAction = {
   kind: "switch" | "continue";
   // The account the session continues on (email, else profile name).
@@ -37,14 +45,23 @@ export function limitRecoveryAction(input: {
   // A revive this browser asked for, before the server's record of it arrives.
   localRequestAt?: number;
   localTarget?: string;
+  // The parked session runs Codex.
+  codex?: boolean;
 }): LimitRecoveryAction | null {
-  const { parkedAt, lastAction, lastActionAt, decision } = input;
+  const { parkedAt, lastActionAt, decision } = input;
   if (parkedAt == null) return null;
-  if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS) {
-    const recorded = decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
+  // The machine keeps one record for both providers, and a Claude switch says
+  // nothing about a Codex park (nor the reverse). A person's own continue
+  // covers both, and its record names a Claude account either way.
+  const manualContinue = !!input.codex && input.lastAction === "manual" && !(decision?.at === lastActionAt && decision?.kind === "switch");
+  const lastAction = input.lastAction && (manualContinue || CODEX_ACTION_RE.test(input.lastAction) === !!input.codex) ? input.lastAction : undefined;
+  // A record already too old to be under way yields to a click made since.
+  const clickedSince = input.localRequestAt != null && lastActionAt != null && input.localRequestAt - lastActionAt > RECOVERING_MAX_MS;
+  if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS && !clickedSince) {
+    const recorded = !input.codex && decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
       ? decision
       : null;
-    const switchedTo = lastAction.startsWith("switch:") ? lastAction.slice("switch:".length) : undefined;
+    const switchedTo = /^(?:codex_)?switch:(.*)$/.exec(lastAction)?.[1];
     return {
       kind: recorded ? (recorded.kind as "switch" | "continue") : switchedTo ? "switch" : "continue",
       target: recorded?.target_email ?? recorded?.target_name ?? switchedTo,
@@ -63,6 +80,7 @@ export function limitRecoveryPhase(input: {
   live: boolean;
   parkedAt?: number;
   action: LimitRecoveryAction | null;
+  now: number;
   // The recovery's "continue" reached the restarted session.
   continueDelivered?: boolean;
 }): LimitRecoveryPhase {
@@ -72,7 +90,7 @@ export function limitRecoveryPhase(input: {
       ? { phase: "resumed", action }
       : { phase: "moved_on" };
   }
-  if (!action) return { phase: "parked" };
+  if (!action || input.now - action.at > RECOVERING_MAX_MS) return { phase: "parked" };
   return { phase: "recovering", action, step: input.continueDelivered ? "resuming" : "moving" };
 }
 

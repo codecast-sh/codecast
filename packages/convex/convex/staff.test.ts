@@ -89,8 +89,8 @@ describe("staff gate", () => {
 describe("errorShape", () => {
   test("folds per-user paths, ids and counts into one error", async () => {
     const { errorShape } = await import("./daemonLogs");
-    const a = errorShape("Cursor transcript event failed (/Users/deep/.cursor/a.jsonl): 12 retries");
-    const b = errorShape("Cursor transcript event failed (/Users/kris/.cursor/b.jsonl): 3 retries");
+    const a = errorShape("Cursor transcript event failed (/Users/one/.cursor/a.jsonl): 12 retries");
+    const b = errorShape("Cursor transcript event failed (/Users/two/.cursor/b.jsonl): 3 retries");
     expect(a).toBe(b);
     expect(a).toBe("Cursor transcript event failed (<path>): N retries");
     expect(errorShape("Session e0ee76ff1a missing")).toBe("Session <id> missing");

@@ -733,4 +733,7 @@ crons.interval("refresh scheduled dashboards", { minutes: 10 }, internal.dataQue
 // Replays texts the Linq webhook missed (channels/linqInbound.reconcile); the cursor holds on any error.
 crons.interval("reconcile linq line", { minutes: 10 }, internal.channels.linqInbound.reconcile, {});
 
+// Clears of a page's held copies that a died run left waiting (pageClears.ts).
+crons.interval("resume page clears", { minutes: 1 }, internal.pageClears.sweep, {});
+
 export default crons;

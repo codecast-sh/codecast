@@ -79,15 +79,15 @@ const CRED = JSON.stringify({
 
 const OAUTH_ACCOUNT = {
   accountUuid: "11bbd477-94d6-4412-ac36-518cc5f10353",
-  emailAddress: "dev@footage.com",
-  organizationName: "dev@footage.com's Organization",
+  emailAddress: "dev@footage.example",
+  organizationName: "dev@footage.example's Organization",
 };
 
 describe("buildProfile", () => {
   it("snapshots credential + identity + timestamp", () => {
     const p = buildProfile(CRED, OAUTH_ACCOUNT, 1000);
     expect(p.credentials.claudeAiOauth.refreshToken).toBe("rt-456");
-    expect(p.oauthAccount.emailAddress).toBe("dev@footage.com");
+    expect(p.oauthAccount.emailAddress).toBe("dev@footage.example");
     expect(p.saved_at).toBe(1000);
   });
 
@@ -136,7 +136,7 @@ describe("profileMeta", () => {
   it("extracts non-secret fields only", () => {
     const meta = profileMeta(buildProfile(CRED, OAUTH_ACCOUNT, 99));
     expect(meta).toEqual({
-      email: "dev@footage.com",
+      email: "dev@footage.example",
       uuid: "11bbd477-94d6-4412-ac36-518cc5f10353",
       tier: "default_claude_max_20x",
       subscription: "max",
@@ -160,13 +160,13 @@ describe("assertValidProfileName", () => {
 describe("deriveProfileName", () => {
   it("uses the email's local part, lowercased", () => {
     expect(deriveProfileName("claude2@almostcandid.com", [])).toBe("claude2");
-    expect(deriveProfileName("Dev@footage.com", [])).toBe("dev");
+    expect(deriveProfileName("Dev@footage.example", [])).toBe("dev");
   });
 
   it("falls back to the domain's org part, then -2/-3, when taken", () => {
     expect(deriveProfileName("dev@Acme.APP", ["dev"])).toBe("acme");
-    expect(deriveProfileName("dev@footage.com", ["Dev", "footage"])).toBe("dev-2");
-    expect(deriveProfileName("dev@footage.com", ["dev", "footage", "dev-2"])).toBe("dev-3");
+    expect(deriveProfileName("dev@footage.example", ["Dev", "footage"])).toBe("dev-2");
+    expect(deriveProfileName("dev@footage.example", ["dev", "footage", "dev-2"])).toBe("dev-3");
   });
 
   it("falls back to 'account' when the email yields no usable name", () => {
@@ -300,7 +300,7 @@ describe("autoSaveActiveProfile + heartbeat payload (sandboxed $HOME)", () => {
   it("saves an unsaved active login once, then reports covered", async () => {
     const saved = await autoSaveActiveProfile();
     expect(saved?.name).toBe("dev");
-    expect(saved?.email).toBe("dev@footage.com");
+    expect(saved?.email).toBe("dev@footage.example");
     // Idempotent: the account is now covered (matched by uuid).
     expect(await autoSaveActiveProfile()).toBeNull();
     // Same email under a NEW uuid is still covered by the email match.
@@ -316,11 +316,11 @@ describe("autoSaveActiveProfile + heartbeat payload (sandboxed $HOME)", () => {
     // and must notice the file change on its own.
     fs.writeFileSync(
       path.join(home, ".codecast", "cc-accounts.json"),
-      JSON.stringify({ profiles: { footage: { email: "dev@footage.com" } } }),
+      JSON.stringify({ profiles: { footage: { email: "dev@footage.example" } } }),
     );
     const after = getAccountsHeartbeatPayload();
     expect(after?.profiles.map((p) => p.name)).toEqual(["footage"]);
-    expect(after?.active_email).toBe("dev@footage.com");
+    expect(after?.active_email).toBe("dev@footage.example");
   });
 
   it("returns null with no login at all", async () => {
@@ -366,7 +366,7 @@ describe("migrateLegacyProfileNames (sandboxed $HOME)", () => {
       {
         almostcandid: { email: "claude1@almostcandid.com" },
         "almostcandid-2": { email: "claude2@almostcandid.com" },
-        work: { email: "boss@footage.com" }, // hand-picked — must stay
+        work: { email: "boss@footage.example" }, // hand-picked — must stay
       },
       ["almostcandid", "almostcandid-2", "work"],
     );
@@ -459,7 +459,7 @@ describe("deleteProfile (sandboxed $HOME)", () => {
     saveProfile("acme");
 
     const meta = await deleteProfile("footage");
-    expect(meta.email).toBe("dev@footage.com");
+    expect(meta.email).toBe("dev@footage.example");
     expect(fs.existsSync(path.join(home, ".codecast", "cc-accounts", "footage.json"))).toBe(false);
     expect(listProfiles().map((p) => p.name)).toEqual(["acme"]);
     expect(getAccountsHeartbeatPayload()?.profiles.map((p) => p.name)).toEqual(["acme"]);

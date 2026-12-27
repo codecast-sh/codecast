@@ -660,7 +660,7 @@ export const refreshMergeState = internalAction({
 
 // A push to a base branch touches every open PR aimed at it, and a busy repo
 // has hundreds. One job per PR filled the scheduler's ten slots with GitHub
-// round trips for minutes after each merge to main (littlebird, ~212 PRs, ~425
+// round trips for minutes after each merge to main (meadowlark, ~212 PRs, ~425
 // jobs a push), so every other scheduled write in prod waited behind them.
 // A batch holds one slot and runs a few requests at a time.
 const MERGE_STATE_BATCH_SIZE = 100;

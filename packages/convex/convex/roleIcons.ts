@@ -28,6 +28,7 @@ import {
 } from "@codecast/shared/contracts/roleIcon";
 import { ROLE_ICON_EXAMPLES } from "@codecast/shared/contracts/roleIconExamples";
 import { roleCharterOf } from "./lib/roleCharter";
+import { ownFileUrl, storageUrl } from "./lib/storageUrl";
 
 type Ctx = { db: any; storage?: any };
 
@@ -128,7 +129,7 @@ export const brief = query({
       name: role.name,
       icon,
       svg: icon ? roleIconSvg(icon) : null,
-      preview_url: role.icon_preview_id ? await ctx.storage.getUrl(role.icon_preview_id) : null,
+      preview_url: await storageUrl(ctx, role.icon_preview_id),
       language: ROLE_ICON_LANGUAGE,
       charter: b.charter ?? null,
       accent: b.accent,
@@ -231,7 +232,7 @@ export function deploymentAsk(ctx: any, scratch: Id<"_storage">[], gate: VendorG
     if (req.image) {
       const id: Id<"_storage"> = await ctx.storage.store(new Blob([req.image as BlobPart], { type: "image/png" }));
       scratch.push(id);
-      const url = await ctx.storage.getUrl(id);
+      const url = await ownFileUrl(ctx, id);
       if (url) images = [{ label: "Contact sheet", url }];
     }
     const r = await callModelMetered({ model: ICON_MODEL, system: req.system, prompt: req.prompt, max_tokens: req.max_tokens, images, label: req.label, timeout_ms: req.timeout_ms, gate });
@@ -257,7 +258,7 @@ async function runGeneration(ctx: any, brief: IconBrief, only_if_missing: boolea
     const saved: SaveOutcome = await ctx.runMutation(internal.roleIcons.saveGenerated, { role_id: brief.role_id as Id<"org_roles">, icon: result.icon, preview_id, only_if_missing });
     if (saved.status !== "saved") return saved;
     scratch.splice(scratch.indexOf(preview_id), 1);
-    return { status: "saved", generated: { icon: saved.icon, svg: roleIconSvg(saved.icon), concept: saved.icon.concept, rationale: result.rationale, preview_url: await ctx.storage.getUrl(preview_id), cost_usd, calls: result.calls } };
+    return { status: "saved", generated: { icon: saved.icon, svg: roleIconSvg(saved.icon), concept: saved.icon.concept, rationale: result.rationale, preview_url: await ownFileUrl(ctx, preview_id), cost_usd, calls: result.calls } };
   } finally {
     for (const id of scratch) await ctx.storage.delete(id).catch(() => {});
   }

@@ -12,18 +12,21 @@ import { isHostedAgentType } from "./agentClients";
 /** A session waiting on something nothing serves: active, no live daemon,
  *  and a trailing user turn or queued input gone quiet. A hosted conversation
  *  (agent_type "codecast") runs in codecast's backend, so a missing daemon is
- *  never why it waits. One rule for the server's enrichment and the replica's
- *  overlay. */
+ *  never why it waits. A subagent inside its parent's process (runsInParentProcess)
+ *  never has a daemon of its own and its transcript ends on a tool result, so
+ *  only queued input makes it wait: with none it is finished. One rule for the
+ *  server's enrichment and the replica's overlay. */
 export function isUnservedSession(input: {
   status: string;
   agentType: string | null | undefined;
+  runsInParent: boolean;
   daemonAlive: boolean;
   lastRoleIsUser: boolean;
   hasPending: boolean;
   recentlyUpdated: boolean;
 }): boolean {
   return input.status === "active" && !input.daemonAlive && !isHostedAgentType(input.agentType) &&
-    (input.lastRoleIsUser || input.hasPending) && !input.recentlyUpdated;
+    (input.hasPending || (input.lastRoleIsUser && !input.runsInParent)) && !input.recentlyUpdated;
 }
 
 /** How long a session behind an undelivered machine message keeps what it
@@ -40,6 +43,7 @@ export type MachineWaitRow = {
   /** The same for the oldest one a person wrote. */
   person_waiting_since?: number | null;
   thread_state_at?: number | null;
+  thread_state_status?: string | null;
   last_turn_at?: number | null;
 };
 
@@ -59,7 +63,7 @@ export function machineWaitEnds(row: MachineWaitRow): number | null {
 /** Only machines wait on this session, and not for too long: its dormant or
  *  done pin still says who acts next, whatever its machine is doing
  *  (WorkStateInput.machineWaitHeld). `pinStale` is rowPinStale. */
-export function rowMachineWaitHeld(row: MachineWaitRow & { thread_state_status?: string | null }, pinStale: boolean, now: number): boolean {
+export function rowMachineWaitHeld(row: MachineWaitRow, pinStale: boolean, now: number): boolean {
   if (row.thread_state_status !== "dormant" && row.thread_state_status !== "done") return false;
   if (pinStale || row.person_waiting_since != null) return false;
   const ends = machineWaitEnds(row);
@@ -98,6 +102,12 @@ export function queueWaitSince(row: QueueWaitRow): number | null {
   return queued == null ? null : Math.max(queued, row.thread_state_at ?? 0, row.last_turn_at ?? 0, row.turn_completed_at ?? 0);
 }
 
+/** The session closed its latest turn by its own word: it pinned done, dormant
+ *  or blocked after that turn began. "working" says the turn goes on. */
+const closedItsTurn = (row: MachineWaitRow): boolean =>
+  row.thread_state_status != null && row.thread_state_status !== "working" &&
+  row.last_turn_at != null && (row.thread_state_at ?? 0) >= row.last_turn_at;
+
 export type MachineWait<Row> = {
   deviceId: string;
   /** The sessions waiting on it, longest wait first. */
@@ -110,6 +120,9 @@ export type MachineWait<Row> = {
  *  from queueWaitSince whatever its machine's heartbeat says, and a
  *  delivered turn nobody answered from when the session was last heard from,
  *  so the line holds steady while a loaded machine comes and goes. A session
+ *  with nothing queued that closed that turn itself waits on nothing: its
+ *  process can end before the last transcript line syncs, which leaves
+ *  last_role_is_user true for good. A session
  *  mid turn, at a prompt or parked on an account banner holds its own queue:
  *  that is no machine's delay. `agent_status` is the trusted status
  *  (deriveLiveAt). */
@@ -128,14 +141,15 @@ export function machineWaitSince(row: MachineWaitRow & QueueWaitRow & {
   if (row.awaiting_input || row.pending_api_error || row.agent_status === "permission_blocked") return null;
   if (row.agent_status && ACTIVE_AGENT_STATUSES.has(row.agent_status)) return null;
   if (row.has_pending_messages) return queueWaitSince(row);
-  if (!row.is_unresponsive) return null;
+  if (!row.is_unresponsive || closedItsTurn(row)) return null;
   return Math.max(row.last_turn_at ?? row.updated_at ?? 0, row.last_heartbeat ?? 0) || null;
 }
 
 /** The sessions waiting on each machine, for the machines where one has waited
- *  MACHINE_WAIT_SHOWN_MS. Every waiting session on such a machine counts, so a
- *  session held out of Needs You is always in its machine's number. `waitOf`
- *  answers machineWaitSince for a row, null for one that should not count. */
+ *  MACHINE_WAIT_SHOWN_MS. Only sessions that waited that long are listed: the
+ *  line offers to move or kill them, and a message sent seconds ago is on its
+ *  way. `waitOf` answers machineWaitSince for a row, null for one that should
+ *  not count. */
 export function machineWaits<Row extends { owner_device_id?: string | null }>(
   rows: Iterable<Row>,
   waitOf: (row: Row) => number | null,
@@ -145,7 +159,7 @@ export function machineWaits<Row extends { owner_device_id?: string | null }>(
   for (const row of rows) {
     if (!row.owner_device_id) continue;
     const since = waitOf(row);
-    if (since == null) continue;
+    if (since == null || now - since < MACHINE_WAIT_SHOWN_MS) continue;
     const list = byDevice.get(row.owner_device_id);
     if (list) list.push({ row, since });
     else byDevice.set(row.owner_device_id, [{ row, since }]);
@@ -155,6 +169,5 @@ export function machineWaits<Row extends { owner_device_id?: string | null }>(
       list.sort((a, b) => a.since - b.since);
       return { deviceId, rows: list, since: list[0].since };
     })
-    .filter((m) => now - m.since >= MACHINE_WAIT_SHOWN_MS)
     .sort((a, b) => a.since - b.since);
 }

@@ -106,6 +106,9 @@ export function serverPendingRowFor<T extends PendingRowRef>(messageId: string, 
     !!row && (messageId === `serverpending_${row.message_id}` || messageId === row.client_id || messageId === row.message_id));
 }
 
+/** The server's id for the message behind a bubble: a queued one is drawn under its row's id with a prefix. */
+export const serverMessageId = (messageId: string): string => messageId.replace(/^serverpending_/, "");
+
 // Identity the cancel dispatch can look the row up with. A local optimistic
 // bubble is keyed by its client id; a bubble synthesized from the conversation's
 // pending_messages row uses the `serverpending_` prefix. When the conversation
@@ -228,6 +231,12 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
   return !!row && (row.status === "injected" || row.status === "delivered");
 }
 
+/** Whether the server marked this submitted message unconfirmed (no echo arrived, or a later send bypassed it). */
+export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLookup | null): boolean {
+  const row = serverPendingRowFor(messageId, pending);
+  return !!row && row.status === "failed" && row.hold_reason === UNCONFIRMED_DELIVERY_REASON;
+}
+
 // - "queued":  the session is booting/resuming/connecting, parked, or idle and simply
 //              hasn't taken the message yet → calm reassurance.
 // - "in_turn": the agent is mid-turn, so the message waits for its next step (Claude
@@ -242,7 +251,7 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
 //              delivery proof), or is still within a grace window → show nothing.
 export function pendingBannerState(
   agentStatus: LiveAgentStatus | undefined,
-  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; cloudPlacing?: boolean; queuedToStart?: boolean },
+  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; unconfirmed?: boolean; cloudPlacing?: boolean; queuedToStart?: boolean },
 ): PendingBannerState {
   // Durable, server-persisted proof the message physically landed in the session's pane
   // (pending_messages → "injected"/"delivered"; the daemon resets it to "pending" if the
@@ -258,6 +267,10 @@ export function pendingBannerState(
   // waits, the message goes in when the queue starts the session.
   if (opts.queuedToStart) return "waiting_to_start";
   if (opts.restartInFlight) return "stuck";
+  // The server already confirmed this submitted send never echoed (or was
+  // bypassed by a later send): surface it loudly with Resend right away, even
+  // while another turn is running, instead of mislabeling it as queued.
+  if (opts.unconfirmed) return "stuck";
   // Agent alive and mid-turn: the daemon pastes the message into Claude Code's
   // type-ahead box and the agent takes it at its next step. Never a kill &
   // restart (that would discard live work), and never silence either: a bare

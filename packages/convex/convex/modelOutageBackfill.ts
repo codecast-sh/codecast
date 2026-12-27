@@ -97,7 +97,7 @@ export const TITLES_CAP_USD = 5;
 export const TITLE_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 400);
 export const CHECKS_CAP_USD = 2;
 /** The most one settle check can cost, reckoned the same way over settleRequest. */
-export const CHECK_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 200);
+export const CHECK_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 400);
 /** This many groups in a row with no answer mean the provider is refusing again. */
 const REFUSED_GROUPS = 3;
 

@@ -60,11 +60,12 @@ export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
+import { bindCardPages, readerPages } from "./lib/cardPages";
 import { gateTrialPages, runOfStation, settleTrialCard, trialDeciderOf, trialProjectOf, trialStackOf, trialStationOf } from "./lib/trialDecision";
 import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./lib/expectationsApply";
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { isPriorityCard, priorityCardRefusal, priorityCardVisibleTo } from "./lib/priorityCardAccess";
-import { secretApprovalRefusal, settleSecretApproval, vaultFiled } from "./lib/secretApprovals";
+import { keyRecordFor, secretApprovalRefusal, settleSecretApproval, vaultFiled } from "./lib/secretApprovals";
 import { accessAskRefusal, settleAccessAsk } from "./lib/secretAccessAsks";
 import { applyCommandRunReport, commandRunRefusal, settleCommandRun, waitingRun } from "./lib/commandRuns";
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand } from "@codecast/shared/contracts/commandRun";
@@ -1171,6 +1172,9 @@ export type AskArgs = {
   /** The asker starts the card's independent readers (`cast decide` does, cli decideCheck.ts): the card waits in
    *  `checking` until both pass it (READER_ANGLES). Honoured only for a card with a page (readCheckApplies). */
   check?: boolean;
+  /** Always its own card, never a rewrite of an open one asked in the same words: two Vault reads may give one reason for
+   *  different secrets. Set by the server, never by a caller. */
+  distinct?: boolean;
   /** The station whose work this decision is about, when another session asks it (a proposal's decision re-asked): it routes as that station's. Set by the server, never by a caller. */
   as_station?: any;
 };
@@ -1274,7 +1278,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // to one and left the other paused on a card it no longer held. A session's own re-ask (no run named) still updates
   // its open card, a run's station re-asking the card its gate took up included.
   const otherRuns = (r: DecisionRow) => !!args.workflow_run_id && !!r.workflow_run_id && String(r.workflow_run_id) !== String(args.workflow_run_id);
-  const existing = openRows.find((r) => r.question === args.question && !otherRuns(r));
+  const existing = args.distinct ? undefined : openRows.find((r) => r.question === args.question && !otherRuns(r));
   const vault = existing ? await vaultFiled(ctx, existing._id) : null;
   if (vault) return { error: `${vault} cannot be asked again: it is open as ${existing!.short_id}` };
   // Who may answer (D1): the run's own asks take the flow's category; a card a session of the run posts, or one a gate
@@ -1353,6 +1357,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
+    const open_pages = await bindCardPages(ctx, existing._id);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
     if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
@@ -1367,6 +1372,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       holder: updated?.holder,
       stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
       doc_id: docId,
+      ...(open_pages.length ? { open_pages } : {}),
       other_open: staleOpen(existing._id),
     };
   }
@@ -1423,6 +1429,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     session_title: conversation.title,
     project_path: conversation.project_path,
   });
+  const open_pages = await bindCardPages(ctx, id);
   // The role hears first; when it cannot, the decision is the people's.
   // A role whose recommendation carried over from the card this one replaces has said its piece: the people see it now.
   const carried = !!hears && hops.some((h) => String(h.role_id) === String(hears._id) && h.recommendation !== undefined);
@@ -1440,6 +1447,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     id,
     short_id,
     updated: false,
+    ...(open_pages.length ? { open_pages } : {}),
     category,
     holder,
     grant_id: grant?._id,
@@ -1613,6 +1621,7 @@ export const edit = mutation({
       ...joined,
       updated_at: now,
     });
+    const open_pages = await bindCardPages(ctx, row._id);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
       const updated = await ctx.db.get(row._id);
@@ -1627,6 +1636,7 @@ export const edit = mutation({
       task: task ? { id: task._id, short_id: task.short_id, station: args.station ?? task.status_id ?? task.status } : undefined,
       stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
       doc_id: docId,
+      ...(open_pages.length ? { open_pages } : {}),
     };
   },
 });
@@ -2154,7 +2164,7 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours && row.status === "checking" ? { reader_pages: await readerPages(ctx, row) } : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 
@@ -2415,6 +2425,8 @@ async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">)
 // and (on an answered row) whether the card may offer a grant.
 async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, agreementMemo = new Map<string, Promise<AgreementMap>>()) {
   const doc = row.doc_id ? await ctx.db.get(row.doc_id) : null;
+  // A Vault card's attached words are what its secrets' records say they open, for a viewer who may use them.
+  const keyRecord = !doc && row.category === "access" ? await keyRecordFor(ctx, row._id, viewerId) : null;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
   const stack = row.stack_id ? await ctx.db.get(row.stack_id) : null;
   const ladder = [];
@@ -2459,7 +2471,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
     }
   }
   return {
-    doc: doc ? { _id: doc._id, title: doc.title, content: doc.content, updated_at: doc.updated_at } : null,
+    doc: doc ? { _id: doc._id, title: doc.title, content: doc.content, updated_at: doc.updated_at } : keyRecord ? { _id: String(row._id), title: row.question, content: keyRecord, updated_at: row.created_at } : null,
     task: task ? { _id: task._id, short_id: task.short_id, title: task.title, status: task.status, status_id: task.status_id, project_id: task.project_id } : null,
     stack: stack ? { _id: stack._id, short_id: stack.short_id, title: stack.title, decision_ids: stack.decision_ids, policy: stack.policy, status: stack.status } : null,
     ladder,

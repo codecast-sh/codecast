@@ -14,6 +14,7 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { linkedSessionsFor } from "./tasks";
 import { pagePictureUrl, sessionImages, type SessionImage } from "./lib/sessionMedia";
+import { mayNamePage } from "./lib/cardPages";
 import type { ChangeGuide } from "@codecast/shared/contracts/changeGuide";
 
 
@@ -159,6 +160,7 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
   pagesRaw.sort((a, b) => b.updated_at - a.updated_at);
   const pages: EvidencePage[] = [];
   for (const a of pagesRaw) {
+    if (!(await mayNamePage(ctx, a, viewerId))) continue;
     pages.push({
       id: String(a._id),
       slug: a.slug,

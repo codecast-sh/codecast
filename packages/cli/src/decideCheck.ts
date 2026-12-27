@@ -66,6 +66,7 @@ export function cardToRead(shown: any, decisionId: string): CardToRead {
     kind: d.kind,
     form: d.form,
     report_url: d.report_url,
+    pages: d.reader_pages,
     task: shown.task?.short_id,
     asked_in: d.asked_in,
     prior_checks: d.prior_checks,

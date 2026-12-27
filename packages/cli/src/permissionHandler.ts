@@ -1,6 +1,7 @@
 import type { SyncService } from "./syncService.js";
 import type { PermissionPrompt } from "./permissionDetector.js";
 import type { RemovalPreview } from "./removalPreview.js";
+import { vaultSettled, whenVaultSettled } from "./knownValueRedaction.js";
 import type { PermissionRuleRequest } from "@codecast/shared/contracts/permissionRules";
 
 export interface PermissionDecision {
@@ -83,6 +84,8 @@ export async function handlePermissionRequest(
     /** The call in codecast's rule terms; settled before any card unless `prechecked`. */
     ruleRequest?: PermissionRuleRequest;
     prechecked?: boolean;
+    /** Asked once a card that waited for the first Vault poll may go out: false drops it, its prompt has closed since. */
+    stillOpen?: () => boolean | Promise<boolean>;
   },
   log: (msg: string) => void,
   onCreated?: (permissionId: string) => void,
@@ -95,6 +98,10 @@ export async function handlePermissionRequest(
     if (prompt.ruleRequest && !prompt.prechecked) {
       const settled = await settlePermission(syncService, conversationId, prompt.ruleRequest, log);
       if (settled) return settled;
+    }
+    if (!vaultSettled()) {
+      await whenVaultSettled();
+      if (prompt.stillOpen && !(await prompt.stillOpen())) return null;
     }
     const permissionId = await syncService.createPermissionRequest({
       conversation_id: conversationId,

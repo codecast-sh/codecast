@@ -10,19 +10,20 @@ import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialo
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
 import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
-import { clearPromptHolds, clearResumeFailures, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
+import { clearPromptHolds, clearResumeFailures, consumeUserRetryDedup, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive, userRetriedAt } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
 import { SdkStartError } from "../claudeSdk/startFailure";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "../tmuxPaste";
 import { blockAt, functionBlock } from "./sourceRegion";
-import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError, TmuxPaneHeldError } from "../tmuxDeliveryJournal";
-import { DeliveryEchoLedger } from "../deliveryEchoLedger";
+import { receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError, TmuxPaneHeldError } from "../tmuxDeliveryJournal";
+import { DeliveryEchoLedger, echoCandidatesOf } from "../deliveryEchoLedger";
 import { canonicalSlashCommand, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { parseTranscriptFor } from "../parser";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
-import { typedMenuReply, typedPollAnswer } from "../typedPollAnswer";
+import { labelToWriteIn, typedMenuReply, typedPollAnswer } from "../typedPollAnswer";
 import { planMenuSteps } from "../planMenu";
+import { answerInWriteInField, holdsForeignDraft, leaveWriteInField } from "../writeInField";
 import { closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "../commandPanel";
 import { redactSecrets } from "../redact";
 import { stepTimer } from "../stepTimer";
@@ -64,7 +65,7 @@ export const fail = (name: string) => () => { throw new Error(`Unexpected effect
 
 export let fixtureFactory: ((...args: any[]) => any) | undefined;
 
-export function fixture(transport = "tmux", cached = true, sdk: unknown = null) {
+export function fixture(transport = "tmux", cached = true, sdk: unknown = null, withSyncRef = false) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-prompt-guard-"));
   scratch.push(directory);
   const state = { menu: menu as string | null, composer: "", history: "", busy: false, topRule: undefined as string | undefined, captureFailure: false, captures: 0, ghosttyScriptable: true };
@@ -193,7 +194,8 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
-    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, tellContextKept: async (_sync: unknown, conversationId: string, kept: string) => { contextKept.push({ conversationId, kept, pressed: [...events] }); }, isForcedPastDialog, isLateResend, setForcedPastDialog,
+    labelToWriteIn, holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, tellContextKept: async (_sync: unknown, conversationId: string, kept: string) => { contextKept.push({ conversationId, kept, pressed: [...events] }); }, isForcedPastDialog, isLateResend, setForcedPastDialog, userRetriedAt,
+    answerInWriteInField, holdsForeignDraft, leaveWriteInField,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel, settleCopyDialog: async (target: string, skip: boolean) => hooks.settled(target, skip),
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,
     tmuxExec, execAsync, redactSecrets, stepTimer,
@@ -219,7 +221,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     acceptTrustPrompt: fail("trust input"), answerResumeCwdPicker: fail("cwd input"), DEAD_PANE_ERROR: "dead",
     CLAUDE_OVERPAINTED_RULE, composerScrolledPastCaret,
     // An agent is alive in the pane and it is not a headless run: the unknown-screen path's two questions.
-    panePresenceVerdict: async () => "live", paneHeadlessAgent: async () => null,
+    panePresenceVerdict: async () => "live", holdForHeadlessRun: async () => {},
     CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE,
     CLAUDE_COMPOSER_SCROLLED_ABOVE,
     CLAUDE_COMPOSER_SCROLLED_BELOW,
@@ -253,7 +255,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     startedSessionTmux: new Map([["conv", { tmuxSession: "target", agentType: "claude", startedAt: clock.now }]]),
     deleteStartedSession: fail("delete started session"), readConversationCache: fail("recreation fallback"),
     hasTmux: () => true, resumeFatalReasons: new Map(), resumeSessionCache: new Map(), resumedAs: (id: string) => id,
-    resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: undefined,
+    resumeShortId: (id: string) => id, resumeTmuxName: () => "target", syncServiceRef: withSyncRef ? syncService : undefined, pendingMessageFinished: async () => false,
     readConfig: fail("full resume fallback"), isTmuxAgentAlive: async () => true,
     classifyClaudeResumeFatalReason: fail("fatal classification"),
     resolveLiveTmuxTarget: async () => hooks.live ? hooks.live() : transport === "tmux"
@@ -306,8 +308,8 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     resumeOrRepair: async (_session: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) =>
       (await resume()) ? "resumed" : (await repair()) ? "repaired" : null,
     restoreSuspendedAgent: async () => false, refuseLateAnswer: async (_target: string, _poll: unknown, _agent: unknown, _delivery: unknown, screen: unknown) => screen,
-    prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxPaneHeldError, TmuxDeliveryExhaustedError,
-    DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice,
+    prepareTmuxDelivery: async () => hooks.prepare(), receiptSettled, echoCandidatesOf, TmuxDeliveryUncertainError, TmuxPaneHeldError, TmuxDeliveryExhaustedError,
+    DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, ownLines: (service: unknown) => service,
     // No message here carries a web-attached file tag, so nothing is fetched.
     materializeFileTags, downloadAttachedFile: fail("downloadAttachedFile"),
     // The receipt journal the inject path opens when a delivery identity rides
@@ -317,7 +319,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     stampDeliveryId, stampedFrameOpening, withoutDeliveryId, canonicalSlashCommand,
     parseTranscriptFor,
     selfHealIfTimersStalled: () => {}, assertLegacyDeliveryEnvelope: () => {},
-    messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs,
+    messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs, consumeUserRetryDedup,
     IN_FLIGHT_HARD_TTL_MS: 10000, compactionRedeliveryBypass: new Set(), injectionDedupWindowMs: () => 10000,
     messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
@@ -333,7 +335,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       "tmuxWatchablePrefix", "promptIsOwnText", "holdScreen", "surfaceHeldDialog", "tmuxComposerPayloadMatcher", "tmuxComposerHoldsPayload", "composerShowsOnlyPayloadTail", "matchAtFullWindowSize", "awaitTmuxComposerPayload", "normalizePromptText",
       "captureTmuxComposerPane", "stripAnsi", "stripTmuxFaintText", "lineEndingAt", "skipSuggestionMenu", "composerTextStart", "tmuxComposerRegion", "tmuxPromptStillHasInput", "tmuxPromptShowsPastePlaceholder", "pasteChipLines", "pasteChipContradicts",
       "tmuxPaneShowsBlockingPrompt", "takeTmuxSubmitVerdict", "recordTmuxSubmitVerdict", "verifyTmuxSubmitAfterPaste", "runTmuxSubmitVerify",
-      "deliverIntoPane", "paneInteractiveQuestion", "paneInteractivePrompt", "transcriptEchoes", "injectViaTmux", "injectViaTmuxInner",
+      "deliverIntoPane", "paneInteractiveQuestion", "paneInteractivePrompt", "transcriptEchoes", "tmuxFieldIo", "holdOnWriteInDraft", "leaveTmuxWriteIn", "injectViaTmux", "injectViaTmuxInner",
       "planHighlightStep", "selectRowHasLabel", "highlightFailureCount", "trustHighlightHold", "selectHighlightedOption", "isClaudeIdleResumeDialog", "isIdleResumeOptionRow",
       "buildAppleScript", "captureAppleScriptPane", "injectViaAppleScript", "writeTerminalInjectionScript",
       "findKittyWindowId", "mapKeyForKitty", "kittySendText", "writeKittyInjectionPayload", "injectViaKitty",

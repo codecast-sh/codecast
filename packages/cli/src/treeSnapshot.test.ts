@@ -144,22 +144,22 @@ describe("createTurnSnapshot", () => {
   const send = async (cwd: string, sha: string, conv: string) =>
     expect((await pushWipSnapshot(cwd, { remote: "origin", conversationIds: [conv], sha })).ok).toBe(true);
 
-  test("an .env captured before it was ignored is not sent by a later push, though the chain tip no longer holds it", async () => {
+  test("a file captured before it was ignored is not sent by a later push, though the chain tip no longer holds it", async () => {
     const { cwd } = repo();
     fs.mkdirSync(path.join(cwd, "app"));
-    fs.writeFileSync(path.join(cwd, "app", ".env.local"), "TOKEN=abc\n");
+    fs.writeFileSync(path.join(cwd, "app", "token.local"), "TOKEN=abc\n");
     fs.writeFileSync(path.join(cwd, "work.txt"), "kept\n");
     await createTurnSnapshot(cwd);
-    fs.appendFileSync(path.join(cwd, ".gitignore"), ".env.local\n");
+    fs.appendFileSync(path.join(cwd, ".gitignore"), "token.local\n");
     const tip = (await createTurnSnapshot(cwd))!;
     await send(cwd, tip.sha, "raw");
-    expect(sentPaths(cwd, "raw")).toContain("app/.env.local"); // what a push of the tip carries
+    expect(sentPaths(cwd, "raw")).toContain("app/token.local"); // what a push of the tip carries
     // From a subdirectory too: the check covers the whole checkout.
     const out = (await snapshotToPush(path.join(cwd, "app"), tip))!;
     expect(out.depth).toBe(1);
     expect(out.tree).toBe(tip.tree);
     await send(cwd, out.sha, "checked");
-    expect(sentPaths(cwd, "checked")).not.toContain("app/.env.local");
+    expect(sentPaths(cwd, "checked")).not.toContain("app/token.local");
     expect(sentPaths(cwd, "checked")).toContain("work.txt");
     // The new chain is the one later snapshots join.
     fs.writeFileSync(path.join(cwd, "work.txt"), "more\n");
@@ -168,18 +168,49 @@ describe("createTurnSnapshot", () => {
     expect((await snapshotToPush(cwd, next))!.sha).toBe(next.sha);
   });
 
-  test("an .env deleted, then ignored and written again, is not sent either", async () => {
+  test("an untracked .env* file nobody ignored stays out of every snapshot; one HEAD tracks is carried as it is now", async () => {
     const { cwd } = repo();
-    const env = path.join(cwd, ".env.local");
-    fs.writeFileSync(env, "TOKEN=abc\n");
+    fs.mkdirSync(path.join(cwd, "app"));
+    fs.writeFileSync(path.join(cwd, "app", ".env.production"), "URL=v1\n");
+    git(cwd, ["add", "-f", "app/.env.production"]);
+    git(cwd, ["commit", "-qm", "public settings"]);
+    fs.writeFileSync(path.join(cwd, "app", ".env.production"), "URL=v2\n");
+    for (const f of [".env.staging", "app/.env.preview", "app/.envrc"]) fs.writeFileSync(path.join(cwd, f), "TOKEN=abc\n");
+    fs.writeFileSync(path.join(cwd, "app", "environment.ts"), "code\n");
+    const names = (tree: string) => git(cwd, ["ls-tree", "-r", "--name-only", tree]).split("\n").filter((n) => n.includes("env"));
+    const all = (await createTurnSnapshot(cwd))!;
+    expect(names(all.tree)).toEqual(["app/.env.production", "app/environment.ts"]);
+    expect(git(cwd, ["show", `${all.tree}:app/.env.production`])).toBe("URL=v2");
+    fs.writeFileSync(path.join(cwd, ".env.late"), "TOKEN=abc\n");
+    const named = (await createTurnSnapshot(cwd, { paths: [path.join(cwd, ".env.late")] }))!;
+    expect(names(named.tree)).toEqual(["app/.env.production", "app/environment.ts"]);
+  });
+
+  test("a snapshot kept for reading here holds the .env files; a push after it starts a new chain without them", async () => {
+    const { cwd } = repo();
+    fs.writeFileSync(path.join(cwd, ".env.example"), "KEY=\n");
+    const kept = (await createTurnSnapshot(cwd, { envFiles: true }))!;
+    expect(git(cwd, ["ls-tree", "-r", "--name-only", kept.tree]).split("\n")).toContain(".env.example");
+    const tip = (await createTurnSnapshot(cwd))!;
+    expect(tip.prev).toBe(kept.sha);
+    const out = (await snapshotToPush(cwd, tip))!;
+    expect(out.depth).toBe(1);
+    await send(cwd, out.sha, "env");
+    expect(sentPaths(cwd, "env")).not.toContain(".env.example");
+  });
+
+  test("a file deleted, then ignored and written again, is not sent either", async () => {
+    const { cwd } = repo();
+    const token = path.join(cwd, "token.local");
+    fs.writeFileSync(token, "TOKEN=abc\n");
     await createTurnSnapshot(cwd);
-    fs.rmSync(env);
+    fs.rmSync(token);
     await createTurnSnapshot(cwd);
-    fs.appendFileSync(path.join(cwd, ".gitignore"), ".env.local\n");
-    fs.writeFileSync(env, "TOKEN=abc\n");
+    fs.appendFileSync(path.join(cwd, ".gitignore"), "token.local\n");
+    fs.writeFileSync(token, "TOKEN=abc\n");
     const out = (await snapshotToPush(cwd, (await createTurnSnapshot(cwd))!))!;
     await send(cwd, out.sha, "conv");
-    expect(sentPaths(cwd, "conv")).not.toContain(".env.local");
+    expect(sentPaths(cwd, "conv")).not.toContain("token.local");
   });
 
   test("a token written into a tracked .env that was then untracked and ignored is not sent", async () => {

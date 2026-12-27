@@ -1,3 +1,4 @@
+import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
@@ -5,6 +6,7 @@ import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
@@ -97,7 +99,7 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
-import { liveAccountLabel, ownerPinOverlay, readsSessionAccount } from "./lib/poolLogins";
+import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
@@ -1138,11 +1140,13 @@ function resolveUserSkills(userSkillsJson: string | undefined, projectPath: stri
  * for authenticated owner/team views, but never let a share token turn that
  * feed snapshot into public data.
  */
-/** Owner-only: the transfer row, and the provider profile, account and model pin named on the owner's machine (a profile is often named for the login's address). */
+/** Owner-only: the transfer row, and the provider profile, account and model pin named on the owner's machine (a profile is often named for the login's address).
+ *  A start error that names the account reads as a fixed text; ownerPinOverlay gives it back to a reader who may read the account. */
 function withoutOwnerSetup(conversation: Record<string, any>): Record<string, any> {
+  const names = sessionAccountNames(conversation);
   const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, cc_account: _ccAccount, codex_account: _codexAccount, cc_account_model_pin: _pin, ...rest } = conversation;
   // Rows written before the write boundary normalized remotes can still hold userinfo.
-  return withNormalizedRemotes(rest);
+  return withNormalizedRemotes(rest.session_error === undefined ? rest : { ...rest, session_error: sessionErrorFor(rest.session_error, false, names) });
 }
 
 export function conversationForAccess<T extends Record<string, any>>(
@@ -8604,6 +8608,7 @@ export async function stampInboxViewerFields(
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
   if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
+  if (row.session_error) row.session_error = await maskedSessionError(getDoc, viewerId, conv, sessionErrorFor(conv.session_error, readsSessionAccount(viewerId, conv.user_id, author), sessionAccountNames(conv)));
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
@@ -8706,6 +8711,7 @@ async function enrichInboxSessionRow(
     daemonAlive,
     activity: conv.activity,
     agentType: conv.agent_type,
+    runsInParent: runsInParentProcess(conv),
     now,
   });
   let isIdle = activity.isIdle;
@@ -8912,6 +8918,7 @@ async function enrichInboxSessionRow(
     inbox_rest: userRestStampOf(conv)?.rest ?? null,
     inbox_rest_at: userRestStampOf(conv)?.at ?? null,
     settle_verdict: isSettleVerdictCurrent(conv) ? (conv.settle_verdict ?? null) : null,
+    settle_ask: currentSettleAsk(conv, isSettleVerdictCurrent(conv)),
     is_pinned: pinned,
     inbox_pinned_at: conv.inbox_pinned_at ?? null,
     inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
@@ -9175,6 +9182,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     last_turn_origin: child.last_turn_origin ?? null,
     loop_state: child.loop_state && child.loop_state.status !== "stopped" ? child.loop_state : null,
     settle_verdict: isSettleVerdictCurrent(child) ? (child.settle_verdict ?? null) : null,
+    settle_ask: currentSettleAsk(child, isSettleVerdictCurrent(child)),
     is_idle: childIsIdle,
     awaiting_input: false,
     is_unresponsive: false,
@@ -10828,6 +10836,7 @@ export function deriveLivenessAt(
   const facts = {
     status: conv.status,
     agent_type: conv.agent_type,
+    runs_in_parent: runsInParentProcess(conv),
     updated_at: conv.updated_at,
     message_count: conv.message_count ?? 0,
     has_pending_messages: !!conv.has_pending_messages,

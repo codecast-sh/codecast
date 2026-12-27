@@ -22,6 +22,7 @@ import { DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING } from 
 import { getVersion, RUNS_FROM_SOURCE } from "./cliVersion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isManagedInstall } from "./managedInstall.js";
+import type { InstallCause } from "./installLog.js";
 
 export * from "./snippetVersions.js";
 export { getVersion, RUNS_FROM_SOURCE };
@@ -169,6 +170,13 @@ export function recordUpdateFailure(version: string): void {
 /** Printed where an update was asked for on a managed install. */
 export const MANAGED_UPDATE_NOTE = `cast was installed by your organization (${process.execPath}); it updates when your MDM installs a newer Codecast.pkg.`;
 
+export const SOURCE_UPDATE_NOTE = "cast is running from a source checkout; update it with git pull instead.";
+
+/** How a newer version gets onto this machine, for a line that names one without installing it. */
+export function howToUpdate(devMode = isDevMode(), managed = isManagedInstall()): string {
+  return devMode ? SOURCE_UPDATE_NOTE : managed ? MANAGED_UPDATE_NOTE : "install it with: cast update";
+}
+
 /** performUpdate's error when it skipped the round because another process
  *  is updating this install (updateRetry.ts exclusiveUpdate). */
 export const UPDATE_IN_PROGRESS = "update_in_progress";
@@ -177,7 +185,8 @@ export const UPDATE_IN_PROGRESS = "update_in_progress";
  *  override, another HOME) updating one install still meet at it. */
 export const updateLockPath = (execPath = process.execPath): string => `${execPath}.update.lock`;
 
-export async function performUpdate(): Promise<{ success: boolean; error?: string }> {
+/** Install the newest release. `cause` says who wanted it, for the line it leaves in installs.jsonl. */
+export async function performUpdate(cause: InstallCause): Promise<{ success: boolean; error?: string }> {
   // A root-owned binary (Codecast.pkg from an MDM) is not this user's to
   // replace; the organization ships the next version (managedInstall.ts).
   if (!isDevMode() && isManagedInstall()) {
@@ -186,8 +195,8 @@ export async function performUpdate(): Promise<{ success: boolean; error?: strin
   }
   if (isDevMode()) return { success: false, error: "dev_mode" };
   // Loaded here, off the boot graph: only an update needs it.
-  const { exclusiveUpdate, updateWithRetry } = await import("./updateRetry.js");
-  const result = await exclusiveUpdate(updateLockPath(), () => updateWithRetry(() => updater.performUpdate()));
+  const [{ exclusiveUpdate, updateWithRetry }, { recordedInstall }] = await Promise.all([import("./updateRetry.js"), import("./installLog.js")]);
+  const result = await exclusiveUpdate(updateLockPath(), () => recordedInstall({ configDir: CONFIG_DIR, from: VERSION, cause }, () => updateWithRetry(() => updater.performUpdate())));
   // Callers print their own "Update failed" line without the reason, so name it
   // here. Dev mode is a refusal, not a failure, and stays quiet; so is a round
   // skipped because another updater is installing.

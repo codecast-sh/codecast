@@ -45,9 +45,9 @@ const runnerJson = <T>(args: string[], input?: string): T => {
   return JSON.parse(r.stdout.toString().trim().split("\n").pop()!) as T;
 };
 
-async function start(argv: string[], env: Record<string, string> = {}) {
+async function start(argv: string[], env: Record<string, string> = {}, reservedWhy?: string) {
   const plan = planRun(laptop, argv);
-  const rec = await submitRun({ plan, transport: t, host: { id: "local", address: "localhost", user: "", keyPath: "", local: host }, hostRepo: path.join(host, "src", "demo"), env, quiet: true, io: capture() });
+  const rec = await submitRun({ plan, transport: t, host: { id: "local", address: "localhost", user: "", keyPath: "", local: host }, hostRepo: path.join(host, "src", "demo"), env, ...(reservedWhy ? { reservedWhy } : {}), quiet: true, io: capture() });
   return rec;
 }
 
@@ -101,7 +101,7 @@ afterAll(() => {
 describe("cast run over a local stand-in host", () => {
   test("uncommitted work travels, both streams come back, outputs land, the command's code is the exit code", async () => {
     fs.writeFileSync(path.join(laptop, "src.txt"), "uncommitted\n");
-    const rec = await start(["bash", "gen.sh"], { CODE: "3" });
+    const rec = await start(["bash", "gen.sh"], { CODE: "3" }, "part of the job the host is kept for");
     const io = capture();
     const code = await awaitRun(t, rec, io, { quiet: true });
     expect(code).toBe(3);
@@ -112,6 +112,7 @@ describe("cast run over a local stand-in host", () => {
     const saved = readRecord(rec.id)!;
     expect(saved.code).toBe(3);
     expect(saved.outputsApplied).toBe(true);
+    expect(saved.reservedWhy).toBe("part of the job the host is kept for");
     for (const k of ["snapshotMs", "pushMs", "submitMs"]) expect(typeof saved.timings[k]).toBe("number");
     const state = runnerJson<RunStateWire>(["status", rec.id]);
     expect(state.deps).toMatchObject({ warm: false });

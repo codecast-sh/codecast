@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { insertSwitchCommands } from "./accountSwitch";
 import { makeFakeDb } from "./testDb";
+import { accountOfSession } from "./lib/sessionAccount";
 import { fleetModels } from "@codecast/shared/contracts";
 import {
   activeTokenProfile,
@@ -10,7 +11,10 @@ import {
   resumePinFor,
   AUTO_SWITCH_ATTEMPT_EVIDENCE_MS,
 } from "./ccAccountsShared";
+import { withLineHostRefused } from "./lineHostAccounts.testkit";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, fleetHostFollowsSwitch, holdsManualTarget, MANUAL_TARGET_HOLD_MS, SWITCH_AHEAD_COOLDOWN_MS } from "./ccSwitchAhead";
+
+withLineHostRefused("refused@example.com");
 
 // A machine whose sessions run on the fleet store (cli/ccAccounts.ts): the
 // store carries launch_profile and every session launched on it reads it. A
@@ -52,6 +56,61 @@ describe("fleet store: the store is the account, nothing is pinned", () => {
     expect(resumePinFor({ cc_account: "roomy", cc_account_auto: true }, device, now)).toBeUndefined();
     // A person's --account pin stays.
     expect(resumePinFor({ cc_account: "roomy" }, device, now)).toBe("roomy");
+  });
+
+  test("a pin to a pooled copy holds only while the store carries that copy, since the copy runs nowhere else", () => {
+    const pooled = { ...device, cc_accounts: { ...accounts, launch_profile: "pool-a", profiles: [
+      ...accounts.profiles,
+      { name: "pool-a", email: "a@x.com", pool_share_id: "s-a", usage: usage(10), setup_token: { stored_at: 1, expires_at: now + 1e10 } },
+      { name: "pool-b", email: "b@x.com", pool_share_id: "s-b", usage: usage(10), setup_token: { stored_at: 1, expires_at: now + 1e10 } },
+    ] } };
+    expect(resumePinFor({ cc_account: "pool-a" }, pooled, now)).toBe("pool-a");
+    // The resume runs on the store, so the row stops naming an account the session is not on.
+    expect(resumePinFor({ cc_account: "pool-b" }, pooled, now)).toBeUndefined();
+    const held = { family: "opus", profile: "pool-b", at: now, tried: [] };
+    expect(resumePinFor({ cc_account: "pool-b", cc_account_auto: true, cc_account_model_pin: held }, pooled, now)).toBeUndefined();
+    expect(resumePinFor({ cc_account: "roomy" }, pooled, now)).toBe("roomy");
+  });
+
+  // What the machine reports while its store cannot launch: no fleet_store. A lapsed store leaves the launch record
+  // behind, and the copy's token still reads live; an emptied one may leave neither. Both launch on the machine's login.
+  const copy = { name: "pool-a", email: "a@x.com", pool_share_id: "s-a", usage: usage(10), setup_token: { stored_at: 1, expires_at: now + 1e10 } };
+  const offStore = (launch_profile?: string) => ({ active_email: "laptop@x.com", launch_profile, profiles: [copy, accounts.profiles[2]] });
+  for (const [state, reported] of [["lapsed", offStore("pool-a")], ["empty", offStore()]] as const) {
+    for (const is_remote of [true, false]) {
+      test(`with the store ${state}, a restart on a ${is_remote ? "cloud host" : "laptop"} drops the pooled pin and shows the machine's login`, async () => {
+        const host = { _id: "d1", user_id: "user_1", device_id: "mac", last_seen: now, is_remote, cc_accounts: reported } as any;
+        expect(resumePinFor({ cc_account: "pool-a" }, host, now)).toBeUndefined();
+        expect(resumePinFor({ cc_account: "pool-a", cc_account_auto: true }, host, now)).toBeUndefined();
+        expect(fleetAccount(reported, now)).toEqual({ email: "laptop@x.com", viaToken: false });
+        expect(activeTokenProfile(reported, now)).toBeUndefined();
+        const db = makeFakeDb({ devices: [host] });
+        const restarted = { user_id: "user_1", owner_device_id: "mac", agent_type: "claude_code" } as any;
+        expect(await accountOfSession({ db }, restarted, now)).toBe("laptop@x.com");
+        // An account of the person's own still runs on its own token.
+        expect(resumePinFor({ cc_account: "roomy" }, host, now)).toBe("roomy");
+      });
+    }
+  }
+
+  test("a pin to a copy that was taken back is dropped at the restart, which shows the account the store carries", async () => {
+    const left = { ...accounts, launch_profile: "pool-b", profiles: [...accounts.profiles, { ...copy, name: "pool-b", email: "b@x.com", pool_share_id: "s-b" }] };
+    const host = { _id: "d1", user_id: "user_1", device_id: "mac", last_seen: now, is_remote: true, cc_accounts: left } as any;
+    expect(resumePinFor({ cc_account: "pool-a" }, host, now)).toBeUndefined();
+    expect(resumePinFor({ cc_account: "pool-a", cc_account_auto: true }, host, now)).toBeUndefined();
+    const restarted = { user_id: "user_1", owner_device_id: "mac", agent_type: "claude_code" } as any;
+    expect(await accountOfSession({ db: makeFakeDb({ devices: [host] }) }, restarted, now)).toBe("b@x.com");
+    // With the last copy gone the session is on the machine's own login.
+    const bare = { ...host, cc_accounts: { active_email: "laptop@x.com", profiles: [] } };
+    expect(resumePinFor({ cc_account: "pool-a" }, bare, now)).toBeUndefined();
+    expect(await accountOfSession({ db: makeFakeDb({ devices: [bare] }) }, restarted, now)).toBe("laptop@x.com");
+    // The person's own saved login stays, and a machine that reports no accounts settles nothing.
+    expect(resumePinFor({ cc_account: "roomy" }, host, now)).toBe("roomy");
+    expect(resumePinFor({ cc_account: "pool-a" }, { ...host, cc_accounts: undefined }, now)).toBe("pool-a");
+  });
+
+  test("a person's own account keeps its token launch when no store is in use", () => {
+    expect(fleetAccount({ ...offStore("roomy") }, now)).toEqual({ email: "roomy@x.com", profile: "roomy", viaToken: true });
   });
 });
 
@@ -239,11 +298,11 @@ describe("a switch on the fleet store restarts every blocked session onto the st
 
   test("a switch onto an account the line hosts cannot use leaves those hosts where they are", async () => {
     const userId = "user_1" as any;
-    const cam = "r.cameron.musgrave@gmail.com";
+    const refused = "refused@example.com";
     const saved = {
       fleet_store: true,
       profiles: [
-        { name: "cam", email: cam, setup_token: { stored_at: 1, expires_at: now + 1e10 } },
+        { name: "extra", email: refused, setup_token: { stored_at: 1, expires_at: now + 1e10 } },
         { name: "other", email: "other@x.com", setup_token: { stored_at: 1, expires_at: now + 1e10 } },
       ],
     };
@@ -252,7 +311,7 @@ describe("a switch on the fleet store restarts every blocked session onto the st
     const box = { _id: "d3", user_id: userId, device_id: "box", label: "box", last_seen: now, is_remote: true, cc_accounts: saved } as any;
     const db = makeFakeDb({ conversations: [], devices: [laptop, line, box], daemon_commands: [] });
     const result = await insertSwitchCommands({ db }, userId, {
-      profile: "cam",
+      profile: "extra",
       blocked: [],
       online: [laptop, line, box],
       primary: laptop,
@@ -266,11 +325,11 @@ describe("a switch on the fleet store restarts every blocked session onto the st
 });
 
 describe("line hosts stay off the account Cloudflare refuses there", () => {
-  const cam = "r.cameron.musgrave@gmail.com";
+  const refused = "refused@example.com";
   const line = { is_remote: true as const, line_slots: [{ origin: "o" }] };
   const profiles = [
     { name: "fleet", email: "fleet@x.com", usage: usage(96) },
-    { name: "cam", email: cam, usage: usage(5) },
+    { name: "extra", email: refused, usage: usage(5) },
     { name: "roomy", email: "roomy@x.com", usage: usage(20), setup_token: { stored_at: 1, expires_at: now + 1e10 } },
   ];
 
@@ -279,16 +338,16 @@ describe("line hosts stay off the account Cloudflare refuses there", () => {
     expect(ranked.map((p) => p.name)).toEqual(["fleet", "roomy"]);
     expect(decideSwitchAhead({ now, fleetEmail: "fleet@x.com", fleetSince: now - 3_600_000, profiles: ranked, attempts: [] })).toEqual({ profile: "roomy" });
     expect(dropLineHostRefused(profiles, { is_remote: false }, "fleet@x.com")).toBe(profiles);
-    expect(decideSwitchAhead({ now, fleetEmail: "fleet@x.com", fleetSince: now - 3_600_000, profiles, attempts: [] })).toEqual({ profile: "cam" });
+    expect(decideSwitchAhead({ now, fleetEmail: "fleet@x.com", fleetSince: now - 3_600_000, profiles, attempts: [] })).toEqual({ profile: "extra" });
   });
 
   test("a line host already on it can leave, and does not follow another machine's switch onto it", () => {
-    const onIt = dropLineHostRefused(profiles, line, cam).map((p) => (p.email === cam ? { ...p, usage: usage(96) } : p));
-    expect(onIt.map((p) => p.name)).toEqual(["fleet", "cam", "roomy"]);
-    expect(decideSwitchAhead({ now, fleetEmail: cam, fleetSince: now - 3_600_000, profiles: onIt, attempts: [] })?.profile).toBe("roomy");
-    const saved = { profiles: [{ name: "cam", email: cam }, { name: "roomy", email: "roomy@x.com" }] };
-    expect(fleetHostFollowsSwitch({ ...line, cc_accounts: saved }, { profile: "cam" })).toBe(false);
-    expect(fleetHostFollowsSwitch({ is_remote: true, cc_accounts: saved }, { profile: "cam" })).toBe(true);
+    const onIt = dropLineHostRefused(profiles, line, refused).map((p) => (p.email === refused ? { ...p, usage: usage(96) } : p));
+    expect(onIt.map((p) => p.name)).toEqual(["fleet", "extra", "roomy"]);
+    expect(decideSwitchAhead({ now, fleetEmail: refused, fleetSince: now - 3_600_000, profiles: onIt, attempts: [] })?.profile).toBe("roomy");
+    const saved = { profiles: [{ name: "extra", email: refused }, { name: "roomy", email: "roomy@x.com" }] };
+    expect(fleetHostFollowsSwitch({ ...line, cc_accounts: saved }, { profile: "extra" })).toBe(false);
+    expect(fleetHostFollowsSwitch({ is_remote: true, cc_accounts: saved }, { profile: "extra" })).toBe(true);
     expect(fleetHostFollowsSwitch({ ...line, cc_accounts: saved }, { profile: "roomy" })).toBe(true);
   });
 });

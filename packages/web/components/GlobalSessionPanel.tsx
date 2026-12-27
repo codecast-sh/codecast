@@ -48,7 +48,7 @@ import Link from "next/link";
 import { fmtDuration, describeTaskCadence, isTaskOverdue, taskStateLabel } from "./triggerCadence";
 import { useLiveWatchRows } from "../hooks/useLiveWatchRows";
 import { useOpenWatchMessage } from "../hooks/useOpenWatchMessage";
-import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, taskDisplayTitle, latestLoadedTriggerMessage, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, taskDisplayTitle, latestLoadedTriggerMessage, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { scrollRowIntoView } from "../lib/scrollRowIntoView";
 import { useTriggers, fetchTriggerRuns } from "../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns, openRunInStore, type TriggerRun } from "./TriggerRunHistory";
@@ -190,9 +190,7 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
   const bgCount = watching.filter((r) => r.kind === "background").length;
   const monCount = watching.length - bgCount;
   const label = primary
-    ? rows.length === 1
-      ? "Trigger: fires into this session"
-      : `${rows.length} triggers fire into this session`
+    ? triggerChildArrowLabel(rows, session)
     : workflow
       ? "Workflow — running inside this session"
       : "Background work — running inside this session";
@@ -516,7 +514,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
   return (
     <>
       {bound.map((r) => (
-        <TriggerRowItem key={r.task._id} row={r} variant="attached" activeSessionId={activeSessionId} onOpen={onOpenSchedule} />
+        <TriggerRowItem key={r.task._id} row={r} variant="attached" hostSession={session} activeSessionId={activeSessionId} onOpen={onOpenSchedule} />
       ))}
       <WorkflowBar session={session} isActive={isActive} />
       <MonitorBars session={session} isActive={isActive} />
@@ -675,6 +673,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
                         <TriggerRowItem
                           key={r.task._id}
                           row={r}
+                          hostSession={home ?? null}
                           activeSessionId={activeSessionId}
                           onOpen={(r) => { close(); onOpen(r); }}
                           onNavigated={close}

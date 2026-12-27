@@ -12,6 +12,7 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
+import { git, snapshotRealHome, write } from "./transfer.testkit";
 
 // Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
 setDefaultTimeout(30_000);
@@ -19,38 +20,6 @@ setDefaultTimeout(30_000);
 let dir: string, origin: string, laptop: string, publisher: string, remote: string, host: RemoteHost, home: string;
 let savedEnv: NodeJS.ProcessEnv;
 let realHomeBefore: Record<string, string | null>;
-
-// The developer's real HOME must be untouched by anything the fake ssh runs
-// (it executes remote commands locally): every test pins HOME, XDG_CONFIG_HOME,
-// GIT_CONFIG_GLOBAL and CODEX_HOME to a temp dir, and these files are compared
-// byte for byte afterwards.
-const REAL_HOME_WATCH = [".ssh/known_hosts", ".ssh/config", ".gitconfig", ".codecast/git"];
-
-function snapshotRealHome(realHome: string): Record<string, string | null> {
-  const out: Record<string, string | null> = {};
-  for (const rel of REAL_HOME_WATCH) {
-    const p = path.join(realHome, rel);
-    const st = fs.lstatSync(p, { throwIfNoEntry: false });
-    if (!st) out[rel] = null;
-    else if (st.isDirectory()) {
-      const files = fs.readdirSync(p, { recursive: true, encoding: "utf-8" }).sort();
-      out[rel] = files.map((f) => {
-        const fp = path.join(p, f);
-        return `${f}:${fs.lstatSync(fp).isFile() ? fs.readFileSync(fp).toString("base64") : "dir"}`;
-      }).join("\n");
-    } else out[rel] = fs.readFileSync(p).toString("base64");
-  }
-  return out;
-}
-
-function git(repo: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", repo, ...args], { encoding: "utf-8", stdio: "pipe" }).trim();
-}
-
-function write(root: string, rel: string, content: string): void {
-  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
-  fs.writeFileSync(path.join(root, rel), content);
-}
 
 function commit(repo: string, rel: string, content: string): string {
   write(repo, rel, content);
@@ -1002,12 +971,11 @@ await program.parseAsync(process.argv);
     expect(status).toContain("?? new-untracked.txt");
     expect(fs.readFileSync(path.join(ws.path, "tracked.txt"), "utf8")).toBe("tracked v2 (uncommitted)\n");
     expect(fs.readFileSync(path.join(ws.path, "feature.txt"), "utf8")).toBe("unpushed feature commit\n");
-    // Gitignored files travel with the seed (the person's own host, over ssh),
-    // and arrive as they are on the laptop: present, still untracked.
+    // The manifest names .env, so it arrives by the setup copy, still untracked; the seed itself does not hold it.
     expect(fs.readFileSync(path.join(ws.path, ".env"), "utf8")).toBe("SECRET_VALUE\n");
     expect(git(ws.path, "ls-files").split("\n")).not.toContain(".env");
     expect(git(ws.path, "status", "--porcelain")).not.toContain(".env");
-    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd").split("\n")).toContain(".env");
+    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd").split("\n")).not.toContain(".env");
     // The Chrome profile is excluded by the seed, not by any ignore file.
     expect(fs.existsSync(path.join(ws.path, ".codecast/workspaces/w1"))).toBe(false);
     expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd")).not.toContain("Cookies");
@@ -1046,6 +1014,30 @@ await program.parseAsync(process.argv);
     await acquireRemoteWorkspace(host, remote, "cloud-keys02", laptop, await seedForHost(prepared(mainHead), { startFrom: "origin_main" }), { onProgress: (m) => said2.push(m) });
     expect(said2.some((l) => l.startsWith("left on this machine: ") && l.includes(CONVEX))).toBe(true);
     expect(spawnSync("grep", ["-rlF", "ADMINKEY", remote], { encoding: "utf-8" }).stdout).toBe("");
+  }, 90_000);
+
+  test.each([
+    [true, false], [true, true], [false, false], [false, true],
+  ])("credential files stay except the setup files, and guessed ones stay too when the start moved to another machine (named: %p, moved: %p)", async (named, moved) => {
+    const sent = named || !moved;
+    dirtyFeatureLaptop();
+    write(laptop, "app/.env.staging", "OTHER_VALUE\n");
+    write(laptop, "app/notes.txt", "notes\n");
+    write(laptop, ".codecast/workspace.toml", `[setup]\n${named ? 'copy = [".env"]\n' : ""}install = ["true"]\n`);
+    const mainHead = refreshRemoteCheckout(host, laptop, remote).head;
+    for (const startFrom of ["checkout", "origin_main"] as const) {
+      const said: string[] = [];
+      const ws = await acquireRemoteWorkspace(host, remote, `cloud-names-${startFrom === "checkout" ? 1 : 2}`, laptop, await seedForHost(prepared(mainHead), { startFrom }), { onProgress: (m) => said.push(m), moved });
+      expect(fs.existsSync(path.join(ws.path, ".env"))).toBe(sent);
+      expect(fs.existsSync(path.join(ws.path, "app/.env.staging"))).toBe(false);
+      expect(fs.existsSync(path.join(ws.path, "app/notes.txt"))).toBe(startFrom === "checkout");
+      const root = fs.realpathSync(laptop);
+      const expected = [...(sent ? [] : [".env"]), ...(startFrom === "checkout" ? ["app/.env.staging"] : [])].map((f) => path.join(root, f)).sort();
+      const line = said.find((l) => l.startsWith("left on this machine: "));
+      expect(line ? line.slice("left on this machine: ".length).split(", ").sort() : []).toEqual(expected);
+      expect(said.some((l) => l.includes("copy under [setup]"))).toBe(expected.length > 0);
+    }
+    expect(spawnSync("grep", ["-rlF", "OTHER_VALUE", remote], { encoding: "utf-8" }).stdout).toBe("");
   }, 90_000);
 
   test("the seed ref is pushed only after the name is reserved, and dropped when the acquire fails after the push", async () => {

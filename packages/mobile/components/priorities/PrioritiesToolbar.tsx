@@ -1,6 +1,6 @@
 // The phone Priorities list's controls (web's PrioritiesToolbar): one row,
 // drawn as web draws its own after the inbox rail's header. Filter names what
-// narrows or widens the list on its face ("‘eval’, You, Not Society Library")
+// narrows or widens the list on its face ("‘eval’, You, Not Harbor Library")
 // with one × that clears it all, search text and hidden workspaces included
 // (web lib/priorityFilters filterTerms); with nothing on, it reads "Filter".
 // It opens the Filter sheet: every facet with its faceted count, Workspace
