@@ -99,6 +99,18 @@ describe("each reader's brief", () => {
     expect(record).toContain("stand_down");
   });
 
+  test("only the record reader, who runs the page's commands, is told to work in one private folder, keep it and name it", () => {
+    expect(readerBrief("record", card, null)).toContain("Run them in a private folder");
+    expect(readerBrief("record", card, null)).toContain("Leave the folder in place when you finish");
+    expect(readerBrief("record", card, null)).toContain("The last line of your findings, on a pass too, gives its full path and\nmachine, and says that it shows only the last check");
+    expect(readerBrief("cold", card, null)).not.toContain("private folder");
+  });
+
+  test("the record reader asks for a file's path instead of searching the disk, and leaves nothing running", () => {
+    expect(readerBrief("record", card, null)).toContain("ask the asking session for the path and the machine");
+    expect(readerBrief("record", card, null)).toContain("stop any command of yours\nthat is still running");
+  });
+
   test("words a rule requires are noted by the cold reader and their rule is tested by the record reader", () => {
     const addendum = "The publishing step needs the second answer to be called Keep.";
     const cold = readerBrief("cold", card, addendum);
