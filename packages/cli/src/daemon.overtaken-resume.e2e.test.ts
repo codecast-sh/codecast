@@ -30,8 +30,7 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
   const ids: string[] = [];
 
   const launches = (id: string) => (fs.existsSync(argsFile) ? fs.readFileSync(argsFile, "utf-8").split("\n") : []).filter((l) => l.includes(id)).length;
-  const newSession = () => {
-    const id = crypto.randomUUID();
+  const newSession = (id: string = crypto.randomUUID()) => {
     ids.push(id);
     fs.writeFileSync(path.join(projectDir, `${id}.jsonl`), `${JSON.stringify({
       type: "user", uuid: crypto.randomUUID(), parentUuid: null, sessionId: id, cwd,
@@ -123,7 +122,7 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
 
   // How `cast migrate` stops a session: this machine still owns it, so only the counted stop says it is leaving.
   const panes = (id: string) => (tmuxRun(["list-sessions", "-F", "#{session_name} #{@codecast_session_id}"]).stdout?.toString() ?? "").split("\n").filter((l) => l.includes(` ${id}`));
-  type Move = { quiesce: (id: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; onExport: (hook: () => Promise<void>) => void };
+  type Move = { quiesce: (id: string, named?: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; onExport: (hook: () => Promise<void>) => void };
   const quiesced = async (run: (move: Move) => Promise<void>) => {
     const reports: string[] = [], at = new Date().toISOString();
     let repairs = 0, exporting = async () => {};
@@ -143,9 +142,9 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
       k === "getConversationOwnerInfo" ? { ownerDeviceId: deviceId(), ownerIsRemote: false } : null }) as any);
     try {
       await run({
-        quiesce: async (id) => {
+        quiesce: async (id, named = id) => {
           await executeRemoteCommandForTests("cmd-q", "quiesce_session", { convex_url: url, site_url: url, auth_token: "t" } as any,
-            JSON.stringify({ conversation_id: `conv-${id}`, session_id: id, mode: "force" }));
+            JSON.stringify({ conversation_id: `conv-${id}`, session_id: named, mode: "force" }));
           expect(reports.join()).toContain("quiesced");
         },
         // As delivery and resume_session do it: the real resume, then the real repair.
@@ -206,6 +205,31 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
       expect(launches(id)).toBe(0);
       expect(panes(id)).toEqual([]);
     }), 90_000);
+  }
+
+  // A forked session's first resume runs a copy under a new id, and the server names that one from then on.
+  for (const [when, names] of [["after its last look", "new"], ["while its agent boots", "new"], ["while its agent boots", "old"]] as const) {
+    test(`a forked session quiesced by its ${names} id ${when}: nothing starts it again`, () => bootingForever(() => quiesced(async ({ quiesce, deliver, repairs }) => {
+      const id = newSession(`forked-${crypto.randomUUID()}-${crypto.randomUUID()}`), booting = when === "while its agent boots";
+      const copyId = () => {
+        const file = path.join(process.env.CODECAST_DIR!, "conversations.json");
+        const cache: Record<string, string> = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf-8")) : {};
+        return Object.keys(cache).find((k) => k !== id && cache[k] === `conv-${id}`);
+      };
+      const stall = booting ? null : stallFirst("afterLook");
+      const only = deliver(id);
+      await waitFor(() => (stall ? stall.reached() : !!copyId() && launches(copyId()!) === 1), { timeoutMs: 20_000 });
+      const copy = copyId()!, before = booting ? 1 : 0;
+      ids.push(copy);
+      if (booting) await new Promise((r) => setTimeout(r, 4_000)); // registered, still booting
+      await quiesce(id, names === "new" ? copy : id);
+      expect(panes(copy)).toEqual([]);
+      stall?.open();
+      expect(await only).toBe("cancelled");
+      expect(repairs()).toBe(0);
+      expect(launches(copy)).toBe(before);
+      expect(panes(copy)).toEqual([]);
+    })), 90_000);
   }
 
   test("after its last look: the guard is held through the launch, so the later one waits", async () => {
