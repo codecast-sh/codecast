@@ -1,5 +1,6 @@
 import { mutation, query, internalMutation } from "./functions";
 import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -8,6 +9,7 @@ import { getSystemConfig } from "./systemConfig";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { isStaff } from "./lib/staff";
 import { noticeDownAdminDaemons } from "./teamHosts";
+import { KEPT_LOG_ACCOUNTS_KEY, keptLogAccounts } from "./lib/recordsKept";
 import { rowOptedOut, userOptedOut } from "./lib/telemetryOptOut";
 
 const MAX_LOGS_PER_BATCH = 100;
@@ -606,7 +608,24 @@ const PRUNE_PER_TICK = 300;
 // retention slack, not a leak. Concurrent cron+drain ticks OCC-conflict on the
 // state row; the loser retries against the advanced cursor and continues
 // cleanly.
+//
+// Accounts whose logs are being kept (lib/recordsKept keptLogAccounts): the
+// cursor steps over their expired rows, so everyone else's go on being deleted
+// at the same pace, and `kept` remembers each account's oldest one. When an
+// account leaves the list, sweepReleased deletes from there through
+// by_user_timestamp, whose range holds that account's rows alone, never the
+// tombstones the sweep left between them. A setting that cannot be read
+// deletes nothing for anybody.
+const KEPT_SCAN = 2000;
+
+type KeptLogs = NonNullable<Doc<"log_prune_state">["kept"]>;
+
 async function advanceLogPrune(ctx: MutationCtx, batchArg?: number, seedCursor?: number) {
+  const accounts = await keptLogAccounts(ctx);
+  if (!accounts) {
+    console.error(`${KEPT_LOG_ACCOUNTS_KEY} cannot be read: no logs were deleted in this pass`);
+    return { deleted: 0, scanned: 0, caughtUp: false, cursor: null, held: true };
+  }
   const cutoff = Date.now() - RETENTION_MS;
   const batch = Math.min(batchArg ?? PRUNE_PER_TICK, 2000);
   let state = await ctx.db.query("log_prune_state").first();
@@ -622,31 +641,86 @@ async function advanceLogPrune(ctx: MutationCtx, batchArg?: number, seedCursor?:
     state = (await ctx.db.get(id))!;
   }
 
-  const candidates = await ctx.db
-    .query("daemon_logs")
-    .withIndex("by_creation_time", (q) => q.gt("_creationTime", state.cursor))
-    .order("asc")
-    .take(batch);
-
+  const kept = new Map((state.kept ?? []).map((k) => [String(k.user_id), k]));
   let deleted = 0;
+  let scanned = 0;
   let cursor = state.cursor;
-  // Short page and all-deleted = end of table; a live row mid-page = reached
-  // the retention frontier. Either way the backlog below the cutoff is gone.
-  let caughtUp = candidates.length < batch;
-  for (const log of candidates) {
-    if (log.timestamp >= cutoff) {
-      caughtUp = true;
-      break;
+  let caughtUp = false;
+  // One page unless kept rows were stepped over: then further pages, up to
+  // KEPT_SCAN rows, so a page full of them does not use up the others' turn.
+  // Those pages hold 100 rows at least, or one missing deletion would step over
+  // the kept rows one read at a time.
+  do {
+    const page = Math.max(batch - deleted, Math.min(batch, 100));
+    const candidates = await ctx.db
+      .query("daemon_logs")
+      .withIndex("by_creation_time", (q) => q.gt("_creationTime", cursor))
+      .order("asc")
+      .take(page);
+    scanned += candidates.length;
+    // Short page and all-deleted = end of table; a live row mid-page = reached
+    // the retention frontier. Either way the backlog below the cutoff is gone.
+    caughtUp = candidates.length < page;
+    for (const log of candidates) {
+      if (log.timestamp >= cutoff) {
+        caughtUp = true;
+        break;
+      }
+      if (accounts.has(String(log.user_id))) {
+        const from = Math.min(kept.get(String(log.user_id))?.from ?? log.timestamp, log.timestamp);
+        kept.set(String(log.user_id), { user_id: log.user_id, from });
+      } else if (deleted >= batch) {
+        caughtUp = false;
+        break;
+      } else {
+        await ctx.db.delete(log._id);
+        deleted++;
+      }
+      cursor = log._creationTime;
     }
-    await ctx.db.delete(log._id);
-    cursor = log._creationTime;
-    deleted++;
+  } while (!caughtUp && deleted < batch && scanned < KEPT_SCAN);
+
+  const released = await sweepReleased(ctx, kept, accounts, cutoff, batch);
+  const same = kept.size === (state.kept?.length ?? 0) && (state.kept ?? []).every((k) => kept.get(String(k.user_id))?.from === k.from);
+  if (cursor !== state.cursor || !same) {
+    await ctx.db.patch(state._id, { cursor, updated_at: Date.now(), ...(same ? {} : { kept: kept.size ? [...kept.values()] : undefined }) });
   }
-  if (cursor !== state.cursor) {
-    await ctx.db.patch(state._id, { cursor, updated_at: Date.now() });
-  }
-  return { deleted, scanned: candidates.length, caughtUp, cursor };
+  return { deleted: deleted + released.deleted, scanned, caughtUp: caughtUp && released.done, cursor, held: false };
 }
+
+/** Deletes up to `batch` expired rows of accounts that are no longer kept, oldest first, and moves or drops their entry. */
+async function sweepReleased(ctx: MutationCtx, kept: Map<string, KeptLogs[number]>, accounts: Set<string>, cutoff: number, batch: number) {
+  let deleted = 0;
+  for (const [id, entry] of [...kept]) {
+    if (accounts.has(id)) continue;
+    if (deleted >= batch) return { deleted, done: false };
+    const want = batch - deleted;
+    const rows = await ctx.db
+      .query("daemon_logs")
+      .withIndex("by_user_timestamp", (q) => q.eq("user_id", entry.user_id).gte("timestamp", entry.from).lt("timestamp", cutoff))
+      .take(want);
+    for (const row of rows) await ctx.db.delete(row._id);
+    deleted += rows.length;
+    if (rows.length < want) kept.delete(id);
+    else kept.set(id, { user_id: entry.user_id, from: rows[rows.length - 1]!.timestamp });
+  }
+  return { deleted, done: ![...kept.keys()].some((id) => !accounts.has(id)) };
+}
+
+/** Sets whose logs are being kept: the whole list each time, [] to switch it off. An account's lines are kept whatever
+ *  workspace its machines work in, so more may stay than one workspace asked for. */
+export const setKeptLogAccounts = internalMutation({
+  args: { accounts: v.array(v.id("users")) },
+  handler: async (ctx, args) => {
+    const accounts = [...new Set(args.accounts)];
+    for (const id of accounts) if (!(await ctx.db.get(id))) throw new Error("One of the accounts does not exist; nothing was changed");
+    const value = { value: JSON.stringify(accounts), updated_at: Date.now() };
+    const row = await ctx.db.query("system_config").withIndex("by_key", (q) => q.eq("key", KEPT_LOG_ACCOUNTS_KEY)).unique();
+    if (row) await ctx.db.patch(row._id, value);
+    else await ctx.db.insert("system_config", { key: KEPT_LOG_ACCOUNTS_KEY, ...value });
+    return { accounts: accounts.length };
+  },
+});
 
 export const pruneOldLogs = internalMutation({
   args: {
@@ -680,7 +754,7 @@ export const drainLogBacklog = internalMutation({
 
     const result = await advanceLogPrune(ctx, batch, args.cursor);
 
-    if (!result.caughtUp) {
+    if (!result.caughtUp && !result.held) {
       await ctx.scheduler.runAfter(pauseMs, internal.daemonLogs.drainLogBacklog, {
         batch,
         pauseMs,
