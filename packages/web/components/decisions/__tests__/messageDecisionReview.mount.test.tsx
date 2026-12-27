@@ -58,13 +58,18 @@ async function mount(content: string, conversationId?: string) {
 }
 const button = (host: Element, text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
 
+const tabs = (host: Element) => [...host.querySelectorAll('[role="tab"]')].map((b) => b.textContent);
+const cards = (host: Element) => [...host.querySelectorAll("[data-decision-card]")].map((c) => c.getAttribute("data-decision-card"));
+const pick = (host: Element, id: string) => act(async () => {
+  host.querySelector(`[data-decision-tab="${id}"]`)!.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, button: 0 }));
+});
 const go = async (host: Element) => {
   await act(async () => { button(host, "Go through them")!.click(); });
   expect(pushed).toEqual([]);
   expect(button(host, "Collapse")?.getAttribute("aria-expanded")).toBe("true");
 };
 
-test("counts every named open decision and opens them inline, in the message's order", async () => {
+test("counts every named open decision and opens them inline as tabs, in the message's order", async () => {
   const { host, unmount } = await mount("Fix cards: sd-4, @[Question 3 sd-3], sd-5, sd-1 and sd-2. Then sd-1 again; ct-9 is a task.");
   expect(host.textContent).toContain("4 open decisions");
   expect(host.textContent).toContain("3 asked of you");
@@ -72,7 +77,11 @@ test("counts every named open decision and opens them inline, in the message's o
   // The same open ones, as a page that holds only them.
   expect(host.querySelector("[data-message-decision-page]")!.getAttribute("href")).toBe("/decisions/sd-4?set=sd-4,sd-3,sd-1,sd-2");
   await go(host);
-  expect(host.textContent).toMatch(/Question 4.*Question 3.*Question 1.*Question 2/s);
+  expect(tabs(host)).toEqual(["Question 4?", "Question 3?", "Question 1?", "Question 2?"]);
+  // One card at a time, the first one open.
+  expect(cards(host)).toEqual(["sd-4"]);
+  await pick(host, "sd-1");
+  expect(cards(host)).toEqual(["sd-1"]);
   expect(host.textContent).not.toContain("Question 5");
   await act(async () => { button(host, "Collapse")!.click(); });
   expect(host.textContent).not.toContain("Question 3");
@@ -123,15 +132,17 @@ test("a card says whose question it is, and loads the names a list row lacks", a
   const { host, unmount } = await mount("Review sd-4 and sd-1.");
   await go(host);
   expect(chip(host, "sd-4")).toBe("for someone else");
-  expect(chip(host, "sd-1")).toBeUndefined();
   expect([...asked]).toContain("sd-4");
   expect([...asked]).not.toContain("sd-1");
   await act(async () => { useInboxStore.setState({ decisionDetails: { d4: { _id: "d4", decision: dec(4), asked_users: [{ _id: "u2", name: "Cam" }] } } } as any); });
   expect(chip(host, "sd-4")).toBe("for Cam");
+  await pick(host, "sd-1");
+  expect(card(host, "sd-1")).not.toBeNull();
+  expect(chip(host, "sd-1")).toBeUndefined();
   await unmount();
 });
 
-test("an answered card stays with its answer, and the bar stays after the last one until it is collapsed", async () => {
+test("an answered card stays with its answer and leads to the next open one, and the bar stays after the last one until it is collapsed", async () => {
   const { host, unmount } = await mount("Review sd-1, sd-5 and sd-3.");
   await go(host);
   expect(host.textContent).toMatch(/Question 1.*Question 3/s);
@@ -140,7 +151,12 @@ test("an answered card stays with its answer, and the bar stays after the last o
   expect(card(host, "sd-1")!.textContent).toContain("answered");
   expect(card(host, "sd-1")!.textContent).toContain("Yes 1");
   expect(host.textContent).toContain("1 open decision");
+  expect(cards(host)).toEqual(["sd-1"]);
+  await act(async () => { button(host, "Next decision")!.click(); });
+  expect(cards(host)).toEqual(["sd-3"]);
+  expect(button(host, "Next decision")).toBeUndefined();
   await settle(3);
+  expect(button(host, "Next decision")).toBeUndefined();
   expect(host.textContent).toContain("No open decisions");
   expect(card(host, "sd-3")!.textContent).toContain("Yes 3");
   await act(async () => { button(host, "Collapse")!.click(); });
