@@ -376,6 +376,8 @@ export interface Config extends CloudSessionSyncSettings {
   worktree?: { per_machine?: number };
   // Places in the named slot materialize (default 2): worktrees being checked out and installed at once (workspace/lifecycle.ts).
   materialize?: { per_machine?: number };
+  // Change runs in their check round at once (the named slot change_checks; default one per 16 GB; 0 = this machine takes no change runs).
+  change_checks?: { per_machine?: number };
 
   // --- Server-stamped bookkeeping (index.ts) ---
   created_at?: string;

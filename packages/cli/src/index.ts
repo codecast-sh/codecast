@@ -6011,7 +6011,7 @@ registerSyncVerbs(syncCommand);
 // ones with their own setter below. The help and the unknown-key error both
 // read this list, so they cannot disagree.
 const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "move_leave_behind", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "wip_snapshots_enabled", "messaging_only", "claude_account_copy_auto"] as const;
-const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "flow.device", "agent"];
+const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "change_checks.per_machine", "flow.device", "agent"];
 
 program
   .command("config")
@@ -6029,6 +6029,7 @@ program
     "  cast config set local_ci.per_machine 1    # Local CI runs at once (cast slot ls; default 2)\n" +
     "  cast config set worktree.per_machine 2    # worktrees at work at once (cast slot run --name worktree; default one per 16 GB)\n" +
     "  cast config set materialize.per_machine 1 # worktrees being checked out and installed at once (default 2)\n" +
+    "  cast config set change_checks.per_machine 2 # change runs in their check round at once; the rest wait in line (default one per 16 GB; 0 = none here)\n" +
     "  cast config set flow.device <machine>     # cast flow run places runs on this machine of yours (\"here\" keeps them local)\n" +
     "  cast config set flow.device.<owner>/<repo> <machine>  # the same for one repository"
   )
@@ -6037,7 +6038,7 @@ program
   .allowUnknownOption()
   .allowExcessArguments()
   .action(async (rawKey, rawValue, _options, cmd) => {
-    const { MACHINE_CAPS, machineCap } = await import("./machineCaps.js");
+    const { MACHINE_CAPS, capFloor, machineCap } = await import("./machineCaps.js");
     // `cast config set <key> <value>` reads the same as `cast config <key> <value>`.
     const verb = rawKey === "set" || rawKey === "get";
     const key = verb ? rawValue : rawKey;
@@ -6207,7 +6208,7 @@ program
     // The queue limits: whole numbers, one shape for every queue (cast queue
     // shows them all). Workers are capped per session and per machine by the
     // server; typecheck watchers and Interactive jobs per machine by this CLI.
-    const capKey = /^(subagents)\.(per_session|per_machine)$|^(check|interactive_jobs|local_ci|worktree|materialize)\.(per_machine)$/.exec(key ?? "");
+    const capKey = /^(subagents)\.(per_session|per_machine)$|^(check|interactive_jobs|local_ci|worktree|materialize|change_checks)\.(per_machine)$/.exec(key ?? "");
     if (capKey) {
       const group = (capKey[1] ?? capKey[3]) as "subagents" | MachineCapKey;
       const field = (capKey[2] ?? capKey[4]) as "per_session" | "per_machine";
@@ -6216,11 +6217,11 @@ program
         return;
       }
       const n = Number(value);
-      // A subagent cap of 0 means no limit (the default); a machine cap of 0
-      // would mean nothing may run, so those start at 1.
-      const floor = group === "subagents" ? 0 : 1;
+      // A subagent cap of 0 means no limit (the default). A machine cap of 0 would mean nothing may run, so those start
+      // at 1, but for change_checks, whose 0 is an answer: this machine takes no change runs.
+      const floor = group === "subagents" ? 0 : capFloor(group);
       if (!Number.isInteger(n) || n < floor) {
-        console.error(`${key} takes a whole number, ${floor} or more${floor === 0 ? " (0 = no limit)" : ""}`);
+        console.error(`${key} takes a whole number, ${floor} or more${floor > 0 ? "" : group === "subagents" ? " (0 = no limit)" : " (0 = none here)"}`);
         process.exit(1);
       }
       const next = readConfigToEdit();

@@ -59,6 +59,59 @@ describe("the placement a start asks for", () => {
   });
 });
 
+describe("a machine set to take no change runs", () => {
+  const ROUND = [{ type: "parallel_fanout", machine_slot: "change_checks" }];
+  const start = (t: Awaited<ReturnType<typeof world>>["t"], over: Record<string, unknown> = {}) =>
+    t.mutation(api.workflow_runs.createFromCli, { api_token: "t", workflow_name: "change", detach: true, run_on_device: "box", project_path: "/src/codecast", ...over });
+  const flow = (t: Awaited<ReturnType<typeof world>>["t"], me: any) => t.run((ctx) => ctx.db.insert("workflows", {
+    user_id: me, name: "change", slug: "change", source: "", edges: [], created_at: 1, updated_at: 1,
+    nodes: ROUND.map((n) => ({ id: "checks", label: "Checks", shape: "component", ...n })),
+  } as any));
+  const more = (t: Awaited<ReturnType<typeof world>>["t"], user_id: any, device_id: string, n: number | undefined, over: Record<string, unknown> = {}) => t.run((ctx) => ctx.db.insert("devices", {
+    user_id, device_id, label: device_id, platform: "linux", last_seen: Date.now(), cli_version: "1.1.657",
+    git_plane: [{ root: "/src/codecast", origin: "https://github.com/codecast-sh/codecast", origin_ok: true }], ...(n === undefined ? {} : { settings: { change_checks_per_machine: n } }), ...over,
+  } as any));
+
+  test("refuses one with the reason and the machines that take it, and no other run", async () => {
+    const { t, me, check } = await world({ settings: { change_checks_per_machine: 0 } });
+    expect(await check({ nodes: ROUND })).toEqual({ refusal: expect.stringContaining("Linux B is set to take no change runs (change_checks.per_machine is 0 there). None of your machines that are online takes them now") });
+    await more(t, me, "Linux A", 2);
+    await more(t, me, "asleep", 2, { last_seen: 1 });
+    await more(t, me, "elsewhere", 2, { git_plane: [] });
+    await more(t, me, "also none", 0);
+    const { refusal } = (await check({ nodes: ROUND })) as { refusal: string };
+    expect(refusal).toContain("Machines that take them: Linux A; name one with --device");
+    expect(await check()).toEqual({ project_path: "/src/codecast" });
+  });
+
+  test("takes them when it says a number, or, on an older cast, nothing", async () => {
+    for (const settings of [{ change_checks_per_machine: 1 }, {}, undefined]) {
+      expect(await (await world(settings ? { settings } : {})).check({ nodes: ROUND })).toEqual({ project_path: "/src/codecast" });
+    }
+  });
+
+  test("refuses the run as it starts, placed by name or on the asking machine", async () => {
+    const { t, me } = await world({ settings: { change_checks_per_machine: 0 } });
+    await flow(t, me);
+    await expect(start(t)).rejects.toThrow("change did not start: Linux B is set to take no change runs");
+    await expect(start(t, { run_on_device: "laptop", place_device: "box", place_origin: ORIGIN })).rejects.toThrow("change did not start: Linux B is set to take no change runs");
+    expect(await t.run((ctx) => ctx.db.query("workflow_runs").collect())).toEqual([]);
+  });
+});
+
+test("a run put first says so to its runner, with who did it; only its owner may, and only while it lives", async () => {
+  const { t, me } = await world();
+  const run = (user_id: any, status = "running") => t.run((ctx) => ctx.db.insert("workflow_runs", { user_id, status, node_statuses: [], created_at: 1, updated_at: 1 } as any));
+  const mate = await t.run(async (ctx) => (await ctx.db.query("users").collect()).find((u) => u._id !== me)!._id);
+  const mine = await run(me);
+  const poll = () => t.mutation(api.workflow_runs.pollGateResponse, { api_token: "t", run_id: mine });
+  expect(await poll()).toEqual({ status: "running", gate_response: null });
+  expect(await t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: mine })).toMatchObject({ by: "Ada" });
+  expect(await poll()).toMatchObject({ status: "running", round_first: { by: "Ada" } });
+  await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: await run(mate) })).rejects.toThrow("only a run's owner");
+  await expect(t.mutation(api.runPlacement.putFirst, { api_token: "t", run_id: await run(me, "completed") })).rejects.toThrow("already ended");
+});
+
 // A machine reports its main checkouts whether or not a session works there (ct-117714), so a role's folder can sit in a
 // worktree only its main checkout answers for.
 test("a line run for a folder in an unreported worktree goes to the same folder of the slot, not into its worktrees", async () => {

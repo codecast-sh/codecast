@@ -38,6 +38,8 @@ export type Device = {
      *  Absent from daemons that predate the setting. */
     session_trailer?: boolean;
     wip_snapshots_enabled?: boolean;
+    /** Change runs this machine checks at once; 0 = it takes none. Absent from daemons that predate it. */
+    change_checks_per_machine?: number;
   };
   /** The cast version the daemon runs, a newer release it could take, and
    *  whether it is below the fleet minimum (Settings > Daemon). */

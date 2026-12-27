@@ -1322,10 +1322,11 @@ A Ship runs on the asking machine's daemon, so every Ship started there runs
 its Local CI on that one machine. A command station marked
 `machine_slot="<name>"` takes a place in that named slot of the machine before
 its script runs (`machineSlot.ts`; the names and their caps are
-`machineCaps.ts` MACHINE_SLOTS: `local_ci`, 2, and `worktree`, one per 16 GB
-of memory and at least one, unless `cast config <name>.per_machine` or
+`machineCaps.ts` MACHINE_SLOTS: `local_ci`, 2, and `worktree` and
+`change_checks`, one per 16 GB of memory and at least one, unless `cast config <name>.per_machine` or
 `CAST_LOCAL_CI_MAX` / `CAST_WORKTREE_MAX` says otherwise; any other name, or
-the attribute on a station that is not a command, fails validation). Each
+the attribute on a station that is neither a command nor a fan-out, fails
+validation). Each
 place is a lock held by a live pid under `~/.codecast/slots/<name>/`, so a
 holder that died frees it on the next try. While the machine is short of
 memory (`watcherMemory.ts underPressure`: the kernel's pressure level, or swap
@@ -1363,6 +1364,30 @@ after 10s), so no second holder starts beside one still winding down. Work
 that checks a worktree of its own (`/implement`, orchestrate's hands) runs as
 `cast slot run --name worktree -- <cmd>`. `cast slot ls` and `cast queue`
 list each slot's holders and waiters.
+
+A fan-out takes one place for its whole round: `machine_slot="change_checks"`
+on it holds the place from before its first branch starts until its last is
+done (`stationSlot.ts withRoundPlace`). The wait has no limit, spends no
+station's time and never ends `no_slot`, so a round is never run short. The
+run holds nothing while its session fixes findings, while it lands, or at a
+person's answer. Waiters start in the order they came, with two exceptions:
+a round after the run's first, or one a dead runner left, goes ahead of first
+rounds, and a run put first goes ahead of all. `cast slot first <ct-N>`
+does that from any machine: it writes `round_first` on the run
+(`runPlacement.putFirst`), whose runner reads it on its next look (30 s) and
+moves up its own ticket. The fan-out's step on the run page says the machine,
+the place in line and who put the run first.
+
+The number is the machine's own (`cast config change_checks.per_machine <n>`),
+read again while runs wait, and its daemon reports it
+(`devices.settings.change_checks_per_machine`). With 0 the server refuses a run
+of such a flow as it starts there (`runPlacement.roundRefusal`), placed by
+`--device` or not, and names the machines that take one; a run already going
+when the number drops to 0 waits and says so.
+
+A holder's lock carries when its process started (`processStart.ts`), so a
+place is free on the next try after its runner ends, SIGKILL included, also
+when the OS has given that pid to another process.
 
 ## FL5. A Claude Code workflow becomes a flow
 
