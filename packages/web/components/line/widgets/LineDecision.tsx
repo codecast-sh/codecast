@@ -43,6 +43,7 @@ import { PreloadPublishedPage, PublishedPageEmbed } from "../../PublishedPageEmb
 import { usePageInfo } from "../../../hooks/usePageInfo";
 import { DoubtChip } from "../DoubtChip";
 import { AskingSessionView } from "../../decisions/DecisionParties";
+import { CardUntil } from "../../decisions/CardUntil";
 import { DecisionSourceLines } from "../../decisions/DecisionSource";
 import { useJumpToDecisionAsk } from "../../../hooks/useJumpToDecisionAsk";
 import { DecisionDiscussion } from "../../decisions/DecisionDiscussion";
@@ -246,6 +247,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
     <>
       <h1 className="ld-question" data-line-decision-question data-card-headline>{card.headline?.trim() || asked.question}</h1>
       <DecisionSourceLines decision={decision} className="ld-source mt-2 mb-3" />
+      <CardUntil decision={decision} className="mb-3" />
       <div className="ld-prose" data-line-decision-card-words>
         {card.context?.trim() && <p>{card.context}</p>}
         {card.wrong?.trim() && <p data-line-decision-today>{card.wrong}</p>}
@@ -259,6 +261,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
     <>
       <h1 className="ld-question" data-long={asked.question.length > 140 ? "" : undefined} data-line-decision-question>{asked.question}</h1>
       <DecisionSourceLines decision={decision} className="ld-source mt-2 mb-3" />
+      <CardUntil decision={decision} className="mb-3" />
       {/* The session's words as it wrote them: a fenced product reference reads as a link, a quotation without doubled marks (cardProse). */}
       {lead && <div className="ld-prose" data-line-decision-context><MarkdownRenderer content={cardProse(lead, trialCard ?? undefined)} /></div>}
       {report && <div className="ld-lead-report" data-line-decision-report><PublishedPageEmbed slug={report} decision={reportOf} height={lead ? 640 : 560} whole onReady={() => setPageIn(true)} /></div>}
