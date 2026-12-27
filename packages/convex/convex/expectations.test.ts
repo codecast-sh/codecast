@@ -505,10 +505,10 @@ describe("a person's edits from the web (line-map.md LX3, LX5)", () => {
     await seed(ctx);
     await run(propose, ctx, { ...scope(), conversation_id: "sess-routine", summary: "Retire", ops: [{ op: "retire", id: "ex-callers-call-1", reason: "ruled out", citations: [QUOTED] }] });
     await askAbout(ctx, "sess-routine", "xp-2");
-    const out = await resolveProposalCore(ctx, OWNER as any, "xp-2", "apply", { settled: true });
+    const out = await resolveProposalCore(ctx, OWNER as any, "xp-2", "apply", { settled: true, agentTab: true });
     expect(out).toEqual({ short_id: "xp-2", status: "applied", version: 2 });
     const card = (await ctx.db.query("session_decisions").collect()).find((d: any) => !d.short_id?.match(/^sd-9[56]$/));
-    expect(card).toMatchObject({ status: "answered", answer_index: 0 });
+    expect(card).toMatchObject({ status: "answered", answer_index: 0, answered_by: { kind: "user", id: OWNER, agent_tab: true } });
     // The queue answered first: the panel's dispatch that follows finds it settled.
     expect(await resolveProposalCore(ctx, OWNER as any, "xp-2", "apply", { settled: true })).toMatchObject({ status: "applied", version: 2 });
     await expect(resolveProposalCore(ctx, OWNER as any, "xp-2", "drop", { settled: true })).rejects.toThrow(/already applied/);

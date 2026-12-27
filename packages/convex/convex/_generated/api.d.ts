@@ -313,6 +313,7 @@ import type * as lib_agentTaskRoutes from "../lib/agentTaskRoutes.js";
 import type * as lib_agentTaskRows from "../lib/agentTaskRows.js";
 import type * as lib_anchorBootstrap from "../lib/anchorBootstrap.js";
 import type * as lib_anchorRoster from "../lib/anchorRoster.js";
+import type * as lib_answerRoute from "../lib/answerRoute.js";
 import type * as lib_anthropic from "../lib/anthropic.js";
 import type * as lib_apiErrorPark from "../lib/apiErrorPark.js";
 import type * as lib_apiTokenRejection from "../lib/apiTokenRejection.js";
@@ -1553,6 +1554,7 @@ declare const fullApi: ApiFromModules<{
   "lib/agentTaskRows": typeof lib_agentTaskRows;
   "lib/anchorBootstrap": typeof lib_anchorBootstrap;
   "lib/anchorRoster": typeof lib_anchorRoster;
+  "lib/answerRoute": typeof lib_answerRoute;
   "lib/anthropic": typeof lib_anthropic;
   "lib/apiErrorPark": typeof lib_apiErrorPark;
   "lib/apiTokenRejection": typeof lib_apiTokenRejection;

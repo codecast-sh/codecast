@@ -11,7 +11,7 @@ import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionChar
 import { PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
-import { snoozeCore, type ParkWire } from "./decisionSnooze"; import { appFormAnswer } from "./lib/decisionVerdict";
+import { snoozeCore, type ParkWire } from "./decisionSnooze"; import { agentTabOf } from "./lib/answerRoute"; import { appFormAnswer } from "./lib/decisionVerdict";
 import { writeWaitingOn } from "./lib/waitingOn";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
@@ -448,7 +448,7 @@ export async function applyPatches(
         // whose Approve takes a passkey grant, and a form by every field of it. The refusal throws, so the outbox treats it as permanent and the client takes
         // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
         if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe, userId)).length > 0) {
-          const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence }, { status: safe.status, answer_index: safe.answer_index });
+          const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence, agent_tab: agentTabOf(fields) }, { status: safe.status, answer_index: safe.answer_index });
           const form = refusal ? { error: refusal } : appFormAnswer(doc as any, safe, !!opts?.chosen);
           if ("error" in form) throw new Error(form.error); else Object.assign(safe, form);
         }
@@ -576,7 +576,7 @@ export async function applyPatches(
         // A decision resolved from the web: the same side effects a server
         // answer carries (inbox rows done, stack close, override scoring).
         if (table === "session_decisions" && "status" in finalSafe) {
-          await settleClientResolution(ctx, doc as any, finalSafe as any, userId, Date.now(), opts?.presence);
+          await settleClientResolution(ctx, doc as any, finalSafe as any, userId, Date.now(), { presence: opts?.presence, agentTab: agentTabOf(fields) });
         }
         // Lifecycle hooks on the DATA transition (a conversation patch setting
         // inbox_dismissed_at / inbox_stashed_at), not any one action, so every
@@ -2246,9 +2246,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!isServerId(projectId)) throw new ConvexError("This project is not saved yet");
     return await personEditCore(ctx as any, userId, projectId, edit);
   },
-  resolveExpectationProposal: async (ctx, userId, [_projectId, proposal, verdict]: [string, string, "apply" | "drop"]) => {
+  resolveExpectationProposal: async (ctx, userId, [_projectId, proposal, verdict]: [string, string, "apply" | "drop"], result?: { agent?: boolean }) => {
     if (verdict !== "apply" && verdict !== "drop") throw new ConvexError("Apply or drop");
-    return await resolveProposalCore(ctx as any, userId, proposal, verdict, { settled: true });
+    return await resolveProposalCore(ctx as any, userId, proposal, verdict, { settled: true, agentTab: !!result?.agent });
   },
 
   // Naming a project's lead (org-roles-run-work.md R4): the owner and, when
@@ -2676,10 +2676,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     }
   },
   // The client already shows the run as running (store respondToGate).
-  respondToGate: async (ctx, _userId, [runId, response]: [string, string]) => {
+  respondToGate: async (ctx, _userId, [runId, response]: [string, string], result?: { agent?: boolean }) => {
     await (ctx as any).runMutation(api.workflow_runs.respondToGate, {
       id: runId as Id<"workflow_runs">,
-      response,
+      response, ...(result?.agent ? { agent_tab: true } : {}),
     });
   },
 
@@ -3005,9 +3005,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // (no server row yet) has nothing to resolve.
   // One Ship control (ship.ts): the store paints the press on shipTargets,
   // this starts it. A press on a target that is not a server row yet waits.
-  startShip: async (ctx, userId, [target, clientKey, decisionId]: [{ kind: "task" | "conversation" | "pull_request"; id: string }, string, string | undefined]) => {
+  startShip: async (ctx, userId, [target, clientKey, decisionId]: [{ kind: "task" | "conversation" | "pull_request"; id: string }, string, string | undefined], result?: { agent?: boolean }) => {
     if (!isServerId(target?.id)) throw new Error("Nothing to ship yet");
-    return await startShipCore(ctx as any, userId, target, { clientKey, decisionId });
+    return await startShipCore(ctx as any, userId, target, { clientKey, decisionId, agentTab: !!result?.agent });
   },
   setPrShepherd: async (ctx, _userId, [prId, conversationId, enabled]: [string, string | undefined, boolean]) => {
     return await ctx.runMutation!((api as any).prShepherd.setShepherd, { pr_id: prId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled });

@@ -1,0 +1,209 @@
+// The recorded route of an answer (lib/answerRoute.ts).
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
+import { api } from "./_generated/api";
+import { parseDecisionAnswer } from "@codecast/shared/contracts";
+import { AGENT_TAB_REFUSED, agentTabOf, answeredByStamp, carriedByAgent } from "./lib/answerRoute";
+import { HOSTED_ANSWER_IN_PERSON, answerCore } from "./sessionDecisions";
+
+setDefaultTimeout(60_000);
+
+const NOW = Date.now();
+const backends: any[] = [];
+afterEach(async () => {
+  for (const t of backends.splice(0)) await t.finishAllScheduledFunctions?.(() => {}).catch?.(() => {});
+});
+
+async function world() {
+  const t = convexTest(schema, allModules);
+  backends.push(t);
+  const ids = await t.run(async (ctx) => {
+    const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+    const conv = await ctx.db.insert("conversations", {
+      user_id: ada, agent_type: "claude_code", session_id: "s1", short_id: "jx7rout", title: "Garden plan",
+      started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", project_path: "/repo", owner_device_id: "dev-ada",
+    } as any);
+    return { ada, conv };
+  });
+  const card = (over: Record<string, unknown> = {}) => t.run((ctx) => ctx.db.insert("session_decisions", {
+    conversation_id: ids.conv, session_id: "s1", user_id: ids.ada, asked_user_ids: [ids.ada], short_id: "sd-1",
+    question: "Which flowers?", options: [{ label: "Tulips" }, { label: "Roses" }], blocking: true, created_at: NOW, status: "pending", ...over,
+  } as any));
+  const send = (id: unknown, fields: Record<string, unknown>) => t.withIdentity({ subject: `${ids.ada}|session` }).mutation(api.dispatch.dispatch, {
+    action: "answerDecision",
+    args: [String(id), fields.status === "dismissed" ? { dismiss: true } : { index: fields.answer_index }],
+    patches: { session_decisions: { [String(id)]: { resolved_at: NOW + 5000, ...fields } } },
+  });
+  const row = (id: any): Promise<any> => t.run((ctx) => ctx.db.get(id));
+  const messages = () => t.run((ctx) => ctx.db.query("pending_messages").collect());
+  return { t, ...ids, card, send, row, messages, mark: { kind: "user", id: String(ids.ada), agent_tab: true } };
+}
+
+test("the route helpers", () => {
+  expect([carriedByAgent({}), carriedByAgent({ agent_tab: false }), carriedByAgent({ agent_tab: true }), carriedByAgent({ via: "c1" }), carriedByAgent(null)]).toEqual([false, false, true, true, false]);
+  expect(answeredByStamp({ kind: "user", id: "u1" })).toEqual({ kind: "user", id: "u1" });
+  expect(agentTabOf({ answered_by: { agent_tab: "yes" } })).toBe(false);
+});
+
+test("an answer with a route keeps it and is delivered once", async () => {
+  const { card, send, row, messages, mark } = await world();
+  const id = await card();
+  await send(id, { status: "answered", answer_index: 1, answered_by: mark });
+  expect(await row(id)).toMatchObject({ status: "answered", answer_index: 1, answered_by: mark });
+  const sent = await messages();
+  expect(sent.map((m: any) => parseDecisionAnswer(m.content)?.answer)).toEqual(["Roses"]);
+});
+
+test("an answer without a route is as before", async () => {
+  const { ada, card, send, row, messages } = await world();
+  const id = await card();
+  await send(id, { status: "answered", answer_index: 0 });
+  expect((await row(id)).answered_by).toEqual({ kind: "user", id: String(ada) });
+  expect(await messages()).toHaveLength(0);
+});
+
+test("only the route is read from what the app sends in answered_by", async () => {
+  const { ada, conv, card, send, row } = await world();
+  const id = await card();
+  await send(id, { status: "answered", answer_index: 0, answered_by: { kind: "role", id: "someone-else", via: String(conv), agent_tab: true } });
+  expect((await row(id)).answered_by).toEqual({ kind: "user", id: String(ada), agent_tab: true });
+});
+
+test("a changed answer takes its own route, and says what it replaces", async () => {
+  const { ada, card, send, row, messages, mark } = await world();
+  const id = await card();
+  await send(id, { status: "answered", answer_index: 0, answered_by: mark });
+  await send(id, { status: "answered", answer_index: 1, answered_by: mark });
+  const parsed = (await messages()).map((m: any) => parseDecisionAnswer(m.content));
+  expect(parsed.map((p) => p?.answer)).toEqual(["Tulips", "Roses"]);
+  expect(parsed[1]?.detail).toContain("which was: Tulips");
+  await send(id, { status: "answered", answer_index: 0 });
+  expect((await row(id)).answered_by).toEqual({ kind: "user", id: String(ada) });
+  expect(await messages()).toHaveLength(2);
+});
+
+test("a dismissal keeps its route and delivers nothing; a silent card delivers nothing either", async () => {
+  const { card, send, row, messages, mark } = await world();
+  const gone = await card();
+  await send(gone, { status: "dismissed", answered_by: mark });
+  expect((await row(gone)).answered_by).toEqual(mark);
+  await send(await card({ short_id: "sd-2", silent: true }), { status: "answered", answer_index: 0, answered_by: mark });
+  expect(await messages()).toHaveLength(0);
+});
+
+test("cards that take only their person's own answer apply the recorded route", async () => {
+  const { t, ada, conv, card, send, row, messages, mark } = await world();
+  const workflow = await t.run((ctx) => ctx.db.insert("workflows", { user_id: ada, name: "change", nodes: [{ id: "drive", type: "agent", label: "Drive" }, { id: "presenter", type: "agent", label: "Present", subagent_of: "drive" }], edges: [], created_at: NOW, updated_at: NOW } as any));
+  const run = await t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: ada, workflow_id: workflow, status: "running", node_statuses: [], created_at: NOW, updated_at: NOW } as any));
+  const cards = {
+    approval: await card({ short_id: "sd-3", options: [{ label: "Approve merge" }, { label: "Revise" }], approval_card: true, approval: { repository: "acme/app", pr_number: 7, judged_key: "k", files: ["a.ts"], asked: [ada] } }),
+    command: await card({ short_id: "sd-4", options: [{ label: "Approve" }, { label: "Deny" }], run: { argv: ["task", "ls"], state: "waiting", device_id: "dev-ada" } }),
+    ship: await card({ short_id: "sd-5", options: [{ label: "Ship", route: "ship" }, { label: "Revise", route: "revise" }], workflow_run_id: run }),
+  };
+  const { RUN_OPTIONS } = await import("@codecast/shared/contracts/commandRun");
+  await t.run((ctx) => ctx.db.patch(cards.command, { options: [...RUN_OPTIONS] }));
+  const move = await card({ short_id: "sd-6", options: [{ label: "Move it" }, { label: "Leave it" }] });
+  await t.run((ctx) => ctx.db.patch(conv, { folder_move: { card_id: move, kind: "widen", from_dir: "/repo", to_dir: "/other", at: NOW } } as any));
+  for (const [name, id] of Object.entries({ ...cards, move })) {
+    const refused = await send(id, { status: "answered", answer_index: 0, answered_by: mark }).then(() => "", (e: any) => String(e.message));
+    expect(`${name}: ${refused}`).toContain(AGENT_TAB_REFUSED);
+    expect((await row(id)).status).toBe("pending");
+  }
+  expect(await messages()).toHaveLength(0);
+  // Declining stands.
+  await send(cards.command, { status: "answered", answer_index: 1, answered_by: mark });
+  expect(await row(cards.command)).toMatchObject({ status: "answered", run: { state: "skipped" }, answered_by: mark });
+  await send(cards.approval, { status: "answered", answer_index: 0 });
+  expect(await row(cards.approval)).toMatchObject({ status: "answered", answered_by: { kind: "user", id: String(ada) } });
+});
+
+test("priority, Vault and hosted cards apply the recorded route", async () => {
+  const { t, ada, conv, card, send, row, mark } = await world();
+  const bea = await t.run((ctx) => ctx.db.insert("users", { name: "Bea" } as any));
+  const secret = await t.run((ctx) => ctx.db.insert("secrets", { user_id: ada, workspace: `user:${ada}`, name: "sample-key", kind: "key", short_id: "sec-1", created_at: NOW, updated_at: NOW } as any));
+  const hosted = await t.run((ctx) => ctx.db.insert("conversations", { user_id: ada, agent_type: "codecast", session_id: "s2", title: "Errands", started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active" } as any));
+  const { APPROVE_FOR_SESSION, DENY } = await import("@codecast/shared/contracts/secrets");
+  const { GIVE_FOR_SESSION } = await import("@codecast/shared/contracts/secretAccess");
+  const cards = {
+    priority: await card({ short_id: "sd-7", priority_card: { changes: [] } }),
+    read: await card({ short_id: "sd-8", options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }], category: "access" }),
+    hosted: await card({ short_id: "sd-10", conversation_id: hosted }),
+    ask: await card({ short_id: "sd-9", options: [{ label: GIVE_FOR_SESSION }, { label: "Decline" }], category: "access" }),
+  };
+  await t.run(async (ctx) => {
+    await ctx.db.insert("secret_approvals", { secret_id: secret, conversation_id: conv, user_id: ada, workspace: `user:${ada}`, decision_id: cards.read, status: "pending", created_at: NOW } as any);
+    await ctx.db.insert("secret_access_asks", { secret_id: secret, workspace: `user:${ada}`, user_id: bea, why: "The page", at: NOW, conversation_id: conv, decision_id: cards.ask } as any);
+  });
+  for (const [name, id] of Object.entries(cards)) {
+    const refused = await send(id, { status: "answered", answer_index: 0, answered_by: mark }).then(() => "", (e: any) => String(e.message));
+    expect(`${name}: ${refused}`).toContain(AGENT_TAB_REFUSED);
+    expect((await row(id)).status).toBe("pending");
+  }
+});
+
+test("an answer the server gives itself keeps its route", async () => {
+  const { t, ada, card, row, mark } = await world();
+  const auth = { userId: ada as any };
+  const plain = await card();
+  const out = await t.run((ctx) => answerCore(ctx as any, auth, { decision_id: String(plain), answer_index: 0, agent_tab: true }));
+  expect(out.answered_by).toEqual(mark);
+  expect((await row(plain)).answered_by).toEqual(mark);
+  const approval = await card({ short_id: "sd-2", options: [{ label: "Approve merge" }, { label: "Revise" }], approval_card: true, approval: { repository: "acme/app", judged_key: "k", files: [], asked: [ada] } });
+  const refused = await t.run((ctx) => answerCore(ctx as any, auth, { decision_id: String(approval), answer_index: 0, agent_tab: true }));
+  expect(refused.error).toBe(AGENT_TAB_REFUSED);
+  expect((await row(approval)).status).toBe("pending");
+});
+
+test("a run's gate answered in words applies the route its card would", async () => {
+  const { t, ada, card, row, mark } = await world();
+  const nodes = (own: boolean) => [{ id: "drive", type: "agent", label: "Drive" }, ...(own ? [{ id: "presenter", type: "agent", label: "Present", subagent_of: "drive" }] : [])];
+  const gate = async (own: boolean, short_id: string) => {
+    const workflow = await t.run((ctx) => ctx.db.insert("workflows", { user_id: ada, name: "change", nodes: nodes(own), edges: [], created_at: NOW, updated_at: NOW } as any));
+    const run = await t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: ada, workflow_id: workflow, status: "paused", gate_choices: [{ key: "S", label: "[S] Ship", target: "exit" }, { key: "R", label: "[R] Revise", target: "drive" }], node_statuses: [], created_at: NOW, updated_at: NOW } as any));
+    const id = await card({ short_id, options: [{ label: "Ship" }, { label: "Revise" }], workflow_run_id: run });
+    await t.run((ctx) => ctx.db.patch(run, { gate_decision_id: id } as any));
+    return { run, id };
+  };
+  const press = (run: unknown, response: string, result?: { agent: true }) =>
+    t.withIdentity({ subject: `${ada}|session` }).mutation(api.dispatch.dispatch, { action: "respondToGate", args: [String(run), response], ...(result ? { result } : {}) });
+
+  const landing = await gate(true, "sd-11");
+  await expect(press(landing.run, "S", { agent: true })).rejects.toThrow(AGENT_TAB_REFUSED);
+  expect((await row(landing.id)).status).toBe("pending");
+  await press(landing.run, "S");
+  expect(await row(landing.id)).toMatchObject({ status: "answered", answer_index: 0, answered_by: { kind: "user", id: String(ada) } });
+
+  const plain = await gate(false, "sd-12");
+  await press(plain.run, "R", { agent: true });
+  expect((await row(plain.id)).answered_by).toEqual(mark);
+});
+
+test("a trial card's answer keeps its route on the decision behind it, and a trial's Ship is taken", async () => {
+  const { t, ada, card, row, mark } = await world();
+  const { project, run } = await t.run(async (ctx) => {
+    const project = await ctx.db.insert("projects", { title: "Trial", user_id: ada, workspace: `user:${ada}`, status: "active", line_trial: { since: NOW, by: ada }, created_at: NOW, updated_at: NOW } as any);
+    const workflow = await ctx.db.insert("workflows", { user_id: ada, name: "change", nodes: [{ id: "drive", type: "agent", label: "Drive" }, { id: "presenter", type: "agent", label: "Present", subagent_of: "drive" }, { id: "decide", type: "human", label: "Decide" }], edges: [], created_at: NOW, updated_at: NOW } as any);
+    const run = await ctx.db.insert("workflow_runs", { user_id: ada, workflow_id: workflow, status: "paused", gate_node_id: "decide", gate_choices: [{ key: "S", label: "[S] Ship", target: "exit" }], node_statuses: [], created_at: NOW, updated_at: NOW } as any);
+    return { project, run };
+  });
+  const id = await card({ options: [{ label: "Ship" }], workflow_run_id: run, trial: true });
+  const trialCard = await t.run(async (ctx) => {
+    await ctx.db.patch(run, { gate_decision_id: id } as any);
+    return await ctx.db.insert("trial_cards", { short_id: "tc-1", project_id: project, run_id: run, node_id: "decide", kind: "gate", decision_id: id, status: "waiting", created_at: NOW, updated_at: NOW } as any);
+  });
+  await t.withIdentity({ subject: `${ada}|session` }).mutation(api.dispatch.dispatch, { action: "trialAnswer", args: [String(trialCard), "S"], result: { agent: true } });
+  expect(await row(id)).toMatchObject({ status: "answered", answer_index: 0, answered_by: mark });
+});
+
+test("a hosted card answered with --for-human says where its owner answers it", async () => {
+  const { t, ada, card, send, row } = await world();
+  const hosted = await t.run((ctx) => ctx.db.insert("conversations", { user_id: ada, agent_type: "codecast", session_id: "s2", title: "Errands", started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active" } as any));
+  const id = await card({ conversation_id: hosted, session_id: "s2" });
+  const out = await t.run((ctx) => answerCore(ctx as any, { userId: ada as any }, { decision_id: String(id), session_id: "s1", for_human: true, answer_index: 0 }));
+  expect(out.error).toBe(HOSTED_ANSWER_IN_PERSON);
+  expect((await row(id)).status).toBe("pending");
+  await send(id, { status: "answered", answer_index: 0 });
+  expect((await row(id)).answered_by).toEqual({ kind: "user", id: String(ada) });
+});

@@ -383,7 +383,7 @@ export const CLIENT_SYNC_REGISTRY = {
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",
-      fields: ["status", "answer_index", "answer_text", "answer_json", "resolved_at"],
+      fields: ["status", "answer_index", "answer_text", "answer_json", "resolved_at", "answered_by"],
     },
   },
   // A session's goal (convex sessionGoals.ts, shared/contracts/sessionGoal):

@@ -1160,6 +1160,7 @@ export const respondToGate = mutation({
   args: {
     id: v.id("workflow_runs"),
     response: v.string(),
+    agent_tab: v.optional(v.boolean()), // the recorded route (lib/answerRoute.ts)
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -1170,7 +1171,7 @@ export const respondToGate = mutation({
 
     const now = Date.now();
     // the-line.md L4: the response answers the gate's decision.
-    const answered = await answerGateCore(ctx, run, args.response, { kind: "user", id: String(userId), user_id: userId });
+    const answered = await answerGateCore(ctx, run, args.response, { kind: "user", id: String(userId), user_id: userId, ...(args.agent_tab ? { agent_tab: true } : {}) });
     if ("error" in answered) throw new Error(answered.error);
 
     // Post the human's response as a user message to the primary conversation

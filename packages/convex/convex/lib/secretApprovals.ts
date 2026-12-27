@@ -7,6 +7,7 @@ import { APPROVE_FOR_SESSION, SECRET_APPROVAL_TTL_MS, type SecretReadPurpose } f
 import type { Doc, Id } from "../_generated/dataModel";
 import { consumePresence, presenceRefusal } from "./presence";
 import { isSessionOwner } from "../sessionOwners";
+import { AGENT_TAB_REFUSED, carriedByAgent } from "./answerRoute";
 import { roleFor } from "./secretAccess";
 import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { keyAccessBody, keyAccessTitle, keyRecordNote, type KeyAccessCard } from "@codecast/shared/contracts/keyAccessCard";
@@ -120,13 +121,14 @@ const approves = (row: { options?: Array<{ label: string }> }, verdict: Verdict)
 export async function secretApprovalRefusal(
   ctx: Ctx,
   row: { _id: Id<"session_decisions">; options?: Array<{ label: string }> },
-  by: { user_id?: Id<"users">; signed_in?: boolean; presence?: string },
+  by: { user_id?: Id<"users">; signed_in?: boolean; presence?: string; agent_tab?: boolean },
   verdict?: Verdict,
 ): Promise<string | null> {
   const approvals = await pendingApprovals(ctx, row._id);
   if (!approvals.length) return null;
   if (!by.signed_in) return "An Ask first decision is a person's: answer it on the web or the phone, where you are signed in";
   if (!(await mayApproveAll(ctx, approvals, by.user_id))) return "Only the person whose session asked can answer an Ask first decision";
+  if (carriedByAgent(by) && (!verdict || approves(row, verdict))) return AGENT_TAB_REFUSED;
   if ((!verdict || approves(row, verdict)) && (await needsTouchId(ctx, approvals))) return await presenceRefusal(ctx, by.user_id!, "approve", String(row._id), by.presence);
   return null;
 }

@@ -10,6 +10,7 @@ import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts
 import { PRESENTER_SUBAGENT, subagentName } from "@codecast/shared/contracts/flowPool";
 import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
+import { carriedByAgent } from "./answerRoute";
 import { mayBeJudged } from "./judgedDiff";
 import { runWorkflowOf } from "./runGraph";
 
@@ -225,7 +226,7 @@ export async function settleCardApproval(
   ctx: { db: any; scheduler: any },
   row: { _id: Id<"session_decisions">; workflow_run_id?: Id<"workflow_runs">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; approval?: ApprovalStamp; approval_card?: boolean; trial?: boolean },
   verdict: { status: string; answer_index?: number },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean },
   now: number,
 ): Promise<void> {
   if (verdict.status === "withdrawn") return;
@@ -279,8 +280,8 @@ export async function isPrAuthor(ctx: { db: any }, repository: string, prNumber:
  * Whether an answer may approve where the author must not: a person's own (no session answering for them, `via`), one
  * the card asked, and not the pull request's author.
  */
-async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; held?: boolean; repository: string; pr_number?: number }, by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> }): Promise<boolean> {
-  if (by.kind !== "user" || !by.user_id || by.via) return false;
+async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; held?: boolean; repository: string; pr_number?: number }, by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean }): Promise<boolean> {
+  if (by.kind !== "user" || !by.user_id || carriedByAgent(by)) return false;
   // Only a card posted while the pull request was held, showing the hold, releases it.
   if (!card.held || card.pr_number === undefined) return false;
   // The people the card asked when codecast posted it: a pass or an escalation adds no one. A run's own card has none.
@@ -298,7 +299,7 @@ async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; hel
 export async function approvalCardRefusal(
   ctx: { db: any },
   row: { approval_card?: boolean; status?: string; options: Array<{ label: string }>; asked_user_ids?: Id<"users">[]; approval?: ApprovalStamp },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean },
   verdict?: { status: string; answer_index?: number },
 ): Promise<string | null> {
   if (!row.approval_card || !row.approval || verdict?.status === "withdrawn") return null;
@@ -312,7 +313,7 @@ export async function approvalCardRefusal(
   }))).filter(Boolean);
   const who = names.length ? names.join(" or ") : "the person it asks";
   if (by.kind !== "user" || !by.user_id) return `Only ${who} answers this approval card, in person: a role or a policy does not.`;
-  if (by.via) return `Only ${who} answers this approval card, in person: an answer a session gives for its person does not count. Answer it on the web, or from a plain shell.`;
+  if (carriedByAgent(by)) return `Only ${who} answers this approval card, in person: an answer a session gives for its person does not count. Answer it on the web, or from a plain shell.`;
   if (!asked.includes(String(by.user_id))) return `Only ${who} answers this approval card: it asks them, not you.`;
   const approving = verdict?.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
   const barred = !row.approval.run_id || row.approval.reason === "held";
@@ -343,11 +344,12 @@ async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Prom
  */
 export async function relayedShipRefusal(
   ctx: { db: any },
-  row: { short_id?: string; workflow_run_id?: Id<"workflow_runs">; task_id?: Id<"tasks">; options: Array<{ label: string; route?: string }> },
-  by: { via?: Id<"conversations"> },
-  verdict: { status: string; answer_index?: number },
+  row: { short_id?: string; workflow_run_id?: Id<"workflow_runs">; task_id?: Id<"tasks">; options: Array<{ label: string; route?: string }>; trial?: boolean },
+  by: { via?: Id<"conversations">; agent_tab?: boolean },
+  verdict?: { status: string; answer_index?: number },
 ): Promise<string | null> {
-  if (!by.via || verdict.status !== "answered" || !shipOption(row.options[verdict.answer_index ?? -1])) return null;
+  // A trial's answer only records what the person would have done: nothing lands on it.
+  if (row.trial || !carriedByAgent(by) || verdict?.status !== "answered" || !shipOption(row.options[verdict.answer_index ?? -1])) return null;
   const task: Doc<"tasks"> | null = !row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
   const runId = row.workflow_run_id ?? task?.workflow_run_id;
   const run: Doc<"workflow_runs"> | null = runId ? await ctx.db.get(runId) : null;
@@ -419,7 +421,7 @@ export async function preBuildYes(ctx: { db: any }, run: { task_id?: Id<"tasks">
   const startedAt = run.visits_reset_at ?? run.created_at;
   for (const d of cards) {
     if (d.station !== PRE_BUILD_STATION) continue;
-    if (d.answered_by?.kind !== "user" || d.answered_by.via || (d.resolved_at ?? Infinity) > startedAt) continue;
+    if (d.answered_by?.kind !== "user" || carriedByAgent(d.answered_by) || (d.resolved_at ?? Infinity) > startedAt) continue;
     if (!engineers.some((e) => e.user_id === String(d.answered_by.id))) continue;
     if (!saysYes(d.options?.[d.answer_index ?? -1]?.label)) continue;
     return { user_id: d.answered_by.id, ref: d.short_id ?? "its card", decision_id: d._id };
@@ -438,7 +440,7 @@ async function settleApprovalCard(
   ctx: { db: any; scheduler: any },
   row: { _id: Id<"session_decisions">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; asked_user_ids?: Id<"users">[]; approval: ApprovalStamp },
   verdict: { status: string; answer_index?: number },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean },
   now: number,
 ): Promise<void> {
   if (by.kind !== "user" || !by.user_id) return;
@@ -446,7 +448,7 @@ async function settleApprovalCard(
   if (verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1])) {
     const asked = (a.asked ?? row.asked_user_ids ?? []).some((id) => String(id) === String(by.user_id));
     const authorBarred = !a.run_id || a.reason === "held";
-    if (by.via || !asked || (authorBarred && a.pr_number !== undefined && await isPrAuthor(ctx, a.repository, a.pr_number, by.user_id))) return;
+    if (carriedByAgent(by) || !asked || (authorBarred && a.pr_number !== undefined && await isPrAuthor(ctx, a.repository, a.pr_number, by.user_id))) return;
     if (await mayClearHold(ctx, { asked: a.asked, held: a.held, repository: a.repository, pr_number: a.pr_number }, by)) await clearHold(ctx, a.repository, a.pr_number!);
     await ctx.db.insert("change_approvals", {
       repository: a.repository, ...(a.pr_number !== undefined ? { pr_number: a.pr_number } : {}), ...(a.sha ? { head_sha: a.sha } : {}), judged_key: a.judged_key, files: a.files, user_id: by.user_id, source: "card",

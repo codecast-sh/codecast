@@ -54,6 +54,7 @@ import { isHostedAgentType, type AgentStatus } from "@codecast/shared/contracts"
 import { internalAction, internalMutation, type ActionCtx, type MutationCtx } from "../functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+import { carriedByAgent } from "../lib/answerRoute";
 import { ensureWallet, money, reserve, settleTurn, walletPlan, walletRoom } from "../lib/wallet";
 import { isConversationSafetyBlocked } from "../conversationSafety";
 import { isExpiredTemporary } from "../lib/accessKeys";
@@ -589,7 +590,7 @@ async function askApproval(ctx: MutationCtx, conversation: Doc<"conversations">,
 function approvalOf(decision: Doc<"session_decisions"> | null, ownerId: Id<"users">): { decision: "approve" | "decline"; always: boolean; note?: string } {
   const decline = (note?: string) => ({ decision: "decline" as const, always: false, ...(note ? { note } : {}) });
   if (!decision || decision.status !== "answered") return decline();
-  if (decision.answered_by?.kind !== "user" || String(decision.resolved_by) !== String(ownerId)) return decline();
+  if (decision.answered_by?.kind !== "user" || carriedByAgent(decision.answered_by) || String(decision.resolved_by) !== String(ownerId)) return decline();
   const label = decision.answer_index !== undefined ? decision.options[decision.answer_index]?.label : undefined;
   if (label === APPROVE) return { decision: "approve", always: false };
   if (label === ALWAYS_ALLOW) return { decision: "approve", always: true };

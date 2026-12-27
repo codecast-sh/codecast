@@ -246,7 +246,7 @@ export async function startShipCore(
   ctx: Ctx,
   userId: Id<"users">,
   target: ShipTarget,
-  opts: { clientKey?: string; requester?: any; decisionId?: string; branch?: string } = {},
+  opts: { clientKey?: string; requester?: any; decisionId?: string; branch?: string; /** The recorded route (lib/answerRoute.ts). */ agentTab?: boolean } = {},
 ): Promise<StartShipResult> {
   const got = await gatherShipFacts(ctx, userId, target, opts.decisionId, opts.branch);
   if ("error" in got) throw new Error(got.error);
@@ -262,7 +262,7 @@ export async function startShipCore(
     // The web already answered the card on its own rail (the store's
     // answerDecision, same settle); answer here only when it is still open.
     if (got.gate.status === "pending") {
-      const out = await answerCore(ctx as any, { userId }, { decision_id: String(got.gate._id), answer_index: index });
+      const out = await answerCore(ctx as any, { userId }, { decision_id: String(got.gate._id), answer_index: index, agent_tab: opts.agentTab });
       if (out?.error && !/already/.test(out.error)) throw new Error(out.error);
     }
     const runId = await ctx.db.insert("ship_runs", {

@@ -113,7 +113,7 @@ import { rideLeadStashInDraft } from "./stashRide";
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
-import { type AgentStatus, fireAndForgetBirthFields, type FireAndForgetRow, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
+import { type AgentStatus, fireAndForgetBirthFields, type FireAndForgetRow, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, restatedAnswerDetail, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
   projectInbox,
@@ -347,7 +347,7 @@ import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
 import type { SessionMapLayout, SessionMapView } from "../components/sessionMap/sessionMapModel";
 import { conversationRefInPath, conversationTabPath } from "../lib/pathLabel";
-import { directConversationId } from "../lib/desktopHandoff";
+import { answerRoute, directConversationId, isAgentDrivenTab } from "../lib/desktopHandoff";
 import { keepsArrangementToItself, withoutSharedArrangement } from "./agentTabArrangement";
 import { healTabPaths, isNonTabRoute, shellTabPath } from "../lib/tabRoutes";
 import { tabSafePath, tabSafeTitle } from "../lib/tabSafePath";
@@ -1625,7 +1625,8 @@ export type DecisionKind = "single" | "multi" | "rank" | "form";
 export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string; chosen?: true } | { dismiss: true };
 export type DecisionHop = { role_id: string; recommendation?: number; note?: string; at: number; passed_at?: number };
 // `via`: the session that carried a person's answer at their word (cast decide answer --for-human).
-export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string };
+// `agent_tab`: the recorded route (convex lib/answerRoute.ts).
+export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string; agent_tab?: boolean };
 
 export type SessionDecisionItem = {
   _id: string;
@@ -11252,6 +11253,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       ...(prev ?? { _id: key, target, plan: null, pr_id: null, line: null }),
       run: { id: clientKey, client_key: clientKey, procedure: prev?.plan?.procedure ?? null, conversation_id: null, short_id: null, decision_id: decisionId ?? null, workflow_run_id: null, created_at: Date.now() },
     };
+    return answerRoute();
   }),
 
   // "Re-ask" on a decision whose run waits at a step its flow renamed or
@@ -12424,6 +12426,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   respondToGate: action(function (this: Draft, runId: string, _response: string) {
     const run = this.workflowRuns[runId] as any;
     if (run?.status === "paused") run.status = "running";
+    return answerRoute();
   }),
 
   // Manual presence status. The roster row is the read path (TeamAvatarBar's
@@ -16885,9 +16888,13 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   cancelDraftWrite(decisionDraftKey(decisionId));
   dropDraft(draft, decisionDraftKey(decisionId));
   const now = Date.now();
+  // The recorded route (convex lib/answerRoute.ts).
+  const agentTab = isAgentDrivenTab();
+  const route: DecisionParty = { kind: "user", id: String(draft.currentUser?._id ?? ""), agent_tab: true };
   if ("dismiss" in answer) {
     row.status = "dismissed";
     row.resolved_at = now;
+    if (agentTab) row.answered_by = route;
     return;
   }
   const answerText = decisionAnswerLabel(row, { answer_index: answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined), answer_text: answer.text, answer_json: answer.json });
@@ -16899,6 +16906,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   row.answer_text = answer.text;
   row.answer_json = answer.json; row.answer_unconfirmed = undefined;
   row.resolved_at = now;
+  if (agentTab) row.answered_by = route;
   // The chosen option enters the session as a normal user message so the
   // parked agent resumes with it — same rail as typing into the composer,
   // reusing the standard optimistic-bubble + outbox send pair (the mobile
@@ -16912,7 +16920,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   // against its ask and link back to the `cast decide` call.
   // A silent card (a staffing proposal's pointer, org-staffing.md S4) is
   // cleared by the answer and delivers nothing: the author is not woken.
-  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: confirms ? "This confirms my earlier answer." : `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
+  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: restatedAnswerDetail(answerText, replaced) } : {}) }) : undefined;
   const convId = row.conversation_id;
   // A Run on a `cast decide --run` card (commandRun.ts) is the server's to
   // deliver, with the command's output, once the machine has run it.
@@ -16920,8 +16928,9 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   if (row.run?.state === "waiting") row.run = { ...row.run, state: runs ? "queued" : "skipped", at: now };
   // A decision bound to a run (the-line.md L4) is the server's to deliver:
   // its run consumes the answer as the open gate, or, when the run is past
-  // it, the server sends the same message (settleClientResolution).
-  if (content && !row.workflow_run_id && !runs) {
+  // it, the server sends the same message (settleClientResolution). It sends
+  // an answer with a route too: the server may refuse it.
+  if (content && !row.workflow_run_id && !runs && !agentTab) {
     const deliver = () => {
       const s = useInboxStore.getState();
       const clientId = s.addOptimisticMessage(convId, content);
