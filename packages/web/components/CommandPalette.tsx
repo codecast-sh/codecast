@@ -12,6 +12,7 @@ import { useCreateKinds, type CreateEnv, type CreateKind } from "../hooks/useCre
 import { docTypeIcon } from "../lib/docTypeStyle";
 import { DocTypeMark } from "./docs/DocTypeMark";
 import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
+import { viewedHasOverview } from "../store/overviewRailStore";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
 import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
 import { openTaskCompose } from "../lib/taskCompose";
@@ -342,7 +343,7 @@ const GLOBAL_COMMANDS: ReadonlyArray<{
   { action: "tab.next", label: "Next tab", icon: ArrowDown, keywords: "tab switch navigate" },
   { action: "tab.prev", label: "Previous tab", icon: ArrowUp, keywords: "tab switch navigate" },
   { action: "pane.prev", label: "Focus previous pane", icon: StageNextGlyph, keywords: "split pane focus cycle", hidden: () => !stageIsSplit() },
-  { action: "sidebar.toggleOverview", label: "Toggle session overview", icon: ScrollText, keywords: "summary story goal status timeline about" },
+  { action: "sidebar.toggleOverview", label: "Toggle session overview", icon: ScrollText, keywords: "summary story goal status timeline about", hidden: () => !viewedHasOverview() },
   { action: "sidebar.toggleComments", label: "Toggle comments rail", icon: MessageSquare, keywords: "discussion thread comments" },
   { action: "ui.toggleShortcutsHelp", label: "Keyboard shortcuts help", icon: Keyboard, keywords: "keys bindings hotkeys cheatsheet" },
   { action: "ui.iconLegend", label: "Icon legend", icon: CircleHelp, keywords: "icons marks glyphs symbols what does this mean legend key help" },

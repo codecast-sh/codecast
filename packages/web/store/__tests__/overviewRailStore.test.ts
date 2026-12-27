@@ -4,13 +4,19 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { resolveOverviewOpen } from "../../lib/uiPrefDefaults";
 import { useDiffViewerStore } from "../diffViewerStore";
 import { selectCommentRailOpen, useInboxStore } from "../inboxStore";
-import { OVERVIEW_MIN_W, TRANSCRIPT_COMFORT_W, TRANSCRIPT_MIN_W, overviewDockWidth, overviewPlace, overviewRoom, toggleOverview, useOverviewRailStore } from "../overviewRailStore";
+import { declareViewNav } from "../viewNav";
+import { OVERVIEW_MIN_W, TRANSCRIPT_COMFORT_W, TRANSCRIPT_MIN_W, overviewDockWidth, overviewPlace, overviewRoom, toggleOverview, useOverviewRailStore, viewedHasOverview } from "../overviewRailStore";
 
 const rail = () => useOverviewRailStore.getState();
 const open = () => resolveOverviewOpen(useInboxStore.getState().clientState.ui);
+const view = (id: string | null) => {
+  declareViewNav("gesture");
+  useInboxStore.setState({ currentSessionId: id, viewingDismissedId: null } as any);
+};
 beforeEach(() => {
   useOverviewRailStore.setState({ peek: null, squeeze: false, shown: {} });
-  useInboxStore.setState((s: any) => ({ currentSessionId: "c1", viewingDismissedId: null, clientState: { ...s.clientState, ui: { ...s.clientState.ui, overview_open: undefined } } }) as any);
+  useInboxStore.setState((s: any) => ({ currentUser: { _id: "me" }, teams: [{ _id: "on", features: { session_overview: true } }, { _id: "off", features: { session_overview: false } }], sessions: { c1: { _id: "c1", team_id: "on" }, c2: { _id: "c2", team_id: "off" } }, clientState: { ...s.clientState, ui: { ...s.clientState.ui, overview_open: undefined } } }) as any);
+  view("c1");
   useInboxStore.getState().setCommentRailOpen(false);
 });
 
@@ -40,6 +46,21 @@ test("it docks on its own only in a wide pane, and comments always win", () => {
 });
 
 describe("toggle", () => {
+  test("where the session's workspace has it off, it touches nothing", () => {
+    view("c2");
+    useInboxStore.getState().setCommentRailOpen(true);
+    useDiffViewerStore.getState().setDiffPanelOpen(true);
+    toggleOverview();
+    expect(selectCommentRailOpen(useInboxStore.getState())).toBe(true);
+    expect(useDiffViewerStore.getState().diffPanelOpen).toBe(true);
+    expect(useInboxStore.getState().clientState.ui?.overview_open).toBeUndefined();
+    expect(rail()).toMatchObject({ peek: null, squeeze: false });
+    expect(viewedHasOverview()).toBe(false);
+    view(null);
+    toggleOverview();
+    expect(useDiffViewerStore.getState().diffPanelOpen).toBe(true);
+    useDiffViewerStore.getState().setDiffPanelOpen(false);
+  });
   test("open until closed, and the setting is one, not one per session", () => {
     expect(open()).toBe(true);
     rail().setShown("c1", { place: "docked", room: "wide" });

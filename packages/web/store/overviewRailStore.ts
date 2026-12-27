@@ -5,6 +5,8 @@
 // where it docks only once asked for on this device, and one too narrow to dock
 // it at all, where asking lays it over that one conversation.
 import { create } from "zustand";
+import { sessionWorkspaceOf } from "../hooks/useRepoFlows";
+import { workspaceKeyHasFeatureIn } from "../lib/teamFeatureRule";
 import { resolveOverviewOpen } from "../lib/uiPrefDefaults";
 import { useDiffViewerStore } from "./diffViewerStore";
 import { selectCommentRailOpen, useInboxStore } from "./inboxStore";
@@ -72,11 +74,18 @@ export const useOverviewRailStore = create<OverviewRailState>((set) => ({
 /** The conversation on screen, as the comments toggle names it. */
 export const viewedConversation = (s: { currentSessionId?: string | null; viewingDismissedId?: string | null }) => s.viewingDismissedId ?? s.currentSessionId ?? null;
 
-/** Show the overview, making room by closing what holds its place, or put it away. */
+/** Whether a session's workspace has the overview on, as the server asks it. */
+export const overviewEnabled = (s: Parameters<typeof sessionWorkspaceOf>[0] & { teams: any[] }, id: string | null): boolean => !!id && workspaceKeyHasFeatureIn(s.teams, sessionWorkspaceOf(s, id), "session_overview");
+
+/** The same for the conversation on screen, read now. */
+export const viewedHasOverview = (): boolean => { const s = useInboxStore.getState(); return overviewEnabled(s, viewedConversation(s)); };
+
+/** Show the overview, making room by closing what holds its place, or put it away. Nothing where its workspace has it off. */
 export function toggleOverview(): void {
   const inbox = useInboxStore.getState();
   const rail = useOverviewRailStore.getState();
   const id = viewedConversation(inbox);
+  if (!overviewEnabled(inbox, id)) return;
   const at = id ? rail.shown[id] : undefined;
   if (at && at.place !== "hidden") {
     rail.setPeek(null);

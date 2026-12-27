@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useDerivedSize } from "../../hooks/useDerivedSize";
 import { useHeaderPlacement } from "../../hooks/useDrawnInSplit";
@@ -72,7 +72,7 @@ function Rail({ conversationId, onJumpToMessage, onWidth }: { conversationId: st
   const squeeze = useOverviewRailStore((s) => s.squeeze);
   const setShown = useOverviewRailStore((s) => s.setShown);
   const frame = useRef<HTMLDivElement>(null);
-  const paneWidth = useDerivedSize(frame, (w) => Math.round(w / 20) * 20, () => 0);
+  const paneWidth = useDerivedSize(frame, (w) => Math.round(w / 20) * 20, () => 0, true);
   const { width, onResizeDown } = useEdgeResize({ storageKey: WIDTH_KEY, min: OVERVIEW_MIN_W, max: () => overviewDockWidth(paneWidth, OVERVIEW_MAX_W), fallback: OVERVIEW_DEFAULT_W });
   const dockWidth = overviewDockWidth(paneWidth, width);
   const room = overviewRoom(paneWidth);
@@ -80,13 +80,14 @@ function Rail({ conversationId, onJumpToMessage, onWidth }: { conversationId: st
   const shown = place !== "hidden";
 
   // The words stay through the slide out, then go, so a closed rail reads and asks for nothing.
-  const [mounted, setMounted] = useState(shown);
+  const [mounted, setMounted] = useState<string | null>(null);
   useWatchEffect(() => {
-    if (shown) return setMounted(true);
-    const timer = setTimeout(() => setMounted(false), SLIDE_MS);
+    if (shown) return setMounted(conversationId);
+    const timer = setTimeout(() => setMounted(null), SLIDE_MS);
     return () => clearTimeout(timer);
-  }, [shown]);
-  useWatchEffect(() => {
+  }, [shown, conversationId]);
+  // Before paint, so the conversation is never drawn at full width under an overview that is already there.
+  useLayoutEffect(() => {
     onWidth(place === "docked" ? dockWidth : 0);
     return () => onWidth(0);
   }, [place, dockWidth]);
@@ -103,8 +104,9 @@ function Rail({ conversationId, onJumpToMessage, onWidth }: { conversationId: st
   return (
     <>
       <div ref={frame} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-0" />
-      <aside className={`cc-railx cc-overview${shown ? "" : " cc-railx--closed"}`} style={{ width: dockWidth || (paneWidth && paneWidth < NARROW_PANE ? "100%" : width) }} aria-hidden={!shown} aria-label={t("Overview")} data-overview={place}>
-        {(shown || mounted) && (
+      {/* Drawn once the pane is measured, and anew for each session: it appears where it belongs, and slides only when opened or closed. */}
+      {paneWidth > 0 && <aside key={conversationId} className={`cc-railx cc-overview${shown ? "" : " cc-railx--closed"}`} style={{ width: dockWidth || (paneWidth < NARROW_PANE ? "100%" : width) }} aria-hidden={!shown} aria-label={t("Overview")} data-overview={place}>
+        {(shown || mounted === conversationId) && (
           <>
             {place === "docked" && <EdgeResizeHandle onResizeDown={onResizeDown} />}
             <header className="cc-railx-head">
@@ -118,12 +120,13 @@ function Rail({ conversationId, onJumpToMessage, onWidth }: { conversationId: st
             <Contents conversationId={conversationId} onJump={jump} />
           </>
         )}
-      </aside>
+      </aside>}
     </>
   );
 }
 
 export const OverviewDock = memo(function OverviewDock(props: { conversationId: string; onJumpToMessage: (messageId: string, at?: number) => void; onWidth: (w: number) => void }) {
   if (!useOverviewEnabled(props.conversationId)) return null;
-  return <Rail key={props.conversationId} {...props} />;
+  // Not keyed by session: an open overview keeps its room in the conversation across a switch.
+  return <Rail {...props} />;
 });

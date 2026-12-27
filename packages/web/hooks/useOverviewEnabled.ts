@@ -1,8 +1,7 @@
-import { workspaceKeyHasFeatureIn } from "../lib/teamFeatureRule";
 import { useInboxStore } from "../store/inboxStore";
-import { sessionWorkspaceOf } from "./useRepoFlows";
+import { overviewEnabled } from "../store/overviewRailStore";
 
-/** Whether this session's workspace has the overview on, as the server asks it. */
+/** Whether this session's workspace has the overview on. */
 export function useOverviewEnabled(conversationId: string | null): boolean {
-  return useInboxStore((s) => !!conversationId && workspaceKeyHasFeatureIn(s.teams, sessionWorkspaceOf(s, conversationId), "session_overview"));
+  return useInboxStore((s) => overviewEnabled(s, conversationId));
 }
