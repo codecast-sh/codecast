@@ -1,0 +1,26 @@
+{
+  "name": "title retitle-from-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:retitle-from-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:retitle-from-id",
+    "title": "title retitle-from-id"
+  },
+  "asOf": "2026-01-15T15:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/retitle-from-id.json"
+  },
+  "judge": "the title and the short title name the Google sign-in logout, and carry no task, session, pull request or commit id",
+  "notes": null,
+  "tags": [],
+  "id": "73aac765-0e3b-46be-90ca-1088f3589f20",
+  "createdAt": "2026-12-27T19:00:00.000Z"
+}

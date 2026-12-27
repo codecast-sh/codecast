@@ -88,6 +88,8 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     const f = await fixture();
     await f.toggle("on");
     const task = async () => f.db.get(f.pr().shepherd_task_id);
+    // Named by the change: a number says nothing in a trigger list.
+    expect((await task()).title).toBe(`Shepherd ${f.pr().title}`);
     expect((await task()).run_at).toBeUndefined();
     await f.check("failure");
     expect((await task()).run_at).toBeGreaterThan(0);

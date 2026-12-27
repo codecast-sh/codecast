@@ -403,7 +403,7 @@ export type Shipper = (commit: CreditedCommit, own: SessionRef | null) => Sessio
 
 /**
  * Who a commit belongs to: the session that pressed Ship on it, else the session its own trailer names. A flow's
- * station sessions ("Review · ct-N") land commits but did not write the change. The run whose merge put this very
+ * station sessions ("Review · <task name>") land commits but did not write the change. The run whose merge put this very
  * commit on main decides it; else the newest run of one of its tasks started before the commit. Stand-in spawners
  * and runs without one credit nobody. Both columns credit through it.
  */

@@ -8,7 +8,7 @@ import { internal } from "./_generated/api";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Doc, Id } from "./_generated/dataModel";
-import { extractTitleJson } from "./lib/titleText";
+import { extractTitleJson, NAME_WORK_NOT_IDS } from "./lib/titleText";
 import { callModel } from "./lib/anthropic";
 import { isRefusalProse } from "./lib/summaryProse";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
@@ -2770,7 +2770,7 @@ export function isPromptDerivedTitle(title: string, prompt: string): boolean {
 export function buildTaskSummaryPrompt(input: { prompt: string; scheduleLine: string }): string {
   return `A user scheduled a recurring/automated agent task. Distill its instruction prompt so a dashboard row is readable at a glance.
 
-Title: 2-5 words naming what the task does. Short noun/verb phrase, like a git branch name but readable. No trailing period.
+Title: 2-5 words naming what the task does. Short noun/verb phrase, like a git branch name but readable. No trailing period. ${NAME_WORK_NOT_IDS}
 Examples: "Growth blocker sweep", "CI health check", "PR comment triage"
 
 Subtitle: ONE plain-English sentence (max ~160 chars) saying what the agent does each run and what it escalates to a human, in ordinary words. Do NOT restate the timing/cadence (shown separately: ${input.scheduleLine}). Avoid jargon from the prompt that a reader outside the project can't parse — say the plain thing.

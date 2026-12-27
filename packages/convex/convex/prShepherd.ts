@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { inlineForeignText } from "@codecast/shared/contracts";
 import { internalMutation, internalQuery, internalAction, mutation, query, type ActionCtx } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
@@ -218,7 +219,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
   if (!conversation) return null;
 
   const { id } = await insertTask(ctx as any, conversation.user_id, {
-    title: `Shepherd PR #${pr.number}`,
+    title: `Shepherd ${inlineForeignText(pr.title) || "a pull request"}`,
     prompt: buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" }),
     originating_conversation_id: String(pr.shepherd_conversation_id),
     project_path: conversation.project_path,

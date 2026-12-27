@@ -242,7 +242,7 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
   if (owner.to === "role") {
     const from = asker?.short_id ?? String(card.conversation_id);
     const made = await createTaskAs(ctx, card.user_id, {
-      title: `Card ${card.short_id} did not pass its readers and has no session to fix it`,
+      title: `Fix a decision card its readers refused: ${card.question.replace(/\s+/g, " ").trim().slice(0, 120)}`,
       description: `${ownerText(card, asker, task)}\n\nFrom another account, wake the session that asked it: \`cast send ${from} "<what to change>"\`. A day after this task was filed, or when it closes with the card unchanged, the card is shown to its person marked as not passed.`,
       task_type: "bug",
       assignee: `@${owner.role.handle}`,
