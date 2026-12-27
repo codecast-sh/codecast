@@ -47,7 +47,7 @@ async function run(seed: number, unmarked: boolean) {
   let uuids: Array<{ id: string; len: number }> = [];
   let n = 0;
   // The row as the person could see it. A silent press records its seq, so the seqs are compared apart.
-  const snapshot = async (withSeqs = false) => { const r: any = await rowOf(w.t, conv); const { seqs, ...rest } = r ?? {}; return JSON.stringify([withSeqs ? r : rest, (await convOf(w.t, conv))?.temporary_expired_at !== undefined, (await convOf(w.t, conv))?.message_count]); };
+  const snapshot = async (withSeqs = false) => { const r: any = await rowOf(w.t, conv); const { seqs, delete_requested, ...rest } = r ?? {}; return JSON.stringify([withSeqs ? r : rest, (await convOf(w.t, conv))?.temporary_expired_at !== undefined, (await convOf(w.t, conv))?.message_count]); };
   const all = async () => w.t.run(async (ctx: any) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).collect());
   /** What a list of rows says, by row: what a window showed is compared with what the server has by this, never by a count or a length. */
   const saidBy = (rows: readonly any[]) => Object.fromEntries(rows.map((m) => [String(m._id), contentOf(m)]));
@@ -155,6 +155,8 @@ async function run(seed: number, unmarked: boolean) {
     if (e.action === "deleteTemporaryNow" && kind === "told" && JSON.stringify(e.held) !== JSON.stringify(saidBefore)) stats.unseenRefused++;
     if (e.action === "keepTemporary" && !rowBefore && kind === "applied") stats.keepNoRow++;
     if (kind !== "applied") expect(await snapshot()).toBe(before);
+    // The mark that the person asked for the delete is set by a Delete now the server took, on a row that had expired already too, and by nothing else.
+    if (rowAfter?.delete_requested && !rowBefore?.delete_requested) expect([e.action, answer.status, answer.replay]).toEqual(["deleteTemporaryNow", "expired", undefined]);
     // ...and an ignored one that was told is not remembered, so its resend gets the same answer.
     if (kind === "told") expect(await snapshot(true)).toBe(beforeSeqs);
     if (kind === "applied") { expect((rowAfter?.rev ?? 1)).toBe((rowBefore?.rev ?? 0) + 1); }
