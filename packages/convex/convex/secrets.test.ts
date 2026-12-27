@@ -230,8 +230,9 @@ test("Ask first: an agent's read files one decision for the session, Approve let
   expect(held.message).toContain(`dormant naming ${held.needs_approval.decision}`);
   expect(JSON.stringify(held)).not.toContain(STRIPE);
   const decision = await t.run(async (ctx: any) => ctx.db.query("session_decisions").first());
-  expect(decision.question).toBe("Wire up billing asks to use stripe-live");
-  expect(decision.context_md).toStartWith("Why: refund order 123\n\n");
+  expect(decision.question).toBe("Allow a protected key? “refund order 123” (the session's words)");
+  expect(decision.context_md).toStartWith("**Risk:** ");
+  expect(decision.context_md).toMatch(/Asked for: stripe-live \(sec-\d+\), by “Wire up billing” \(jx7ana1\)\.$/);
   expect(decision.options.map((o: any) => o.label)).toEqual(["Approve for this session", "Deny"]);
   expect(decision.conversation_id).toBe(conv);
   // Proposed as access, which only a person holds.
@@ -242,12 +243,11 @@ test("Ask first: an agent's read files one decision for the session, Approve let
   expect((await read(t, ["stripe-live"])).needs_approval.decision).toBe(held.needs_approval.decision);
   expect(await t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).length)).toBe(1);
   // A repeat without a why keeps the asked one; a newer why rewrites the open decision's context.
-  expect((await t.run(async (ctx: any) => ctx.db.query("session_decisions").first())).context_md).toStartWith("Why: refund order 123\n\n");
+  expect((await t.run(async (ctx: any) => ctx.db.query("session_decisions").first())).question).toContain("“refund order 123”");
   expect((await read(t, ["stripe-live"], { why: "refund order 456 too" })).needs_approval.decision).toBe(held.needs_approval.decision);
   const rewritten = await t.run(async (ctx: any) => ctx.db.query("session_decisions").collect());
   expect(rewritten.length).toBe(1);
-  expect(rewritten[0].context_md).toStartWith("Why: refund order 456 too\n\n");
-  expect(rewritten[0].question).toBe("Wire up billing asks to use stripe-live");
+  expect(rewritten[0].question).toBe("Allow a protected key? “refund order 456 too” (the session's words)");
   // No session to approve: refused, never silently read.
   expect(await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-live"], purpose: "get" })).toMatchObject({ error: expect.stringMatching(/Ask first/) });
   // A person's reveal on the web takes a passkey, one grant per reveal.
@@ -710,7 +710,7 @@ test("an Ask first approval ends with a new value, after its TTL, and with its s
   };
   const decision = async () => t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).at(-1));
   await approve();
-  expect((await decision()).context_md).toMatch(/12 hours at most/);
+  expect((await decision()).context_md).toMatch(/for 12 hours, whichever is sooner/);
 
   // A rotate is a value the person never approved: the session asks again.
   await as(ana).action(api.secrets.rotate, { ref: "stripe-live", payload: { value: "sk_" + "live_rotatedVALUE1234567890" } });

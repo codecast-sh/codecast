@@ -180,7 +180,7 @@ export async function settleAccessAsk(
           const old = await ctx.db.get(had.decision_id);
           if (old?.status === "pending") await withdrawCore(ctx as any, old, now, undefined, `${secret.name} was given to this session`);
         }
-        const fields = { decision_id: row._id, status: "approved" as const, approved_by: actor, at: now, via: "give" as const, outside: undefined };
+        const fields = { decision_id: row._id, status: "approved" as const, approved_by: actor, at: now, via: "give" as const, outside: undefined, purpose: undefined, why: undefined };
         if (had) await ctx.db.patch(had._id, fields);
         else await ctx.db.insert("secret_approvals", { secret_id: secret._id, workspace: secret.workspace, conversation_id: c, ...fields });
       }

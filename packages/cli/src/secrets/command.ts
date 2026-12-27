@@ -73,7 +73,7 @@ const READ_TEAM_OPTION = ["--team <name|id|personal>", "The secret in that works
 const PERSONAL_OPTION = ["--personal", "The same as --team personal"] as const;
 type WorkspacePick = { team?: string; personal?: boolean };
 const ONLY_OPTION = ["--only <who>", "Only these people can use it: @handle or name, comma-separated (cast teams members lists them); you keep manage. Groups are given access on the Vault page"] as const;
-const WHY_OPTION = ["--why <text>", "The task, as a verb phrase ('run the billing tests'); an Ask first secret shows it to the person who approves"] as const;
+const WHY_OPTION = ["--why <text>", "One plain sentence: what you will do with it and why. It is the title of the card a person approves"] as const;
 /** Ask first's exit, as every read verb's help states it. */
 const ASK_FIRST_EXIT = `  ${NEEDS_APPROVAL_EXIT}  Ask first: a secret marked Ask first has no approval for this session yet. Nothing was read; stderr names the decision. End your turn dormant on it and run this again once the answer wakes you`;
 /** get, env and otp: their output is the value, so every refusal is an exit code and a sentence on stderr. */

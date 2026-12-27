@@ -65,7 +65,7 @@ import { gateTrialPages, runOfStation, settleTrialCard, trialDeciderOf, trialPro
 import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./lib/expectationsApply";
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { isPriorityCard, priorityCardRefusal, priorityCardVisibleTo } from "./lib/priorityCardAccess";
-import { secretApprovalRefusal, settleSecretApproval, vaultFiled } from "./lib/secretApprovals";
+import { keyRecordFor, secretApprovalRefusal, settleSecretApproval, vaultFiled } from "./lib/secretApprovals";
 import { accessAskRefusal, settleAccessAsk } from "./lib/secretAccessAsks";
 import { applyCommandRunReport, commandRunRefusal, settleCommandRun, waitingRun } from "./lib/commandRuns";
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand } from "@codecast/shared/contracts/commandRun";
@@ -1172,6 +1172,9 @@ export type AskArgs = {
   /** The asker starts the card's independent readers (`cast decide` does, cli decideCheck.ts): the card waits in
    *  `checking` until both pass it (READER_ANGLES). Honoured only for a card with a page (readCheckApplies). */
   check?: boolean;
+  /** Always its own card, never a rewrite of an open one asked in the same words: two Vault reads may give one reason for
+   *  different secrets. Set by the server, never by a caller. */
+  distinct?: boolean;
   /** The station whose work this decision is about, when another session asks it (a proposal's decision re-asked): it routes as that station's. Set by the server, never by a caller. */
   as_station?: any;
 };
@@ -1275,7 +1278,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // to one and left the other paused on a card it no longer held. A session's own re-ask (no run named) still updates
   // its open card, a run's station re-asking the card its gate took up included.
   const otherRuns = (r: DecisionRow) => !!args.workflow_run_id && !!r.workflow_run_id && String(r.workflow_run_id) !== String(args.workflow_run_id);
-  const existing = openRows.find((r) => r.question === args.question && !otherRuns(r));
+  const existing = args.distinct ? undefined : openRows.find((r) => r.question === args.question && !otherRuns(r));
   const vault = existing ? await vaultFiled(ctx, existing._id) : null;
   if (vault) return { error: `${vault} cannot be asked again: it is open as ${existing!.short_id}` };
   // Who may answer (D1): the run's own asks take the flow's category; a card a session of the run posts, or one a gate
@@ -2422,6 +2425,8 @@ async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">)
 // and (on an answered row) whether the card may offer a grant.
 async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, agreementMemo = new Map<string, Promise<AgreementMap>>()) {
   const doc = row.doc_id ? await ctx.db.get(row.doc_id) : null;
+  // A Vault card's attached words are what its secrets' records say they open, for a viewer who may use them.
+  const keyRecord = !doc && row.category === "access" ? await keyRecordFor(ctx, row._id, viewerId) : null;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
   const stack = row.stack_id ? await ctx.db.get(row.stack_id) : null;
   const ladder = [];
@@ -2466,7 +2471,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
     }
   }
   return {
-    doc: doc ? { _id: doc._id, title: doc.title, content: doc.content, updated_at: doc.updated_at } : null,
+    doc: doc ? { _id: doc._id, title: doc.title, content: doc.content, updated_at: doc.updated_at } : keyRecord ? { _id: String(row._id), title: row.question, content: keyRecord, updated_at: row.created_at } : null,
     task: task ? { _id: task._id, short_id: task.short_id, title: task.title, status: task.status, status_id: task.status_id, project_id: task.project_id } : null,
     stack: stack ? { _id: stack._id, short_id: stack.short_id, title: stack.title, decision_ids: stack.decision_ids, policy: stack.policy, status: stack.status } : null,
     ladder,

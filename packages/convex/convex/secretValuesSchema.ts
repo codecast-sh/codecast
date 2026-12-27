@@ -62,6 +62,9 @@ export const secretValueTables = {
     at: v.number(),
     via: v.optional(v.literal("give")), // a manager's Give for this session on an access ask (lib/secretAccessAsks.ts)
     outside: v.optional(v.array(v.id("users"))), // whose input made this read ask (lib/outsideInput.ts); none may approve it
+    // What the read was for and the reason it gave, so the card can be written again. Absent on rows from before 2026-12-27.
+    purpose: v.optional(v.union(v.literal("get"), v.literal("run"), v.literal("env"), v.literal("otp"), v.literal("signin"))),
+    why: v.optional(v.string()),
   })
     .index("by_secret_conversation", ["secret_id", "conversation_id"])
     .index("by_decision", ["decision_id"]),
