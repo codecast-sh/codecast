@@ -137,7 +137,8 @@ export const listAnsweredPage = query({
       : await ctx.db.query("session_decisions")
         .withIndex("by_user_status_resolved", (q) => q.eq("user_id", userId).eq("status", "answered").lt("resolved_at", args.before))
         .order("desc").paginate(args.paginationOpts);
-    // How far back this page read, readable or not, so the client can drop what it holds in that range and was not sent.
+    // Only the rows the viewer may read, and the cursor: the client takes the page's edges from the rows it was sent
+    // (web lib/decisions/answeredReads), so a page says nothing of a row it left out.
     return { page: await answeredRowsForViewer(ctx, userId, args.workspace, where.team, result.page), isDone: result.isDone, continueCursor: result.continueCursor };
   },
 });
