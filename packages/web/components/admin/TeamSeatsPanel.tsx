@@ -18,8 +18,9 @@ const PRESET_LIMITS = ["10", "25", "50", "100"] as const;
 
 function seatOverrideLedger(team: StaffSeatTeamRow, target: number): SwitchLedger {
   const used = team.members + team.pending;
+  const title = target > team.free_capacity ? "Raise free seats" : target < team.free_capacity ? "Lower free seats" : "Set free seats";
   return {
-    name: "Raise free seats",
+    name: title,
     subject: team.name,
     shift: [`${team.free_capacity} free`, `${target} free`],
     figures: [

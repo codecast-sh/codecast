@@ -130,6 +130,15 @@ describe("decideSeat", () => {
       kind: "blocked",
       limit: expect.objectContaining({ free_capacity: MAX_FREE_CAPACITY_OVERRIDE }),
     });
+    // After clearing an override, free_capacity_set_at remains on the row so seats added under the override never grandfather the team.
+    expect(decide({ counts: { members: 4, pending: 0 }, row: { free_capacity_set_at: 1 } as any })).toMatchObject({
+      kind: "blocked",
+      limit: expect.objectContaining({ code: "upgrade_required", free_capacity: 3 }),
+    });
+    expect(decide({ counts: { members: 4, pending: 0 }, row: { free_capacity_set_at: 1 } as any, grandfatherUntil: base.now + 10_000 })).toMatchObject({
+      kind: "blocked",
+      limit: expect.objectContaining({ code: "upgrade_required", free_capacity: 3 }),
+    });
   });
 });
 
@@ -503,13 +512,35 @@ describe("staff free_capacity override", () => {
     expect(await as(otherAdmin).query(api.teamBilling.getSeatState, { team_id: otherTeam })).toMatchObject({ free_capacity: 3, full: true });
     expect(await seatRefusalOf(as(outsiders[1]).mutation(api.teams.joinTeam, { invite_code: otherCode }))).toMatchObject({ code: "upgrade_required", free_capacity: 3 });
 
-    // Clearing with null returns Acme to 3; existing 4 stay, banner flags needs_pro, and a 5th is blocked (past grandfatherUntil).
-    process.env.TEAM_SEAT_GRANDFATHER_UNTIL = "2020-01-01";
+    // Clearing with null returns Acme to 3 even with TEAM_SEAT_GRANDFATHER_UNTIL unset or in the future:
+    // existing 4 stay, banner flags needs_pro, and a 5th is refused (not grandfathered).
+    delete process.env.TEAM_SEAT_GRANDFATHER_UNTIL;
     const cleared = await as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: null });
     expect(cleared).toMatchObject({ free_capacity_before: 10, free_capacity_after: 3, has_override: false });
     expect((await row())?.free_capacity).toBeUndefined();
-    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 3, members: 4, full: true, needs_pro: true });
+    expect((await row())?.free_capacity_set_at).toBeNumber();
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 3, members: 4, grandfathered: false, full: true, needs_pro: true });
     expect(await seatRefusalOf(as(outsiders[1]).mutation(api.teams.joinTeam, { invite_code: teamCode }))).toMatchObject({ code: "upgrade_required", free_capacity: 3 });
+
+    // Same with a future TEAM_SEAT_GRANDFATHER_UNTIL: clearing still enforces 3 and refuses the 5th member.
+    process.env.TEAM_SEAT_GRANDFATHER_UNTIL = "2030-01-01";
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 3, members: 4, grandfathered: false, full: true, needs_pro: true });
+    expect(await seatRefusalOf(as(outsiders[1]).mutation(api.teams.joinTeam, { invite_code: teamCode }))).toMatchObject({ code: "upgrade_required", free_capacity: 3 });
+  });
+
+  test("an already-grandfathered team (by count, unstamped) is stamped before setting a free_capacity override", async () => {
+    const { t, as, admin, team, row } = await setup(4);
+    const staff = await t.run((ctx) => ctx.db.insert("users", { email: "staff3@codecast.test", name: "Staff3", staff: true }));
+    expect(await row()).toBeNull();
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ grandfathered: true });
+
+    await as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 10 });
+    expect((await row())?.grandfathered_at).toBeNumber();
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ grandfathered: true, free_capacity: 10 });
+
+    // Once grandfathering ends globally, the team still keeps its staff override of 10.
+    process.env.TEAM_SEAT_GRANDFATHER_UNTIL = "2020-01-01";
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ grandfathered: false, free_capacity: 10, full: false, needs_pro: false });
   });
 
   test("staffSearchTeamsForSeats and setFreeCapacity also work with a staff api_token and refuse non-staff", async () => {
