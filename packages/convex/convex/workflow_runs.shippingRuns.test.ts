@@ -386,8 +386,9 @@ describe("shipStatus.shipPulse", () => {
       const decision_id = await ctx.db.insert("session_decisions", { conversation_id: ids.secret, session_id: "s", user_id: ids.ben, short_id: "sd-9", question: "Ship?", options: [], status: "pending", created_at: NOW } as any);
       await ctx.db.patch(ids.open, { waiting_on: { kind: "person", ref: "Ben", at: NOW, decision_id } } as any);
     });
-    const card = async (who: any) => (await ask(t, who, ids.team)).runs.find((r: any) => r.run_id === id).session.wake.card;
-    expect(await card(ids.ana)).toBeNull();
-    expect(await card(ids.ben)).toMatchObject({ short_id: "sd-9", people: ["Ben"] });
+    const wake = async (who: any) => (await ask(t, who, ids.team)).runs.find((r: any) => r.run_id === id).session.wake;
+    // The name is the session's own pin (waiting_on), which every reader of the session is sent; the decision is not.
+    expect(await wake(ids.ana)).toEqual({ kind: "person", who: "Ben", since: NOW, card: null });
+    expect(await wake(ids.ben)).toEqual({ kind: "person", who: "Ben", since: NOW, card: { short_id: "sd-9", asked_at: NOW, people: ["Ben"] } });
   });
 });
