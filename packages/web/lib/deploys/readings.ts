@@ -8,4 +8,5 @@ export type ShipReadingRow = { _id: string; pulse?: ShipPulse; queue?: MergeQueu
 
 export const pulseId = (workspace: string) => `pulse|${workspace}`;
 export const queueId = (repository: string) => `queue|${repository}`;
+export const readingOf = (id: string) => (useInboxStore.getState().shipReadings as Record<string, ShipReadingRow> | undefined)?.[id];
 export const keepReading = (row: ShipReadingRow) => useInboxStore.getState().syncTable("shipReadings", [row] as any, { isDelta: true } as any);

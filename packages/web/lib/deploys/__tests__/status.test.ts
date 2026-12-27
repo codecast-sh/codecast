@@ -271,6 +271,7 @@ describe("the repository's own merge queue", () => {
     for (const s of [say({ asking: both }), say({ asking: both, queue: old, pulse: { ...dead, at: NOW - 9 * MIN } }), say({ asking: { pulse: true }, queue: { state: "none", at: NOW } }), say({ asking: { queue: true }, pulse: dead }), say({ asking: both }, { review: { verdict: "approve", at: NOW - MIN } })]) {
       expect(s).toMatchObject({ kind: "reading", state: { tone: "muted" } });
       expect(s.why).toStartWith("Reading its ");
+      expect(`${s.state.word} ${s.next}`).not.toMatch(/Can't tell|Stalled|not in line|restarts|resumes/);
     }
     // What is known already, and a reading recent enough to speak of now, say so while the next is asked for.
     expect(say({ asking: both, queue: read() })).toMatchObject({ kind: "line", approved: true });

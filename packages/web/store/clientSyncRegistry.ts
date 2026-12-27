@@ -3,6 +3,7 @@ import { CHAT_REPLICATION, CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.ch
 import { FLOW_SYNC_COLLECTIONS } from "./clientSyncRegistry.flows";
 import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
+import { SHIP_SYNC_COLLECTIONS } from "./clientSyncRegistry.ship";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
@@ -1230,32 +1231,8 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["rows"] },
     feeds: ["deployRefs.deployLines"],
   },
-  // A team's Ship runs on their way to main (workflow_runs.shippingRuns `runs`),
-  // one row per run with its workspace: the Deploys page's Shipping column. Each
-  // answer is the team's whole set (hooks/useSyncShipping prunes the rest).
-  shippingRuns: {
-    persistence: { kind: "collection", key: "shippingRuns" },
-    hydration: { phase: "deferred" },
-    indexes: "_id, workspace",
-    sync: { isDelta: true, deepFields: ["node_statuses", "pr", "ci_verdict", "review_verdict", "merge"] },
-    feeds: ["workflow_runs.shippingRuns"],
-  },
-  // Who pressed Ship on each of a team's recent change runs, merged ones
-  // included (workflow_runs.shippingRuns `shippers`), keyed by the run's id:
-  // what the Deploys page credits a commit to. Fed beside shippingRuns.
-  shippingShippers: {
-    persistence: { kind: "collection", key: "shippingShippers" },
-    hydration: { phase: "deferred" },
-    indexes: "_id, workspace",
-    sync: { isDelta: true },
-    feeds: ["workflow_runs.shippingRuns"],
-  },
-  // What the Deploys page asks for once a minute while it is on screen (lib/deploys/readings): a workspace's runs' signs
-  // of life (shipStatus.shipPulse) and a repository's merge queue (shipStatus.shipQueue). Not persisted: a reading speaks of
-  // now for five minutes, so one from before a reload is nearly always too old to draw. No `feeds` entry, as livePresence.
-  shipReadings: {
-    sync: { isDelta: true },
-  },
+  // The Deploys page's Ship runs, and what it asks for once a minute, live beside this file.
+  ...SHIP_SYNC_COLLECTIONS,
   // The flows view's collections (live flows, session flows) live beside this file.
   ...FLOW_SYNC_COLLECTIONS,
   // Everything that entered a workspace's line, one row per event (convex

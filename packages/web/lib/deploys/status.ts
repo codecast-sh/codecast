@@ -111,7 +111,8 @@ function sessionOnClock(x: ShipSession, by: number): ShipSession {
 }
 
 const queueReadAt = (r: MergeQueueRead) => (r.state === "read" ? r.queue.at : r.at);
-const freshQueue = (r: MergeQueueRead | null | undefined, now: number) => !!r && now - queueReadAt(r) <= PULSE_FRESH_MS;
+/** Read recently enough to speak of now, whatever it said. */
+export const freshQueue = (r: MergeQueueRead | null | undefined, now: number) => !!r && now - queueReadAt(r) <= PULSE_FRESH_MS;
 
 /** The queue as of now: a reading too old to speak of now is one that could not be made. Null: none was made. */
 export function queueNow(r: MergeQueueRead | null | undefined, now: number): MergeQueueRead | null {
@@ -196,7 +197,12 @@ export function changeStatus(run: ShippingRun, o: { now: number; queue: MergeQue
   const place = !!o.asking.queue && !freshQueue(o.queue, o.now) && queueDecides(run) && (status.kind === "stalled" || status.kind === "unknown" || status.kind === "moving");
   const life = !!o.asking.pulse && !pulseNow(o.pulse, o.now) && status.kind === "unknown";
   if (!place && !life) return status;
-  return { ...status, kind: "reading", state: { word: status.kind === "stalled" ? "Checking" : status.state.word, tone: "muted" }, why: place && !life ? "Reading its place in the merge queue" : "Reading its activity" };
+  // A stall, or no sign of life, is not known yet, so the card says only how far the change has got.
+  const { state, next } = status.kind === "moving" ? status : stageOf(run, runState(run, o.ask ?? null));
+  return {
+    ...status, kind: "reading", state: { word: place && state.word === APPROVED ? "Approved" : state.word, tone: "muted" }, next,
+    since: status.kind === "moving" ? status.since : stationOf(run)?.started_at ?? null, why: place && !life ? "Reading its place in the merge queue" : "Reading its activity",
+  };
 }
 
 /** A run whose landing one session drives and nobody else holds: the queue's record can say more of it than its session. */
