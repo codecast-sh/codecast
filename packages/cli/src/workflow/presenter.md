@@ -128,12 +128,12 @@ words retold and marked so.
 Posting starts two fresh readers, and the card reaches no one until both pass
 on its current version. One reads only the card and page, cold, and stops on
 every word and claim a newcomer would. The other rebuilds every number, quote
-and case from its source and checks that a person is really needed. Their
-findings wake you: fix the page or card with `cast decide edit`, answering each
-finding, and fresh readers start. A fix cuts or restructures before it adds:
-detail a reader wants goes on the page. A disagreement is settled by the
-record, never by asking a person. If a reader finds no person is needed, cancel
-the decision and decide yourself.
+and case from its source and checks that a person is really needed; each
+`data-source` gives every file's full path and machine. Their findings wake you:
+fix or answer each with `cast decide edit`, and fresh readers start. A fix cuts
+or restructures before it adds: detail a reader wants goes on the page. A
+disagreement is settled by the record, never by asking a person. If no person is
+needed, cancel it and decide yourself.
 
 ## After you post
 
