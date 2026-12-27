@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { check, type Settled, heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runAlone, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
@@ -392,7 +392,7 @@ describe("check before a red goes to the session (--tree)", () => {
       run(["git", "commit", "-qam", "the change"]);
       mkdirSync(join(root, "bin"));
       // ws acquire <name> --branch <b> --start-point <sha>, ws path, ws destroy; every other verb fails, as offline.
-      writeFileSync(join(root, "bin/cast"), `#!/bin/bash\n[ "$1" = ws ] || exit 1\ncase "$2" in acquire) git worktree add -q -b "$5" "${root}/main" "$7" ;; path) echo "${root}/main" ;; destroy) git worktree remove --force "${root}/main" ;; esac\n`);
+      writeFileSync(join(root, "bin/cast"), `#!/bin/bash\n[ "$1" = ws ] || exit 1\ncase "$2" in acquire) git worktree add -q -b "$5" "${root}/main" "$7" ;; path) [ -d "${root}/main" ] && echo "${root}/main" ;; destroy) git worktree remove --force "${root}/main" ;; esac\n`);
       chmodSync(join(root, "bin/cast"), 0o755);
       const json = join(root, "local-ci.json");
       const failing = ["load", "both", "mine"].map((n) => fail(`packages/p/${n}.test.ts`));
@@ -417,6 +417,28 @@ describe("check before a red goes to the session (--tree)", () => {
       expect(late.code).toBe(1);
       expect(late.out).toContain("time ran out before it was run again");
       expect(run(["git", "worktree", "list"]).out).not.toContain(`${root}/main`);
+      expect(run(["git", "branch", "--list", "codecast/s"]).out.trim()).toBe("");
+
+      // Nothing it removes may be the only copy of something (ct-119985).
+      const main = run(["git", "rev-parse", "origin/main"]).out.trim();
+      const scratch = () => run(["git", "worktree", "add", "-q", "-b", "codecast/s", join(root, "main"), "origin/main"]);
+      const drop = () => run([process.execPath, "-e", `const { dropScratch } = await import(${JSON.stringify(join(import.meta.dir, "local-main-check.ts"))}); console.log(dropScratch("s", ${JSON.stringify(main)}, ${JSON.stringify(join(root, "ws.log"))}).join("\\n"))`]).out;
+      scratch();
+      writeFileSync(join(root, "main/unsaved.txt"), "only here");
+      // Another's workspace of that name is neither used nor removed.
+      const taken = ask(failing.slice(0, 1)).out;
+      expect(existsSync(join(root, "main/unsaved.txt"))).toBe(true);
+      expect(taken).toContain("codecast/s exists already");
+      expect(drop()).toContain("Local CI left its scratch workspace s in place: it holds files that are not committed.");
+      expect(readFileSync(join(root, "main/unsaved.txt"), "utf8")).toBe("only here");
+      rmSync(join(root, "main/unsaved.txt"));
+      run(["git", "-C", join(root, "main"), "commit", "-q", "--allow-empty", "-m", "own commit"]);
+      expect(drop()).toContain("it holds a commit this check did not make");
+      expect(run(["git", "log", "-1", "--format=%s", "codecast/s"]).out.trim()).toBe("own commit");
+      run(["git", "-C", join(root, "main"), "reset", "-q", "--keep", main]);
+      expect(drop().trim()).toBe("");
+      expect(run(["git", "worktree", "list"]).out).not.toContain(`${root}/main`);
+      expect(run(["git", "branch", "--list", "codecast/s"]).out.trim()).toBe("");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
