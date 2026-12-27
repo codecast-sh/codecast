@@ -82,6 +82,32 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     await make("clean");
   }, 60_000);
 
+  // pruneWorktrees.test.ts does the same to a prune. The git here fails one listing of the destroy, a later one each round.
+  test("a clean tree goes though another prune drops an entry during any one of its worktree listings", async () => {
+    const realPath = process.env.PATH;
+    const [bin, calls, at] = ["bin", "calls", "at"].map((n) => path.join(base, n));
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+case "$*" in *"worktree list"*)
+  echo x >> "${calls}"
+  if [ "$(wc -l < "${calls}")" -eq "$(cat "${at}")" ]; then echo "fatal: failed to read '.git/worktrees/other/locked': No such file or directory" >&2; exit 128; fi;;
+esac
+exec "${Bun.which("git")}" "$@"
+`, { mode: 0o755 });
+    let listings = 1;
+    for (let n = 1; n <= listings; n++) {
+      const tree = await make(`clean-${n}`);
+      fs.writeFileSync(calls, "");
+      fs.writeFileSync(at, String(n));
+      process.env.PATH = `${bin}:${realPath}`;
+      try { expect(await destroyWorkspace(repoRoot, `clean-${n}`)).toBe("released"); } finally { process.env.PATH = realPath; }
+      expect(fs.existsSync(tree)).toBe(false);
+      // The run again of the listing that failed is one more call than the destroy makes.
+      listings = fs.readFileSync(calls, "utf-8").length / 2 - 1;
+    }
+    expect(listings).toBeGreaterThanOrEqual(2);
+  }, 120_000);
+
   // Setup writes its log into the tree; a repository that does not ignore .codecast/logs lists it as untracked.
   test("what codecast writes into a tree itself (its setup log) is no work; an edit to a tracked file there is", async () => {
     git("rm", "-q", "--cached", ".gitignore");
