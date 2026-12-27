@@ -44,6 +44,11 @@ export async function publishRoot(cwd: string): Promise<{ root: string; worktree
   }
   const [root, gitDir, commonDir] = out as [string, string, string];
   if (path.resolve(gitDir) === path.resolve(commonDir)) return { root };
+  // A bare repository (`git clone --bare` with `git worktree add main`) has no
+  // checkout of its own: its worktrees are where people work, so one binds.
+  const bare = await execFileAsync("git", ["--git-dir", commonDir, "rev-parse", "--is-bare-repository"], { cwd, encoding: "utf8" } as any)
+    .then(({ stdout }) => String(stdout).trim() === "true", () => false);
+  if (bare) return { root };
   const own = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : null;
   return { root, worktree: `${root} is a worktree, removed when its work ends, and the extractors would go with it. Publish from the repository's own checkout${own ? `: cd ${own}` : ""}` };
 }
