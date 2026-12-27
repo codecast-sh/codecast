@@ -29,6 +29,7 @@ import { isTeamOwnedConversation } from "./viewerTriage";
 import { enqueueKillAndResume } from "../conversations";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { askCore, withdrawCore, type AnsweredBy } from "../sessionDecisions";
+import { carriedByAgent } from "./answerRoute";
 import type { Verdict } from "./decisionVerdict";
 
 // Every mutation has a scheduler; sessionDecisions types it optional for its pure tests.
@@ -295,7 +296,7 @@ export async function settleFolderMoveCard(ctx: Ctx, row: DecisionRow, verdict: 
   const conv: Conv | null = await ctx.db.get(row.conversation_id);
   const fm = conv?.folder_move;
   if (!conv || !fm || String(fm.card_id) !== String(row._id)) return;
-  const byOwner = by.kind === "user" && !!by.signed_in && !by.via && String(by.user_id ?? "") === String(conv.user_id);
+  const byOwner = by.kind === "user" && !!by.signed_in && !carriedByAgent(by) && String(by.user_id ?? "") === String(conv.user_id);
   if (verdict.status === "answered" && !byOwner) return;
   await ctx.db.patch(conv._id, { folder_move: undefined });
   if (verdict.status !== "answered") return;

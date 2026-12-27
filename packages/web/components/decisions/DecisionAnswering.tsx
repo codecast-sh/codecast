@@ -149,7 +149,7 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
       ? <>answered by policy: stack <span className="modern:font-mono">{detail.stack?.short_id ?? answeredBy.id.replace(/^stack:/, "")}</span> default</>
       : answeredBy.kind === "role"
         ? <>answered by {detail.holder_role?.name ?? detail.ladder.find((h) => h.role_id === answeredBy.id)?.role?.name ?? "a role"} under a grant</>
-        : <span className="inline-flex items-center gap-1.5 flex-wrap">answered by <PersonChip userId={answeredBy.id} fallbackName={answeredPerson?.name ?? (answeredBy.id === meId ? "you" : "a person")} fallbackImage={answeredPerson?.avatar_url} />{answeredBy.via && <>through their agent in <EntityIdPill id={answeredBy.via} type="session" compact /></>}</span>;
+        : <span className="inline-flex items-center gap-1.5 flex-wrap">answered by <PersonChip userId={answeredBy.id} fallbackName={answeredPerson?.name ?? (answeredBy.id === meId ? "you" : "a person")} fallbackImage={answeredPerson?.avatar_url} />{answeredBy.via && <>through their agent in <EntityIdPill id={answeredBy.via} type="session" compact /></>}{answeredBy.agent_tab && <>in an agent's tab</>}</span>;
 
   // A settled change card says what happened once: the verdict, who gave it and when, as the card's last line.
   const answererName = answererNameOf(detail, meId);

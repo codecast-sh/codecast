@@ -205,6 +205,11 @@ export function isAgentDrivenTab(): boolean {
   return readSession(AGENT_TAB_KEY) === "1";
 }
 
+/** What an action that answers a card on the server sends as its result: the recorded route (convex lib/answerRoute.ts). */
+export function answerRoute(): { agent: true } | undefined {
+  return isAgentDrivenTab() ? { agent: true } : undefined;
+}
+
 // A clicked/typed link reads as "navigate"; reload / back-forward should be
 // left in the browser. Unknown (no entry) is treated as fresh.
 export function isFreshNavigation(): boolean {
