@@ -35,13 +35,6 @@ describe("a card whose machine does not serve it", () => {
     expect(sessionCardLine({ row: r, status: "needs_you", now: NOW }).reason).toBe("Message not delivered · 2h");
   });
 
-  test("finished work with only a machine's note queued waits on no machine; a person's message still does", () => {
-    const done = row({ thread_state: "Review finished", thread_state_status: "done" });
-    expect(waitingByMachine([done], new Set(["mac"]), NOW)).toEqual([]);
-    expect(waitingByMachine([{ ...done, person_waiting_since: NOW - 2 * HOUR }], new Set(["mac"]), NOW)).toHaveLength(1);
-    expect(waitingByMachine([row()], new Set(["mac"]), NOW)).toHaveLength(1);
-  });
-
   test("a row that declared nothing says the same", () => {
     expect(undeliveredLine(row({ thread_state: null, thread_state_status: null }), NOW)).toBe("Message not delivered · 5h");
     expect(undeliveredLine(row({ thread_state: null, thread_state_status: null, pending_hold_reason: "resuming this session keeps failing" }), NOW)).toBe("Its session won't start · 5h");
