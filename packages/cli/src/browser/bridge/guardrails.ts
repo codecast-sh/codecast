@@ -21,7 +21,7 @@
 import { getDomain } from "tldts";
 
 /** URL schemes no client may navigate a tab to: the local disk and the browser's own privileged pages. */
-const BLOCKED_NAV_SCHEMES = new Set(["file", "chrome", "chrome-extension", "chrome-untrusted", "devtools", "view-source"]);
+export const BLOCKED_NAV_SCHEMES: ReadonlySet<string> = new Set(["file", "chrome", "chrome-extension", "chrome-untrusted", "devtools", "view-source"]);
 
 /**
  * The scheme Chrome will navigate to for `url`, lowercased, or null when it

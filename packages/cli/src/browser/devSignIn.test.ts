@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { devSessionFile } from "@codecast/shared/contracts/devSession";
 import { devSessionSecret, signInBudgetMs, signInPage } from "./devSignIn.js";
+import { typedUrl } from "./url.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dev-sign-in-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -92,4 +93,13 @@ test("the budget leaves the command time to finish, and is nothing when the comm
   expect(signInBudgetMs(90_000)).toBe(45_000);
   expect(signInBudgetMs(40_000)).toBe(25_000);
   expect(signInBudgetMs(10_000)).toBe(0);
+});
+
+test("an address typed without a scheme is signed in on the origin the open goes to", () => {
+  record(3201, process.pid);
+  record(3207, process.pid);
+  for (const typed of ["localhost:3207", "localhost:3207/inbox", "127.0.0.1:3207?a=1", "http://localhost:3207"]) expect(devSessionSecret(typedUrl(typed), dir)).toBe("invented");
+  expect(devSessionSecret(typedUrl("local.1.codecast.sh/inbox"), dir)).toBe("invented");
+  // One rule: neither side spells out its own.
+  for (const f of ["devSignIn.ts", "cliEngine.ts"]) expect(fs.readFileSync(path.join(import.meta.dir, f), "utf8")).not.toMatch(/: `https?:\/\/\$\{/);
 });

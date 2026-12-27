@@ -18,7 +18,6 @@
  */
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { defaultConfigDir } from "../../config/configDir.js";
 import { execSync, spawnSync } from "../../proc.js";
@@ -507,19 +506,13 @@ export const MacMiniBackend: SandboxBackend = {
     const hosts = readHosts();
     const host = hosts.hosts.find((h) => h.id === s.macHostId);
     if (!host) throw new Error(`host ${s.macHostId} not in local registry`);
-    const tmp = path.join(os.tmpdir(), `mac-rf-${Date.now()}`);
-    try {
-      // scp host:vm path is not directly supported; we cat through ssh.
-      const r = sshExec(
-        { host, vm: s.macVmName },
-        `cat ${JSON.stringify(`${s.path}/${relativePath}`)}`,
-      );
-      if (r.exitCode !== 0) throw new Error(`readFile failed: ${r.stderr}`);
-      fs.writeFileSync(tmp, r.stdout);
-      return fs.readFileSync(tmp);
-    } finally {
-      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-    }
+    // scp host:vm path is not directly supported; we cat through ssh.
+    const r = sshExec(
+      { host, vm: s.macVmName },
+      `cat ${JSON.stringify(`${s.path}/${relativePath}`)}`,
+    );
+    if (r.exitCode !== 0) throw new Error(`readFile failed: ${r.stderr}`);
+    return Buffer.from(r.stdout);
   },
 
   async writeFile(repoRoot, name, relativePath, content: FileContent): Promise<void> {

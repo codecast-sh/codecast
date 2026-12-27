@@ -75,12 +75,20 @@ const versionAtLeast = (have: string, want: string) => {
   return true;
 };
 
+/**
+ * On the host: unpack the app from stdin and move it into place. The several GB unpacked in a scratch folder go however
+ * the shell ends: a link that is cut reads as an early end of the stream, which fails the unpacking, and a signal runs
+ * the same clean-up.
+ */
+export const placeXcodeScript = (name: string, unpack: string, dest: string): string =>
+  `${PATH_LINE}; set -e; dir=$(mktemp -d); [ -n "$dir" ]; trap 'cd /; rm -rf "$dir"' EXIT; trap 'exit 129' HUP INT TERM PIPE; cd "$dir"; ${unpack} | tar -xf -; sudo -n rm -rf '${dest}'; sudo -n mv '${name}' '${dest}'; cd /`;
+
 export function streamXcode(host: RemoteHost, app: string, log: (m: string) => void, dest = HOST_XCODE): void {
   const zstd = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"].find((p) => fs.existsSync(p));
   const [pack, unpack] = zstd ? [`${zstd} -1 -T0`, "zstd -d"] : ["gzip -1", "gzip -d"];
   const dir = app.slice(0, app.lastIndexOf("/"));
   const name = app.slice(app.lastIndexOf("/") + 1);
-  const remote = `${PATH_LINE}; set -e; dir=$(mktemp -d); cd "$dir"; ${unpack} | tar -xf -; sudo -n rm -rf '${dest}'; sudo -n mv '${name}' '${dest}'; cd /; rm -rf "$dir"; ${dest === HOST_XCODE ? `${activateLines()}; ` : ""}echo XCODE-IN-PLACE`;
+  const remote = `${placeXcodeScript(name, unpack, dest)}; ${dest === HOST_XCODE ? `${activateLines()}; ` : ""}echo XCODE-IN-PLACE`;
   log(`streaming ${app} to the host (several GB; this takes a while)…`);
   const sshCmd = sshShell([...sshBase(host), sshDestination(host), remote]);
   const r = spawnSync("bash", ["-c", `set -o pipefail; tar -C '${dir}' -cf - '${name}' | ${pack} | ${sshCmd}`], { encoding: "utf-8", timeout: 4 * 3600_000, maxBuffer: 16 * 1024 * 1024 });

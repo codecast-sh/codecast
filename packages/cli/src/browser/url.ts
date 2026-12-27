@@ -8,6 +8,8 @@
  * reloads a page that was already loaded.
  */
 
+import { BLOCKED_NAV_SCHEMES, navScheme } from "./bridge/guardrails.js";
+
 /**
  * Do these two URLs name the same document?
  *
@@ -30,4 +32,24 @@ export function sameDocument(a: string, b: string): boolean {
   const na = norm(a);
   const nb = norm(b);
   return na !== null && na === nb;
+}
+
+/** This machine by the names a dev server answers to. */
+export const LOOPBACK: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** Schemes written without "//". The blocked ones are among them so that the block list sees them as they were typed. */
+const BARE_SCHEMES = new Set(["about", "data", "blob", "javascript", ...BLOCKED_NAV_SCHEMES]);
+
+/**
+ * The address `open` goes to for what was typed. Everything that acts on the opened page reads it the same way.
+ *
+ * One that names a scheme stays as typed. A host with a port names none, though "localhost:" looks like one: on this
+ * machine that is a dev server, which speaks http (443 aside), and anywhere else https, like a host without a port.
+ * A local server that speaks only https on another port is opened with https:// written out.
+ */
+export function typedUrl(typed: string): string {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(typed) || BARE_SCHEMES.has(navScheme(typed) ?? "")) return typed;
+  const [, host, port] = /^(\[[\da-f:.]+\]|[^\s:/?#@\\]+):(\d+)(?=[/?#]|$)/i.exec(typed) ?? [];
+  if (host) return `${LOOPBACK.has(host.toLowerCase()) && port !== "443" ? "http" : "https"}://${typed}`;
+  return /^[a-z]+:/i.test(typed) ? typed : `https://${typed}`;
 }

@@ -2,7 +2,7 @@ import { startLogOver } from "../workspace/recordHold.js";
 import { spawn, spawnSync, whichBin, type ChildProcess } from "../proc.js";
 import { existsSync, writeFileSync, unlinkSync, readFileSync, readdirSync, statSync, mkdirSync, copyFileSync, renameSync, rmSync } from "fs";
 import { dirname, join } from "path";
-import { TEMP_FILE_MODE, agentTempDir, writeAgentTempFile } from "../tempFiles.js";
+import { TEMP_FILE_MODE, agentTempDir, sweptTempDir, writeAgentTempFile } from "../tempFiles.js";
 import { tmuxRun } from "../tmux.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { appendModelEffortFlags, formatPrintCommand } from "../launchCommand.js";
@@ -256,8 +256,8 @@ export class LocalSandbox implements Sandbox {
 
 const childProcesses = new Map<string, ChildProcess>();
 
-function logPath(sessionName: string): string {
-  return join(agentTempDir("agents"), `codecast-agent-${sessionName}.log`);
+function logPath(sessionName: string, dir = agentTempDir("agents")): string {
+  return join(dir, `codecast-agent-${sessionName}.log`);
 }
 
 function whichSync(cmd: string): boolean {
@@ -292,7 +292,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   spawn(opts: SpawnOpts): AgentHandle {
-    const log = logPath(opts.sessionName);
+    const log = logPath(opts.sessionName, sweptTempDir("agents"));
     const logFd = startLogOver(log, TEMP_FILE_MODE);
 
     const child = spawn("claude", [
@@ -354,7 +354,7 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   spawn(opts: SpawnOpts): AgentHandle {
-    const log = logPath(opts.sessionName);
+    const log = logPath(opts.sessionName, sweptTempDir("agents"));
     const logFd = startLogOver(log, TEMP_FILE_MODE);
 
     const child = spawn("codex", [

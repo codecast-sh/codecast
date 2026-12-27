@@ -83,7 +83,7 @@ import { TurnClaimLedger, TurnClaimRecovery, awaitingResume, claimTransition, ty
 import { daemonSupportedOnPlatform, WINDOWS_DAEMON_UNSUPPORTED_MESSAGE, wslDistroName } from "./windowsSupport.js";
 import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
-import { TEMP_FILE_MODE, agentTempDir } from "./tempFiles.js";
+import { TEMP_FILE_MODE, reuseTempFile, sweptTempDir } from "./tempFiles.js";
 import { claudeProjectsDirs, isClaudeTranscriptOf, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
 import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
@@ -27931,11 +27931,11 @@ function imageExtForContentType(contentType: string | null): string {
 
 async function downloadImage(storageId: string, syncService: SyncService, conversationId?: string): Promise<string | null> {
   // The server and the web know a delivered image by `/codecast/images/<storageId>` in its path.
-  const dir = agentTempDir("codecast/images");
+  const dir = sweptTempDir("codecast/images");
   // A prior materialization may have used any extension — reuse it if present.
   for (const ext of ["jpg", "png", "webp", "jpeg", "gif", "heic"]) {
     const cached = `${dir}/${storageId}.${ext}`;
-    if (fs.existsSync(cached)) return readableImage(cached, `${dir}/${storageId}`);
+    if (reuseTempFile(cached)) return readableImage(cached, `${dir}/${storageId}`);
   }
 
   const imageUrl = await syncService.getImageUrl(storageId, conversationId);

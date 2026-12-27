@@ -99,9 +99,14 @@ describe.each(HELD)("%s", (_name, list) => {
 
     const shot = path.join(agentTempDir("shots"), "old.png");
     fs.writeFileSync(shot, "x");
-    old(shot, 2 * TEMP_TTL_MS);
-    expect(sweepTempDir(path.dirname(shot))).toBe(0);
+    expect(sweepTempDir(path.dirname(shot), { now: Date.now() + 2 * TEMP_TTL_MS })).toBe(0);
     expect(fs.existsSync(shot)).toBe(true);
+    for (const kind of ["codecast/images", "codecast/files", "agents"]) {
+      const kept = path.join(agentTempDir(kind), "old");
+      fs.writeFileSync(kept, "x");
+      expect(sweepTempDir(path.dirname(kept), { now: Date.now() + 90 * TEMP_TTL_MS })).toBe(0);
+      expect(fs.existsSync(kept)).toBe(true);
+    }
   });
 
   test("a status spool past its time or its size is kept whole", async () => {

@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
-import { TEMP_FILE_MODE, agentTempDir } from "./tempFiles.js";
+import { TEMP_FILE_MODE, reuseTempFile, sweptTempDir } from "./tempFiles.js";
 import { safeFileName, type AttachedFileRef } from "@codecast/shared/contracts";
 
-export const attachedFilesDir = (): string => agentTempDir("codecast/files");
+export const attachedFilesDir = (): string => sweptTempDir("codecast/files");
 
 /** A file attached in the web composer (shared/contracts/fileAttachment),
  *  saved under its own name in a folder per upload so the agent sees the name
@@ -16,7 +16,7 @@ export async function downloadAttachedFile(
 ): Promise<string | null> {
   const dir = `${root}/${ref.storageId}`;
   const destPath = `${dir}/${safeFileName(ref.name)}`;
-  if (fs.existsSync(destPath)) return destPath;
+  if (reuseTempFile(destPath)) return destPath;
   const url = await storageUrl(ref.storageId);
   if (!url) {
     log(`downloadAttachedFile: no URL for storage id ${ref.storageId} (auth rejected or file missing)`);

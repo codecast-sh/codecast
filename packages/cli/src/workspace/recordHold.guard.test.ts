@@ -127,7 +127,7 @@ const LISTED: Record<string, Array<[string, number, string]>> = {
     ["rm -rf \"$__k\"", 1, "a job's key, as it ends"],
     ["rmSync(scratch", 2, "a run's own scratch folder at its end"],
   ],
-  "tempFiles.ts": [["fs.rmSync(file, { force: true, recursive: true });", 1, "sweepTempDir asks before it starts"]],
+  "tempFiles.ts": [["fs.rmSync(file, { force: true, recursive: true });", 1, "sweepTempDir asks before it starts, and for each entry on the line before"]],
   "tmux.ts": [
     ["ocketPath, { force: true })", 4, "a socket"],
     ["plan.plistPath", 1, "a job file launchd has read"],
@@ -183,7 +183,6 @@ const LISTED_BY_AGE: typeof LISTED = {
   "lockFile.ts": [["ticket", 1, "a place in a lock's queue"]],
   "secrets/inject.ts": [["LEGACY_TEMP_MS", 1, "credentials"]],
   "sessionTransfer.ts": [["STALE_STAGING_MS", 1, "a copy that did not finish"]],
-  "sim/provision.ts": [['rm -rf "$dir"', 1, "a download"]],
   "spawnParents.ts": [["KEEP_MS", 1, "who started a session, no content"]],
   "stableContext.ts": [["maxAge", 1, "a cache, made again on a miss"]],
   "treeSnapshot.ts": [["STALE_INDEX_LOCK_MS", 1, "a lock"]],

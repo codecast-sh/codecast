@@ -75,6 +75,7 @@ import { readStepPlan, stepLabel } from "../stepBatch.js";
 import { armVerbDeadline, deadlineSeconds, DEADLINE_ENV, DEFAULT_DEADLINE_S, setStage } from "./deadline.js";
 import { fitViewport, needsRefit, type PageSize, type ViewportEngine } from "./viewportFit.js";
 import { signInDevPage } from "./devSignIn.js";
+import { typedUrl } from "./url.js";
 import { connectToTab, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
@@ -650,7 +651,7 @@ export function translate(verb: string, args: string[], lastFind: string | null)
     const newTab = a.includes("--new-tab");
     a = a.filter((x) => x !== "--no-wait" && x !== "--reload" && x !== "--wait" && x !== "--new-tab");
     const i = a.findIndex((x) => !x.startsWith("--"));
-    if (i >= 0 && !/^[a-z]+:/i.test(a[i]) && a[i] !== "about:blank") a[i] = `https://${a[i]}`;
+    if (i >= 0) a[i] = typedUrl(a[i]);
     // A second page for this session: bind a new tab and go there.
     if (newTab) return [{ args: ["tab", "new", ...a] }];
   }
@@ -813,7 +814,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (swept) console.log(fmt.muted(`  ${swept}`));
     // The pre-action hook ran before the browser existed on a cold start;
     // now that it does, bind this session's tab quietly (pinnedTab.ts).
-    const created = await ensurePinnedTab(session, url && (/^[a-z]+:/i.test(url) ? url : `https://${url}`));
+    const created = await ensurePinnedTab(session, url && typedUrl(url));
     if (opensATab(verb, args, created)) openedTab = true;
     if (created) args = args.filter((arg) => arg !== "--new-tab");
     applyPendingViewport(o);
@@ -912,7 +913,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (res.status !== 0 && /tab_gone/.test(res.stderr + res.stdout)) {
       const open = call.args[0] === "open";
       const goneUrl = open ? call.args.slice(1).find((a) => a && !a.startsWith("-")) : undefined;
-      const live = await recoverGoneTab(session, goneUrl && (/^[a-z]+:/i.test(goneUrl) ? goneUrl : `https://${goneUrl}`));
+      const live = await recoverGoneTab(session, goneUrl && typedUrl(goneUrl));
       if (open || live) res = await runCall();
       if (!open && res.status !== 0 && /tab_gone/.test(res.stderr + res.stdout)) {
         res = { ...res, stderr: `this session's tab is gone — \`cast browser open <url>\` starts a new one\n`, stdout: "" };
@@ -929,7 +930,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
       if (opening) {
         await closeSessionTab(session).catch(() => false);
         const url = call.args.slice(1).find((a) => a && !a.startsWith("-"));
-        if (url) await ensurePinnedTab(session, /^[a-z]+:/i.test(url) ? url : `https://${url}`).then((made) => { if (made) openedTab = true; }, () => false);
+        if (url) await ensurePinnedTab(session, typedUrl(url)).then((made) => { if (made) openedTab = true; }, () => false);
       } else {
         detachSessionDaemon(session);
       }
@@ -1053,9 +1054,8 @@ export async function carryLogins(
   if (deps.isRemote()) return;
   const state = deps.readState();
   if (!state || state.remote || !state.sourceProfile) return;
-  const url = /^[a-z]+:/i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
   try {
-    const r = await deps.provision(state.port, url, { profileDir: state.sourceProfile, channel: state.channel });
+    const r = await deps.provision(state.port, typedUrl(rawUrl), { profileDir: state.sourceProfile, channel: state.channel });
     if (r.injected) console.log(fmt.muted(`  carried ${r.injected} cookie${r.injected === 1 ? "" : "s"} for ${r.host} from your Chrome`));
   } catch {
     /* a courtesy: never fail the open over it */

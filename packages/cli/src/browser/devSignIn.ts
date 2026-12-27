@@ -14,8 +14,7 @@ import { codecastDir } from "../codecastDir.js";
 import type { CdpClient } from "./cdp.js";
 import { remainingMs, setStage } from "./deadline.js";
 import { connectToTab, evaluateOn, type PageCtx } from "./pageEval.js";
-
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+import { LOOPBACK, typedUrl } from "./url.js";
 
 /** The local port a dev URL is served from: a loopback one, or the names dev.sh proxies (local.codecast.sh is 3200, local.N is 3200 + N). */
 function devPort(url: URL): number | null {
@@ -78,7 +77,7 @@ export async function signInPage(conn: CdpClient, sessionId: string, origin: str
 export async function signInDevPage(o: PageCtx, args: string[], say: (line: string) => void): Promise<void> {
   const typed = args.find((a) => !a.startsWith("--"));
   if (!typed) return;
-  const url = /^[a-z]+:\/\//i.test(typed) ? typed : `http://${typed}`;
+  const url = typedUrl(typed);
   const secret = devSessionSecret(url);
   const budget = signInBudgetMs();
   if (!secret || !budget) return;

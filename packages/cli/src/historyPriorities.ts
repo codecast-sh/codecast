@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { readSessionTrailers, resolveSessions, type BlameResolution, type CommitDescriptor, type ParsedBlame, type SessionRef } from "./blame.js";
 import { git } from "./code/codeGit.js";
 import { prioritiesRecentlyOn } from "./prioritiesOn.js";
+import { TEMP_FILE_MODE, sweptTempDir } from "./tempFiles.js";
 
 export type PriorityBrief = NonNullable<SessionRef["priority"]>;
 export type PriorityGroup = { priority: PriorityBrief; sessions: Array<{ id: string; title: string }> };
@@ -194,7 +195,7 @@ export function historyPathsOf(command: string, cwd: string, exists: (p: string)
 
 /** What this session was already told: each session named (said once) and each file looked up (looked up once). */
 function announcedFile(sessionId: string): string {
-  return path.join(os.tmpdir(), "codecast-history-priorities", sessionId.replace(/[^a-zA-Z0-9_-]/g, "_"));
+  return path.join(sweptTempDir("history-priorities"), sessionId.replace(/[^a-zA-Z0-9_-]/g, "_"));
 }
 
 /**
@@ -222,7 +223,8 @@ export async function historyPrioritiesHookOutput(
   if (!found) return "";
   const sessionId = typeof hook.session_id === "string" ? hook.session_id : "";
   let told = new Set<string>();
-  const file = sessionId ? announcedFile(sessionId) : "";
+  let file = "";
+  if (sessionId) try { file = announcedFile(sessionId); } catch {}
   if (file) try { told = new Set(fs.readFileSync(file, "utf-8").split("\n").filter(Boolean)); } catch {}
   const unseen = found.paths.filter((p) => !told.has(p));
   if (!unseen.length) return "";
@@ -233,8 +235,7 @@ export async function historyPrioritiesHookOutput(
     .slice(0, MAX_GROUPS);
   const named = fresh.flatMap((g) => g.sessions.slice(0, MAX_SESSIONS_SHOWN).map((s) => `session:${s.id}`));
   if (file) try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, [...unseen, ...named].map((l) => `${l}\n`).join(""));
+    fs.appendFileSync(file, [...unseen, ...named].map((l) => `${l}\n`).join(""), { mode: TEMP_FILE_MODE });
   } catch {}
   if (!fresh.length) return "";
   const names = found.paths.map((p) => path.relative(found.cwd, p) || p).slice(0, 3).join(", ");

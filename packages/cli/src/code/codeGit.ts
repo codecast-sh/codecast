@@ -24,27 +24,93 @@ export interface GitRunOptions {
   maxBuffer?: number;
 }
 
-/** One git invocation off the loop. Rejects with git's last stderr line. */
+/** One git invocation off the loop, starting nothing the folder's own config names. Rejects with git's last stderr line. */
 export function git(cwd: string, args: string[], opts: GitRunOptions & { buffer: true }): Promise<Buffer>;
 export function git(cwd: string, args: string[], opts?: GitRunOptions): Promise<string>;
-export function git(cwd: string, args: string[], opts: GitRunOptions & { buffer?: boolean } = {}): Promise<string | Buffer> {
+export async function git(cwd: string, args: string[], opts: GitRunOptions & { buffer?: boolean } = {}): Promise<string | Buffer> {
+  const env = READS_NO_FILE.has(args[0]) ? {} : withoutOwnFilters(await run(cwd, ["config", "--list", "--show-scope", "--includes", "-z"], { timeoutMs: opts.timeoutMs }));
+  const out = await run(cwd, [args[0], ...(NO_PROGRAMS[args[0]] ?? []), ...args.slice(1)], opts, env);
+  return opts.buffer ? out : out.toString("utf8");
+}
+
+/** What each command is told so that no diff driver, signature check or submodule's config starts a program. */
+const NO_PROGRAMS: Record<string, string[]> = {
+  blame: ["--no-textconv"],
+  diff: ["--no-ext-diff", "--no-textconv"],
+  log: ["--no-ext-diff", "--no-textconv", "--no-show-signature"],
+  // A submodule has a config of its own: its commit is compared, its files are not read.
+  status: ["--ignore-submodules=dirty"],
+};
+
+/** Commands that read no working file, so no filter runs in them. */
+const READS_NO_FILE = new Set(["cat-file", "log", "merge-base", "rev-parse", "symbolic-ref"]);
+
+/** Scopes that are the person's. Any other is the folder's: its config, its worktree's, and what either includes. */
+const OWN_SCOPES = new Set(["system", "global", "command"]);
+
+/**
+ * The environment that puts back every filter setting the folder's own config makes: to the person's value (their LFS
+ * filter stays theirs), else to nothing. `listing` is `git config --list --show-scope -z`. In the environment and not
+ * as `-c`, which ends a name at its first "=".
+ */
+function withoutOwnFilters(listing: Buffer): NodeJS.ProcessEnv {
+  const persons = new Map<string, string>();
+  const folders = new Set<string>();
+  const parts = listing.toString("utf8").split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const nl = parts[i + 1].indexOf("\n");
+    const key = nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl);
+    if (OWN_SCOPES.has(parts[i])) persons.set(key, nl < 0 ? "true" : parts[i + 1].slice(nl + 1));
+    else folders.add(key);
+  }
+  const set = new Map<string, string>();
+  const names = new Set<string>();
+  for (const key of folders) {
+    const name = /^filter\.(.*)\.[^.]+$/s.exec(key)?.[1];
+    if (name === undefined) continue;
+    names.add(name);
+    set.set(key, persons.get(key) ?? "");
+  }
+  // The person's LFS filter starts the programs an extension names.
+  if ([...folders].some((key) => key.startsWith("lfs.extension."))) {
+    names.add("lfs");
+    for (const command of ["clean", "smudge", "process"]) set.set(`filter.lfs.${command}`, "");
+  }
+  for (const name of names) {
+    const value = (command: string) => set.get(`filter.${name}.${command}`) ?? persons.get(`filter.${name}.${command}`);
+    // A required filter with no command left would fail the read; a set process, also an empty one, is taken before clean.
+    if (!(value("process") ?? value("clean"))) set.set(`filter.${name}.required`, "false");
+    else if (folders.has(`filter.${name}.required`)) set.set(`filter.${name}.required`, value("required") || "false");
+  }
+  const before = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(before + set.size) };
+  [...set].forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${before + i}`] = key;
+    env[`GIT_CONFIG_VALUE_${before + i}`] = value;
+  });
+  return env;
+}
+
+function run(cwd: string, args: string[], opts: GitRunOptions, env: NodeJS.ProcessEnv = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       "git",
-      // A folder's own config can name a program for git to start as its file monitor.
-      ["-c", "core.fsmonitor=false", ...args],
+      // A folder's own config can name a program for git to start as its file monitor, or a folder of hooks.
+      ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args],
       {
         cwd,
         timeout: opts.timeoutMs ?? GIT_TIMEOUT_MS,
         maxBuffer: opts.maxBuffer ?? 64 * 1024 * 1024,
         encoding: "buffer",
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+        // A partial clone fetches what it lacks in the middle of a read, through whatever its config names: neither
+        // the fetch nor, for a git too old to know the first variable, any transport is allowed.
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none", ...env },
       },
       (error, stdout, stderr) => {
         if (error) {
           const detail = String(stderr).trim().split("\n").pop();
           reject(new Error(detail || error.message));
-        } else resolve(opts.buffer ? (stdout as Buffer) : (stdout as Buffer).toString("utf8"));
+        } else resolve(stdout as Buffer);
       },
     );
     child.stdin?.end(opts.input ?? "");

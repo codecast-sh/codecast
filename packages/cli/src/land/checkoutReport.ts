@@ -31,6 +31,7 @@ import { briefRacedStale, heldBrief, type SendBrief } from "./levelConflicts.js"
 import { isTransientSkip, levelOne, type LevelSweepOutcome } from "./levelSweep.js";
 import { dropAside, saveAside, tellResumed, type Aside } from "./setAside.js";
 import { attributionSince, upstreamRef } from "./shipCheckout.js";
+import { TEMP_FILE_MODE, sweptTempDir } from "../tempFiles.js";
 
 type Post = (urlPath: string, body: Record<string, unknown>) => Promise<any>;
 
@@ -233,7 +234,7 @@ export function conflictGroups(files: string[], attribution: Pick<Attribution, "
 }
 
 /** Where an ask's full file list goes: on this machine, named by the checkout and who it is for. */
-export function listFile(r: Pick<CheckoutReport, "device_id" | "path">, who: string, dir = path.join(os.tmpdir(), "codecast-level")): string {
+export function listFile(r: Pick<CheckoutReport, "device_id" | "path">, who: string, dir = sweptTempDir("level")): string {
   return path.join(dir, `${path.basename(r.path)}-${checkoutHash([r.device_id, r.path])}-${who.replace(/[^\w-]/g, "")}.txt`);
 }
 
@@ -375,7 +376,7 @@ export async function tellWriters(deps: { sendBrief: SendBrief }, report: Checko
   const brief = async (who: string, mine: string[]) => {
     const list = listFile(report, who, opts.dir);
     fs.mkdirSync(path.dirname(list), { recursive: true });
-    fs.writeFileSync(list, `${mine.join("\n")}\n`);
+    fs.writeFileSync(list, `${mine.join("\n")}\n`, { mode: TEMP_FILE_MODE });
     return heldBrief({ root: report.path, gitDir: held.gitDir, upstream: report.upstream, behind: report.behind, level: asked, mine, from: held.from, to: held.to, list, host, whose: "session" });
   };
   for (const [conversation, mine] of writers) {

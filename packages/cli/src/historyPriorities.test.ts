@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,6 +8,14 @@ import { blameRefsNewestFirst, formatPriorityGroups, groupByPriority, historyPat
 import { SESSION_TRAILER_HOOK } from "./sessionTrailerHook.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "hist-pri-"));
+
+// What a session was told is kept under the CLI state directory: this suite has its own.
+const priorDir = process.env.CODECAST_DIR;
+process.env.CODECAST_DIR = tmp();
+afterAll(() => {
+  if (priorDir === undefined) delete process.env.CODECAST_DIR;
+  else process.env.CODECAST_DIR = priorDir;
+});
 
 describe("historyPathsOf", () => {
   const files = new Set(["/r/packages/shared/contracts/inboxProjection.ts", "/r/a.ts", "/w/b.ts"]);
@@ -100,6 +108,8 @@ describe("the hook's answer", () => {
     expect(first.hookSpecificOutput.hookEventName).toBe("PreToolUse");
     expect(first.hookSpecificOutput.additionalContext).toContain("pri-255 Inbox states for sleeping sessions (active) · 1 session: jx79znx");
     expect(asked).toEqual([path.join(dir, "f.ts")]);
+    const told = path.join(process.env.CODECAST_DIR!, "tmp", "history-priorities", session.replace(/[^a-zA-Z0-9_-]/g, "_"));
+    expect(fs.statSync(told).mode & 0o777).toBe(0o600);
     asked = [];
     expect(await historyPrioritiesHookOutput(call("git log -- f.ts", session, dir), {}, lookup, on)).toBe("");
     expect(asked).toEqual([]);

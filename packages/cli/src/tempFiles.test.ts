@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  agentTempDir, agentTempPath, secureTempFile, sweepTempDir,
+  agentTempDir, agentTempPath, reuseTempFile, secureTempFile, sweepTempDir, tempTtlMs,
   TEMP_FILE_MODE, TEMP_SWEEP_MARKER, TEMP_TTL_MS,
 } from "./tempFiles.js";
 
@@ -77,21 +77,22 @@ describe("file mode", () => {
   });
 });
 
-describe("sweepTempDir", () => {
-  const age = (file: string, ms: number): void => {
-    const when = new Date(Date.now() - ms);
-    fs.utimesSync(file, when, when);
-  };
+const age = (file: string, ms: number): void => {
+  const when = new Date(Date.now() - ms);
+  fs.utimesSync(file, when, when);
+};
 
+describe("sweepTempDir", () => {
   test("removes files past the TTL and keeps the rest", () => {
     const dir = agentTempDir("shots");
     const old = path.join(dir, "old.png");
     const fresh = path.join(dir, "fresh.png");
     fs.writeFileSync(old, "x");
     fs.writeFileSync(fresh, "x");
-    age(old, TEMP_TTL_MS + 60_000);
+    const later = Date.now() + TEMP_TTL_MS + 60_000;
+    fs.utimesSync(fresh, new Date(later), new Date(later));
 
-    expect(sweepTempDir(dir)).toBe(1);
+    expect(sweepTempDir(dir, { now: later })).toBe(1);
     expect(fs.existsSync(old)).toBe(false);
     expect(fs.existsSync(fresh)).toBe(true);
   });
@@ -106,12 +107,13 @@ describe("sweepTempDir", () => {
     // due again. This is the loop cost the marker exists to remove.
     const old = path.join(dir, "old.png");
     fs.writeFileSync(old, "x");
-    age(old, TEMP_TTL_MS + 60_000);
-    expect(sweepTempDir(dir)).toBe(0);
+    const later = Date.now() + TEMP_TTL_MS + 60_000;
+    fs.utimesSync(marker, new Date(later), new Date(later));
+    expect(sweepTempDir(dir, { now: later })).toBe(0);
     expect(fs.existsSync(old)).toBe(true);
 
     // Once the interval has passed, the same file goes.
-    expect(sweepTempDir(dir, { now: Date.now() + 2 * 60 * 60 * 1000 })).toBe(1);
+    expect(sweepTempDir(dir, { now: later + 2 * 60 * 60 * 1000 })).toBe(1);
     expect(fs.existsSync(old)).toBe(false);
   });
 
@@ -128,5 +130,71 @@ describe("sweepTempDir", () => {
     const dir = agentTempDir("shots");
     sweepTempDir(dir);
     expect(mode(path.join(dir, TEMP_SWEEP_MARKER))).toBe(TEMP_FILE_MODE);
+  });
+});
+
+describe("how long each kind is kept", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const at = (days: number) => ({ now: Date.now() + days * DAY });
+  const put = (file: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "x"); return file; };
+
+  test.each(["codecast/images", "codecast/files", "agents", "level", "history-priorities"])("%s: 30 days, with no age named", (kind) => {
+    const dir = agentTempDir(kind);
+    const file = put(path.join(dir, "a"));
+    expect(tempTtlMs(dir)).toBe(30 * DAY);
+    expect(sweepTempDir(dir, at(29))).toBe(0);
+    expect(fs.existsSync(file)).toBe(true);
+    expect(sweepTempDir(dir, at(31))).toBe(1);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(tempTtlMs(agentTempDir("shots"))).toBe(TEMP_TTL_MS);
+  });
+
+  test("each folder has its own marker: sweeping one leaves the next one due", () => {
+    const images = agentTempDir("codecast/images");
+    const files = agentTempDir("codecast/files");
+    put(path.join(images, "a"));
+    put(path.join(files, "up1", "a"));
+    expect(sweepTempDir(images, at(31))).toBe(1);
+    expect(sweepTempDir(files, at(31))).toBe(1);
+  });
+
+  test("a folder is as old as the newest file in it", () => {
+    const dir = agentTempDir("codecast/files");
+    const inside = put(path.join(dir, "up1", "deep", "today.txt"));
+    const gone = put(path.join(dir, "up2", "old.txt"));
+    const { now } = at(40);
+    fs.utimesSync(inside, new Date(now), new Date(now));
+    expect(sweepTempDir(dir, { now })).toBe(1);
+    expect(fs.existsSync(inside)).toBe(true);
+    expect(fs.existsSync(gone)).toBe(false);
+  });
+
+  test("a file that brought its old time along counts from when it arrived", () => {
+    const dir = agentTempDir("codecast/images");
+    const file = put(path.join(dir, "copied.png"));
+    age(file, 90 * DAY);
+    expect(sweepTempDir(dir)).toBe(0);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  test("a file handed out again starts over", () => {
+    const file = put(path.join(agentTempDir("codecast/images"), "a.png"));
+    age(file, 20 * DAY);
+    expect(reuseTempFile(file)).toBe(true);
+    expect(Date.now() - fs.statSync(file).mtimeMs).toBeLessThan(DAY);
+    expect(reuseTempFile(`${file}.gone`)).toBe(false);
+  });
+
+  test.each([
+    ["one file is held", (file: string) => JSON.stringify({ hold: { host: false, paths: [{ path: file, reason: "kept" }] } })],
+    ["the list cannot be read", () => "{ not json"],
+  ])("nothing goes while %s", (_name, list) => {
+    const dir = agentTempDir("codecast/files");
+    const held = put(path.join(dir, "up1", "a.txt"));
+    const { mtimeMs } = fs.statSync(held);
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), list(held));
+    expect(sweepTempDir(dir, at(90))).toBe(0);
+    expect(reuseTempFile(held)).toBe(true);
+    expect(fs.statSync(held).mtimeMs).toBe(mtimeMs);
   });
 });

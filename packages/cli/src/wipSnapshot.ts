@@ -706,13 +706,16 @@ export async function applySnapshotFastForward(
   // Run only once the rest has landed, so a refusal still changes nothing.
   const mergeDiffering = async (): Promise<string[]> => {
     for (const rel of differing) {
-      const theirs = path.join(os.tmpdir(), `codecast-back-${process.pid}-${Date.now()}-theirs`);
-      const empty = `${theirs}-base`;
-      fs.writeFileSync(theirs, (await execFileAsync("git", ["-C", cwd, "show", `${snap}:${rel}`], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 })).stdout as Buffer);
-      fs.writeFileSync(empty, "");
-      try { await execFileAsync("git", ["merge-file", "-L", "here", "-L", "empty", "-L", "host", path.join(cwd, rel), empty, theirs]); } catch { /* exit >0: conflicts written */ }
-      fs.rmSync(theirs, { force: true });
-      fs.rmSync(empty, { force: true });
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-back-"));
+      const theirs = path.join(scratch, "theirs");
+      const empty = path.join(scratch, "base");
+      try {
+        fs.writeFileSync(theirs, (await execFileAsync("git", ["-C", cwd, "show", `${snap}:${rel}`], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 })).stdout as Buffer, { mode: 0o600 });
+        fs.writeFileSync(empty, "", { mode: 0o600 });
+        try { await execFileAsync("git", ["merge-file", "-L", "here", "-L", "empty", "-L", "host", path.join(cwd, rel), empty, theirs]); } catch { /* exit >0: conflicts written */ }
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
     }
     return differing;
   };
@@ -720,9 +723,10 @@ export async function applySnapshotFastForward(
     .then((r) => r.stdout as Buffer, () => null);
   if (!patch) return { ok: false, reason: "the host's changes could not be read; nothing was changed here" };
   if (!patch.length) return { ok: true, base, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering(), kept };
-  const file = path.join(os.tmpdir(), `codecast-back-${process.pid}-${Date.now()}.patch`);
-  fs.writeFileSync(file, patch);
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-back-"));
   try {
+    const file = path.join(scratch, "patch");
+    fs.writeFileSync(file, patch, { mode: 0o600 });
     if ((await gitTry(cwd, ["apply", "--whitespace=nowarn", file])) !== null) {
       return { ok: true, base, branch, appliedWork: true, conflicts: await mergeDiffering(), kept };
     }
@@ -742,6 +746,6 @@ export async function applySnapshotFastForward(
     }
     return { ok: true, base, branch, appliedWork: true, conflicts: [...(await mergeDiffering()), ...conflicts], kept };
   } finally {
-    fs.rmSync(file, { force: true });
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }

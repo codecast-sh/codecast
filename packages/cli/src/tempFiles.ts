@@ -6,7 +6,7 @@
  * other account can read whatever the page was showing — the human's mail,
  * their dashboards, a signed-in admin panel — and the pile grows for as long
  * as the machine lives. Shots go into a 0700 directory under the CLI state
- * directory, each file at 0600, and a write sweeps entries older than a day.
+ * directory, each file at 0600, and a write sweeps entries past their kind's age.
  *
  * The sweep hides behind a marker file: agents take screenshots in loops, and
  * a directory scan per shot would be a synchronous cost on the hot path.
@@ -23,6 +23,15 @@ import { mayDelete } from "./workspace/recordHold.js";
 /** How long a scratch file survives before a sweep removes it. */
 export const TEMP_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** What a conversation or an agent may come back to stays longer than a day. */
+const TTL_BY_KIND: Record<string, number> = {
+  "codecast/images": 30 * TEMP_TTL_MS,
+  "codecast/files": 30 * TEMP_TTL_MS,
+  agents: 30 * TEMP_TTL_MS,
+  level: 30 * TEMP_TTL_MS,
+  "history-priorities": 30 * TEMP_TTL_MS,
+};
+
 /** How often a sweep is worth running, however many files are written. */
 export const TEMP_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -32,6 +41,11 @@ export const TEMP_SWEEP_MARKER = ".last-sweep";
 /** Mode for a scratch file: readable by its owner and nobody else. */
 export const TEMP_FILE_MODE = 0o600;
 
+const tempRoot = (): string => path.join(codecastDir(), "tmp");
+
+/** How long what lies in the scratch directory `dir` is kept. */
+export const tempTtlMs = (dir: string): number => TTL_BY_KIND[path.relative(tempRoot(), dir).split(path.sep).join("/")] ?? TEMP_TTL_MS;
+
 /**
  * The 0700 directory for one kind of scratch file ("shots", "computer", …),
  * created if it is missing and verified to be ours before anything is written
@@ -39,7 +53,7 @@ export const TEMP_FILE_MODE = 0o600;
  * both are how a shared /tmp turns a screenshot into somebody else's file.
  */
 export function agentTempDir(kind: string): string {
-  const dir = path.join(codecastDir(), "tmp", kind);
+  const dir = path.join(tempRoot(), kind);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const st = fs.lstatSync(dir);
   if (!st.isDirectory()) throw new Error(`the scratch path ${dir} is not a directory`);
@@ -57,8 +71,40 @@ export function writeAgentTempFile(kind: string, name: string, body: string, mod
   return file;
 }
 
+/** agentTempDir, swept of what is past its age. For what is written by a name of its own rather than through agentTempPath. */
+export function sweptTempDir(kind: string): string {
+  const dir = agentTempDir(kind);
+  try {
+    sweepTempDir(dir);
+  } catch {
+    // Best effort: what is about to be written matters more than what is old.
+  }
+  return dir;
+}
+
+/** Whether this scratch file is still here to be used again. Its age starts over, so the next sweep leaves it to whoever was just given it; a held one is left as it is. */
+export function reuseTempFile(file: string): boolean {
+  if (!fs.existsSync(file)) return false;
+  try {
+    if (mayDelete(file)) fs.utimesSync(file, new Date(), new Date());
+  } catch {
+    // Best effort: another user's or a read-only file keeps its age.
+  }
+  return true;
+}
+
 /**
- * Delete scratch files older than the TTL, at most once per interval, and none on a held machine.
+ * Whether `file`, or anything inside it, was written or arrived here since `cutoff`. A folder's own time says nothing
+ * of a file written inside it, and a file copied here can bring its old time along, so the later of the two counts.
+ */
+function touchedSince(file: string, cutoff: number): boolean {
+  const st = fs.lstatSync(file);
+  if (Math.max(st.mtimeMs, st.ctimeMs) >= cutoff) return true;
+  return st.isDirectory() && fs.readdirSync(file).some((name) => touchedSince(path.join(file, name), cutoff));
+}
+
+/**
+ * Delete scratch files older than the TTL, at most once per interval, and none that is held.
  *
  * Returns how many files went, so a caller (or a test) can tell a real sweep
  * from a skipped one — a skip returns 0 the same way an empty directory does,
@@ -69,7 +115,7 @@ export function sweepTempDir(
   o: { now?: number; ttlMs?: number; intervalMs?: number } = {},
 ): number {
   const now = o.now ?? Date.now();
-  const ttl = o.ttlMs ?? TEMP_TTL_MS;
+  const ttl = o.ttlMs ?? tempTtlMs(dir);
   const marker = path.join(dir, TEMP_SWEEP_MARKER);
   try {
     if (fs.statSync(marker).mtimeMs > now - (o.intervalMs ?? TEMP_SWEEP_INTERVAL_MS)) return 0;
@@ -77,6 +123,7 @@ export function sweepTempDir(
     // No marker, or one we cannot read: this process should sweep.
   }
 
+  // Asked for each entry again below: a hold can come while this runs. Asked here first, a held machine is not scanned.
   if (!mayDelete(dir)) return 0;
 
   let removed = 0;
@@ -85,7 +132,7 @@ export function sweepTempDir(
     if (entry === TEMP_SWEEP_MARKER) continue;
     const file = path.join(dir, entry);
     try {
-      if (fs.statSync(file).mtimeMs >= cutoff) continue;
+      if (touchedSince(file, cutoff) || !mayDelete(file)) continue;
       fs.rmSync(file, { force: true, recursive: true });
       removed++;
     } catch {
