@@ -81,6 +81,12 @@ export async function everyMemberMayRead(ctx: Ctx, row: DecisionRow, workspace: 
   return !!task && task.workspace === workspace;
 }
 
+/** Whether the card's whole routed team may read its words, so a task filed in that team may quote them: its session is
+ *  visible to that team, or it is a line decision on a task of that team's. The same clauses as userMayRead. */
+export async function teamMayRead(ctx: Ctx, row: DecisionRow): Promise<boolean> {
+  return !!row.team_id && everyMemberMayRead(ctx, row, `team:${row.team_id}`);
+}
+
 /** Whether the card filed this page and may open it for its readers: it names the page, and the page belongs to the
  *  account that named it there. That is the card's own account, except for the pages a run named through another
  *  account's session (run_pages): the run's account vouches for those, never the account it asked through. */
