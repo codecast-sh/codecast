@@ -9,10 +9,15 @@ import { parsePageTarget } from "./publishApps.js";
 export const SET_AUDIENCE_NOTE =
   "--team closes a decision's page to you, its decision's team and whoever may read the decision; every version closes with it, and --public opens it again. " +
   "With - as the page it reads a list from stdin: one page per line, or the --json of an earlier run, which is a line per page, written as each is done. " +
+  "A list leaves open every page that another decision shows too, since its readers would lose it, and every page it could not find that out for; name such a page alone to close it. " +
   "Run --dry-run first. A page with a password or email gate, and one no decision was asked with, stays as it is. " +
   "To undo a run: cast publish set - --public < run.json opens the pages it closed. If the run was cut off, give it the --json of the dry run before it: that opens every page the run would have closed, also one somebody closed by hand in between.";
 
 const AT_ONCE = 4;
+/** Pages one call to the look takes (SHOWN_PAGES in convex lib/pagesShown). */
+const LOOK_PAGES = 1000;
+/** Calls one look may make, a hundred decisions each: far past any account's, so a server that never ends the look can't hold the run. */
+const LOOK_CALLS = 5000;
 
 export type AudienceRow = {
   slug: string;
@@ -42,6 +47,8 @@ const SAYS: Record<string, string> = {
   regulated_later: "stays: its team's data is regulated now, so any change here shuts it to that team for good",
   own_lock: "stays: has a lock of its own",
   no_decision: "stays: found no decision asked with it",
+  shown_elsewhere: "stays: another decision shows it too, and its readers would lose it",
+  not_known: "stays: could not find out whether another decision shows it",
   not_found: "no page of yours",
   failed: "FAILED",
 };
@@ -77,6 +84,28 @@ function line(r: AudienceRow): string {
     r.error ?? "",
   ].filter(Boolean);
   return `  ${r.slug}  ${SAYS[r.result] ?? r.result}  ${fmt.muted(bits.join(" · "))}`;
+}
+
+/** Which of the pages another decision shows as well. `failed` says why the look did not get to its end: then a page not
+ *  in `shown` is one nothing is known about, never one that is clear. */
+async function lookElsewhere(deps: PublishDeps, slugs: string[]): Promise<{ shown: Set<string>; failed?: string }> {
+  const shown = new Set<string>();
+  try {
+    for (let i = 0; i < slugs.length; i += LOOK_PAGES) {
+      let next: string | undefined;
+      for (let calls = 1; ; calls++) {
+        const got = await apiPost(deps, "/cli/artifacts/shown", { slugs: slugs.slice(i, i + LOOK_PAGES), ...(next ? { next } : {}) }, { read: true, exitOnError: false });
+        if (!Array.isArray(got?.shown) || (got.next !== null && typeof got.next !== "string")) throw new Error("The server's answer does not say whether it was the last.");
+        for (const slug of got.shown) shown.add(slug);
+        if (got.next === null) break;
+        if (got.next === next || calls >= LOOK_CALLS) throw new Error("The look through the decisions did not come to an end.");
+        next = got.next;
+      }
+    }
+    return { shown };
+  } catch (err) {
+    return { shown, failed: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 function stop(message: string): never {
@@ -122,6 +151,10 @@ export async function runSetAudience(
   }
   if (!slugs.length) stop("No pages to change.");
 
+  // Closing a list: looked up at the start of this very run, so a decision asked since its dry run counts.
+  const look = audience === "team" && target === "-" ? await lookElsewhere(deps, slugs) : null;
+  const heldBy = (slug: string) => (!look ? null : look.shown.has(slug) ? "shown_elsewhere" : look.failed ? "not_known" : null);
+
   // Each row is written as its page is done: a run that is cut off has said what it changed.
   const counts = new Map<string, number>();
   const say = (row: AudienceRow) => {
@@ -132,15 +165,17 @@ export async function runSetAudience(
   const work = async () => {
     for (let i = next++; i < slugs.length; i = next++) {
       const slug = slugs[i];
+      const held = heldBy(slug);
       let row: AudienceRow | null = null;
       let why = "The server's answer was empty.";
       try {
-        row = await apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(options.dryRun ? { dry_run: true } : {}) }, { exitOnError: false });
+        row = await apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(options.dryRun || held ? { dry_run: true } : {}) }, { exitOnError: false });
+        if (held && row?.result === "would_close") row.result = held;
       } catch (err) {
         why = err instanceof Error ? err.message : String(err);
       }
       // No row back, however that came about: the page was asked for, so it is never left out of the record.
-      say(row?.result ? row : { slug, result: "failed", error: options.dryRun ? why : `${why} It may or may not have been changed; look with --dry-run.` });
+      say(row?.result ? row : { slug, result: "failed", error: options.dryRun || held ? why : `${why} It may or may not have been changed; look with --dry-run.` });
     }
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, work));
@@ -149,7 +184,9 @@ export async function runSetAudience(
   const aside = (text: string) => console.error(fmt.muted(`  ${text}`));
   if (slugs.length > 1) aside([...counts].map(([k, n]) => `${n} ${SAYS[k] ?? k}`).join(" · "));
   if (options.dryRun) aside("Dry run: nothing was changed.");
-  if (audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. A page closed here doesn't open for that decision's team or the people it asks, and a page that has no other decision stays open.");
+  if (look?.failed) console.error(fmt.error(`Could not look through every decision, so the pages it says nothing about stay open: ${look.failed}`));
+  if (look) aside("Looked through your own decisions and those of the teams you are in. A decision of any other team that shows one of these pages can't be seen from here; its readers lose a page that closes.");
+  else if (audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. A page closed here doesn't open for that decision's team or the people it asks, and a page that has no other decision stays open.");
   if (counts.get("closed")) aside("Copies kept on the way to a reader can take up to 6 minutes to go.");
-  if (counts.get("failed") || counts.get("not_found")) process.exitCode = 1;
+  if (look?.failed || counts.get("failed") || counts.get("not_found")) process.exitCode = 1;
 }
