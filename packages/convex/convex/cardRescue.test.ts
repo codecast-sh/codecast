@@ -327,6 +327,15 @@ test("a card refused between its step's end and its gate tells its presenter whe
 // A new version of a card is read by fresh readers, so the ones it replaces have nothing left to read.
 const EDIT = { question: "Ship the fee change?", check_reply: "Fixed." };
 const edit = (w: any, args: Record<string, unknown>) => w.t.mutation(api.sessionDecisions.edit, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask0", ...args });
+/** Two reader sessions the presenter has just started. */
+const started = (w: any) => w.t.run((ctx: any) => Promise.all(["cold", "record"].map(async (angle) => ({
+  angle, session: String(await ctx.db.insert("conversations", { user_id: w.ana, team_id: w.team, agent_type: "claude_code", started_at: 1, updated_at: Date.now(), message_count: 3, is_private: false, status: "active", session_id: `s-${angle}-new`, short_id: `jx7n${angle}`, parent_conversation_id: w.asker, is_subagent: true } as any)),
+})))) as Promise<Array<{ angle: string; session: string }>>;
+const register = (w: any, version: number, readers: Array<{ angle: string; session: string }>) => w.t.mutation(api.decisionReaders.registerReaders, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask0", version, readers });
+const ends = (w: any, ids: any[]) => Promise.all(ids.map(async (id) => !!(await w.get(id)).inbox_killed_at));
+const old = (w: any) => ends(w, w.readers.map((r: any) => r.conversation_id));
+const withdraw = (w: any) => w.t.run(async (ctx: any) => { await (await import("./sessionDecisions")).withdrawCore(ctx, await ctx.db.get(w.card), Date.now()); });
+const answer = (w: any) => w.t.run(async (ctx: any) => { await (await import("./sessionDecisions")).finalizeAnswer(ctx, await ctx.db.get(w.card), { status: "answered", answer_index: 1 } as any, { kind: "user", id: String(w.ana), user_id: w.ana } as any, { deliver: false }); });
 const reask = (w: any) => w.t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: "s-ask0", question: "Ship change 1?", options: [{ label: "Ship" }, { label: "No" }], report_slug: "Page01", check: true });
 
 for (const [name, verdicts, renew] of [
@@ -339,14 +348,11 @@ for (const [name, verdicts, renew] of [
     const w = await station();
     for (const [i, v] of verdicts.entries()) await w.verdict(["s-cold0", "s-record0"][i], v);
     expect((await renew(w)).check_version).toBe(3);
-    const fresh = await w.t.run((ctx: any) => Promise.all(["cold", "record"].map(async (angle) => ({
-      angle, session: String(await ctx.db.insert("conversations", { user_id: w.ana, team_id: w.team, agent_type: "claude_code", started_at: 1, updated_at: Date.now(), message_count: 3, is_private: false, status: "active", session_id: `s-${angle}-new`, short_id: `jx7n${angle}`, parent_conversation_id: w.asker, is_subagent: true } as any)),
-    })))) as Array<{ angle: string; session: string }>;
-    expect(await w.t.mutation(api.decisionReaders.registerReaders, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask0", version: 3, readers: fresh })).toMatchObject({ readers: 2 });
+    const fresh = await started(w);
+    expect(await register(w, 3, fresh)).toMatchObject({ readers: 2 });
     await w.report({});
     const stops = await w.stopDue();
-    const ended = async (id: any) => !!(await w.get(id)).inbox_killed_at;
-    expect({ stops, replaced: await Promise.all(w.readers.map((r: any) => ended(r.conversation_id))), fresh: await Promise.all(fresh.map((r) => ended(r.session))) })
+    expect({ stops, replaced: await old(w), fresh: await ends(w, fresh.map((r) => r.session)) })
       .toEqual({ stops: 2, replaced: [true, true], fresh: [false, false] });
   });
 }
@@ -385,4 +391,90 @@ test("a replaced reader seated again on the new version before its stop runs goe
   expect(await w.stopDue()).toBe(2);
   expect((await w.get(w.readers[0].conversation_id)).inbox_killed_at).toBeUndefined();
   expect((await w.get(w.readers[1].conversation_id)).inbox_killed_at).toBeGreaterThan(0);
+});
+
+for (const [name, verdicts, settle] of [
+  ["withdrawn before either reader answered", [], withdraw],
+  ["withdrawn after one reader answered", ["pass"], withdraw],
+  ["answered while it was still being read", ["pass"], answer],
+] as Array<[string, string[], (w: any) => Promise<any>]>) {
+  test(`a card ${name}, its presenter still at work: both readers end with the presenter's step`, async () => {
+    const w = await station();
+    for (const v of verdicts) await w.verdict("s-cold0", v);
+    await settle(w);
+    expect(await old(w)).toEqual([false, false]);
+    await w.report({});
+    await w.stopDue();
+    expect(await old(w)).toEqual([true, true]);
+  });
+}
+
+test("a reader of a withdrawn card that still reads another of the presenter's cards goes on", async () => {
+  const w = await station();
+  const { _id, _creationTime, ...card } = await w.get(w.card);
+  await w.t.run((ctx: any) => ctx.db.insert("session_decisions", { ...card, short_id: "sd-2", question: "Ship change 2?", readers: [w.readers[0]] }));
+  await withdraw(w);
+  await w.report({});
+  expect(await old(w)).toEqual([false, true]);
+});
+
+test("readers started again on the same version replace the first two, which are stopped", async () => {
+  const w = await station();
+  await w.verdict("s-cold0", "pass");
+  const fresh = await started(w);
+  expect(await register(w, 2, fresh)).toMatchObject({ readers: 2 });
+  await w.report({});
+  expect(await w.stopDue()).toBe(2);
+  expect(await old(w)).toEqual([true, true]);
+  expect(await ends(w, fresh.map((r) => r.session))).toEqual([false, false]);
+});
+
+test("a reader named again on the same version goes on; the one replaced is stopped", async () => {
+  const w = await station();
+  const [, record] = await started(w);
+  await register(w, 2, [{ angle: "cold", session: String(w.readers[0].conversation_id) }, record]);
+  await w.stopDue();
+  expect(await old(w)).toEqual([false, true]);
+});
+
+test("a session outside a run that starts its readers again stops nobody", async () => {
+  const w = await station();
+  await w.patch(w.asker, { parent_conversation_id: undefined });
+  const fresh = await started(w);
+  await register(w, 2, fresh);
+  expect(await w.stopDue()).toBe(0);
+  expect(await old(w)).toEqual([false, false]);
+  expect((await register(w, 1, fresh)).error).toContain("is at version 2");
+  expect(await w.stopDue()).toBe(0);
+});
+
+for (const [name, move, version] of [["became a new version", (w: any) => edit(w, EDIT), 2], ["was withdrawn", withdraw, 2]] as Array<[string, (w: any) => Promise<any>, number]>) {
+  test(`readers started for a card that ${name} before they were named get no seat and are stopped`, async () => {
+    const w = await station();
+    const fresh = await started(w);
+    await move(w);
+    expect((await register(w, version, fresh)).error).toBeString();
+    await w.stopDue();
+    expect(await ends(w, fresh.map((r) => r.session))).toEqual([true, true]);
+  });
+}
+
+test("a rescue whose second start is refused keeps the first reader's seat, so the station's end knows it for a reader", async () => {
+  const w = await station();
+  for (const r of w.readers) await w.patch(r.conversation_id, DEAD);
+  await w.t.run(async (ctx: any) => {
+    let begun = 0;
+    const insert = (table: string, doc: any) => {
+      if (table === "conversations" && ++begun === 2) throw new Error("no room");
+      return ctx.db.insert(table, doc);
+    };
+    const db = new Proxy(ctx.db, { get: (d, k) => (k === "insert" ? insert : typeof d[k] === "function" ? d[k].bind(d) : d[k]) });
+    await ((await import("./cardRescue")).move as any)._handler({ ...ctx, db }, { decision_id: w.card });
+  });
+  const born = (await w.all("conversations")).filter((c) => String(c.parent_conversation_id) === String(w.asker) && !w.readers.some((r: any) => String(r.conversation_id) === String(c._id)));
+  expect(born).toHaveLength(1);
+  expect((await w.get(w.card)).readers.map((r: any) => String(r.conversation_id))).toEqual([String(born[0]._id), String(w.readers[1].conversation_id)]);
+  await withdraw(w);
+  await w.report({});
+  expect(await ends(w, [born[0]._id])).toEqual([true]);
 });
