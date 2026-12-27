@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { HarnessCause } from "./harness.js";
-import { execFileSync } from "./proc.js";
+import { execFileSync, execSync } from "./proc.js";
 import { psCommandName } from "./processTable.js";
 
 /** "automatic": nobody asked for it. "requested": asked for from codecast (the Update button, a remote reinstall). "command": a person or agent ran cast update or cast restart. */
@@ -55,13 +55,22 @@ export async function recordedInstall<T extends { success: boolean; version?: st
 }
 
 /** The version install.sh just put on this machine, asked of the binary itself; "unknown" when it does not answer. */
-export function scriptInstalledVersion(binary = path.join(os.homedir(), ".local", "bin", "codecast")): string {
+function scriptInstalledVersion(env: NodeJS.ProcessEnv): string {
   try {
-    const out = execFileSync(binary, ["--version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" } }) as string;
+    const binary = path.join(env.HOME || os.homedir(), ".local", "bin", "codecast");
+    const out = execFileSync(binary, ["--version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, env: { ...env, CODECAST_NO_AUTO_UPDATE: "1" } }) as string;
     return out.match(/\d+\.\d+\.\d+\S*/)?.[0] ?? "unknown";
   } catch {
     return "unknown";
   }
+}
+
+/** The remote reinstall: fetch install.sh, run it, leave its line. Throws, with no line, when either fails. The script is fetched whole first, because `curl | sh` exits 0 when curl fetched nothing. */
+export async function reinstallFromScript(about: { configDir: string; from: string }, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await recordedInstall({ ...about, cause: "requested" }, async () => {
+    execSync(`script=$(curl -fsSL --proto '=https' --proto-redir '=https' https://codecast.sh/install) && printf '%s\\n' "$script" | sh`, { timeout: 120_000, stdio: "ignore", env });
+    return { success: true, version: scriptInstalledVersion(env) };
+  });
 }
 
 /** The newest line, when it is the install that brought `version`. */
