@@ -1367,7 +1367,7 @@ list each slot's holders and waiters.
 
 A fan-out takes one place for its whole round: `machine_slot="change_checks"`
 on it holds the place from before its first branch starts until its last is
-done (`stationSlot.ts withRoundPlace`). The wait has no limit, spends no
+done (`roundPlace.ts`). The wait has no limit, spends no
 station's time and never ends `no_slot`, so a round is never run short. The
 run holds nothing while its session fixes findings, while it lands, or at a
 person's answer. Waiters start in the order they came, with two exceptions:
