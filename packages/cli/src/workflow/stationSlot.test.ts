@@ -379,6 +379,23 @@ describe("machine_slot= in a flow", () => {
   });
 });
 
+test("a limit lowered while a Local CI waits holds for it: a place freed above the new limit does not start it", async () => {
+  const first = await acquireFileSlot(machineSlotDir("local_ci"), 2);
+  const second = await acquireFileSlot(machineSlotDir("local_ci"), 2);
+  let ran = false;
+  const waiting = withStationSlot(node({ timeout: 60 }), {}, async () => { ran = true; return "success"; });
+  await pollUntil(() => logs.some((l) => l.includes("waiting to run")), "it to wait", { ms: 10_000 });
+  process.env.CAST_LOCAL_CI_MAX = "1";
+  // The waiter reads the limit again every 10 s (machineSlot.ts PRESSURE_RECHECK_MS).
+  await new Promise((r) => setTimeout(r, 11_000));
+  first();
+  await new Promise((r) => setTimeout(r, 3_000));
+  expect(ran).toBe(false);
+  second();
+  expect(await waiting).toBe("success");
+  expect(ran).toBe(true);
+}, 60_000);
+
 describe("a fan-out's round place", () => {
   const SLOT = "change_checks";
   const fan = (over: Partial<WorkflowNode> = {}): WorkflowNode => ({ id: "checks", label: "Checks", shape: "component", type: "parallel_fanout", machine_slot: SLOT, ...over });
