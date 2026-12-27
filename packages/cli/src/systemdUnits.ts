@@ -34,10 +34,21 @@ export function findSystemDaemonUnit(user?: string, dir = "/etc/systemd/system")
   return daemonUnitFor(units, user ?? osUserName());
 }
 
-/** The file behind findSystemDaemonUnit's unit: the template for an instance of one. Null with no unit. */
-export function readSystemDaemonUnit(dir = "/etc/systemd/system"): string | null {
-  const unit = findSystemDaemonUnit(undefined, dir);
-  return unit ? readUnitFile(unit, dir) : null;
+/**
+ * The text of findSystemDaemonUnit's unit as systemd reads it for this user: a shared box's template says
+ * `/home/%i/.local/bin/cast` (browser/sharedHost.ts), which names nobody's cast until the instance is filled in.
+ */
+export function readSystemDaemonUnit(user?: string, dir = "/etc/systemd/system"): string | null {
+  const unit = findSystemDaemonUnit(user, dir);
+  const content = unit && readUnitFile(unit, dir);
+  // %h is the home of whoever runs the service manager, so root's here, whatever User= says.
+  return content ? fillSpecifiers(content, { instance: /@([^@/]+)\.service$/.exec(unit)?.[1], home: "/root" }) : null;
+}
+
+/** Fill in the systemd specifiers a daemon unit uses for a person: %i the instance, %I the instance unescaped, %h the manager's home. */
+export function fillSpecifiers(content: string, { instance = "", home }: { instance?: string; home: string }): string {
+  const values: Record<string, string> = { i: instance, I: instance.replace(/-/g, "/"), h: home, "%": "%" };
+  return content.replace(/%([iIh%])/g, (_all, letter: string) => values[letter]!);
 }
 
 /** A unit's file; an instance is read from its template. */
