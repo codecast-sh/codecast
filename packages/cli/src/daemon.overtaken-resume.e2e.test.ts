@@ -122,7 +122,7 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
 
   // How `cast migrate` stops a session: this machine still owns it, so only the counted stop says it is leaving.
   const panes = (id: string) => (tmuxRun(["list-sessions", "-F", "#{session_name} #{@codecast_session_id}"]).stdout?.toString() ?? "").split("\n").filter((l) => l.includes(` ${id}`));
-  type Move = { quiesce: (id: string, named?: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; onExport: (hook: () => Promise<void>) => void };
+  type Move = { quiesce: (id: string, named?: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; command: (name: string, args: object) => Promise<unknown>; onExport: (hook: () => Promise<void>) => void };
   const quiesced = async (run: (move: Move) => Promise<void>) => {
     const reports: string[] = [], at = new Date().toISOString();
     let repairs = 0, exporting = async () => {};
@@ -140,11 +140,12 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     fs.writeFileSync(configPath, JSON.stringify({ convex_url: url, site_url: url, auth_token: "t", user_id: "u" }));
     setSyncServiceForTests(new Proxy({}, { get: (_t, k) => k === "then" ? undefined : async () =>
       k === "getConversationOwnerInfo" ? { ownerDeviceId: deviceId(), ownerIsRemote: false } : null }) as any);
+    const command: Move["command"] = (name, args) => executeRemoteCommandForTests(`cmd-${name}`, name, { convex_url: url, site_url: url, auth_token: "t" } as any, JSON.stringify(args));
     try {
       await run({
+        command,
         quiesce: async (id, named = id) => {
-          await executeRemoteCommandForTests("cmd-q", "quiesce_session", { convex_url: url, site_url: url, auth_token: "t" } as any,
-            JSON.stringify({ conversation_id: `conv-${id}`, session_id: named, mode: "force" }));
+          await command("quiesce_session", { conversation_id: `conv-${id}`, session_id: named, mode: "force" });
           expect(reports.join()).toContain("quiesced");
         },
         // As delivery and resume_session do it: the real resume, then the real repair.
@@ -207,19 +208,19 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     }), 90_000);
   }
 
+  const copyId = (id: string) => {
+    const file = path.join(process.env.CODECAST_DIR!, "conversations.json");
+    const cache: Record<string, string> = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf-8")) : {};
+    return Object.keys(cache).find((k) => k !== id && cache[k] === `conv-${id}`);
+  };
   // A forked session's first resume runs a copy under a new id, and the server names that one from then on.
   for (const [when, names] of [["after its last look", "new"], ["while its agent boots", "new"], ["while its agent boots", "old"]] as const) {
     test(`a forked session quiesced by its ${names} id ${when}: nothing starts it again`, () => bootingForever(() => quiesced(async ({ quiesce, deliver, repairs }) => {
       const id = newSession(`forked-${crypto.randomUUID()}-${crypto.randomUUID()}`), booting = when === "while its agent boots";
-      const copyId = () => {
-        const file = path.join(process.env.CODECAST_DIR!, "conversations.json");
-        const cache: Record<string, string> = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf-8")) : {};
-        return Object.keys(cache).find((k) => k !== id && cache[k] === `conv-${id}`);
-      };
       const stall = booting ? null : stallFirst("afterLook");
       const only = deliver(id);
-      await waitFor(() => (stall ? stall.reached() : !!copyId() && launches(copyId()!) === 1), { timeoutMs: 20_000 });
-      const copy = copyId()!, before = booting ? 1 : 0;
+      await waitFor(() => (stall ? stall.reached() : !!copyId(id) && launches(copyId(id)!) === 1), { timeoutMs: 20_000 });
+      const copy = copyId(id)!, before = booting ? 1 : 0;
       ids.push(copy);
       if (booting) await new Promise((r) => setTimeout(r, 4_000)); // registered, still booting
       await quiesce(id, names === "new" ? copy : id);
@@ -230,6 +231,26 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
       expect(launches(copy)).toBe(before);
       expect(panes(copy)).toEqual([]);
     })), 90_000);
+  }
+
+  for (const via of ["a delivery", "resume_session"] as const) {
+    test(`a forked session asked for by its new id through ${via} while its first resume launches: one agent`, () => quiesced(async ({ deliver, command }) => {
+      const id = newSession(`forked-${crypto.randomUUID()}-${crypto.randomUUID()}`), stall = stallFirst("afterLook");
+      const first = deliver(id, "Hostname check waiting"); // only this one has a title, so tmux would not refuse the second's pane
+      await waitFor(stall.reached, { timeoutMs: 20_000 });
+      const copy = copyId(id)!;
+      ids.push(copy);
+      const second = via === "a delivery"
+        ? resumeOrRepair(copy, () => h.autoResumeSession(copy, "", {}, cwd, `conv-${id}`, "claude", { userInitiated: true }), async () => false)
+        : command("resume_session", { conversation_id: `conv-${id}`, session_id: copy, project_path: cwd, agent_type: "claude", user_initiated: true });
+      await new Promise((r) => setTimeout(r, 3_000));
+      expect(launches(copy)).toBe(0);
+      stall.open();
+      expect(await first).toBe("resumed");
+      await second;
+      expect(launches(copy)).toBe(1);
+      expect(panes(copy).length).toBe(1);
+    }), 90_000);
   }
 
   test("after its last look: the guard is held through the launch, so the later one waits", async () => {
