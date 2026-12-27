@@ -169,7 +169,7 @@ export async function findRoleRoutineInAnyStatus(ctx: { db: any }, role: { _id: 
 // morning, controllable on the role's page like its check. The run reads the
 // people's goals and sessions through `cast brief` and sends each person ONE
 // card they answer in a line (`cast decide --to`, a form with one text field).
-export const ROLE_AGENDA_TITLE = "Morning agenda";
+export { ROLE_AGENDA_TITLE } from "./agentTaskRows";
 export const ROLE_AGENDA_EVERY_MS = 24 * 60 * 60 * 1000;
 export const ROLE_AGENDA_HOUR_LOCAL = 9;
 export const ROLE_AGENDA_PROMPT = [

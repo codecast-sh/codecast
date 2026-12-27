@@ -18,7 +18,7 @@ import {
 import { hideViewerClosesOnWake } from "./lib/viewerTriage";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { insertRiskResendPendingMessage, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { insertRiskResendPendingMessage, rearmTriggersOnWake, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { isConversationSafetyBlocked } from "./conversationSafety";
 
 export const EXECUTION_PROTOCOL_VERSION = 1 as const;
@@ -1784,7 +1784,7 @@ export async function startDeliveryInDb(
   // definition — clear any kill/dismiss stamps it still carries (the fenced
   // twin of the legacy status path's revival). A fenced delivery that outlived
   // a kill otherwise runs a session the record still calls retired.
-  await reviveConversationOnDelivery(ctx, head.conversation_id);
+  await reviveConversationOnDelivery(ctx, head.conversation_id, message);
   return startedPermitWire({ ...attempt, state: "delivery-started" });
 }
 
@@ -2096,6 +2096,7 @@ export async function abandonAmbiguousAndResendInDb(
     quiet: message.quiet,
     resendOfDeliveryId: fence.deliveryId,
   });
+  await rearmTriggersOnWake(ctx, conversation, message);
   // The same hide rule as the send it resends (enqueuePendingMessage): wakeHideFields.
   await ctx.db.patch(fence.conversationId, {
     updated_at: fence.now,
