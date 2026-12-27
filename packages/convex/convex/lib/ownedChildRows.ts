@@ -6,7 +6,9 @@ import type { Id } from "../_generated/dataModel";
 import { ridesParentCard } from "@codecast/shared/contracts";
 import { isAdoptedChild } from "../inboxFilters";
 import { inboxOwnersOf } from "./inboxOwners";
-import type { TeamFeedFilter } from "../privacy";
+import { isExpiredTemporary, teamReadLevelMemo } from "../privacy";
+import { sessionOwnerRow } from "../sessionOwners";
+import { mayBeTeamOwned } from "./viewerTriage";
 
 // The children a listed row's read takes (newest by creation), and the cap on
 // the adopted workers it reads past them. The web nest keeps the same set
@@ -72,7 +74,7 @@ export async function sentOnParentCard(ctx: any, conv: any, userId: Id<"users">,
 
 // Debug-only cost knobs for the temporary timing harness (debugTmp.ts): each
 // flag skips one class of per-row reads so their cost can be measured from
-// outside (Date.now() is frozen inside a query). Production callers pass only adopted and listed.
+// outside (Date.now() is frozen inside a query). Production callers pass only adopted.
 export type InboxEnrichSkip = {
   children?: boolean;
   /** The adopted workers past a full children page: only a read that draws
@@ -80,19 +82,31 @@ export type InboxEnrichSkip = {
   adopted?: boolean;
   auq?: boolean;
   refs?: boolean;
-  /** Whether a child may be shown to this viewer at all (the scan's listed):
-   *  the team board's, whose rows' children carry a sharing level of their own. */
-  listed?: (child: any) => Promise<boolean>;
 };
 
-/** Whether a viewer may be shown a row at all. On a team's list a teammate's
- *  session, a child included, passes the team's own listing rule. */
+/** Which of the sessions linked to a listed row (its children, a handoff) a
+ *  viewer may be shown: the ones they run, the ones they own, and the ones a
+ *  team of theirs is shown. Each passes on its own, never on the row's word. */
 export function listingRule(
-  teamFilter: Pick<TeamFeedFilter, "isVisible"> | null,
-  viewerId: unknown,
-  ownerRowFor: (conv: any) => Promise<any | null>,
+  ctx: { db: any },
+  viewerId: Id<"users">,
+  // The scan's own reads, where the caller has them.
+  known: { ownerRowFor?: (conv: any) => Promise<any | null>; teamLevel?: ReturnType<typeof teamReadLevelMemo> } = {},
 ): (conv: any) => Promise<boolean> {
-  return async (c) => !teamFilter || String(c.user_id) === String(viewerId) || teamFilter.isVisible(c) || !!(await ownerRowFor(c));
+  const teamLevel = known.teamLevel ?? teamReadLevelMemo(ctx, viewerId);
+  // No owner_user_id and no owning team means no owner rows at all (syncPrimaryOwnerCache).
+  const ownerRowFor = known.ownerRowFor ?? (async (c: any) =>
+    c.owner_user_id || mayBeTeamOwned(c) ? sessionOwnerRow(ctx, c._id, viewerId, c) : null);
+  return async (c) => String(c.user_id) === String(viewerId) || String(c.owner_user_id) === String(viewerId)
+    || (!isExpiredTemporary(c) && ((await teamLevel(c)) !== "none" || !!(await ownerRowFor(c))));
+}
+
+/** The plan handoff a row points to: the first of `children` its viewer may be shown. */
+export async function listedHandoff(children: any[], listed: (conv: any) => Promise<boolean>): Promise<{ _id: string; title?: string } | undefined> {
+  for (const c of children) {
+    if (c.parent_message_uuid === "plan-handoff" && !c.is_subagent && (await listed(c))) return { _id: c._id.toString(), title: c.title };
+  }
+  return undefined;
 }
 
 // An inbox row spells every absent optional as null, the spelling the
