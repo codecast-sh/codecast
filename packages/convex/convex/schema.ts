@@ -5064,6 +5064,7 @@ export default defineSchema({
       v.literal("decision_waiting"),
       // A comment in the thread of a decision the recipient owns or takes part in (decisionThread.ts).
       v.literal("decision_comment"),
+      v.literal("decision_time_moved"),
       // Finding a team by work email (teamDiscovery.ts): someone asked to
       // join (to its admins), and an admin let them in (to them).
       v.literal("team_join_request"),
@@ -5519,6 +5520,13 @@ export default defineSchema({
     // inside the blocking tiers; unset counts as the middle.
     impact: v.optional(v.number()),
     impact_reason: v.optional(v.string()),
+    // The time it is good until and what happens without an answer (shared/contracts/decisionUntil.ts).
+    until: v.optional(v.object({
+      at: v.number(),
+      then: v.optional(v.string()),
+      moved_from: v.optional(v.number()),
+      told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), at: v.number() })),
+    })),
     // answered / dismissed are the human's verdicts; withdrawn is the agent taking its own question back
     // (`cast decide cancel`): the facts changed and there is nothing left to decide. checking: written by a session
     // and not yet read by its independent readers (lib/cardReaders.ts); nobody is asked until both pass the current

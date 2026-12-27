@@ -89,6 +89,7 @@ function factsOf(d: Doc<"session_decisions">): CardFacts {
     reask: d.reask,
     created_at: d.created_at,
     resolved_at: d.resolved_at,
+    until_at: d.until?.at,
     group: groupOf(d),
     answer_label: label ?? d.answer_text,
     resolved_by_person: !!d.resolved_by && (!by?.kind || by.kind === "user"),
@@ -139,13 +140,15 @@ export async function staleCardsOf(ctx: Ctx, personId: Id<"users">, from: number
 
 /** `cast decide stale`'s read: one window of the caller's stale cards, or (--user) a member's of a team they administer. */
 export const forCli = query({
-  args: { api_token: v.string(), user: v.optional(v.string()), from: v.number(), to: v.number(), pending: v.optional(v.boolean()) },
+  args: { api_token: v.string(), user: v.optional(v.string()), from: v.number(), to: v.number(), pending: v.optional(v.boolean()), time_passed: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
     const person = await personFor(ctx, auth.userId, args.user);
     if ("error" in person) return person;
     const { read, stale, now } = await staleCardsOf(ctx, person._id, args.from, args.to, !!args.pending, auth.userId);
-    return { person: { name: await personNamer(ctx, auth.userId).name(person) }, now, read, stale };
+    // A cast from before this kind breaks on one it does not know, so only one that asks for it gets it.
+    const known = args.time_passed ? stale : stale.filter((s) => s.kind !== "time_passed");
+    return { person: { name: await personNamer(ctx, auth.userId).name(person) }, now, read, stale: known };
   },
 });

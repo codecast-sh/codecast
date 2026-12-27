@@ -113,6 +113,15 @@ describe("isTypedWords", () => {
     expect(classifyStaleCards([hidden], now)).toEqual([{ id: "sd-1", short_id: "sd-1", kind: "hidden_waiting", from: now, until: now }]);
   });
 
+  test("a card is stale from the time it gave for an answer until it closes, or until now", () => {
+    const now = T0 + 10 * H;
+    const waiting = card({ id: "sd-1", status: "pending", resolved_at: undefined, until_at: T0 + 3 * H });
+    const closed = card({ id: "sd-2", question: "Another one?", resolved_at: T0 + 5 * H, until_at: T0 + 3 * H });
+    const inTime = card({ id: "sd-3", question: "A third?", resolved_at: T0 + 2 * H, until_at: T0 + 3 * H });
+    const ahead = card({ id: "sd-4", question: "A fourth?", status: "pending", resolved_at: undefined, until_at: now + H });
+    expect(classifyStaleCards([waiting, closed, inTime, ahead], now).map((s) => [s.id, s.kind, s.from, s.until])).toEqual([["sd-1", "time_passed", T0 + 3 * H, now], ["sd-2", "time_passed", T0 + 3 * H, T0 + 5 * H]]);
+  });
+
   test("a card that never reached a queue is never stale", () => {
     const first = card({ id: "sd-1", answer_label: "Approve" });
     const checking = card({ id: "sd-2", status: "checking", created_at: T0 + 2 * H, resolved_at: undefined, task_closed_at: T0, hidden_now: true });
@@ -126,6 +135,10 @@ test("isApproval reads the words that let work go ahead", () => {
 });
 
 describe("staleDays", () => {
+  test("a kind this cast does not know, from a newer server, is left out", () => {
+    expect(staleDays([{ id: "sd-1", kind: "someday" as any, from: T0, until: T0 }], T0, T0).map((d) => d.total)).toEqual([0]);
+  });
+
   test("a card counts on every local day it was stale, once per day across kinds", () => {
     const since = T0 - 24 * H;
     const now = T0 + 48 * H;
@@ -135,7 +148,7 @@ describe("staleDays", () => {
       { id: "b", short_id: "sd-2", kind: "hidden_waiting", from: now, until: now },
     ], since, now);
     expect(days.map((d) => [d.day, d.total])).toEqual([["2026-12-09", 0], ["2026-12-10", 1], ["2026-12-11", 1], ["2026-12-12", 1]]);
-    expect(days[1].kinds).toEqual({ reasked: ["sd-1"], dismissed_settled: [], pending_on_closed_task: ["sd-1"], hidden_waiting: [] });
+    expect(days[1].kinds).toEqual({ reasked: ["sd-1"], dismissed_settled: [], pending_on_closed_task: ["sd-1"], time_passed: [], hidden_waiting: [] });
     expect(days[3].kinds.hidden_waiting).toEqual(["sd-2"]);
   });
 
