@@ -31,9 +31,9 @@ async function world() {
     conversation_id: ids.conv, session_id: "s1", user_id: ids.ada, asked_user_ids: [ids.ada], short_id: "sd-1",
     question: "Which flowers?", options: [{ label: "Tulips" }, { label: "Roses" }], blocking: true, created_at: NOW, status: "pending", ...over,
   } as any));
-  const send = (id: unknown, fields: Record<string, unknown>) => t.withIdentity({ subject: `${ids.ada}|session` }).mutation(api.dispatch.dispatch, {
+  const send = (id: unknown, fields: Record<string, unknown>, chosen = false) => t.withIdentity({ subject: `${ids.ada}|session` }).mutation(api.dispatch.dispatch, {
     action: "answerDecision",
-    args: [String(id), fields.status === "dismissed" ? { dismiss: true } : { index: fields.answer_index }],
+    args: [String(id), fields.status === "dismissed" ? { dismiss: true } : { index: fields.answer_index, json: fields.answer_json, ...(chosen ? { chosen } : {}) }],
     patches: { session_decisions: { [String(id)]: { resolved_at: NOW + 5000, ...fields } } },
   });
   const row = (id: any): Promise<any> => t.run((ctx) => ctx.db.get(id));
@@ -82,6 +82,41 @@ test("a changed answer takes its own route, and says what it replaces", async ()
   await send(id, { status: "answered", answer_index: 0 });
   expect((await row(id)).answered_by).toEqual({ kind: "user", id: String(ada) });
   expect(await messages()).toHaveLength(2);
+});
+
+test("the same answer arriving again delivers nothing more", async () => {
+  const { card, send, messages, mark } = await world();
+  const id = await card();
+  const answers = async () => (await messages()).map((m: any) => parseDecisionAnswer(m.content)?.answer);
+  const first = { status: "answered", answer_index: 0, answered_by: mark };
+  await send(id, first);
+  await send(id, first);
+  expect(await answers()).toEqual(["Tulips"]);
+  const change = { ...first, answer_index: 1 };
+  await send(id, change);
+  await send(id, change);
+  expect(await answers()).toEqual(["Tulips", "Roses"]);
+  await send(id, first);
+  expect(await answers()).toEqual(["Tulips", "Roses", "Tulips"]);
+});
+
+test("confirming an answer marked unconfirmed is delivered once", async () => {
+  const { t, card, send, row, messages, mark } = await world();
+  const id = await card({
+    kind: "form", options: [], form: { fields: [{ key: "bed", label: "Bed", type: "select", options: ["North", "South"] }] },
+    status: "answered", answer_json: { bed: "North" }, answer_unconfirmed: ["bed"], answered_by: mark,
+  });
+  // Still marked: an answer that may be untouched confirms nothing.
+  await send(id, { status: "answered", answer_json: { bed: "North" }, answered_by: mark });
+  expect((await row(id)).answer_unconfirmed).toEqual(["bed"]);
+  const before = (await messages()).length;
+  const confirm = { status: "answered", answer_json: { bed: "North" }, answered_by: mark };
+  await send(id, confirm, true);
+  await send(id, confirm, true);
+  expect((await row(id)).answer_unconfirmed).toBeUndefined();
+  const sent = (await messages()).slice(before).map((m: any) => parseDecisionAnswer(m.content)?.detail);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("confirms my earlier answer");
 });
 
 test("a dismissal keeps its route and delivers nothing; a silent card delivers nothing either", async () => {
