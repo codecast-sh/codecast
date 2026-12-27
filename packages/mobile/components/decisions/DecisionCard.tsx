@@ -17,6 +17,7 @@ import { themedStyles, useTheme } from '@/constants/Theme';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
+import { UntilNote } from '@/components/decisions/UntilNote';
 import { AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { PageEmbed } from '@/components/PageEmbed';
 import { decisionWords } from '@codecast/shared/contracts/changeCard';
@@ -178,6 +179,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
+        <UntilNote row={row} />
         {box.field && !planOfDecision(row) ? (
           <View style={styles.dockWords}>
             <TextInput
@@ -246,6 +248,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
       ) : (
         <>
           {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          <UntilNote row={row} />
           {row.unpassed ? <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text> : null}
           {words && !row.report_slug ? (
             <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>

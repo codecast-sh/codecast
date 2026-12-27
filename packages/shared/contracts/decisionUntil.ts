@@ -106,3 +106,12 @@ export function untilWords(until: DecisionUntil | null | undefined, now: number,
   const lead = ["This time has passed. You can still answer, but it may be too late for part of it.", until.told ? TOLD_WORDS[until.told.to] : ""].filter(Boolean).join(" ");
   return { passed, lead, short: "Time passed", ...extra };
 }
+
+/** Everything about a card's time that a screen draws, for the wake signature of a list that holds many cards. */
+export const untilSig = (until: DecisionUntil | null | undefined): string => (until ? [until.at, until.then ?? "", until.moved_from ?? "", until.told?.to ?? ""].join("\u0001") : "");
+
+/** A card's time as a list row says it, while the card is open: null when it is settled or shows nothing. */
+export function untilShort(card: { status?: string; until?: DecisionUntil | null }, now: number): { text: string; passed: boolean } | null {
+  const words = card.status === undefined || card.status === "pending" || card.status === "checking" ? untilWords(card.until, now) : null;
+  return words && { text: words.short, passed: words.passed };
+}
