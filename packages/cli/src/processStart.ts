@@ -19,13 +19,19 @@ function procStart(pid: number): string | null {
   }
 }
 
+/** `ps`'s word for when `pid` started. It prints local time in the caller's language: both are fixed, or a trip or
+ *  summer time would make a live holder read as a stranger. */
+export function psStart(pid: number, env: NodeJS.ProcessEnv = process.env): string | null {
+  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, env: { ...env, LC_ALL: "C", TZ: "UTC" } });
+  return (out.stdout ?? "").trim() || null;
+}
+
 /** When `pid` started, or null when nothing says (it is gone, or ps did not answer). */
 export function processStartOf(pid: number, now = Date.now()): string | null {
   if (process.platform === "linux") return procStart(pid);
   const known = asked.get(pid);
   if (known && now - known.at < KEEP_MS) return known.start;
-  const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
-  const start = (out.stdout ?? "").trim() || null;
+  const start = psStart(pid);
   asked.set(pid, { at: now, start });
   return start;
 }
