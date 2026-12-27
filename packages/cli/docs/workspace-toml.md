@@ -31,6 +31,23 @@ Paths relative to the main checkout. Use it for the files a worktree must own:
 `.env`, credentials, local certificates. A missing source is skipped, and a file
 already present in the worktree is never overwritten.
 
+A written list is the whole list: `copy = []` copies none of the files
+detection would pick. Leave the key out to keep detection's list (the `.env`
+family, or `.wt-setup-files`). The other `[setup]` lists still read an empty
+array as missing. Agent context files (`CLAUDE.local.md`, `.mcp.json`, an
+untracked skill) are added to any list, an empty one included. The daemon's
+older fallback route (a plain `git worktree add`) follows a written list too,
+whatever its length, and copies nothing when this file is there but cannot be
+read; only with no file, or no `copy` key, does it take `.wt-setup-files` or
+the `.env` family.
+
+`cast ws heal` copies by the list the project names at the time of the repair,
+read from this file (or, for a worktree a cloud start made, the input the start
+sent), not by the list saved when the worktree was made, so a file the project
+stopped naming does not come back. Its setup commands, ports and env stay as
+saved. When the file cannot be read, the repair copies nothing, says which file,
+and goes on. A repair never removes a file already in the worktree.
+
 The repo-root `.wt-setup-files` convention is still the include list: when that
 file exists, detection reads its lines (one path per line, `#` comments allowed)
 into `copy`. Write the manifest's `copy` only to override it.

@@ -62,6 +62,41 @@ export function parseManifest(filePath: string): WorkspaceManifest | null {
   return parseManifestText(text, filePath);
 }
 
+/** What is at a manifest's path: nothing, a file that cannot be read, or a manifest. */
+export type ManifestRead =
+  | { kind: "missing" }
+  | { kind: "unreadable" }
+  | { kind: "read"; manifest: WorkspaceManifest };
+
+/**
+ * Read the manifest at `filePath`, telling a missing file from one that is there but cannot be read: a folder at the
+ * path, no permission on it or on a folder above it (where existsSync answers false), broken TOML, a key this cast does
+ * not know. Only a path that is not there, or that has a file where a folder should be, counts as missing. The answer
+ * never carries the file's contents or the parser's text, so a caller can name the file and nothing more.
+ */
+export function readManifestFile(filePath: string): ManifestRead {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? { kind: "missing" } : { kind: "unreadable" };
+  }
+  if (!stat.isFile()) return { kind: "unreadable" };
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, "utf-8");
+  } catch {
+    return { kind: "unreadable" };
+  }
+  try {
+    return { kind: "read", manifest: parseManifestText(text, filePath) };
+  } catch (err) {
+    if (err instanceof ManifestError) return { kind: "unreadable" };
+    throw err;
+  }
+}
+
 /** Parse a manifest from in-memory text (no filesystem). Used by tests. */
 export function parseManifestText(text: string, filePath?: string): WorkspaceManifest {
   let raw: unknown;
@@ -407,6 +442,8 @@ function validateSetup(raw: unknown, file?: string): SetupSpec {
     install: validateStringArray(raw["install"], "setup.install", file),
     generate: validateStringArray(raw["generate"], "setup.generate", file),
     migrate: validateStringArray(raw["migrate"], "setup.migrate", file),
+    // A written list, empty included, is the project's whole copy list; only a missing key leaves it to detection.
+    ...(raw["copy"] !== undefined ? { copyWritten: true as const } : {}),
   };
 }
 

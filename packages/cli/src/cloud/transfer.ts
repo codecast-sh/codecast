@@ -389,7 +389,10 @@ export const DANGLING_SEED_REFS_SCRIPT =
 
 /** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
 export function namedCopyEntries(root: string): string[] {
-  const named = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup.copy ?? [];
+  const setup = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup;
+  // A written list is the whole answer, `copy = []` (copy none) included; only a missing key falls to .wt-setup-files.
+  if (setup?.copyWritten) return setup.copy;
+  const named = setup?.copy ?? [];
   if (named.length) return named;
   return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
 }

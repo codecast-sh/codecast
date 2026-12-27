@@ -50,7 +50,22 @@ describe("mergeManifests", () => {
     ]);
   });
 
-  test("absent (empty) override array keeps detection's value", () => {
+  test("a written copy = [] copies none; the other lists cannot say none and keep detection's", () => {
+    const base: WorkspaceManifest = {
+      ...emptyManifest(),
+      setup: { copy: [".env"], share: [], install: ["bun install"], generate: [], migrate: [] },
+    };
+    const override: WorkspaceManifest = {
+      ...emptyManifest(),
+      setup: { copy: [], share: [], install: [], generate: [], migrate: [], copyWritten: true },
+    };
+    const merged = mergeManifests(base, override);
+    expect(merged.setup.copy).toEqual([]);
+    expect(merged.setup.install).toEqual(["bun install"]);
+    expect("copyWritten" in merged.setup).toBe(false);
+  });
+
+  test("a missing key (an empty array the parser did not mark as written) keeps detection's value", () => {
     const base: WorkspaceManifest = {
       ...emptyManifest(),
       setup: { copy: [".env"], share: [], install: ["bun install"], generate: [], migrate: [] },
