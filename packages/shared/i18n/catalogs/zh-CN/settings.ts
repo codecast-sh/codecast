@@ -197,6 +197,13 @@ export const settingsZhCN: Record<string, string> = {
   "Claim": "认领",
   "Could not claim username": "无法认领该用户名",
 
+  // Change runs (Settings > Daemon)
+  "Change runs": "变更运行",
+  "A change run typechecks, tests and reviews its change on one machine.": "每次变更运行都会在一台设备上对变更进行类型检查、测试和审查。",
+  "Checked at once": "同时检查数",
+  "A run sent here is refused as it starts, with the machines that take one.": "发到此设备的运行会在启动时被拒绝，并列出可接收的设备。",
+  "Further runs wait in line, and each run's page shows its place.": "其余运行会排队等候，每次运行的页面会显示其排队位置。",
+
   // Telemetry opt-out (Settings > Profile > Privacy)
   "Privacy": "隐私",
   "Turn off telemetry": "关闭遥测",
