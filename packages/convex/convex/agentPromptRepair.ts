@@ -1,3 +1,4 @@
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import { formatSessionMessage } from "./pendingMessages";
@@ -119,6 +120,7 @@ export const repair = internalMutation({
       await ctx.db.patch(patch.message._id, { content: patch.content, ...patch.nav });
       await updateMirroredMessage(ctx, patch.message, { content: patch.content });
     }
+    if (patches.length) await forgetNarrative(ctx, child._id);
     if (patches.length) await ctx.db.patch(child._id, { transcript_revision: (child.transcript_revision ?? 0) + 1 });
     return { dry_run: false, changed: patches.length };
   },

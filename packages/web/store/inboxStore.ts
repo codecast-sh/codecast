@@ -2036,6 +2036,8 @@ import { showsModern } from "../lib/modernStyle";
 export type AnchorPanelTarget = { kind: "anchor"; id: string } | { kind: "session"; id: string };
 
 export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionStarts").StartsClientUI & import("../lib/recapSetting").RecapClientUI & {
+  /** The session overview beside each conversation: open until the person closes it, then closed until they open it. */
+  overview_open?: boolean;
   theme?: "light" | "dark";
   // Sessions whose canvas is on (lib/sessionCanvas): conversation id → the
   // page the person pinned, null for "the latest page". Absent is off.

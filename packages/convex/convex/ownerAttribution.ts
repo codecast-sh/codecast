@@ -9,6 +9,7 @@
 // owner changes hands, so the fact lives on the row and no later owner change
 // can move it.
 
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { v } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 import { internalMutation } from "./functions";
@@ -51,6 +52,8 @@ export async function stampPriorOwnerPage(ctx: { db: any; scheduler?: any }, arg
     let revision = conv?.transcript_revision ?? 0;
     for (const m of stale) await ctx.db.patch(m._id, { from_user_id: args.user_id, transcript_revision: ++revision });
     if (conv) await ctx.db.patch(conv._id, { transcript_revision: revision });
+    // The overview's kept lines name no sender, which reads as the owner: now the wrong one.
+    await forgetNarrative(ctx, args.conversation_id);
   }
   if (!page.isDone) {
     await ctx.scheduler.runAfter(0, nextPage, { ...args, cursor: page.continueCursor });

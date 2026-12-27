@@ -1,3 +1,4 @@
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { noteWriteCause } from "./lifecycleEvents";
 import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
@@ -62,6 +63,7 @@ export const deleteImportNoticeMessages = internalMutation({
     );
     if (!args.dry_run) {
       for (const m of notices) await ctx.db.delete(m._id);
+      for (const id of new Set(notices.map((m) => m.conversation_id))) await forgetNarrative(ctx, id);
     }
     return {
       scanned: candidates.length,
@@ -712,6 +714,7 @@ export async function deleteConversationBySessionIdCore(
     .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .take(500);
   for (const m of msgs) await ctx.db.delete(m._id);
+  await forgetNarrative(ctx, conv._id);
   // Drop the conversation only once its messages are drained, so a caller
   // can loop until done without orphaning rows past the per-call batch.
   const done = msgs.length < 500;
@@ -766,6 +769,7 @@ export const deleteCursorConversationsWithMessages = mutation({
         await ctx.db.delete(msg._id);
         messagesDeleted++;
       }
+      await forgetNarrative(ctx, conv._id);
       await ctx.db.delete(conv._id);
     }
 

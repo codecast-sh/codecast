@@ -24,6 +24,7 @@ import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } fro
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
+import { scheduleNarrativeRefresh } from "./lib/sessionNarrativeTrigger";
 import { releaseDecisionPushes } from "./lib/decisionPush";
 
 // A status CHANGE is the entry point to the needs-input push (see
@@ -979,6 +980,8 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
     await closeSessionRepliesAfterTurn(ctx, args.conversation_id);
     // A floor it held in a chat round and ended its turn without answering: passed.
     await onRoundTurnEnded(ctx, args.conversation_id);
+    // The overview someone reads beside it catches up (sessionNarratives.ts).
+    await scheduleNarrativeRefresh(ctx, args.conversation_id);
     // A session working toward a goal has this turn judged (sessionGoals.ts).
     if (!args.session_boundary) {
       // A re-published settle carries its old stamp, so the stamp names the turn only when it advanced.

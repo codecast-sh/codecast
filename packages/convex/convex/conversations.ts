@@ -1,3 +1,4 @@
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
@@ -7751,6 +7752,7 @@ export const deleteByProjectHash = mutation({
       .take(50);
 
     for (const m of msgs) await ctx.db.delete(m._id);
+    await forgetNarrative(ctx, convId);
 
     const hasMoreMsgs = await ctx.db
       .query("messages")
