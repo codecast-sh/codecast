@@ -21,6 +21,7 @@ import type { WaitingOn } from "./waitingOn";
 import { openTasksVouchForWaiting } from "./openTasks";
 import {
   isArmedTrigger,
+  isSpawnOnlyTrigger,
   runningWorkflowName,
   serverParkOf,
   sleepingWakeOf,
@@ -312,12 +313,12 @@ function prEnded<T extends DormantTriggerRow>(input: SessionActivityInput<T>, pr
 }
 
 /** The armed pull request event triggers into the session, each with the stage it waits on and its PR. */
-function prTriggersOf(triggers: DormantTriggerRow[]): Array<{ stage: ShipStage; pr: PrRef }> {
+function prTriggersOf(triggers: DormantTriggerRow[], session?: Pick<DormantWakeSession, "agent_task_id">): Array<{ stage: ShipStage; pr: PrRef }> {
   const out: Array<{ stage: ShipStage; pr: PrRef }> = [];
   for (const r of triggers) {
     const filter = r.task.event_filter;
     const stage = filter ? EVENT_STAGE[filter.event_type] : undefined;
-    if (!stage || !filter?.pr_number || !isArmedTrigger(r)) continue;
+    if (!stage || !filter?.pr_number || !isArmedTrigger(r) || isSpawnOnlyTrigger(r, session)) continue;
     out.push({ stage, pr: { repository: filter.repository ?? null, number: filter.pr_number } });
   }
   return out;
@@ -336,7 +337,7 @@ function shipOfTriggers<T extends DormantTriggerRow>(input: SessionActivityInput
   const own = ownPrOf(input);
   if (!own || prEnded(input, own)) return null;
   let best: ShipInput | null = null;
-  for (const { stage, pr } of prTriggersOf(input.triggers)) {
+  for (const { stage, pr } of prTriggersOf(input.triggers, input.row)) {
     if (!samePr(pr, own)) continue;
     if (!best || STAGE_ORDER.indexOf(stage) < STAGE_ORDER.indexOf(best.stage)) best = { stage, pr: `#${pr.number}` };
   }
@@ -346,7 +347,7 @@ function shipOfTriggers<T extends DormantTriggerRow>(input: SessionActivityInput
 /** An armed trigger on a pull request that is not this session's own and has not ended: what it waits on. */
 function otherPrWaitOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>): PrRef | null {
   const own = ownPrOf(input);
-  return prTriggersOf(input.triggers).map((t) => t.pr).find((pr) => !(own && samePr(pr, own)) && !prEnded(input, pr)) ?? null;
+  return prTriggersOf(input.triggers, input.row).map((t) => t.pr).find((pr) => !(own && samePr(pr, own)) && !prEnded(input, pr)) ?? null;
 }
 
 // ── The split ────────────────────────────────────────────────────────────────
