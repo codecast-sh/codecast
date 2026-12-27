@@ -57,6 +57,9 @@ export const deviceSettingsValidator = v.object({
   // This machine's `subagents.per_machine` (0 = no limit): the limit every
   // worker counting against it is judged by, whoever spawned it (subagentFleet.ts).
   subagents_per_machine: v.optional(v.number()),
+  // Change runs this machine has in their check round at once (its `change_checks.per_machine`, or its default from
+  // memory; cli machineCaps.ts). The machine holds its own line; the server reads only 0, which takes no such run.
+  change_checks_per_machine: v.optional(v.number()),
 });
 
 // Daemon-reported model inventory for dynamic clients (opencode/pi): each

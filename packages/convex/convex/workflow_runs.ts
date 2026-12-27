@@ -45,7 +45,7 @@ import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphVali
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { notStarted } from "./lineRefusal";
 import { flowAgents } from "./lib/linePlacement";
-import { placeNamedRun, unfitFor } from "./runPlacement";
+import { placeNamedRun, roundFirstOf, roundRefusal, takesRound, unfitFor } from "./runPlacement";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
@@ -932,18 +932,23 @@ export const createFromCli = mutation({
     const lineRun = isLineRunSlug(args.workflow_name) || !!workflowRow?.serves?.length;
     // Every agent its stations start, in the graph it starts on: a machine that cannot start one of them takes no part of the run.
     const pin = await versionToPin(ctx, workflowDocId, args.workflow_version_id);
-    const needs = flowAgents((await graphOfVersion(ctx, pin))?.nodes ?? workflowRow?.nodes);
+    const startNodes: any[] | undefined = (await graphOfVersion(ctx, pin))?.nodes ?? workflowRow?.nodes;
+    const needs = flowAgents(startNodes);
+    const rounds = takesRound(startNodes);
     // The asking machine, where a detached run stays when no pool takes it: held from line runs by an operator, or
     // without a sign-in one of its agents needs, it is no place for this run.
     if (args.place_device && !args.detach) throw new Error("A run placed on a machine is handed to its daemon: pass --detach");
     const named = args.place_device
-      ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, needs, lineRun, flow: workflowName, now })
+      ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, needs, lineRun, flow: workflowName, now, rounds })
       : null;
     if (named && "refusal" in named) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${named.refusal}`);
     const chosen = named && "device" in named ? named : null;
     const asker: any = !chosen && args.detach && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
+    // The person's own setting, not a machine that broke: no other machine takes the run in its place, the caller names one.
+    const noRounds = asker ? await roundRefusal(ctx, userId, asker, { rounds, now }) : null;
+    if (noRounds) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${noRounds}`);
     const unfit = asker ? unfitFor(asker, { needs, lineRun, flow: workflowName, now }) : null;
 
     // A detached line run on a problem whose role's runs work on a pool of
@@ -1655,9 +1660,11 @@ export const pollGateResponse = mutation({
 
     // A key picked with no note still carries its option's words to the next hand (runResume withOptionWords).
     const answer = run.gate_response && run.gate_decision_id ? answeredOptionLabel(await ctx.db.get(run.gate_decision_id)) : undefined;
+    const first = await roundFirstOf(ctx, run);
     return {
       status: run.status,
       gate_response: run.gate_response ?? null,
+      ...(first ? { round_first: first } : {}),
       ...(answer ? { gate_answer: answer } : {}),
       ...(run.status === "failed" && run.fail_reason === GATE_PRESENT_AGAIN ? { present_again: true } : {}),
     };
