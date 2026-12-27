@@ -1329,6 +1329,8 @@ export default defineSchema({
     last_person_turn_at: v.optional(v.number()),
     // Stop holds automatic continuation until a person sends new work.
     quiet_turn_stopped: v.optional(v.boolean()),
+    // The human turn already continued, even if its queue row moves to another seat.
+    quiet_turn_continued_at: v.optional(v.number()),
     tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until the next turn opens (contracts openToolBlocker)
     is_subagent: v.optional(v.boolean()),
     // True when this session has no process of its own: it runs inside its

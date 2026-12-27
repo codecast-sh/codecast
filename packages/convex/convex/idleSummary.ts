@@ -1,4 +1,4 @@
-import { recoverQuietTurn } from "./lib/recoverQuietTurn";
+import { recoverQuietTurn, type Recovery } from "./lib/recoverQuietTurn";
 import { isParkedStatus, scheduleParkCheck } from "./lib/parkCheck";
 import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, type WorkState } from "@codecast/shared/contracts";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
@@ -62,8 +62,7 @@ export function isUsableIdleSummary(text: string): boolean {
 // the user's own gesture. A model reading prose cannot verify one, and its first
 // live misfire was exactly the fine line this feature must not cross: an agent
 // ending on "the standup decides between A and B" was filed as dormant because
-// "standup" read like a wake, when it was a human's decision. So the model only
-// says done or needs_input; a stale stored "dormant" (pre-rule rows) is ignored.
+// "standup" read like a wake, when it was a human's decision. A stale stored "dormant" is ignored.
 //
 // "machine_wait" is the model's claim that the turn's only open item is a
 // machine (a check it scheduled, CI, a ship run, a worker), never a person. It
@@ -150,9 +149,11 @@ const heldByMachine = (state: WorkState): boolean => state === "dormant" || stat
 
 /** The verdict a row keeps. A stall the session was continued for, or that a machine holds, waits on a
  *  machine. Any other is its person's to move: a done claim over it is refuted and whoever answers for it is told. */
-async function storedVerdict(ctx: any, conv: any, verdict: SettleVerdict, continued: boolean): Promise<Exclude<SettleVerdict, "stalled">> {
+async function storedVerdict(ctx: any, conversationId: Id<"conversations">, verdict: SettleVerdict, recovery: Recovery): Promise<Exclude<SettleVerdict, "stalled">> {
   if (verdict !== "stalled") return verdict;
-  if (continued) return "machine_wait";
+  if (recovery === "unavailable") return "needs_input";
+  if (recovery === "continued") return "machine_wait";
+  const conv = await ctx.db.get(conversationId);
   const waits = await placedState(ctx, { ...conv, settle_verdict: "machine_wait", settle_verdict_at: Date.now() });
   return heldByMachine(waits) ? "machine_wait" : "needs_input";
 }
@@ -190,17 +191,17 @@ function settleAskOf(args: { settle_verdict?: SettleVerdict; settle_need?: strin
 
 export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; status_ts?: number; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; silent?: boolean }): Promise<void> {
   {
-    let continued = false;
+    let recovery: Recovery = "unavailable";
     if (args.revision) {
       const current = await ctx.db.get(args.conversation_id);
       if (!current || revisionOf(current) !== args.revision || current.inbox_killed_at || isClosedSession(current)) return;
       // Only a live status transition owns a wake. Summary refreshes and
       // historical backfills must never restart old conversations.
       if (args.status_ts !== undefined && !args.silent && (args.settle_verdict === "stalled" || args.settle_verdict === "machine_wait")) {
-        continued = await recoverQuietTurn(ctx, current, args.status_ts, args.settle_verdict);
+        recovery = await recoverQuietTurn(ctx, current, args.status_ts, args.settle_verdict);
       }
     }
-    const verdict = args.settle_verdict && (await storedVerdict(ctx, await ctx.db.get(args.conversation_id), args.settle_verdict, continued));
+    const verdict = args.settle_verdict && (await storedVerdict(ctx, args.conversation_id, args.settle_verdict, recovery));
     const patch: Record<string, unknown> = {};
     if (args.idle_summary !== undefined) patch.idle_summary = args.idle_summary;
     // Stamped now, after the settle it describes, so isSettleVerdictCurrent
@@ -208,7 +209,7 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
     if (verdict !== undefined) {
       patch.settle_verdict = verdict;
       patch.settle_verdict_at = Date.now();
-      patch.settle_ask = settleAskOf(args);
+      patch.settle_ask = settleAskOf({ ...args, settle_verdict: verdict });
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
     // A session its pull request already ended for, now read as finished, may leave the inbox (prSessionClear.ts).

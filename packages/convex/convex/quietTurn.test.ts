@@ -17,7 +17,10 @@ async function quiet(status: string, conv: Record<string, unknown> = {}, ago = 3
   const at = now - ago;
   const id = await t.run(async ctx => {
     const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+    await ctx.db.insert("system_config", { key: "quiet_turn_recovery", value: JSON.stringify({ enabled: true, excludedDeviceIds: [] }), updated_at: now });
+    await ctx.db.insert("devices", { user_id, device_id: "test-host", label: "Test", platform: "darwin", last_seen: now });
     const id = await ctx.db.insert("conversations", {
+      owner_device_id: "test-host",
       user_id, agent_type: "claude_code", session_id: "quiet", started_at: at, updated_at: at,
       message_count: 2, is_private: true, status: "active", last_person_turn_at: at, ...conv,
     } as any);
@@ -243,4 +246,54 @@ test("only a new human send releases Stop, and replaying the old click is harmle
     await pressStop(w);
     expect((await w.row()).quiet_turn_stopped).toBe(human ? undefined : true);
   }
+});
+
+test("recovery checks the switch and the owning machine when the answer arrives", async () => {
+  for (const hold of ["missing", "disabled", "invalid", "excluded", "offline", "reserved", "unknown"]) {
+    const w = await quiet("hibernated");
+    const revision = (await w.tail()).revision;
+    await w.t.run(async ctx => {
+      const setting = (await ctx.db.query("system_config").unique())!;
+      const device = (await ctx.db.query("devices").unique())!;
+      switch (hold) {
+        case "missing": return ctx.db.delete(setting._id);
+        case "disabled": return ctx.db.patch(setting._id, { value: '{"enabled":false,"excludedDeviceIds":[]}' });
+        case "invalid": return ctx.db.patch(setting._id, { value: "bad json" });
+        case "excluded": return ctx.db.patch(setting._id, { value: '{"enabled":true,"excludedDeviceIds":["test-host"]}' });
+        case "offline": return ctx.db.patch(device._id, { last_seen: w.at });
+        case "reserved": return ctx.db.patch(device._id, { reserved_for: "release" });
+        case "unknown": return ctx.db.delete(device._id);
+      }
+    });
+    for (const answer of ["machine_wait", "stalled"] as const) {
+      await w.settle(answer, { revision, status_ts: w.at });
+      expect(await w.queued(), hold).toHaveLength(0);
+    }
+    expect((await w.row()).settle_verdict, hold).toBe("needs_input");
+  }
+}, 30_000);
+
+test("moving a queue row does not allow a second continuation", async () => {
+  const w = await quiet("idle");
+  await w.settle("stalled");
+  const [first] = await w.queued();
+  await w.t.run(ctx => ctx.db.delete(first._id));
+  await w.delivered();
+  await w.settle("stalled");
+  expect(await w.queued()).toHaveLength(0);
+  await w.patch({ last_person_turn_at: w.at + 10 });
+  await w.settle("stalled");
+  expect(await w.queued()).toHaveLength(1);
+});
+
+test("a silent correction never spends the continuation for a live turn", async () => {
+  const w = await quiet("idle");
+  await w.t.mutation(internal.idleSummary.setIdleSummary, {
+    conversation_id: w.id, revision: (await w.tail()).revision, status_ts: w.at,
+    settle_verdict: "stalled", silent: true,
+  });
+  expect(await w.queued()).toHaveLength(0);
+  expect((await w.row()).settle_verdict).toBe("needs_input");
+  await w.settle("stalled");
+  expect(await w.queued()).toHaveLength(1);
 });
