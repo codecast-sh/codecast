@@ -48,6 +48,7 @@ import { PortAllocationError, allocatePorts, computePorts, isPortFree, portsToEn
 import { judgeStaleReservations, noteReclaimed, partitionReservations, readReservations, withPortReservations, withWorkspaceOperation, type PortReservation, type StaleJudgments } from "./portReservations.js";
 import { portExhaustion, withoutPorts } from "./portRelease.js";
 import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
+import { repairCopyList } from "./repairCopyList.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { ROOT_WORKSPACE_NAME, currentBranchOf, isRootState, refreshRootBranch } from "./rootRecord.js";
 import { runSetup } from "./setup.js";
@@ -527,19 +528,31 @@ async function releaseWorkspaceUnlocked(repoRoot: string, name: string, hooks?: 
   sweepTrashDetached(await worktreeRoots(repoRoot));
 }
 
-/** Idempotent re-run of setup to recover a broken workspace. */
-export async function healWorkspace(repoRoot: string, name: string): Promise<Workspace> {
-  return withWorkspaceOperation(repoRoot, name, () => healWorkspaceUnlocked(repoRoot, name));
+export interface HealOptions {
+  /** Where a line the person should see goes (a manifest that cannot be read); stderr by default. */
+  onNotice?: (line: string) => void;
 }
 
-async function healWorkspaceUnlocked(repoRoot: string, name: string): Promise<Workspace> {
+/** Idempotent re-run of setup to recover a broken workspace. */
+export async function healWorkspace(repoRoot: string, name: string, opts: HealOptions = {}): Promise<Workspace> {
+  return withWorkspaceOperation(repoRoot, name, () => healWorkspaceUnlocked(repoRoot, name, opts));
+}
+
+async function healWorkspaceUnlocked(repoRoot: string, name: string, opts: HealOptions): Promise<Workspace> {
   let state = readState(repoRoot, name);
   if (!state) {
     throw new Error(`workspace '${name}' not found; nothing to heal`);
   }
   state = refreshRootBranch(repoRoot, state, { persist: true });
+  // Setup commands, ports, env and teardown stay as saved; only the copy list is read again, and the record keeps its
+  // own. Worked out before the record changes, so an error nobody expected leaves it as it was.
+  const savedInput = state.env.CODECAST_WORKSPACE_INPUT_ROOT;
+  const notice = opts.onNotice ?? ((line: string) => console.error(`  ${line}`));
+  // The main checkout's record copies only from a saved input; with none there is no list to read.
+  const copyNow = name === ROOT_WORKSPACE_NAME && !savedInput ? [] : repairCopyList(repoRoot, savedInput, notice);
   setState(repoRoot, name, "creating");
   const healing = state;
+  const forCopy: WorkspaceManifest = { ...healing.manifest, setup: { ...healing.manifest.setup, copy: copyNow } };
   await materializing(name === ROOT_WORKSPACE_NAME ? `the setup of ${state.path}` : `worktree ${name}`, async () => {
     if (!fs.existsSync(healing.path) && healing.startPoint && healing.seedBase && name !== ROOT_WORKSPACE_NAME) {
       await recreateSeededWorktree(repoRoot, name, healing.branch, healing.startPoint, healing.seedBase);
@@ -549,9 +562,9 @@ async function healWorkspaceUnlocked(repoRoot: string, name: string): Promise<Wo
     // itself.
     if (name === ROOT_WORKSPACE_NAME) {
       const inputRoot = healing.env.CODECAST_WORKSPACE_INPUT_ROOT;
-      if (inputRoot && fs.existsSync(inputRoot)) copyFiles(healing.manifest, inputRoot, healing.path, { log: () => {}, overwrite: true });
+      if (inputRoot && fs.existsSync(inputRoot)) copyFiles(forCopy, inputRoot, healing.path, { log: () => {}, overwrite: true });
     } else {
-      copyWorkspaceFiles(healing.manifest, repoRoot, healing.path, healing.env.CODECAST_WORKSPACE_INPUT_ROOT);
+      copyWorkspaceFiles(forCopy, repoRoot, healing.path, healing.env.CODECAST_WORKSPACE_INPUT_ROOT);
     }
     await runSetup(healing.manifest, healing.path, { env: healing.env, stream: null });
   });
