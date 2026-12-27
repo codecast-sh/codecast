@@ -104,7 +104,7 @@ import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAcco
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
-import { CHILDREN_HORIZON, listedHandoff, listingRule, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
+import { listedHandoff, listingRule, nestedOnParentCard, newestChildren, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
@@ -8751,13 +8751,7 @@ async function enrichInboxSessionRow(
     // children (jx70xxy stood at 72 across four runs); ascending order fills
     // the cap with the oldest wave and never reaches the agents running NOW,
     // so the parent read "idle" while six workers were producing.
-    const children = await ctx.db
-      .query("conversations")
-      .withIndex("by_parent_conversation_id", (q: any) =>
-        q.eq("parent_conversation_id", conv._id)
-      )
-      .order("desc")
-      .take(CHILDREN_HORIZON);
+    const children = await newestChildren(ctx, conv._id);
     implementationSession = await listedHandoff(children, listed);
     // Until when a subagent child is genuinely PRODUCING, not merely alive (see
     // subagentIsProducing): a settled parent files as working until then
@@ -10004,15 +9998,16 @@ export async function computeInboxSessions(
   // Parked rows skip the per-row children scan (see enrichInboxSessionRow), so
   // their implementation-session pointer resolves from the candidate pool
   // instead — a recently active plan-handoff child is already in the recent
-  // window, zero extra reads. Newest child wins, matching the scan's order.
-  const implHandoffByParent = new Map<string, any>();
+  // window, zero extra reads. Newest first, matching the scan's order, so
+  // listedHandoff picks as it does there.
+  const poolHandoffs = new Map<string, any[]>();
   for (const c of conversations) {
     if (c.parent_conversation_id && c.parent_message_uuid === "plan-handoff" && !c.is_subagent) {
       const pid = c.parent_conversation_id.toString();
-      const prev = implHandoffByParent.get(pid);
-      if (!prev || (c.started_at ?? 0) > (prev.started_at ?? 0)) implHandoffByParent.set(pid, c);
+      poolHandoffs.set(pid, [...(poolHandoffs.get(pid) ?? []), c]);
     }
   }
+  for (const handoffs of poolHandoffs.values()) handoffs.sort((a, b) => (b.started_at ?? 0) - (a.started_at ?? 0));
   // One memoized get for every per-row reference (plan/task/workflow run, the
   // acting bot, run-by / owner users): rows share these ids heavily, and each
   // duplicate read counts against the same system-operation budget. It is the
@@ -10043,8 +10038,8 @@ export async function computeInboxSessions(
       : enrichSkip;
     const { row, subagentChildren, dismissed, stashed, hidden } = await enrichInboxSessionRow(ctx, conv, maps, now, belowFoldFor(scan, conv), rowSkip, getDoc, scan.listed);
     if ((dismissed || stashed) && !row.implementation_session) {
-      const impl = implHandoffByParent.get(conv._id.toString());
-      if (impl) row.implementation_session = { _id: impl._id.toString(), title: impl.title };
+      const impl = await listedHandoff(poolHandoffs.get(conv._id.toString()) ?? [], scan.listed);
+      if (impl) row.implementation_session = impl;
     }
     // The scan holds my owner rows (the owner window plus any extra id it
     // admitted past that window's cap), so no per-row lookup here.
@@ -13754,13 +13749,7 @@ export const listDismissedSessions = query({
 
       let implementationSession: { _id: string; title?: string } | undefined;
       if (isDismissedCompleted) {
-        const children = await ctx.db
-          .query("conversations")
-          .withIndex("by_parent_conversation_id", (q) =>
-            q.eq("parent_conversation_id", conv._id)
-          )
-          .take(5);
-        implementationSession = await listedHandoff(children, listed);
+        implementationSession = await listedHandoff(await newestChildren(ctx, conv._id), listed);
       }
 
       results.push({

@@ -13,8 +13,17 @@ import { mayBeTeamOwned } from "./viewerTriage";
 // The children a listed row's read takes (newest by creation), and the cap on
 // the adopted workers it reads past them. The web nest keeps the same set
 // (store ownedChildrenOf).
-export const CHILDREN_HORIZON = 20;
+const CHILDREN_HORIZON = 20;
 const ADOPTED_CHILDREN_CAP = 50;
+
+/** A listed row's children, newest first, up to the horizon. */
+export async function newestChildren(ctx: { db: any }, parentId: Id<"conversations">): Promise<any[]> {
+  return ctx.db
+    .query("conversations")
+    .withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", parentId))
+    .order("desc")
+    .take(CHILDREN_HORIZON);
+}
 
 // A row's children page, plus the sessions a person dragged under it
 // (adopted_at): those are on its card however many newer children it has, so
@@ -102,7 +111,7 @@ export function listingRule(
     || (await teamLevel(c)) !== "none" || !!(await ownerRowFor(c)));
 }
 
-/** The plan handoff a row points to: the first of `children` its viewer may be shown. */
+/** The plan handoff a row points to: the first of `children` (newest first) its viewer may be shown. */
 export async function listedHandoff(children: any[], listed: (conv: any) => Promise<boolean>): Promise<{ _id: string; title?: string } | undefined> {
   for (const c of children) {
     if (c.parent_message_uuid === "plan-handoff" && !c.is_subagent && (await listed(c))) return { _id: c._id.toString(), title: c.title };
