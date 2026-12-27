@@ -11,7 +11,7 @@ import type { Scheduler } from "convex/server";
 import { internal } from "../_generated/api";
 import { Doc, Id } from "../_generated/dataModel";
 import { findConversationBySessionReference } from "../conversationSessionLookup";
-import { type AccessLevel, canOwnerOrTeamAccess, isTeamMember, teamVisibleConvTeam } from "../privacy";
+import { type AccessLevel, canOwnerOrTeamAccess, conversationAccessMemo, isExpiredTemporary, isTeamMember, teamVisibleConvTeam } from "../privacy";
 import { forbidden, notFound } from "./auth";
 import { restampPagesLinkedTo } from "./pageWorkspace";
 import {
@@ -556,6 +556,26 @@ export async function canAccessConversation(
   },
 ): Promise<boolean> {
   return await canOwnerOrTeamAccess(ctx, userId, conversation);
+}
+
+/** The most sessions of other people one listing checks: each can cost several reads. */
+export const CHECKED_CHILDREN_LIMIT = 500;
+
+/**
+ * The sessions nested under one its reader has open, as that reader is shown
+ * them: those that open for them, and those with a link of their own (the rule
+ * isSharedChildOf in conversations.ts follows). `children` come newest first;
+ * past the limit, other people's older ones are left out.
+ */
+export async function childrenForReader(ctx: AccessCtx, viewerId: Id<"users"> | null, children: Doc<"conversations">[]): Promise<Doc<"conversations">[]> {
+  const opens = viewerId ? conversationAccessMemo(ctx, viewerId) : null;
+  let checked = 0;
+  const shown = await Promise.all(children.map(async (c) => {
+    if (c.share_token) return !isExpiredTemporary(c);
+    if (!opens || (String(c.user_id) !== String(viewerId) && ++checked > CHECKED_CHILDREN_LIMIT)) return false;
+    return opens(c);
+  }));
+  return children.filter((_, i) => shown[i]);
 }
 
 // A CLI call names "this session" by its agent session uuid. The row's stored
