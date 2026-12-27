@@ -39,6 +39,7 @@ import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
 import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { procReading } from "../processCwds.js";
+import { listWorktrees } from "./acquireLeftovers.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
@@ -364,7 +365,7 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
         holds.push({ kind: "unchecked", key: "fetch-failed", line: `${fetchFailed}, so whether its commits are on a remote cannot be told` });
       } else {
         try {
-          const list = await git(repoRoot, ["worktree", "list", "--porcelain"]);
+          const list = await listWorktrees(repoRoot, 60_000, gitEnv());
           const not = ["--not", "--remotes", `--glob=${BACKUP_REFS}*`, ...otherHeads(list, roots)];
           const count = Number((await git(tree, ["rev-list", "--count", "HEAD", ...not])).trim());
           if (count > 0) {
@@ -387,7 +388,7 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
   // whose registration was pruned), git listing it or not.
   try {
     const nested = new Set<string>();
-    for (const line of (await git(repoRoot, ["worktree", "list", "--porcelain"])).split("\n")) {
+    for (const line of (await listWorktrees(repoRoot, 60_000, gitEnv())).split("\n")) {
       if (!line.startsWith("worktree ")) continue;
       const at = line.slice("worktree ".length);
       const root = roots.find((r) => at.startsWith(`${r}/`));
