@@ -8,6 +8,7 @@ import { ownersModelOnMemo } from "./lib/inboxOwners";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTeamAdmin, shareATeam } from "./privacy";
 import { dropOwnerRow, endMembership, ownerGrantHolds, teamGrants } from "./lib/teamMembershipEnd";
+import { pauseTeamDms } from "./lib/slackPersonalAccess";
 import { INVITE_CODE_TTL_MS, inviteIsPending, inviteRowFor, recordAdminRemoval, removedSinceCodeIssued } from "./lib/teamInvites";
 import { GITHUB, githubHeaders, githubOrgOwnership, isGithubLogin } from "./lib/githubRest";
 import {
@@ -769,6 +770,7 @@ export async function retireTeam(
   });
   const grants = await teamGrants(ctx, team._id);
   for (const m of memberships) await endMembership(ctx, m.user_id, team._id, actorId, { teamDeleted: true, grants });
+  await pauseTeamDms(ctx, team._id);
   // Mappings owned by non-members (a user removed earlier, a mapping created
   // before their membership ended) would otherwise outlive the team.
   const strays = await ctx.db

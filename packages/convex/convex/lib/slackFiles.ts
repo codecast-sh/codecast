@@ -18,6 +18,25 @@ const MAX_TEXT_CHARS = 6_000;
 const isText = (f: any) => f.mode === "snippet" || /^text\/(?!html)/.test(String(f.mimetype ?? ""));
 const isReadableText = (contentType: string) => /^text\/(?!html)/.test(contentType);
 
+// Slack keeps every file it hosts here. A file that lives elsewhere (Drive,
+// Dropbox, a remote file an app registered) carries its own address in the same
+// field, and an address that is not Slack's is never sent the bot token.
+const SLACK_FILE_HOST = "files.slack.com";
+
+/** Where the installation's token may be sent to read a file, or null for one Slack does not host. */
+export function slackHostedUrl(f: any): string | null {
+  if (f.is_external || f.mode === "external") return null;
+  const raw = f.url_private_download || f.url_private;
+  if (typeof raw !== "string" || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  return url.protocol === "https:" && url.host === SLACK_FILE_HOST ? url.href : null;
+}
+
+/** Read a hosted file. A redirect is handed back, not followed, so the token stays on Slack's file host. The host is
+ *  one constant name, so guardedFetch's checks on a host someone else chose have nothing to add here. */
+const readHosted = (install: Doc<"slack_installations">, url: string) =>
+  fetch(url, { headers: { Authorization: `Bearer ${install.bot_token}` }, redirect: "manual" });
+
 // Slack titles a pasted snippet "untitled": that names nothing, so the link
 // reads as the kind of file instead.
 export function fileLabel(f: any): string {
@@ -43,10 +62,10 @@ export async function mirrorFiles(ctx: ActionCtx, install: Doc<"slack_installati
     if (!f || f.mode === "tombstone" || f.mode === "hidden_by_limit") continue;
     const mime = String(f.mimetype ?? "");
     const size = Number(f.size ?? 0);
-    const url = f.url_private_download || f.url_private;
+    const url = slackHostedUrl(f);
     if (isMedia(mime) && url && size > 0 && size <= MAX_FILE_BYTES) {
       try {
-        const resp = await fetch(url, { headers: { Authorization: `Bearer ${install.bot_token}` } });
+        const resp = await readHosted(install, url);
         // A token without access to the file gets Slack's sign-in page back,
         // often as a 200: only real media bytes become an attachment.
         if (resp.ok && isMedia(resp.headers.get("content-type") ?? "")) {
@@ -68,7 +87,7 @@ export async function mirrorFiles(ctx: ActionCtx, install: Doc<"slack_installati
     const label = fileLabel(f);
     if (isText(f) && url && size <= MAX_FILE_BYTES) {
       try {
-        const resp = await fetch(url, { headers: { Authorization: `Bearer ${install.bot_token}` } });
+        const resp = await readHosted(install, url);
         if (resp.ok && isReadableText(resp.headers.get("content-type") ?? "")) {
           const text = await resp.text();
           if (text.trim()) {

@@ -518,7 +518,7 @@ describe("direct messages", () => {
     expect(scheduledNames(ctx)).toContain("slackSync:scanDms");
   });
   test("a DM with an unmapped Slack person gets a room with their shadow identity; a mapped one is the teammate; the link is the owner's", async () => {
-    const ctx = context(ALICE, withToken());
+    const ctx = context(ALICE, withToken(DM_SCOPES, { enabled: true, window: "30d", enabled_at: 1 }));
     await call(upsertSlackUser, ctx, { workspace_id: WS, slack_user_id: "UMARTA", team_id: TEAM, profile: { id: "UMARTA", name: "marta", real_name: "Marta Lindow", profile: { image_72: "https://a/d.png" } } });
     const made = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0MARTA", member_slack_ids: ["UMARTA"], since_ts: "1", window: "30d" });
     expect(made.created).toBe(true);
@@ -543,7 +543,7 @@ describe("direct messages", () => {
     expect((await ctx.db.get(withBob.link_id)).backfill).toBeUndefined();
   });
   test("mapping a shadowed person to a teammate re-keys their DM room, and merges into an existing pair room", async () => {
-    const ctx = context(ALICE, withToken());
+    const ctx = context(ALICE, withToken(DM_SCOPES, { enabled: true, window: "30d", enabled_at: 1 }));
     await call(upsertSlackUser, ctx, { workspace_id: WS, slack_user_id: "UMARTA", team_id: TEAM, profile: { id: "UMARTA", name: "marta" } });
     const made = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0MARTA", member_slack_ids: ["UMARTA"], since_ts: "1", window: "none" });
     const marta = ctx.db._tables.slack_users.find((r: any) => r.slack_user_id === "UMARTA");

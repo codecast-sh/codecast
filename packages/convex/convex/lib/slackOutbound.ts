@@ -8,6 +8,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
+import { userTokenFor } from "./slackPersonalAccess";
 import { linkSendsOutbound, slackMemberWriter, slackSendAuth } from "./slackMirror";
 
 export type SlackLink = Doc<"slack_channel_links">;
@@ -22,9 +23,7 @@ export async function slackLinksWithSendAuth(ctx: ReadCtx, links: SlackLink[], u
   const installs = new Map<string, Doc<"slack_installations"> | null>();
   for (const link of links) {
     if (tokens.has(link.installation_id)) continue;
-    tokens.set(link.installation_id, await ctx.db.query("slack_user_tokens")
-      .withIndex("by_installation_user", (q) => q.eq("installation_id", link.installation_id).eq("user_id", userId))
-      .first());
+    tokens.set(link.installation_id, await userTokenFor(ctx, link.installation_id, userId));
     installs.set(link.installation_id, await ctx.db.get(link.installation_id));
   }
   return links.map((link) => {

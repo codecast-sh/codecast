@@ -61,6 +61,40 @@ describe("files shared in Slack", () => {
       globalThis.fetch = realFetch;
     }
   });
+  test("the bot token goes only to Slack's file host: a file kept elsewhere stays a link", async () => {
+    const base = { mimetype: "image/png", size: 10, name: "a.png", title: "a.png", permalink: "https://union.slack.com/files/U1/F9/a.png" };
+    const elsewhere = [
+      { ...base, is_external: true, url_private: "https://files.slack.com/F9" },
+      { ...base, mode: "external", url_private: "https://files.slack.com/F9" },
+      ...["https://files.example.com/F9", "http://files.slack.com/F9", "https://files.slack.com.example.com/F9", "https://files.slack.com@example.com/F9", "https://files.slack.com:8443/F9", "not a url"].map((url_private) => ({ ...base, url_private })),
+      { ...base, url_private: "https://files.slack.com/F9", url_private_download: "https://files.example.com/F9" },
+      { ...base, mimetype: "text/plain", url_private: "https://files.example.com/F9" },
+    ];
+    const asked: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any) => { asked.push(String(url)); return new Response("x", { headers: { "content-type": "image/png" } }); }) as any;
+    try {
+      const r = await mirrorFiles({ storage: { store: async () => "s" } } as any, { bot_token: "xoxb" } as any, elsewhere);
+      expect(asked).toEqual([]);
+      expect(r.attachments).toEqual([]);
+      expect(r.extra).toHaveLength(elsewhere.length);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+  test("a redirect from Slack's file host is not followed", async () => {
+    const inits: any[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: any, init: any) => { inits.push(init); return new Response(null, { status: 302, headers: { location: "https://files.example.com/x" } }); }) as any;
+    try {
+      const file = { mimetype: "image/png", size: 10, name: "a.png", url_private: "https://files.slack.com/F9", permalink: "https://union.slack.com/files/U1/F9/a.png" };
+      const r = await mirrorFiles({} as any, { bot_token: "xoxb" } as any, [file]);
+      expect(inits.map((i) => i.redirect)).toEqual(["manual"]);
+      expect(r.extra).toEqual(["📎 [a.png](https://union.slack.com/files/U1/F9/a.png)"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
   test("a file link names its Slack file id; a link elsewhere is not one", () => {
     const link = "📎 [image.png](https://union-app.slack.com/files/U0EXAMPLE01/F0EXAMPLE01/image.png)";
     expect(slackFileLinkLines(`here is the picture\n\n${link}`)).toEqual([{ line: link, file_id: "F0EXAMPLE01" }]);

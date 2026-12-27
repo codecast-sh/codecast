@@ -7,7 +7,8 @@ import { slackApi } from "./lib/slackApi";
 import { emojiToShortcode } from "./lib/slackText";
 import { tokenCanReact } from "./lib/slackMirror";
 import { slackLinkForChannel } from "./lib/slackOutbound";
-import { noteOutboundFailure, pushableContext, userTokenFor } from "./slackSync";
+import { noteOutboundFailure, pushableContext } from "./slackSync";
+import { userTokenFor } from "./lib/slackPersonalAccess";
 
 // Who a reaction is said by in Slack. A person who connected Slack with
 // reactions:write reacts as themselves, under their own name. Everyone else is
