@@ -228,6 +228,17 @@ func leaving() -> String? {
         let signed = m.handle(.signedOut, env)
         guard signed == [.dismiss], m.phase == .closing else { return "signedOut while presenting does not close (privacy \(privacy))" }
     }
+    // cancel: takes down a viewer that is on its way up, and leaves one that is shown to the person
+    for privacy in [true, false] {
+        var m = FileViewerMachine(privacy: privacy, epoch: 0)
+        _ = m.begin(env); _ = m.handle(.downloadArrived(problem: nil), env)
+        guard m.handle(.cancel, env) == [.dismiss], m.phase == .closing else { return "cancel while presenting does not close (privacy \(privacy))" }
+        guard m.handle(.presentCompleted(onScreen: true), env) == [.dismiss] else { return "a cancelled viewer that came up is not taken down" }
+        guard m.handle(.dismissed, env) == [.finishClosed] else { return "cancel while presenting: no answer once the viewer is gone" }
+        var s = FileViewerMachine(privacy: privacy, epoch: 0)
+        _ = s.begin(env); _ = s.handle(.downloadArrived(problem: nil), env); _ = s.handle(.presentCompleted(onScreen: true), env)
+        guard s.handle(.cancel, env) == [], s.phase == .shown else { return "cancel closes a viewer that is shown (privacy \(privacy))" }
+    }
     // an open that is closing is asked again, and one that is done stays done
     var c = FileViewerMachine(privacy: true, epoch: 0)
     _ = c.begin(env); _ = c.handle(.downloadArrived(problem: nil), env); _ = c.handle(.presentCompleted(onScreen: true), env)

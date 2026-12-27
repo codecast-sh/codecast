@@ -53,7 +53,7 @@ export type FileViewerNative = {
   presence(atMs?: number): number;
   /** Downloads, shows, and resolves when the viewer is closed or the attempt failed. Never rejects. */
   open(options: ViewerOpenOptions): Promise<ViewerOpenResult>;
-  /** Stops the open `id` until the viewer is handed to UIKit. An open viewer is never closed by it. */
+  /** Stops the open `id` until the viewer is shown, also while it is on its way up. A viewer that is shown is never closed by it. */
   cancel(id: string): void;
   /** Deletes what an earlier run left behind; how many folders went. */
   sweep(): number;

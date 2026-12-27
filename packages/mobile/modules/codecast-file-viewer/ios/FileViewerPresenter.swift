@@ -195,7 +195,8 @@ enum FileViewerPresenter {
     private static var report: ((ViewerEvent) -> Void)?
     private static var dismissing = false
     private static var attempt = 0
-    /// How long a viewer may take to arrive, counted in looks and not by the clock: an app in the background makes none.
+    /// How long a viewer may take to arrive, counted in looks and not by the clock: a suspended app makes none.
+    /// One that iOS keeps running in the background (a call, a recording) goes on looking, and at worst the open fails.
     private static let look = 0.1
     private static let looks = 50
 
