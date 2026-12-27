@@ -36,7 +36,7 @@ import {
 import { engineBrowserFor, hostOwnsBrowser, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
 import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
-import { registerHandoffCommand } from "./handoff.js";
+import { registerHandoffCommand, resolveHandoffSession } from "./handoff.js";
 import { bridgeEndpoint, grantTab, requestBrowserProfile } from "./bridge/host.js";
 import { readCdpJson, listTargets, type CdpEndpoint } from "./cdp.js";
 import { BROWSER_START_HELP, prepareRealBrowserStart, registerBridgeCommands, targetFlags } from "./bridge/commands.js";
@@ -1714,7 +1714,10 @@ export function registerEngineCommands(br: Command, deps: PublishDeps): void {
     ),
   };
   registerBrowserSubscriptions(br, subscriptionDeps);
-  registerHandoffCommand(br, subscriptionDeps);
+  registerHandoffCommand(br, {
+    ...subscriptionDeps,
+    resolveSession: (session) => resolveHandoffSession(session, { publishDeps: deps }),
+  });
 
   // Any verb that reaches the page can be the one that starts this session's
   // daemon, and a daemon attaching with no live bound tab creates one in the
