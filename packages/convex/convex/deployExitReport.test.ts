@@ -105,7 +105,7 @@ describe("the claim names the machine", () => {
     });
     await s.t.mutation(api.users.claimDaemonCommand, { api_token: s.tokens.ana, command_id: cloud, boot_id: "boot-1", device_id: "dev-line3" });
     await s.t.mutation(api.users.claimDaemonCommand, { api_token: s.tokens.ana, command_id: unknown, boot_id: "boot-2", device_id: "dev-gone" });
-    expect((await row(s, id))!.machine).toBe("union-line-3");
+    expect((await row(s, id))!.machine).toBe("Union Line 3");
     expect((await row(s, other))!.machine).toBe("dev-gone");
   });
 
