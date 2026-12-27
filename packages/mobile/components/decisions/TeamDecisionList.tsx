@@ -49,7 +49,7 @@ export function TeamDecisionList({ header }: { header: React.ReactElement }) {
             {isEscalated(d) ? <Text style={[styles.tag, { color: Theme.red }]}>Escalated</Text> : d.blocking ? <Text style={[styles.tag, { color: Theme.yellow }]}>Blocking</Text> : null}
             <Text style={styles.age}>{ageShort(now - d.created_at)}</Text>
           </View>
-          <Text style={styles.question} numberOfLines={3}>{d.question}</Text>
+          <Text style={styles.question}>{d.question}</Text>
         </TouchableOpacity>
       )}
     />

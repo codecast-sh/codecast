@@ -209,7 +209,7 @@ export const DECIDE_SNIPPET = `
 **Every card carries a published page**, built first: \`cast decide brief\` says how and \`cast decide kit\` gives its pieces.
 
 \`\`\`bash
-cast decide "Ship <what the change does for people>?" \\
+cast decide "<What is wrong today>. <What Ship does>?" \\
   -o "Ship :: what people get, when" \\
   -o "No :: nothing changes" \\
   -o "Revise :: tell the builder what to change" \\
@@ -222,9 +222,9 @@ EOF
 
 A page on behaviour or wording shows before and after (the after from running the change) and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card before anyone sees it: fix what they find with \`cast decide edit\`, and when they find no person is needed, cancel it and decide yourself. A \`presenter\` subagent can do all of this.
 
-**The card is written for someone who was not here.** They know the product, not this session, and read it once on a phone. Ids, scores, coined and flow names mean nothing to them. The question is one short sentence: a built change asks "Ship" and what it does for people, answered Ship, No or Revise, each with a clause; any other decision asks its real choice as plainly, each option saying what happens to people, \`::\` and what sizes it. The context is labelled parts as above, each sentence a fact; detail goes on the page. Claim only what the session established; mark estimates.
+**The card is written for someone who was not here.** They know the product, not this session, and read it once on a phone. Ids, scores, coined and flow names mean nothing to them. The question fits 120 characters: a fix for a proven fault says what is wrong, no larger than proven, then what a yes does; any other built change asks "Ship" and what it does for people. Other decisions ask their real choice, each option saying what happens to people, \`::\` and what sizes it. Context: labelled parts, each sentence a fact; detail goes on the page. Claim only what the session established; mark estimates.
 
-**What you need from a person reaches them as a card they answer here, never a command to run or type.** A value only they hold (an email, a date): \`cast decide "<question>" --line "<label>"\`. A credential or account login: \`cast vault request\`. A sign-in: \`cast browser handoff\`. These three need no page. A step only they may take (a grant, a spend, a pairing, an approval): \`cast decide "<what Yes does, in plain words>?" --run "cast …" --report page.html\` runs it as theirs on Yes, its page saying what Yes does and if it can be undone. A refusal that posted an approval card has asked already: end your turn.
+**What you need from a person reaches them as a card they answer here, never a command to run or type.** A value only they hold (an email, a date): \`cast decide "<question>" --line "<label>"\`. A credential or account login: \`cast vault request\`. A sign-in: \`cast browser handoff\`. These three need no page. A step only they may take (a grant, a spend, a pairing, an approval): \`cast decide "<what Yes does, plainly>?" --run "cast …" --report page.html\` runs it as theirs on Yes, its page saying what Yes does and if it can be undone. A refusal that posted an approval card has asked already: end your turn.
 
 **Blocking is the default**: post, then end your turn; the answer arrives as a user message. \`--advisory --default <n>\` keeps you working on option n, only when that default is cheap to undo. When facts change, \`cast decide edit\` rewrites your open decision: start from it as it stands (\`cast decide show\`) and write each field whole for someone meeting it now. \`cast decide cancel\` withdraws one the work has moved past. \`cast guide decide\` has the rest.
 ${DECIDE_SNIPPET_END}
