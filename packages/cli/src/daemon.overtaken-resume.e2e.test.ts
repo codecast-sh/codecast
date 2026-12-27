@@ -50,6 +50,13 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     return { reached: () => reached, open };
   };
 
+  /** Runs with an agent that never finishes booting, so its resume is still going when it is stopped. */
+  const bootingForever = async (run: () => Promise<void>) => {
+    const claude = path.join(bin, "claude"), ready = fs.readFileSync(claude, "utf-8");
+    fs.writeFileSync(claude, `#!/bin/bash\necho "$*" >> '${argsFile}'\nexec sleep 300\n`);
+    try { await run(); } finally { fs.writeFileSync(claude, ready); }
+  };
+
   beforeAll(() => {
     process.env.HOME = home;
     process.env.PATH = `${bin}:${realPath}`;
@@ -94,29 +101,25 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     expect(launches(id)).toBe(1);
   }, 90_000);
 
-  test("stopped while it waits for the later one: it starts nothing, and nothing repairs it", async () => {
-    const claude = path.join(bin, "claude"), ready = fs.readFileSync(claude, "utf-8");
-    fs.writeFileSync(claude, `#!/bin/bash\necho "$*" >> '${argsFile}'\nexec sleep 300\n`); // boots forever
-    try {
-      const id = newSession(), stall = stallFirst("beforeLook");
-      let repairs = 0;
-      const first = resumeOrRepair(id, () => resume(id), async () => { repairs++; return true; });
-      await waitFor(stall.reached, { timeoutMs: 20_000 });
-      expireGuard(id);
-      const launching = stallFirst("afterLook");
-      const second = resume(id, "Hostname check waiting");
-      await waitFor(launching.reached, { timeoutMs: 20_000 });
-      stall.open();
-      await new Promise((r) => setTimeout(r, 2_000));
-      launching.open();
-      await waitFor(() => launches(id) === 1, { timeoutMs: 20_000 });
-      expect(await killLocalPanesForConversation(`conv-${id}`, id, "TEST", "ends")).toBe(1);
-      expect(await second).toBe(false);
-      expect(await first).toBe("cancelled");
-      expect(repairs).toBe(0);
-      expect(launches(id)).toBe(1);
-    } finally { fs.writeFileSync(claude, ready); }
-  }, 120_000);
+  test("stopped while it waits for the later one: it starts nothing, and nothing repairs it", () => bootingForever(async () => {
+    const id = newSession(), stall = stallFirst("beforeLook");
+    let repairs = 0;
+    const first = resumeOrRepair(id, () => resume(id), async () => { repairs++; return true; });
+    await waitFor(stall.reached, { timeoutMs: 20_000 });
+    expireGuard(id);
+    const launching = stallFirst("afterLook");
+    const second = resume(id, "Hostname check waiting");
+    await waitFor(launching.reached, { timeoutMs: 20_000 });
+    stall.open();
+    await new Promise((r) => setTimeout(r, 2_000));
+    launching.open();
+    await waitFor(() => launches(id) === 1, { timeoutMs: 20_000 });
+    expect(await killLocalPanesForConversation(`conv-${id}`, id, "TEST", "ends")).toBe(1);
+    expect(await second).toBe(false);
+    expect(await first).toBe("cancelled");
+    expect(repairs).toBe(0);
+    expect(launches(id)).toBe(1);
+  }), 120_000);
 
   // How `cast migrate` stops a session: this machine still owns it, so only the counted stop says it is leaving.
   const panes = (id: string) => (tmuxRun(["list-sessions", "-F", "#{session_name} #{@codecast_session_id}"]).stdout?.toString() ?? "").split("\n").filter((l) => l.includes(` ${id}`));
@@ -135,7 +138,7 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     } finally { setSyncServiceForTests(null); server.stop(true); }
   };
 
-  test("quiesced for a move while it waits for the later one: it starts nothing", () => quiesced(async (quiesce) => {
+  test("quiesced for a move while it waits for the later one: it starts nothing", () => bootingForever(() => quiesced(async (quiesce) => {
     const id = newSession(), stall = stallFirst("beforeLook");
     const first = resume(id);
     await waitFor(stall.reached, { timeoutMs: 20_000 });
@@ -151,7 +154,7 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     await Promise.all([first, second]);
     expect(launches(id)).toBe(1);
     expect(panes(id)).toEqual([]);
-  }), 150_000);
+  })), 150_000);
 
   for (const side of ["beforeLook", "afterLook"] as const) {
     test(`quiesced for a move ${side === "beforeLook" ? "before" : "after"} its last look, with no other resume: it starts nothing`, () => quiesced(async (quiesce) => {
