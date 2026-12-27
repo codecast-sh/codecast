@@ -2,6 +2,7 @@
 // the host protocol, and when its session ends it deletes its spec and state, held machine or not. Run as
 // `bun oldHost.ts _claude-sdk-host <spec.json>`, so the daemon recognises the process as the host of that spec. The
 // session ends on a stop request or on SIGUSR2 (Claude exiting by itself); a send is acknowledged and ends a turn.
+// While a file `<spec>.mute` exists it answers nothing, as a host too loaded to reply.
 
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -57,6 +58,7 @@ const server = net.createServer((socket) => {
   socket.on("close", () => clients.delete(socket));
   socket.on("error", () => clients.delete(socket));
   socket.on("data", frameReader<ClientFrame>((frame) => {
+    if (fs.existsSync(`${specPath}.mute`)) return;
     const reply = (ok = true, data?: unknown) => { if ((frame as { id?: string }).id) socket.write(encodeFrame({ type: "reply", id: (frame as { id: string }).id, ok, ...(data === undefined ? {} : { data }) })); };
     switch (frame.op) {
       case "hello":
