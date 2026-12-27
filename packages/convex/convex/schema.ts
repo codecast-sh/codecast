@@ -7657,6 +7657,9 @@ export default defineSchema({
     // and the team of one of these cards may open it (lib/cardPages). Empty
     // until the card is posted. Cleared when the owner opens the page on purpose.
     card_gate: v.optional(v.array(v.id("session_decisions"))),
+    // Its owner opened it to anyone with the link on purpose: a decision that takes the page up leaves it open
+    // (lib/cardPageClose). Set whenever the page is opened by choice, cleared when it is closed by choice.
+    opened_on_purpose: v.optional(v.boolean()),
     thumb_storage_id: v.optional(v.id("_storage")),
     // Who created the CURRENT version when it came from a link/team editor
     // (absent for owner publishes). Carried into artifact_versions when the

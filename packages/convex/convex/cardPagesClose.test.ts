@@ -14,7 +14,7 @@ const set = async (w: World, slug: string, audience: "team" | "public" = "team",
 async function old(w: World, kind: "team" | "personal" = "team") {
   const conv = await w.session(kind);
   const { slug } = await w.publish(conv, { access: undefined, source_path: `/w/${kind}.html` });
-  const card = await w.ask(conv, { report_slug: slug });
+  const card = await w.askedBefore(conv, { report_slug: slug });
   expect((await w.serve(slug)).status).toBe(200);
   return { conv, slug, card };
 }
@@ -64,13 +64,13 @@ test("closing and opening again each clear the copies held on the way to a reade
   }
 });
 
-test("--public puts it back exactly as it stood", async () => {
+test("--public puts it back exactly as it stood, marked as opened on purpose", async () => {
   const w = await world();
   const { slug } = await old(w);
   const before = await w.page(slug);
   await set(w, slug);
   expect(await set(w, slug, "public")).toMatchObject({ result: "opened" });
-  expect(await w.page(slug)).toEqual(before);
+  expect(await w.page(slug)).toEqual({ ...before, opened_on_purpose: true });
   expect(await set(w, slug, "public")).toMatchObject({ result: "already_open" });
 });
 
@@ -93,7 +93,7 @@ test("an answer's page closes with its decision, also once the session has ended
   const w = await world();
   const conv = await w.session("team");
   const { slug } = await w.publish(conv, { access: undefined });
-  const card = await w.ask(conv, { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
+  const card = await w.askedBefore(conv, { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
   await w.t.run(async (ctx: any) => {
     await ctx.db.patch(card.id, { status: "answered", answer_index: 0, resolved_at: 5 });
     await ctx.db.patch(conv, { status: "completed" });
@@ -107,7 +107,7 @@ test("what stays as it is: a page with its own lock, one no decision was asked w
   const conv = await w.session("team");
   const page = async (path: string, access?: Record<string, unknown>) => (await w.publish(conv, { source_path: path, access })).slug;
   const [password, email, plain, regulated, foreign] = [await page("/w/p.html", { password: "a word" }), await page("/w/e.html", { email_gate: true }), await page("/w/plain.html"), await page("/w/r.html"), await page("/w/f.html")];
-  for (const slug of [password, email, regulated, foreign]) await w.ask(conv, { report_slug: slug });
+  for (const slug of [password, email, regulated, foreign]) await w.askedBefore(conv, { report_slug: slug });
   await w.t.run(async (ctx: any) => {
     const row = (slug: string) => ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
     await ctx.db.patch((await row(regulated))._id, { team_gate: w.team });
@@ -157,7 +157,7 @@ test("a page keeps the newest twenty of its decisions, and says how many it left
   const w = await world();
   const { slug, conv, card } = await old(w);
   let last: { id: Id<"session_decisions"> } = card;
-  for (let i = 0; i < 21; i++) last = await w.ask(conv, { report_slug: slug, question: `Round ${i}?` });
+  for (let i = 0; i < 21; i++) last = await w.askedBefore(conv, { report_slug: slug, question: `Round ${i}?` });
   expect(await set(w, slug)).toMatchObject({ result: "closed", older_decisions: 2 });
   const { card_gate } = await w.page(slug);
   expect([card_gate.length, card_gate.at(-1), card_gate.includes(card.id)]).toEqual([20, last.id, false]);
@@ -170,7 +170,7 @@ test("a file another session published since still belongs to the decision of th
     for (const [id, short_id] of [[first, named ? "jxfirst" : undefined], [second, `jxsecn${named}`]] as const) await w.t.run((ctx: any) => ctx.db.patch(id, { short_id }));
     const source_path = `/w/passed-on-${named}.html`;
     const { slug } = await w.publish(first, { source_path, access: undefined });
-    const card = await w.ask(first, { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
+    const card = await w.askedBefore(first, { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
     await w.publish(second, { source_path, access: undefined, content: `${BODY}<p>v2</p>` });
     expect((await w.page(slug)).session_conversation_id).toBe(second);
     // A session stored without a short id can't be looked up, and the row says one was missed.
@@ -204,7 +204,7 @@ test("an edit link given out while the page was open edits nothing once it is cl
   const w = await world();
   const conv = await w.session("team");
   const { slug } = await w.publish(conv, { access: { edit_mode: "link" }, source_path: "/w/linked.html" });
-  await w.ask(conv, { report_slug: slug });
+  await w.askedBefore(conv, { report_slug: slug });
   const { edit_key: key, owner_key: owner } = await w.page(slug);
   const edit = (k: string, text: string) => w.post("/cli/artifacts/edit", { slug, key: k, content: `${BODY}<p>${text}</p>` });
   expect(key).toBeTruthy();

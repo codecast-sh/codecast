@@ -60,7 +60,9 @@ export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
-import { bindCardPages, readerPages } from "./lib/cardPages";
+import { readerView } from "./lib/cardPages";
+import { takeCardPages } from "./lib/cardPageClose";
+import { closedPagesNote } from "./sendAttribution";
 import { gateTrialPages, runOfStation, settleTrialCard, trialDeciderOf, trialProjectOf, trialStackOf, trialStationOf } from "./lib/trialDecision";
 import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./lib/expectationsApply";
 import { settlePriorityCard } from "./lib/priorityCardApply";
@@ -860,8 +862,9 @@ async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: P
   if (verdict.status !== "answered" || !label) return;
   const conversation = await ctx.db.get(row.conversation_id);
   if (!conversation) return;
+  const answer = formatDecisionAnswer({ id: String(row._id), question: row.question, answer: label, detail });
   await enqueuePendingMessage(ctx, conversation, by.user_id ?? conversation.user_id, {
-    content: formatDecisionAnswer({ id: String(row._id), question: row.question, answer: label, detail }),
+    content: [answer, await closedPagesNote(ctx, row)].filter(Boolean).join("\n\n"),
     client_id: decisionAnswerClientId(String(row._id)),
     human: by.kind === "user",
     // Only the owner answers a hosted conversation's question
@@ -1361,7 +1364,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       project_path: conversation.project_path,
     });
     if (checked && await runOfStation(ctx, conversation)) await stopReplacedReaders(ctx, existing);
-    const open_pages = await bindCardPages(ctx, existing._id);
+    const open_pages = await takeCardPages(ctx, existing._id, existing);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
     if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
@@ -1433,7 +1436,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     session_title: conversation.title,
     project_path: conversation.project_path,
   });
-  const open_pages = await bindCardPages(ctx, id);
+  const open_pages = await takeCardPages(ctx, id);
   // The role hears first; when it cannot, the decision is the people's.
   // A role whose recommendation carried over from the card this one replaces has said its piece: the people see it now.
   const carried = !!hears && hops.some((h) => String(h.role_id) === String(hears._id) && h.recommendation !== undefined);
@@ -1626,7 +1629,7 @@ export const edit = mutation({
       updated_at: now,
     });
     if (reread && await runOfStation(ctx, await ctx.db.get(row.conversation_id))) await stopReplacedReaders(ctx, row);
-    const open_pages = await bindCardPages(ctx, row._id);
+    const open_pages = await takeCardPages(ctx, row._id, row);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
       const updated = await ctx.db.get(row._id);
@@ -2169,7 +2172,7 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours && row.status === "checking" ? { reader_pages: await readerPages(ctx, row) } : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 

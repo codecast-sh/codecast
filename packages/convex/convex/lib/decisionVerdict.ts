@@ -100,7 +100,7 @@ export const waitNoteOf = (row: Pick<DecisionRow, "form" | "answer_unconfirmed">
   row.answer_unconfirmed?.length ? (named ? `not confirmed by the person: ${fieldLabels(row.form?.fields, row.answer_unconfirmed).join(", ")}` : "part of it is not confirmed by the person") : "";
 
 /** The note as a message of its own, when the app's answer reached the session before the row it marks: the content to
- *  send, or null when the answer has not been sent yet (sendAttribution.withUnconfirmedNote adds it then). */
+ *  send, or null when the answer has not been sent yet (sendAttribution.withAnswerNotes adds it then). */
 export async function lateUnconfirmedNote(ctx: { db: any }, row: DecisionRow): Promise<string | null> {
   const note = unconfirmedNote(row);
   if (!note) return null;

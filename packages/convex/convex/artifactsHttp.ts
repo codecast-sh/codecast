@@ -1216,7 +1216,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   const presentedM = q.get("m");
   const memberGated = isMemberGated(artifact);
   const mToken = memberGated && presentedM
-    && (await ctx.runQuery(internal.artifacts.teamGateAdmits, { artifact_id: artifact._id, m: presentedM }))
+    && (await ctx.runQuery(internal.artifacts.teamGateAdmits, { artifact_id: artifact._id, m: presentedM, ...(isReaderKey(presentedM) ? { at: Date.now() } : {}) }))
     ? presentedM
     : null;
   // The keys this request opened the page with, for the URLs ?app=1 hands back.
