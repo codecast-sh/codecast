@@ -1,4 +1,4 @@
-// conversations.pr_status is read per person (lib/prStatusReaders). A file that names the field is listed here with how
+// conversations.pr_status is read per person (lib/access). A file that names the field is listed here with how
 // often and why, so a new place that hands it on without asking fails until it goes through that file.
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
@@ -11,9 +11,9 @@ const LISTED: Record<string, number> = {
   "prCli.ts": 1, // clears it on a rebind
   "prStatusTeamBackfill.ts": 2, // fills the team in, returns counts
   "conversations.ts": 2, // taken off the page's row; null on the inbox row until the stamp
+  "lib/access.ts": 11, // the rule itself: a new use changes the count, but nothing here checks that it asks the rule
   "lib/sessionsTally.ts": 4, // reads the viewer's own stamped rows
 };
-const HELPER = "lib/prStatusReaders.ts";
 
 const files = (readdirSync(import.meta.dir, { recursive: true }) as string[])
   .filter((f) => f.endsWith(".ts") && !f.startsWith("_generated") && !/\.(test|testkit)\.ts$/.test(f));
@@ -21,7 +21,7 @@ const code = (f: string) => readFileSync(join(import.meta.dir, f), "utf8").repla
 
 describe("who hands on a session's pull request", () => {
   test("only the listed files name the field", () => {
-    const found = Object.fromEntries(files.filter((f) => f !== HELPER).map((f) => [f, (code(f).match(/\bpr_status\b/g) ?? []).length] as const).filter(([, n]) => n));
+    const found = Object.fromEntries(files.map((f) => [f, (code(f).match(/\bpr_status\b/g) ?? []).length] as const).filter(([, n]) => n));
     expect(found).toEqual(LISTED);
   });
 

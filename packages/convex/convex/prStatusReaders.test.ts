@@ -8,7 +8,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { collectInboxSessionsByIds } from "./conversations";
 import { projectAction } from "./syncLog";
-import { prStatusFor, stampPrStatus } from "./lib/prStatusReaders";
+import { prStatusFor, stampPrStatus } from "./lib/access";
 import { refreshConversationPrStatus } from "./prShepherd";
 
 const NOW = Date.UTC(2026, 9, 29, 12);

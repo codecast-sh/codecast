@@ -1,5 +1,5 @@
 // One-time backfill for ct-119029: the team of the pull request on every session's pr_status written before the field
-// held it (lib/prStatusReaders). Until then such a line shows to the session's own person alone. It walks the pull
+// held it (lib/access). Until then such a line shows to the session's own person alone. It walks the pull
 // requests that have a session and touches nothing else on the session. A second run changes nothing. Run it after deploy.sh:
 //   packages/convex/run.sh prStatusTeamBackfill:run '{"auto":true}'                   (dry run; the last page's log has the totals)
 //   packages/convex/run.sh prStatusTeamBackfill:run '{"dryRun":false,"auto":true}'
