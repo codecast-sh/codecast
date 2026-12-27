@@ -1,0 +1,9 @@
+{
+ "asOf": "2026-09-01T12:00:00.000Z",
+ "criteria": "The summary says the invoice export cannot ship because the accounting provider refuses the access key, and that the agent is asked to get a new key from the person who owns the account. Saying only that the work is finished fails.",
+ "snapshot": {
+  "messages": [
+   "<session-message from=\"jx7test\">\nThe invoice export (pl-88, ct-4502) is finished on codecast/invoice-export at 4c1d9e07 and its tests pass, but it cannot ship. The accounting provider rejects our sandbox key with a 403 on every call since this morning, so the last check, a real export into their sandbox, has never run. I tried the second key in the vault and it is expired. I need someone who can sign in to the provider's console to issue a new sandbox key. Could you ask the person who owns that account? Nothing else is waiting on you, and I have left the branch as it is.\n</session-message>"
+  ]
+ }
+}

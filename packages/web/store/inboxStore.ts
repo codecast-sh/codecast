@@ -13983,7 +13983,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   // The viewer may no longer read this transcript (its owner shares it as a
   // summary): forget the messages cached while they could, here and in IDB.
+  // The summaries written from its messages go too, off disk in the window that
+  // writes them.
   dropConversationContent: sync(function (this: Draft, convId: string) {
+    const gists = ((this as any).messageGists ?? {}) as Record<string, { conversation_id?: string }>;
+    const written = Object.keys(gists).filter((id) => gists[id]?.conversation_id === convId);
+    for (const id of written) deleteRow(gists as any, id);
+    if (written.length && (this as any).syncRole === "host") noteEvictedRows("messageGists", written);
     if (!this.messages[convId] && !this.userMessages[convId] && !this.pagination[convId]) return;
     delete this.messages[convId];
     delete this.userMessages[convId];

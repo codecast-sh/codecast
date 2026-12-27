@@ -93,6 +93,7 @@ import { secretValueTables } from "./secretValuesSchema";
 import { accessLogTables } from "./accessLogSchema";
 import { sessionRecapTables } from "./sessionRecapsSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
+import { messageGistTables } from "./messageGistsSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
 import { pageClearTables } from "./pageClearsSchema";
 import { agentTaskTables } from "./agentTasksSchema";
@@ -203,6 +204,7 @@ export default defineSchema({
   ...accessLogTables,
   ...sessionRecapTables,
   ...teamReadKeyTables,
+  ...messageGistTables,
   ...dataDeletionTables,
   // Triggers (`cast trigger`): the triggers, their edit history and precheck skips.
   ...agentTaskTables,

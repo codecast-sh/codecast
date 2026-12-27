@@ -106,6 +106,9 @@ export function serverPendingRowFor<T extends PendingRowRef>(messageId: string, 
     !!row && (messageId === `serverpending_${row.message_id}` || messageId === row.client_id || messageId === row.message_id));
 }
 
+/** The server's id for the message behind a bubble: a queued one is drawn under its row's id with a prefix. */
+export const serverMessageId = (messageId: string): string => messageId.replace(/^serverpending_/, "");
+
 // Identity the cancel dispatch can look the row up with. A local optimistic
 // bubble is keyed by its client id; a bubble synthesized from the conversation's
 // pending_messages row uses the `serverpending_` prefix. When the conversation
