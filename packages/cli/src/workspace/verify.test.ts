@@ -17,6 +17,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { readVerifyCommand } from "./verify.js";
+import { STAY_FIRST_ENV } from "../checkCapacity.js";
 import { nowhereWords } from "../checkElsewhere.js";
 import { evalCondition } from "../workflow/condition.js";
 import { outputSummary } from "../workflow/runFailure.js";
@@ -28,11 +29,11 @@ afterAll(() => fs.rmSync(fakeDir, { recursive: true, force: true }));
 // A `cast` that logs each call's arguments and exits with the next code from the list. Its help names --elsewhere only
 // when FAKE_CAST_ELSEWHERE is set, as a cast from before ct-112974 does not, and a help call is not an ask. An ask
 // writes a line to stdout and FAKE_CAST_STDERR (when set) to stderr, then the n-th ask's own stdout and stderr when
-// the case gives them (`said`). An ask run with NODE_OPTIONS logs them after its arguments. The ask's number is
+// the case gives them (`said`). FAKE_CAST_LINES go to stderr two seconds apart, as notes come while an ask runs. An ask run with NODE_OPTIONS logs them after its arguments. The ask's number is
 // arithmetic, since macOS's wc pads its count with spaces and the n-th files were never found there.
 fs.writeFileSync(
   path.join(fakeDir, "cast"),
-  '#!/usr/bin/env bash\nif [ "$1" = "flow" ]; then echo "$*" >> "$FAKE_CAST_LOG.flow"; exit "${FAKE_CAST_FLOW_EXIT:-0}"; fi\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*${NODE_OPTIONS:+ NODE_OPTIONS=$NODE_OPTIONS}" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(($(wc -l < "$FAKE_CAST_LOG")))\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
+  '#!/usr/bin/env bash\nif [ "$1" = "flow" ]; then echo "$*" >> "$FAKE_CAST_LOG.flow"; exit "${FAKE_CAST_FLOW_EXIT:-0}"; fi\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*${NODE_OPTIONS:+ NODE_OPTIONS=$NODE_OPTIONS}" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(($(wc -l < "$FAKE_CAST_LOG")))\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\nif [ -n "$FAKE_CAST_LINES" ]; then while IFS= read -r l; do echo "$l" >&2; sleep 2; done <<< "$FAKE_CAST_LINES"; fi\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
   { mode: 0o755 },
 );
 
@@ -99,6 +100,23 @@ describe("codecast's change-flow Check", () => {
     expect([quick.exit, quick.asks.length]).toEqual([0, 2]);
     expect(quick.stderr).toMatch(/asking again in [23]s/);
   }, 20_000);
+
+  test("while an ask stands first in line the run's page says so, and that its pass runs once it does", () => {
+    const station = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks" };
+    const slot = "to finish (1 first pass at a time on this machine)";
+    const lines = [`  queued: 2 asks ahead, waiting for 1 cold build ${slot}`, `  queued: waiting for 1 cold build ${slot}; starting when one does`, "  still waiting", "  starting the evals typecheck watcher for /tree"];
+    const r = verify([0], { env: { ...station, FAKE_CAST_LINES: lines.join("\n") } });
+    expect(r.exit).toBe(0);
+    expect(r.posted.map((l) => l.split("direct_checks ")[1])).toEqual(["First in line, waiting for the running check to finish", "Checking evals"]);
+    // One that never stood first posts nothing of its own, and without a station nobody is told.
+    expect(verify([0], { env: { ...station, FAKE_CAST_LINES: lines[0]! } }).posted).toEqual([]);
+    expect(verify([0], { env: { FAKE_CAST_LINES: lines[1]! } }).posted).toEqual([]);
+  }, 40_000);
+
+  test("its asks let the first in line stay", () => {
+    const script = fs.readFileSync(path.join(REPO, "scripts/flow-check.sh"), "utf-8");
+    expect(script).toContain(`${STAY_FIRST_ENV}=1 cast check`);
+  });
 
   // ct-112332: each ask named all six projects, so cast check stopped this tree's idle watchers that had passed to make
   // room for the rest, and rebuilt them on the next ask. Every project passed at some point and the hour still ran out.
@@ -252,7 +270,7 @@ describe("codecast's change-flow Check", () => {
     // Who held the queue stays in the record, on the line before.
     expect(r.stderr.trim().split("\n").at(-2)).toBe(`flow-check: ${held}`);
     // The longer stop, whose last ask the deadline cut off, still fits.
-    const cut = verify([75, 0], { elsewhere: true, stderr: `cast: hint: ${words}`, env: { FLOW_CHECK_WAIT_S: "3", FAKE_CAST_SLEEP_FROM: "2", FAKE_CAST_SLEEP: "30" } });
+    const cut = verify([75, 0], { elsewhere: true, stderr: `cast: hint: ${words}`, env: { FLOW_CHECK_WAIT_S: "6", FAKE_CAST_SLEEP_FROM: "2", FAKE_CAST_SLEEP: "30" } });
     const cutShown = outputSummary(cut.stderr.replace("in 0 min (2 asks", "in 178 min (45 asks"));
     expect(cutShown).toContain("in 178 min (45 asks, the last still running): earlier, this one (its typecheck queue stayed full); ");
     for (const h of hosts) expect(cutShown).toContain(`${h.machine} (${h.why})`);
@@ -278,8 +296,8 @@ describe("codecast's change-flow Check", () => {
     // The waiting line is posted before the mark goes up, and the sleep in between is where the flow may take it.
     const bin = fs.mkdtempSync(path.join(fakeDir, "sleep-"));
     const seen = path.join(bin, "seen");
-    fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\nif [ "$1" = 7 ]; then cat "${mark}" >> "${seen}"; [ -z "$TAKE" ] || rm "${mark}"; exit 0; fi\nexec /bin/sleep "$@"\n`, { mode: 0o755 });
-    const env = { FLOW_CHECK_QUEUED: mark, FLOW_CHECK_PAUSE_S: "7", PATH: `${bin}:${fakeDir}:${process.env.PATH}` };
+    fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\nif [ "$1" -gt 100 ]; then cat "${mark}" >> "${seen}"; [ -z "$TAKE" ] || rm "${mark}"; exit 0; fi\nexec /bin/sleep "$@"\n`, { mode: 0o755 });
+    const env = { FLOW_CHECK_QUEUED: mark, FLOW_CHECK_PAUSE_S: "500", PATH: `${bin}:${fakeDir}:${process.env.PATH}` };
     const kept = verify([75, 75, 0], { env });
     expect([kept.exit, kept.asks.length, fs.readFileSync(seen, "utf-8"), fs.existsSync(mark)]).toEqual([0, 3, "typecheck\n \ntypecheck\n \n", false]);
     const taken = verify([75, 0], { env: { ...env, TAKE: "1" } });
@@ -335,19 +353,19 @@ describe("codecast's change-flow Check", () => {
   }, 60_000);
 
   test("an ask still running at the deadline is stopped there, and the stop names the machines the ask before it tried", () => {
-    // The first ask answers 75 naming the machines; the second would take 30 s, and the deadline is 3 s away.
+    // The first ask answers 75 naming the machines; the second would take 30 s, and the deadline is 6 s away.
     const began = Date.now();
-    const r = verify([75, 0], { elsewhere: true, stderr: tried, env: { FLOW_CHECK_WAIT_S: "3", FAKE_CAST_SLEEP_FROM: "2", FAKE_CAST_SLEEP: "30" } });
+    const r = verify([75, 0], { elsewhere: true, stderr: tried, env: { FLOW_CHECK_WAIT_S: "6", FAKE_CAST_SLEEP_FROM: "2", FAKE_CAST_SLEEP: "30" } });
     expect(Date.now() - began).toBeLessThan(15_000);
     expect([r.exit, r.asks.length]).toEqual([2, 2]);
     const last = r.stderr.trim().split("\n").pop();
     expect(last).toBe("flow-check: could not check web in 0 min (2 asks, the last still running): earlier, this one (its typecheck queue stayed full); i-a (all 2 run slots busy). Free memory on one of them");
-  });
+  }, 20_000);
 
   // th7d8v46n4dye62nxhrfwf9czx8mjq6y: its stop named only the heap death, though the retry that mends one ran out of time.
   test("a retry with the raised heap that the deadline cut off is what the stop says ran out, ahead of the heap death", () => {
     const heap = "cast: hint: no machine could check web: this one (its typecheck watcher ran out of heap); i-a (all 2 run slots busy). Raise tsc's heap and restart the watcher: `NODE_OPTIONS=--max-old-space-size=12288 cast check --fresh web`\ncast: unjudged: web";
-    const r = verify([70, 0], { elsewhere: true, said: [{ err: heap }], env: { FLOW_CHECK_WAIT_S: "3", FAKE_CAST_SLEEP_FROM: "2", FAKE_CAST_SLEEP: "30" } });
+    const r = verify([70, 0], { elsewhere: true, said: [{ err: heap }], env: { FLOW_CHECK_WAIT_S: "6", FAKE_CAST_SLEEP_FROM: "2", FAKE_CAST_SLEEP: "30" } });
     expect([r.exit, r.asks[1]]).toEqual([2, "check --elsewhere --fresh web NODE_OPTIONS=--max-old-space-size=12288"]);
     expect(outputSummary(r.stderr)).toStartWith("flow-check: could not check web in 0 min (2 asks, the last, with tsc's heap raised, still running): earlier, this one (its typecheck watcher ran out of heap); ");
     // Cut off on the very first ask, there is no earlier one to quote.
