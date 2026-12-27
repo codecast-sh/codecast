@@ -610,16 +610,15 @@ function TeamMachinesSection() {
   if (boxes.length === 0 && machines.length === 0) return null;
   return (
     <details className="rounded-lg border border-sol-border">
-      <summary className="cursor-pointer px-4 py-3 text-sm text-sol-text-muted">{t("Team machines")} <span className="text-sol-text-dim">{machines.length + boxes.length}</span></summary>
-    <SettingsSection
-      title="Team machines"
-      icon={Users}
-    >
-      {machines.map((m) => <TeamMachineCard key={m._id} m={m} showTeam />)}
-      {boxes.map((b) => (
-        <TeamMachineRow key={`${b.owner_user_id}:${b.device_id}`} box={b} />
-      ))}
-    </SettingsSection>
+      <summary className="cursor-pointer px-4 py-3 text-sm text-sol-text-muted">
+        <Users className="mr-1.5 inline h-4 w-4" />{t("Team machines")} <span className="text-sol-text-dim">{machines.length + boxes.length}</span>
+      </summary>
+      <div className="divide-y divide-sol-border/40 border-t border-sol-border/40">
+        {machines.map((m) => <TeamMachineCard key={m._id} m={m} showTeam />)}
+        {boxes.map((b) => (
+          <TeamMachineRow key={`${b.owner_user_id}:${b.device_id}`} box={b} />
+        ))}
+      </div>
     </details>
   );
 }
@@ -703,7 +702,20 @@ export default function DevicesSettingsPage() {
         />
       </SettingsSection>
       {stale.length > 0 && (
-        <SettingsSection title={t("Inactive")} icon={Archive}>
+        <SettingsSection
+          title={t("Inactive")}
+          icon={Archive}
+          actions={
+            stale.length > 1 ? (
+              <ConfirmButton
+                label={`Remove all ${stale.length}`}
+                question={`Remove ${stale.length} machines?`}
+                confirmLabel="Remove all"
+                onConfirm={() => removeMachines(stale)}
+              />
+            ) : undefined
+          }
+        >
           {stale.map((d) => <MachineSummaryRow key={d.device_id} d={d} distinction={names.get(d.device_id)?.host} />)}
         </SettingsSection>
       )}
