@@ -74,7 +74,7 @@ export default function DecisionsScreen() {
         renderItem={({ item }) => (
           <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={() => open(item)}>
             <QueueChip item={item} now={now} />
-            <Text style={styles.question} numberOfLines={3}>{item.question}</Text>
+            <Text style={styles.question}>{item.question}</Text>
             {askingSessionLine(item) ? <Text style={styles.session} numberOfLines={1}>{askingSessionLine(item)}</Text> : null}
           </TouchableOpacity>
         )}

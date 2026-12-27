@@ -601,7 +601,7 @@ export function printPreview(question: string | undefined, optionList: DecideOpt
   if (runCard) return;
   // The question is the one line a person reads in a queue of dozens before
   // deciding whether to open the card, so it is read back whenever it is set.
-  if (question) console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session read it once and answer? A built change asks "Ship <what it does for people>?"; keep the downside in the context. If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
+  if (question) console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session read it once and answer? A fix for something proven wrong says what is wrong, no larger than the proof, then what a yes does; any other built change asks "Ship <what it does for people>?". Keep the downside in the context. If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
   if (!reportSlug) {
     console.log(
       fmt.muted(
@@ -675,7 +675,7 @@ export function castCommandNames(program: Command): Set<string> {
 export function registerDecideCommand(program: Command, deps: PublishDeps): void {
   addVerbHelp(program.command("decide"), DECIDE_VERB_HELP)
     .description(commandGroup("decide").description)
-    .argument("[question]", "The decision as one plain question a busy person answers cold, in terms of the product and the people it reaches; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit | stale")
+    .argument("[question]", "The decision as one plain question a busy person answers cold (a fix first says what is wrong), in terms of the product and the people it reaches; or a subcommand: ls | show | edit | cancel | answer | recommend | pass | brief | kit | stale")
     .argument("[args...]", "subcommand arguments: a decision id (sd-N) for show, answer, recommend and pass; optional for edit and cancel")
     .option(
       "-o, --option <label>",

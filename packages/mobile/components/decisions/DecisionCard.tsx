@@ -167,7 +167,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
       <View style={[styles.card, styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
         <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
           {item ? <QueueChip item={item} now={now} /> : null}
-          <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
+          <Text style={styles.question} numberOfLines={6}>{row.question}</Text>
         </Pressable>
         <UntilNote row={row} />
         {box.field ? (
