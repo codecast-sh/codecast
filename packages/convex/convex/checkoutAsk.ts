@@ -1,6 +1,6 @@
 // A person's ask on a stuck checkout from the pipeline page (pipeline.md PL6): tell the session that last wrote some of
-// the conflicting files, or file the files no session wrote as a finding, as the daemon's level sweep would
-// (cli land/checkoutReport tellWriters). Apart from checkouts.ts so the checkouts feed does not load the message path.
+// the conflicting files, as the daemon's level sweep would (cli land/checkoutReport tellWriters), or file the files no
+// session wrote as a finding, which the daemon does not: it sets those edits aside (cli land/setAside). Apart from checkouts.ts so the checkouts feed does not load the message path.
 
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -12,8 +12,8 @@ import { checkoutHash, levelAskClientId, levelAskWords, levelWriters, type Check
 /**
  * A person's ask on a stuck checkout from the pipeline page (dispatch askCheckout): `who` is a session that last wrote
  * some of the conflicting files, told of those files only in the words the daemon uses (contracts/checkouts
- * levelAskWords), or "finding", which files the files no session wrote as the daemon would (same fingerprint, so a
- * daemon's later finding is the same one). The row keeps the ask, so the page reads it as told.
+ * levelAskWords), or "finding", which files the files no session wrote, one finding per set of files however often it is
+ * asked. The row keeps the ask, so the page reads it as told.
  */
 /** `at`: when the page painted the ask (kept, so the row's echo matches what the page shows); never later than now. */
 export async function askCheckoutCore(ctx: any, userId: Id<"users">, checkoutId: string, who: string, at?: number) {
@@ -23,8 +23,8 @@ export async function askCheckoutCore(ctx: any, userId: Id<"users">, checkoutId:
   const report = row.report as Omit<CheckoutReport, "repository" | "device_id" | "path">;
   const level = report?.level;
   if (level?.state !== "stuck") throw new ConvexError("This checkout is not stuck any more");
-  // While the daemon is still reading transcripts, the report's grouping is not the daemon's: a finding filed now would
-  // hash another file set than the daemon's later one, and the episode would carry two.
+  // While the daemon is still reading transcripts, every file is listed as nobody's: a finding filed now would say no
+  // session wrote files that one did.
   if (who === "finding" && report.uncommitted?.attributing) throw new ConvexError("Still reading who wrote these files: file it once they are known");
   const { writers, nobody } = levelWriters(report);
   const mine = who === "finding" ? nobody : writers.find((w) => w.conversation_id === who)?.files ?? [];
@@ -46,7 +46,7 @@ export async function askCheckoutCore(ctx: any, userId: Id<"users">, checkoutId:
     });
   } else {
     // The daemon's ask carries the same client id, so the writer hears this episode once, whichever asks first.
-    const client_id = levelAskClientId({ device_id: row.device_id, path: row.path, files: level.files, since: level.since, conversation: who });
+    const client_id = levelAskClientId({ device_id: row.device_id, path: row.path, files: level.files, mine, since: level.since, left: level.left, conversation: who });
     await performSessionSend(ctx, userId, { to: who, body: `${title}\n\n${body}`, name: sender, intent: "request", wake: true, client_id });
   }
   const ask: CheckoutPageAsk = who === "finding"

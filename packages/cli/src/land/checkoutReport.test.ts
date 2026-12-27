@@ -4,9 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECKOUT_PATHS_MAX, levelAskClientId, LEVEL_STUCK_FILE_MS, type CheckoutLevel, type CheckoutTold } from "@codecast/shared/contracts/checkouts";
-import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, newestSessionOnMachine, nextLevel, recheckHeld, reportCheckouts, standingParentFor, startClearer, tellWriters } from "./checkoutReport.js";
+import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, nextLevel, reportCheckouts, setAside, settleBy, LEVEL_UNSETTLED_MS, tellWriters } from "./checkoutReport.js";
 import type { SessionEdits } from "./attribute.js";
 import type { LevelResult } from "./level.js";
+import { saveAside, SET_ASIDE_REF_PREFIX, tellResumed } from "./setAside.js";
 import { updateSyncRecord } from "../syncLedger.js";
 
 // What a machine reports of its checkouts, and the one ask for help a stuck level makes (ct-98780). Synthetic
@@ -115,21 +116,18 @@ describe("a stuck level tells each writer about its own files, once", () => {
     expect(g.nobody).toEqual(files.slice(120));
   });
 
-  test("each writer hears only of its files, briefly, as a machine wake with a list of exactly them; the rest go to one finding", async () => {
+  test("each writer hears only of its files, briefly, as a machine wake with a list of exactly them; files no session wrote are nobody's to ask", async () => {
     const dir = tmp("level-asks-");
-    const posts: Array<[string, any]> = [];
     const sends: Array<{ to: string; body: string; clientId: string }> = [];
-    const deps = { post: async (p: string, x: any) => { posts.push([p, structuredClone(x)]); return {}; }, sendBrief: async (to: string, body: string, clientId: string) => { sends.push({ to, body, clientId }); return "sent" as const; } };
+    const deps = { sendBrief: async (to: string, body: string, clientId: string) => { sends.push({ to, body, clientId }); return "sent" as const; } };
     const out = await tellWriters(deps, report, level(), { owners }, held, { host: "laptop", now: 7, dir });
-    expect(out).toMatchObject({ told: [{ at: 7, files: 100, to: "session", conversation_id: "conv_a" }, { at: 7, files: 20, to: "session", conversation_id: "conv_b" }, { at: 7, files: 3, to: "finding" }], unreachable: [], failed: [] });
-    expect(Object.fromEntries(Object.entries(out.toldFiles).map(([who, f]) => [who, f.length]))).toEqual({ conv_a: 100, conv_b: 20, "": 3 });
+    expect(out).toMatchObject({ told: [{ at: 7, files: 100, to: "session", conversation_id: "conv_a" }, { at: 7, files: 20, to: "session", conversation_id: "conv_b" }], unreachable: [], failed: [] });
+    expect(Object.fromEntries(Object.entries(out.toldFiles).map(([who, f]) => [who, f.length]))).toEqual({ conv_a: 100, conv_b: 20 });
     expect(sends.map((s) => s.to)).toEqual(["conv_a", "conv_b"]);
-    // Never a person's message: the sessions are reached through the machine wake alone.
-    expect(posts.map(([p]) => p)).toEqual(["/cli/signal/add"]);
     const toA = sends[0].body;
     expect(toA.split("\n").slice(0, 2)).toEqual(['<session-message from="codecast" name="level sweep">', "app on laptop: 100 of your files conflict with origin/main"]);
     expect(toA).toContain("+92 more");
-    expect(toA).toContain("The other 23 conflicting files belong to other sessions, which are told separately: leave them alone.");
+    expect(toA).toContain("The other 23 conflicting files are not yours: leave them alone.");
     expect(toA).toContain("Never run git pull, merge, rebase, stash, checkout, restore, reset or commit in this shared checkout");
     // One way out: no set-aside patch, no checkout of the files.
     expect(toA).not.toContain("pathspec-from-file");
@@ -140,21 +138,18 @@ describe("a stuck level tells each writer about its own files, once", () => {
     const list = toA.match(/The full list: (\S+)/)![1];
     expect(fs.readFileSync(list, "utf-8").trim().split("\n")).toEqual(files.slice(0, 100));
     expect(sends[1].body).toContain("20 of your files");
-    expect(posts[0][1]).toMatchObject({ source: "level", project_path: "/work/app", title: "app on laptop: 3 files no session wrote conflict with origin/main" });
   });
 
-  test("a writer told of some of its files hears again only about a file it was not told of, under a new ask id; so does the finding", async () => {
+  test("a writer told of some of its files hears again only about a file it was not told of, under a new ask id", async () => {
     const dir = tmp("level-asks-");
     const sends: Array<{ to: string; clientId: string }> = [];
-    const findings: string[] = [];
-    const deps = { post: async (_p: string, x: any) => { findings.push(x.fingerprint); return {}; }, sendBrief: async (to: string, _body: string, clientId: string) => { sends.push({ to, clientId }); return "sent" as const; } };
-    const told: CheckoutTold[] = [{ at: 1, files: 99, to: "session", conversation_id: "conv_a" }, { at: 1, files: 20, to: "session", conversation_id: "conv_b" }, { at: 1, files: 2, to: "finding" }];
-    // A was told of all but its last file, B of all of its, the finding of two of the three.
-    const toldAbout = { conv_a: files.slice(0, 99), conv_b: files.slice(100, 120), "": files.slice(120, 122) };
+    const deps = { sendBrief: async (to: string, _body: string, clientId: string) => { sends.push({ to, clientId }); return "sent" as const; } };
+    const told: CheckoutTold[] = [{ at: 1, files: 99, to: "session", conversation_id: "conv_a" }, { at: 1, files: 20, to: "session", conversation_id: "conv_b" }];
+    // A was told of all but its last file, B of all of its.
+    const toldAbout = { conv_a: files.slice(0, 99), conv_b: files.slice(100, 120) };
     const out = await tellWriters(deps, report, level(told), { owners }, held, { dir, toldAbout });
     expect(sends.map((x) => x.to)).toEqual(["conv_a"]);
-    expect(findings).toHaveLength(1);
-    expect(out.toldFiles).toEqual({ conv_a: files.slice(0, 100), "": files.slice(120) });
+    expect(out.toldFiles).toEqual({ conv_a: files.slice(0, 100) });
     // Told of everything it holds now: nothing again.
     const again = await tellWriters(deps, report, level(told), { owners }, held, { dir, toldAbout: { ...toldAbout, ...out.toldFiles } });
     expect(again.told).toEqual([]);
@@ -167,9 +162,9 @@ describe("a stuck level tells each writer about its own files, once", () => {
   test("once per episode per writer: a writer already told, by this daemon or an earlier one, or out of reach, hears nothing again", async () => {
     const dir = tmp("level-asks-");
     const sent: string[] = [];
-    const deps = { post: async () => { sent.push("finding"); return {}; }, sendBrief: async (to: string) => { sent.push(to); return "sent" as const; } };
-    expect((await tellWriters(deps, report, level([{ at: 1, files: 100, to: "session", conversation_id: "conv_a" }]), { owners }, held, { dir })).told).toHaveLength(2);
-    expect(sent).toEqual(["conv_b", "finding"]);
+    const deps = { sendBrief: async (to: string) => { sent.push(to); return "sent" as const; } };
+    expect((await tellWriters(deps, report, level([{ at: 1, files: 100, to: "session", conversation_id: "conv_a" }]), { owners }, held, { dir })).told).toHaveLength(1);
+    expect(sent).toEqual(["conv_b"]);
     sent.length = 0;
     const all: CheckoutTold[] = [{ at: 1, files: 100, to: "session", conversation_id: "conv_a" }, { at: 1, files: 20, to: "session", conversation_id: "conv_b" }, { at: 1, files: 3, to: "finding" }];
     expect((await tellWriters(deps, report, level(all), { owners }, held, { dir })).told).toEqual([]);
@@ -182,16 +177,15 @@ describe("a stuck level tells each writer about its own files, once", () => {
     expect(legacy.level).toMatchObject({ state: "stuck", since: 1, told: [{ to: "session", conversation_id: "conv_a", files: 0 }] });
   });
 
-  test("a refused send is not told; a teammate's session comes back unreachable; a finding that failed to file is filed again", async () => {
+  test("a refused send is not told; a teammate's session comes back unreachable", async () => {
     const dir = tmp("level-asks-");
     const deps = {
-      post: async () => { throw new Error("offline"); },
       sendBrief: async (to: string) => (to === "conv_a" ? "failed" as const : "unreachable" as const),
     };
     const out = await tellWriters(deps, report, level(), { owners }, held, { dir });
     expect(out.told).toEqual([]);
     expect(out.unreachable).toEqual(["conv_b"]);
-    expect(out.failed).toEqual([{ who: "conv_a", why: "the send failed" }, { who: "", why: "offline" }]);
+    expect(out.failed).toEqual([{ who: "conv_a", why: "the send failed" }]);
   });
 });
 
@@ -227,9 +221,8 @@ describe("reporting a machine's checkouts", () => {
     sh(other, "push", "-q", "origin", "main");
     fs.rmSync(other, { recursive: true, force: true });
   };
-  const noStanding = async () => null;
 
-  test("a checkout is sent when it changes, not every pass; the stuck ask goes once past 30 minutes; a removed checkout is gone", async () => {
+  test("a checkout is sent when it changes, not every pass; a removed checkout is gone", async () => {
     const root = repo();
     const head = sh(root, "rev-parse", "HEAD");
     fs.writeFileSync(path.join(root, "a.ts"), "edited\n");
@@ -248,39 +241,9 @@ describe("reporting a machine's checkouts", () => {
     await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + MIN });
     expect(posts).toHaveLength(1);
 
-    // Past 30 minutes on the same file: one ask (no writer session here: a finding), and the report says it went.
-    await reportCheckouts([refused(root, ["a.ts"], "b".repeat(40), head)], { ...deps, now: t0 + LEVEL_STUCK_FILE_MS + MIN });
-    expect(posts.map(([p]) => p)).toEqual(["/cli/checkouts/report", "/cli/signal/add", "/cli/checkouts/report"]);
-    expect(posts[2][1].reports[0].level).toMatchObject({ since: t0, told: [{ at: t0 + LEVEL_STUCK_FILE_MS + MIN, files: 1, to: "finding" }] });
-    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + 2 * LEVEL_STUCK_FILE_MS });
-    expect(posts.filter(([p]) => p === "/cli/signal/add")).toHaveLength(1);
-
     fs.rmSync(root, { recursive: true, force: true });
     await reportCheckouts([], { ...deps, now: t0 + 3 * LEVEL_STUCK_FILE_MS });
     expect(posts[posts.length - 1]).toEqual(["/cli/checkouts/report", { device_id: "dev-1", reports: [], gone: [root] }]);
-  });
-
-  test("a file that joins a long hold waits its own 30 minutes, then is asked about; the hold's first ask is not repeated", async () => {
-    const root = repo();
-    const head = sh(root, "rev-parse", "HEAD");
-    for (const f of ["a.ts", "e.ts"]) fs.writeFileSync(path.join(root, f), "edited\n");
-    const findings: string[] = [];
-    const post = async (p: string, b: any) => { if (p === "/cli/signal/add") findings.push(b.detail_md); return {}; };
-    const deps = { post, sendBrief: neverSend, deviceId: "dev-8", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-8.json"), host: "laptop", askDir: configDir };
-    const t0 = 1_000_000;
-    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 });
-    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_STUCK_FILE_MS + MIN });
-    expect(findings).toHaveLength(1);
-    // e.ts joins the hold 40 minutes in: inside its own grace nobody hears of it.
-    const joined = t0 + 40 * MIN;
-    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined });
-    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined + LEVEL_STUCK_FILE_MS - MIN });
-    expect(findings).toHaveLength(1);
-    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined + LEVEL_STUCK_FILE_MS + MIN });
-    expect(findings).toHaveLength(2);
-    expect(findings[1]).toContain("e.ts");
-    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: joined + 2 * LEVEL_STUCK_FILE_MS });
-    expect(findings).toHaveLength(2);
   });
 
   test("a stuck level whose HEAD moved off the level's base (a raced level, a local commit) asks nobody", async () => {
@@ -293,258 +256,341 @@ describe("reporting a machine's checkouts", () => {
     expect(posts.filter((p) => p !== "/cli/checkouts/report")).toEqual([]);
   });
 
-  test("held past an hour, an agent is started in the checkout to clear it, nested under the file's writer and with no card to a person; a start that failed is tried again later", async () => {
-    const root = repo();
-    const head = sh(root, "rev-parse", "HEAD");
-    pushUpstream(root, "a.ts", "main's a.ts\n");
-    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
-    const transcript = path.join(configDir, "owner-writer.jsonl");
-    fs.writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(root, "a.ts") } }] } }) + "\n");
-    updateSyncRecord(transcript, { conversationId: "conv_owner_writer" });
-    const spawns: any[] = [];
-    const paths: string[] = [];
-    let refuse = true;
-    const deps = {
-      post: async (p: string, b: any) => {
-        paths.push(p);
-        if (p !== "/cli/spawn") return {};
-        if (refuse) { refuse = false; throw new Error("the server is down"); }
-        spawns.push(structuredClone(b));
-        return { conversation_id: "conv_clearer", short_id: "jx1" };
-      },
-      sendBrief: async () => "sent" as const,
-      deviceId: "dev-9", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-9.json"), host: "laptop", askDir: configDir,
-      standingParent: noStanding,
-    };
-    const outcome = refused(root, ["a.ts"], undefined, head);
-    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
-    await reportCheckouts([outcome], { ...deps, now: t0 });
-    // Past the writers' grace but inside the hour: the writer hears, no agent starts.
-    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_STUCK_FILE_MS + MIN });
-    expect(spawns).toEqual([]);
-
-    // Past the hour the first start fails, and it is not tried again inside its backoff.
-    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
-    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN / 2 });
-    expect(spawns).toEqual([]);
-    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
-    expect(spawns).toHaveLength(1);
-    const spawn = spawns[0];
-    // A worker under the writer's session on this machine, in the checkout; nobody is asked.
-    expect(spawn.parent_session).toBe("conv_owner_writer");
-    // Born stashed: a writer that finished ages out of the inbox, and a worker whose parent is gone stands alone there.
-    expect(spawn.stashed).toBe(true);
-    expect(spawn.device).toBe("dev-9");
-    expect(spawn.project_path).toBe(root);
-    expect(paths).not.toContain("/cli/decide");
-    const brief: string = spawn.prompt;
-    expect(brief).toContain(`cast land level --checkout ${root}`);
-    expect(brief).toContain("save the edit first");
-    // It saves and takes main's version without moving the checkout other sessions work in.
-    expect(brief).toContain("never move it: no git switch, checkout, stash, reset, commit or add there");
-    expect(brief).toContain(`git -C ${root} show origin/main:<file> > ${root}/<file>`);
-    const list = brief.match(/all listed in (\S+)\)/)?.[1] ?? "";
-    expect(fs.readFileSync(list, "utf-8")).toBe("a.ts\n");
-
-    // Once an episode.
-    await reportCheckouts([outcome], { ...deps, now: t0 + 2 * LEVEL_OWNER_MS });
-    expect(spawns).toHaveLength(1);
-  });
-
-  test("a checkout no reachable session wrote still gets its clearing agent, under the newest session that worked there; with none it says so once and looks again later", async () => {
-    const root = repo();
-    const head = sh(root, "rev-parse", "HEAD");
-    pushUpstream(root, "a.ts", "main's a.ts\n");
-    fs.writeFileSync(path.join(root, "a.ts"), "edited by a session long gone\n");
-    const spawns: any[] = [];
-    const lines: string[] = [];
-    let newest: string | null = "gone-soon";
-    let refuse = true;
-    const deps = {
-      post: async (p: string, b: any) => {
-        if (p !== "/cli/spawn") return {};
-        if (refuse) { refuse = false; throw new Error("the server is down"); }
-        spawns.push(structuredClone(b));
-        return { short_id: "jx2" };
-      },
-      sendBrief: async () => "sent" as const,
-      deviceId: "dev-10", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-10.json"), host: "box", askDir: configDir,
-      newestSession: () => newest, log: (l: string) => lines.push(l), standingParent: noStanding,
-    };
-    const outcome = refused(root, ["a.ts"], undefined, head);
-    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
-    await reportCheckouts([outcome], { ...deps, now: t0 });
-    // A failed start first, then nobody left to nest under: that is still said, and once.
-    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
-    newest = null;
-    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
-    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 10 * MIN });
-    expect(spawns).toEqual([]);
-    expect(lines.filter((l) => l.includes("could not start an agent to clear it: the server is down"))).toHaveLength(1);
-    expect(lines.filter((l) => l.includes("no session on this machine worked in it to start a clearing agent under"))).toHaveLength(1);
-
-    newest = "machine-newest";
-    await reportCheckouts([outcome], { ...deps, now: t0 + 3 * LEVEL_OWNER_MS });
-    expect(spawns).toHaveLength(1);
-    expect(spawns[0]).toMatchObject({ parent_session: "machine-newest", device: "dev-10", project_path: root });
-  });
-
-  // ct-112030: three of four clearing agents on one checkout started after the conflict had cleared, found nothing to
-  // do, and sat in a person's inbox. The start reads the level again first, and the agent works for a standing session.
-  const holdAnHour = async (root: string, deps: Parameters<typeof reportCheckouts>[1]) => {
-    const head = sh(root, "rev-parse", "HEAD");
-    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
-    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 });
-    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN });
+  // 38 agents in 11 days on one Mac each saved held edits and took main's version by hand.
+  const writes = (root: string, who: string, files: string[], ago: number) => {
+    const transcript = path.join(configDir, `aside-${who}.jsonl`);
+    const at = Date.now() - ago;
+    fs.writeFileSync(transcript, files.map((f) => JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(root, f) } }] } })).join("\n") + "\n");
+    fs.utimesSync(transcript, at / 1000, at / 1000);
+    for (const f of files) if (fs.existsSync(path.join(root, f))) fs.utimesSync(path.join(root, f), at / 1000, at / 1000);
+    updateSyncRecord(transcript, { conversationId: `conv_${who}` });
+    return transcript;
   };
+  const harness = (id: string) => {
+    const posts: Array<[string, any]> = [];
+    const sends: Array<{ to: string; body: string }> = [];
+    const logs: string[] = [];
+    const stateFile = path.join(configDir, `state-${id}.json`);
+    const deps = {
+      post: async (p: string, b: any) => { posts.push([p, structuredClone(b)]); return {}; },
+      sendBrief: async (to: string, body: string) => { sends.push({ to, body }); return "sent" as const; },
+      deviceId: `dev-${id}`, repositoryOf: () => "acme/app", stateFile, host: "laptop", askDir: configDir, log: (l: string) => logs.push(l),
+    };
+    return { posts, sends, logs, stateFile, deps };
+  };
+  const HOUR = 60 * MIN;
 
-  test("a level that cleared before its clearing agent was due starts none, and the sweep says why", async () => {
-    // The sweep saw a.ts held; by the start the edit matches main (it shipped), so the checkout levels cleanly.
+  test("a finished writer's held edit is set aside with no message and no agent: the checkout levels, the edit is saved whole, and the writer hears once it comes back", async () => {
     const root = repo();
-    pushUpstream(root, "a.ts", "shipped\n");
-    fs.writeFileSync(path.join(root, "a.ts"), "shipped\n");
-    const spawns: any[] = [];
-    const lines: string[] = [];
-    const post = async (p: string, b: any) => { if (p === "/cli/spawn") spawns.push(structuredClone(b)); return {}; };
-    await holdAnHour(root, { post, sendBrief: async () => "sent" as const, deviceId: "dev-11", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-11.json"), askDir: configDir, log: (l) => lines.push(l), standingParent: noStanding });
-    expect(spawns).toEqual([]);
-    expect(lines.filter((l) => l.includes("cleanly, so the next sweep moves it when its clearing agent was due; started none"))).toHaveLength(1);
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "a.ts", "main's a.ts\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
+    fs.writeFileSync(path.join(root, "mine.ts"), "unrelated\n");
+    const transcript = writes(root, "gone", ["a.ts"], 5 * HOUR);
+    const { posts, sends, logs, stateFile, deps } = harness("aside-1");
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const now = Date.now();
+    await reportCheckouts([outcome], { ...deps, now: now - LEVEL_STUCK_FILE_MS + MIN });
+    await reportCheckouts([outcome], { ...deps, now: now });
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("edited a.ts\n");
+    await reportCheckouts([outcome], { ...deps, now: now + 2 * MIN });
+
+    expect(sh(root, "rev-parse", "HEAD")).toBe(sh(root, "rev-parse", "origin/main"));
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("main's a.ts\n");
+    expect(sh(root, "status", "--porcelain")).toBe("?? mine.ts");
+    const ref = sh(root, "for-each-ref", "--format=%(refname)", SET_ASIDE_REF_PREFIX);
+    expect(sh(root, "show", `${ref}:a.ts`)).toBe("edited a.ts");
+    expect(sh(root, "diff", "--name-only", `${ref}^`, ref)).toBe("a.ts");
+    expect(logs.some((l) => l.includes(`setting aside a.ts (${ref})`))).toBe(true);
+    expect(posts.every(([p]) => p === "/cli/checkouts/report")).toBe(true);
+    expect(sends).toEqual([]);
+
+    // Still finished an hour on: silent. Its transcript moves: one brief, once.
+    await reportCheckouts([levelled(root)], { ...deps, now: now + HOUR });
+    expect(sends).toEqual([]);
+    fs.utimesSync(transcript, (now + 2 * HOUR) / 1000, (now + 2 * HOUR) / 1000);
+    await reportCheckouts([levelled(root)], { ...deps, now: now + 2 * HOUR });
+    await reportCheckouts([levelled(root)], { ...deps, now: now + 2 * HOUR + MIN });
+    expect(sends.map((s) => s.to)).toEqual(["conv_gone"]);
+    expect(sends[0].body).toContain("1 of your files was set aside to follow origin/main");
+    expect(sends[0].body).toContain(`show ${ref}:<file>`);
+    expect(loadCheckoutState(stateFile).roots[root].asides).toEqual([]);
   });
 
-  test("the recheck fetches and moves nothing: a checkout already level, one that levels cleanly, and one still held", async () => {
+  test("a held file no session wrote is set aside too, and one finding says where it is", async () => {
     const root = repo();
-    expect(await recheckHeld(root)).toEqual({ why: "it is level with its upstream now" });
-    // Upstream moved, the edit here is elsewhere: a clean level the dry run only reports.
     const head = sh(root, "rev-parse", "HEAD");
-    pushUpstream(root, "b.ts", "new\n");
-    fs.writeFileSync(path.join(root, "a.ts"), "mine\n");
-    const clean = await recheckHeld(root);
-    expect("why" in clean && clean.why).toContain("cleanly");
+    pushUpstream(root, "a.ts", "main's a.ts\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "by hand\n");
+    fs.utimesSync(path.join(root, "a.ts"), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
+    const { posts, sends, deps } = harness("aside-2");
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    await reportCheckouts([outcome], { ...deps, now: Date.now() - 31 * MIN });
+    await reportCheckouts([outcome], { ...deps, now: Date.now() });
+    await reportCheckouts([levelled(root)], { ...deps, now: Date.now() + MIN });
+    const findings = posts.filter(([p]) => p === "/cli/signal/add");
+    expect(findings).toHaveLength(1);
+    expect(findings[0][1].title).toContain("1 file no session wrote was set aside to follow origin/main");
+    expect(findings[0][1].detail_md).toContain("a.ts");
+    expect(sends).toEqual([]);
+  });
+
+  test("while one held file's writer is around, only it is asked and nothing is set aside", async () => {
+    const root = repo();
+    fs.writeFileSync(path.join(root, "b.ts"), "one\n");
+    sh(root, "add", "."); sh(root, "commit", "-qm", "b"); sh(root, "push", "-q", "origin", "main");
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "a.ts", "main's\n");
+    pushUpstream(root, "b.ts", "main's\n");
+    sh(root, "fetch", "-q", "origin");
+    for (const f of ["a.ts", "b.ts"]) fs.writeFileSync(path.join(root, f), "edited\n");
+    writes(root, "left", ["a.ts"], 5 * HOUR);
+    writes(root, "here", ["b.ts"], MIN);
+    const { sends, posts, deps } = harness("aside-3");
+    const outcome = refused(root, ["a.ts", "b.ts"], sh(root, "rev-parse", "origin/main"), head);
+    await reportCheckouts([outcome], { ...deps, now: Date.now() - 31 * MIN });
+    await reportCheckouts([outcome], { ...deps, now: Date.now() });
+    expect(sends.map((s) => s.to)).toEqual(["conv_here"]);
+    expect(posts.some(([p]) => p === "/cli/signal/add")).toBe(false);
     expect(sh(root, "rev-parse", "HEAD")).toBe(head);
-    expect(fs.existsSync(path.join(root, "b.ts"))).toBe(false);
-    pushUpstream(root, "a.ts", "theirs\n");
-    expect(await recheckHeld(root)).toEqual({ held: ["a.ts"] });
-    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("mine\n");
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("edited\n");
+    expect(sh(root, "for-each-ref", SET_ASIDE_REF_PREFIX)).toBe("");
   });
 
-  test("the clearing agent works for the standing session, is told only of the files still held, and pins itself done", async () => {
+  test("a level that would still not go through leaves every file and no ref behind", async () => {
     const root = repo();
-    pushUpstream(root, "a.ts", "main's a.ts\n");
-    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
-    const spawns: any[] = [];
-    const lines: string[] = [];
-    const post = async (p: string, b: any) => { if (p === "/cli/spawn") { spawns.push(structuredClone(b)); return { short_id: "jx3" }; } return {}; };
-    // The sweep saw two files held; by the start e.ts had cleared.
     const head = sh(root, "rev-parse", "HEAD");
-    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
-    const deps = { post, sendBrief: async () => "sent" as const, deviceId: "dev-12", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-12.json"), askDir: configDir, log: (l: string) => lines.push(l), newestSession: () => "a-finished-writer", standingParent: async () => ({ session: "conv_standing", role: "@head-of-people" }) };
-    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: t0 });
-    await reportCheckouts([refused(root, ["a.ts", "e.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN });
-    expect(spawns).toHaveLength(1);
-    expect(spawns[0]).toMatchObject({ parent_session: "conv_standing", stashed: true, project_path: root });
-    const brief: string = spawns[0].prompt;
-    expect(brief).toContain("one file holds");
-    expect(fs.readFileSync(brief.match(/all listed in (\S+)\)/)![1], "utf-8")).toBe("a.ts\n");
-    expect(brief).toContain("your last step is `cast state --status done");
-    expect(lines.some((l) => l.includes("started an agent to clear it (jx3), a worker of @head-of-people"))).toBe(true);
+    fs.writeFileSync(path.join(root, "b.ts"), "mine\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited\n");
+    pushUpstream(root, "a.ts", "main's\n");
+    pushUpstream(root, "b.ts", "main's\n");
+    const out = await setAside(root, ["a.ts"], { owners: new Map() }, neverSend, Date.now());
+    expect(out).toEqual({ why: expect.stringContaining("without a clean merge") });
+    expect(sh(root, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("edited\n");
+    expect(sh(root, "for-each-ref", SET_ASIDE_REF_PREFIX)).toBe("");
   });
 
-  test("a standing session the server refuses as a parent (a seat adopted a teammate's session) leaves the agent with the writer", async () => {
+  test("what is saved is what was on disk: a binary, an executable, an untracked file and a deletion, with the checkout's index untouched", async () => {
     const root = repo();
-    pushUpstream(root, "a.ts", "main's a.ts\n");
-    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
-    const spawns: any[] = [];
-    const lines: string[] = [];
-    const post = async (p: string, b: any) => {
-      if (p !== "/cli/spawn") return {};
-      spawns.push(structuredClone(b));
-      if (b.parent_session === "conv_standing") throw new Error(`Uncaught Error: Parent session "conv_standing" not found among your sessions`);
-      return { short_id: "jx4" };
-    };
+    fs.writeFileSync(path.join(root, "gone.ts"), "x\n");
+    sh(root, "add", "."); sh(root, "commit", "-qm", "gone");
+    fs.rmSync(path.join(root, "gone.ts"));
+    fs.writeFileSync(path.join(root, "a.ts"), Buffer.from([0, 255, 1, 254]));
+    fs.chmodSync(path.join(root, "a.ts"), 0o755);
+    fs.writeFileSync(path.join(root, "new [1].ts"), "new\n");
+    const before = sh(root, "status", "--porcelain");
+    const { ref, blobs } = await saveAside(root, ["a.ts", "gone.ts", "new [1].ts"]);
+    expect(sh(root, "status", "--porcelain")).toBe(before);
+    expect(sh(root, "diff", "--name-status", `${ref}^`, ref).split("\n")).toEqual(["M\ta.ts", "D\tgone.ts", "A\tnew [1].ts"]);
+    expect(sh(root, "ls-tree", ref, "a.ts")).toContain(`100755 blob ${blobs.get("a.ts")}`);
+    expect(blobs.get("a.ts")).toBe(sh(root, "hash-object", "a.ts"));
+    expect(blobs.get("gone.ts")).toBeNull();
+  });
+
+  test("a writer around after a long gap in the sweeps is asked first, and keeps its edit for an hour from the ask", async () => {
+    const root = repo();
     const head = sh(root, "rev-parse", "HEAD");
-    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
-    const deps = { post, sendBrief: async () => "sent" as const, deviceId: "dev-13", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-13.json"), askDir: configDir, log: (l: string) => lines.push(l), newestSession: () => "a-finished-writer", standingParent: async () => ({ session: "conv_standing", role: "@head-of-people" }) };
-    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 });
-    await reportCheckouts([refused(root, ["a.ts"], undefined, head)], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN });
-    expect(spawns.map((s) => s.parent_session)).toEqual(["conv_standing", "a-finished-writer"]);
-    expect(lines.some((l) => l.includes("started an agent to clear it (jx4), a worker of a-finished-writer"))).toBe(true);
+    pushUpstream(root, "a.ts", "main's\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited\n");
+    const transcript = writes(root, "slept", ["a.ts"], 9 * HOUR);
+    const { sends, deps } = harness("aside-4");
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const now = Date.now();
+    const pass = async (at: number) => { fs.utimesSync(transcript, (at - MIN) / 1000, (at - MIN) / 1000); await reportCheckouts([outcome], { ...deps, now: at }); };
+    await pass(now - 8 * HOUR);
+    await pass(now);
+    await pass(now + 59 * MIN);
+    expect(sends).toHaveLength(1);
+    expect(sends[0].body).toContain("1 of your files conflicts");
+    expect(sends[0].body).toContain("Left unmerged for an hour, the edit is saved whole");
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("edited\n");
+    await pass(now + HOUR);
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("main's\n");
+    expect(sends.map((s) => s.to)).toEqual(["conv_slept", "conv_slept"]);
+    expect(sends[1].body).toContain("was set aside");
   });
 
-  test("a refused writer gives way to the next one, named by its conversation; any other failure stops, since that start may have gone through", async () => {
+  test("a writer that is asked and then stops still has the hour the ask gave it", async () => {
     const root = repo();
-    const report = { repository: "acme/app", device_id: "dev-14", path: root, upstream: "origin/main", uncommitted: { sessions: [] } } as any;
-    const level = { state: "stuck", since: 0, files: ["a.ts", "b.ts"], reason: "", told: [] } as any;
-    const owners = new Map([["a.ts", session("never-synced", { conversationId: null, lastActivity: 2 })], ["b.ts", session("older", { lastActivity: 1 })]]);
-    const start = async (why: string, refuse: string[]) => {
-      const tried: string[] = [];
-      const post = async (_: string, b: any) => {
-        tried.push(b.parent_session);
-        if (refuse.includes(b.parent_session)) throw new Error(why);
-        return { short_id: "jx5" };
-      };
-      const got = await startClearer(post, report, level, { owners }, { dir: configDir, newestSession: () => "conv_newest", standingParent: async () => null }).catch((e) => (e as Error).message);
-      return { tried, got };
-    };
-    const refusal = `Uncaught Error: Parent session "x" not found among your sessions`;
-    expect(await start(refusal, ["never-synced"])).toEqual({ tried: ["never-synced", "conv_older"], got: { agent: "jx5", parent: "conv_older" } });
-    expect(await start(refusal, ["never-synced", "conv_older", "conv_newest"])).toEqual({ tried: ["never-synced", "conv_older", "conv_newest"], got: refusal });
-    expect(await start("fetch failed", ["never-synced"])).toEqual({ tried: ["never-synced"], got: "fetch failed" });
-    // A standing session that also worked in the checkout is still named by its role.
-    const both = await startClearer(async () => ({ short_id: "jx6" }), report, level, { owners }, { dir: configDir, newestSession: () => "conv_standing", standingParent: async () => ({ session: "conv_standing", role: "@people" }) });
-    expect(both).toEqual({ agent: "jx6", parent: "@people" });
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "a.ts", "main's\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited\n");
+    const transcript = writes(root, "stops", ["a.ts"], 9 * HOUR);
+    const { sends, deps } = harness("aside-8");
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const t0 = Date.now();
+    const moved = (min: number) => fs.utimesSync(transcript, (t0 + min * MIN) / 1000, (t0 + min * MIN) / 1000);
+    const pass = (min: number) => reportCheckouts([outcome], { ...deps, now: t0 + min * MIN });
+    moved(0);
+    await pass(0);
+    moved(30);
+    await pass(31);
+    expect(sends).toHaveLength(1);
+    // It answers the ask and ends its turn: finished by 63 min, with 28 of its 60 minutes left.
+    moved(32);
+    for (const min of [63, 90]) await pass(min);
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("edited\n");
+    expect(sh(root, "for-each-ref", SET_ASIDE_REF_PREFIX)).toBe("");
+    await pass(91);
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("main's\n");
+    // Nothing more is said until it comes back.
+    expect(sends).toHaveLength(1);
   });
 
-  test("the standing session is the whole-workspace role's, in the checkout's workspace, and only one this machine's person hosts", async () => {
+  test("a writer that takes over a second held file is asked about it too, by a server that drops a repeated id, and gets its hour", async () => {
     const root = repo();
-    const reads: Array<[string, any]> = [];
-    let hop: Record<string, unknown> = { _id: "r1", handle: "head-of-people", host_user_id: "u-me", scope: { project_ids: [], plan_ids: [] }, standing: { conversation_id: "conv_hop" } };
-    const post = async (p: string, b: any) => {
-      reads.push([p, structuredClone(b)]);
-      if (p === "/cli/teams/projects") return { projects: [{ path: root, team_id: "team-1" }], mappings: [] };
-      if (p === "/cli/org/roles") return {
-        people: [{ user_id: "u-other" }, { user_id: "u-me", is_me: true }],
-        roles: [
-          { _id: "r2", handle: "eng", host_user_id: "u-me", scope: { project_ids: ["p1"], plan_ids: [] }, standing: { conversation_id: "conv_eng" } },
-          hop,
-        ],
-      };
-      return {};
+    fs.writeFileSync(path.join(root, "b.ts"), "one\n");
+    sh(root, "add", "."); sh(root, "commit", "-qm", "b"); sh(root, "push", "-q", "origin", "main");
+    const head = sh(root, "rev-parse", "HEAD");
+    for (const f of ["a.ts", "b.ts"]) { pushUpstream(root, f, "main's\n"); fs.writeFileSync(path.join(root, f), "edited\n"); }
+    const gone = writes(root, "gone", ["b.ts"], 9 * HOUR);
+    const taker = writes(root, "taker", ["a.ts"], 9 * HOUR);
+    const { deps } = harness("aside-9");
+    // As the server does (pendingMessages): a client id it has seen is answered with the first row, and nothing is delivered.
+    const ids = new Set<string>();
+    const delivered: string[] = [];
+    const sendBrief = async (_to: string, body: string, id: string) => { if (!ids.has(id)) delivered.push(body); ids.add(id); return "sent" as const; };
+    const outcome = refused(root, ["a.ts", "b.ts"], undefined, head);
+    const t0 = Date.now();
+    const at = (min: number) => (t0 + min * MIN) / 1000;
+    const pass = async (min: number) => {
+      fs.utimesSync(taker, at(min - 1), at(min - 1));
+      await reportCheckouts([outcome], { ...deps, sendBrief, now: t0 + min * MIN });
     };
-    expect(await standingParentFor(post, root)).toEqual({ session: "conv_hop", role: "@head-of-people" });
-    expect(reads.find(([p]) => p === "/cli/org/roles")?.[1]).toEqual({ team_id: "team-1" });
-    // Hosted by a teammate, the server would refuse it as a parent: none, and the agent nests as before.
-    hop = { ...hop, host_user_id: "u-other" };
-    expect(await standingParentFor(post, root)).toBe(null);
-    hop = { ...hop, host_user_id: "u-me", standing: null };
-    expect(await standingParentFor(post, root)).toBe(null);
+    await pass(0);
+    await pass(31);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("1 of your files conflicts");
+    // At 40 min it writes new work into b.ts, held all along under a session that finished.
+    fs.appendFileSync(taker, JSON.stringify({ type: "assistant", timestamp: new Date(t0 + 40 * MIN).toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(root, "b.ts") } }] } }) + "\n");
+    fs.writeFileSync(path.join(root, "b.ts"), "taken over\n");
+    fs.utimesSync(path.join(root, "b.ts"), at(40), at(40));
+    expect(fs.existsSync(gone)).toBe(true);
+    await pass(41);
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1]).toContain("2 of your files conflict");
+    expect(delivered[1]).toContain("  b.ts");
+    await pass(100);
+    expect(fs.readFileSync(path.join(root, "b.ts"), "utf-8")).toBe("taken over\n");
+    expect(delivered).toHaveLength(2);
+    await pass(102);
+    expect(fs.readFileSync(path.join(root, "b.ts"), "utf-8")).toBe("main's\n");
+    expect(delivered[2]).toContain("set aside");
   });
 
-  test("the fallback session is the newest that worked in the checkout, its subfolders or its worktrees, never one elsewhere on the machine", () => {
-    const root = path.join(configDir, "fallback-repo");
-    const name = root.replace(/[^a-zA-Z0-9]/g, "-");
-    // A transcript's project dir is named from its folder; its lines record the folder itself.
-    const seed = (cwd: string, id: string, at: number, dir = cwd.replace(/[^a-zA-Z0-9]/g, "-")) => {
-      const file = path.join(configDir, "projects", dir, `${id}.jsonl`);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, `${JSON.stringify({ type: "summary" })}\n${JSON.stringify({ type: "user", cwd })}\n`);
-      updateSyncRecord(file, { conversationId: `conv_${id}`, lastSyncedAt: at });
+  test("a file merged as asked that conflicts again in the same hold is asked about again, under a new id, and gets its hour from that ask", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "a.ts", "main's\n");
+    for (const f of ["a.ts", "b.ts"]) fs.writeFileSync(path.join(root, f), "edited\n");
+    const transcripts = [writes(root, "aa", ["a.ts"], 9 * HOUR), writes(root, "bb", ["b.ts"], 9 * HOUR)];
+    const { deps } = harness("aside-7");
+    const sends: Array<{ to: string; body: string; id: string }> = [];
+    const sendBrief = async (to: string, body: string, id: string) => { sends.push({ to, body, id }); return "sent" as const; };
+    const t0 = Date.now();
+    const pass = async (min: number, files: string[]) => {
+      const at = t0 + min * MIN;
+      for (const t of transcripts) fs.utimesSync(t, (at - MIN) / 1000, (at - MIN) / 1000);
+      await reportCheckouts([refused(root, files, undefined, head)], { ...deps, sendBrief, now: at });
     };
-    const t = Date.now();
-    seed("/home/me/notes", "elsewhere-newest", t + 9);
-    seed(`${root}2`, "sibling-folder", t + 8);
-    // A sibling repository whose name starts with the checkout's (~/code/sit-data beside ~/code/sit) shares its prefix.
-    seed(`${root}-data`, "sibling-repo", t + 7);
-    seed(root, "a-subagent", t + 6, path.join(name, "parent-of-sub", "subagents"));
-    expect(newestSessionOnMachine(root)).toBe(null);
-    seed(root, "in-the-checkout", t + 1);
-    expect(newestSessionOnMachine(root)).toBe("conv_in-the-checkout");
-    seed(path.join(root, ".codecast", "worktrees", "fix"), "in-a-worktree", t + 2);
-    expect(newestSessionOnMachine(root)).toBe("conv_in-a-worktree");
-    seed(path.join(root, "outreach"), "in-a-subfolder", t + 3);
-    expect(newestSessionOnMachine(root)).toBe("conv_in-a-subfolder");
+    const both = ["a.ts", "b.ts"];
+    await pass(0, both);
+    await pass(31, both);
+    expect(sends.map((s) => s.to).sort()).toEqual(["conv_aa", "conv_bb"]);
+    // a.ts is merged and leaves; b.ts keeps the hold; then main changes a.ts again.
+    await pass(35, ["b.ts"]);
+    await pass(120, both);
+    await pass(151, both);
+    const toA = sends.filter((s) => s.to === "conv_aa");
+    expect(toA).toHaveLength(2);
+    expect(toA[1].body).toContain("1 of your files conflicts");
+    expect(toA[1].id).not.toBe(toA[0].id);
+    expect(sends.filter((s) => s.to === "conv_bb")).toHaveLength(1);
+    await pass(210, both);
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("edited\n");
+    expect(sh(root, "for-each-ref", SET_ASIDE_REF_PREFIX)).toBe("");
+    await pass(211, both);
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("main's\n");
   });
 
-  test("past the grace, each writer gets one machine-wake brief about its own files with their merge files, the rest one finding; a failed send is asked again with the same client id", async () => {
+  test("a hold whose transcripts are never read through takes nothing, however long, and gets one finding", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    pushUpstream(root, "a.ts", "main's\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited\n");
+    writes(root, "unread", ["a.ts"], 9 * HOUR);
+    const { posts, sends, deps } = harness("aside-5");
+    const attribute = async () => ({ owners: new Map(), sessions: [], unproven: new Map(), scanned: 1, tookMs: 1, partial: true as const });
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const t0 = Date.now();
+    for (const at of [0, HOUR, LEVEL_UNSETTLED_MS, LEVEL_UNSETTLED_MS + HOUR]) await reportCheckouts([outcome], { ...deps, attribute, now: t0 + at });
+    expect(fs.readFileSync(path.join(root, "a.ts"), "utf-8")).toBe("edited\n");
+    expect(sends).toEqual([]);
+    const findings = posts.filter(([p]) => p === "/cli/signal/add");
+    expect(findings).toHaveLength(1);
+    expect(findings[0][1].title).toContain("1 file still holds the checkout behind origin/main");
+    expect(findings[0][1].detail_md).not.toContain("no session wrote");
+    expect(posts.filter(([p]) => p === "/cli/checkouts/report").pop()![1].reports[0].level.told).toEqual([expect.objectContaining({ to: "finding", files: 1 })]);
+  });
+
+  test("a file something keeps writing, and a path that is a directory here, hold the checkout untouched and get one finding", async () => {
+    for (const kind of ["rewritten", "directory"] as const) {
+      const root = repo();
+      const head = sh(root, "rev-parse", "HEAD");
+      pushUpstream(root, "a.ts", "main's\n");
+      const file = path.join(root, "a.ts");
+      if (kind === "directory") { fs.rmSync(file); fs.mkdirSync(file); fs.writeFileSync(path.join(file, "inner"), "kept\n"); }
+      else fs.writeFileSync(file, "edited\n");
+      const { posts, sends, deps } = harness(`aside-6-${kind}`);
+      const outcome = refused(root, ["a.ts"], undefined, head);
+      const t0 = Date.now();
+      for (const at of [0, HOUR, LEVEL_UNSETTLED_MS, LEVEL_UNSETTLED_MS + HOUR]) {
+        const wrote = (t0 + at - (kind === "rewritten" ? MIN : 9 * HOUR)) / 1000;
+        fs.utimesSync(file, wrote, wrote);
+        await reportCheckouts([outcome], { ...deps, now: t0 + at });
+      }
+      expect(fs.readFileSync(kind === "directory" ? path.join(file, "inner") : file, "utf-8")).toBe(kind === "directory" ? "kept\n" : "edited\n");
+      expect(sh(root, "rev-parse", "HEAD")).toBe(head);
+      expect(sh(root, "for-each-ref", SET_ASIDE_REF_PREFIX)).toBe("");
+      expect(sends).toEqual([]);
+      const findings = posts.filter(([p]) => p === "/cli/signal/add");
+      expect(findings).toHaveLength(1);
+      expect(findings[0][1].title).toContain("still holds the checkout behind origin/main");
+    }
+  });
+
+  test("a save whose level never said how it ended is sorted out by the disk: only the files replaced are told of, and a save nothing used is dropped", async () => {
+    const root = repo();
+    fs.writeFileSync(path.join(root, "b.ts"), "mine\n");
+    fs.writeFileSync(path.join(root, "a.ts"), "mine\n");
+    const { ref } = await saveAside(root, ["a.ts", "b.ts"]);
+    const sent: string[] = [];
+    const deps = { sendBrief: async (_to: string, body: string) => { sent.push(body); return "sent" as const; }, finding: async () => {}, upstream: "origin/main", host: "laptop", now: Date.now() };
+    const aside = { ref, files: ["a.ts", "b.ts"], at: Date.now(), conversation: "conv_x", transcript: null, pending: true as const };
+    fs.writeFileSync(path.join(root, "a.ts"), "main's\n");
+    expect(await tellResumed(root, [aside], deps)).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("  a.ts");
+    expect(sent[0]).not.toContain("  b.ts");
+    fs.writeFileSync(path.join(root, "a.ts"), "mine\n");
+    expect(await tellResumed(root, [aside], deps)).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sh(root, "for-each-ref", SET_ASIDE_REF_PREFIX)).toBe("");
+  });
+
+  test("who settles a held file: its writer while around, nobody once it finished or no session wrote it, and never one inside its grace or a turn", () => {
+    const now = 100 * HOUR;
+    const s = (id: string, idle: number, status: string | null = null) => session(id, { lastActivity: now - idle, status });
+    const owners = new Map([["done", s("d", 2 * HOUR)], ["typing", s("d", 2 * HOUR)], ["fresh", s("d", 2 * HOUR)], ["here", s("h", MIN)], ["left", s("h", MIN)], ["turn", s("t", 2 * HOUR, "working")], ["unasked", s("h", MIN)], ["justasked", s("h", MIN)], ["askedgone", s("d", 2 * HOUR)], ["hadhour", s("d", 2 * HOUR)]]);
+    const asked: Record<string, number> = { here: 3 * HOUR, left: 3 * HOUR, turn: 3 * HOUR, justasked: 40 * MIN, askedgone: 40 * MIN, hadhour: HOUR };
+    const held: Record<string, number> = { fresh: 10 * MIN };
+    const quiet: Record<string, number> = { typing: MIN, here: 5 * MIN };
+    const by = settleBy(["done", "typing", "fresh", "nobody", "here", "left", "turn", "unasked", "justasked", "askedgone", "hadhour"], { owners }, { now, heldFor: (f) => held[f] ?? 3 * HOUR, quietFor: (f) => quiet[f] ?? 3 * HOUR, askedFor: (f) => asked[f] ?? null });
+    expect(by).toEqual({ ask: ["here", "left", "turn", "unasked", "justasked"], aside: ["done", "nobody", "left", "hadhour"] });
+  });
+
+  test("past the grace, each writer gets one machine-wake brief about its own files with their merge files; a failed send is asked again with the same client id", async () => {
     const root = repo();
     for (const f of ["b.ts", "c.ts"]) fs.writeFileSync(path.join(root, f), "one\n");
     sh(root, "add", ".");
@@ -582,7 +628,7 @@ describe("reporting a machine's checkouts", () => {
     expect(sends).toEqual([]);
     expect(posts.map(([p]) => p)).toEqual(["/cli/checkouts/report"]);
 
-    // Past it: A and B are each sent one brief (B's fails), c.ts goes to one finding; only who heard is told.
+    // Past it: A and B are each sent one brief (B's fails); c.ts waits for them, since a level is all or nothing; only who heard is told.
     await reportCheckouts([outcome], { ...deps, now: Date.now() });
     expect(sends.map((s) => s.to).sort()).toEqual(["conv_a", "conv_b"]);
     const toA = sends.find((s) => s.to === "conv_a")!;
@@ -596,14 +642,11 @@ describe("reporting a machine's checkouts", () => {
     expect(toA.body).toContain(`${merges}/<file>`);
     expect(fs.readFileSync(path.join(merges, "a.ts"), "utf-8")).toBe(`<<<<<<< yours\nedited a.ts\n=======\nupstream\n>>>>>>> upstream ${up.slice(0, 9)}\n`);
     expect(fs.readFileSync(path.join(merges, "b.ts"), "utf-8")).toContain("edited b.ts");
-    const findings = posts.filter(([p]) => p === "/cli/signal/add");
-    expect(findings).toHaveLength(1);
-    expect(findings[0][1].detail_md).toContain("  c.ts");
-    expect(lastReport().level.told).toEqual([expect.objectContaining({ to: "session", conversation_id: "conv_a", files: 1 }), expect.objectContaining({ to: "finding", files: 1 })]);
+    expect(lastReport().level.told).toEqual([expect.objectContaining({ to: "session", conversation_id: "conv_a", files: 1 })]);
 
     // The id the pipeline page's ask uses too, so a writer told there is not told again here.
     const since = lastReport().level.since;
-    expect(toA.clientId).toBe(levelAskClientId({ device_id: "dev-6", path: root, files: ["a.ts", "b.ts", "c.ts"], since, conversation: "conv_a" }));
+    expect(toA.clientId).toBe(levelAskClientId({ device_id: "dev-6", path: root, files: ["a.ts", "b.ts", "c.ts"], mine: ["a.ts"], since, conversation: "conv_a" }));
 
     // B starts resolving its merge file before the retry: the same upstream, so the retry leaves it alone.
     fs.writeFileSync(path.join(merges, "b.ts"), "resolved by hand\n");
@@ -616,9 +659,9 @@ describe("reporting a machine's checkouts", () => {
     expect(sends[2].clientId).toBe(failedId);
     expect(sends[2].clientId).toMatch(/^level-told:/);
     expect(fs.readFileSync(path.join(merges, "b.ts"), "utf-8")).toBe("resolved by hand\n");
-    expect(posts.filter(([p]) => p === "/cli/signal/add")).toHaveLength(1);
+    expect(posts.some(([p]) => p === "/cli/signal/add")).toBe(false);
     const told = lastReport().level.told;
-    expect(told.map((t: CheckoutTold) => (t.to === "session" ? t.conversation_id : "finding")).sort()).toEqual(["conv_a", "conv_b", "finding"]);
+    expect(told.map((t: CheckoutTold) => (t.to === "session" ? t.conversation_id : "finding")).sort()).toEqual(["conv_a", "conv_b"]);
 
     // Everyone told: nothing more this episode.
     await reportCheckouts([outcome], { ...deps, now: Date.now() + 2 * MIN });
@@ -645,7 +688,11 @@ describe("reporting a machine's checkouts", () => {
     await reportCheckouts([outcome], { ...deps, now: start - LEVEL_STUCK_FILE_MS - 2 * MIN });
     // Sends go at minutes 0, 1, 3, 7, 15 and 31, waiting 1, 2, 4, 8 and 16 between. A pass runs at each, at the
     // minute before it is due and after the last: every pass runs git, and one a minute outlasts a slow Mac's limit.
-    for (at of [0, 1, 2, 3, 6, 7, 14, 15, 30, 31, 40]) await reportCheckouts([outcome], { ...deps, now: start + at * MIN });
+    for (at of [0, 1, 2, 3, 6, 7, 14, 15, 30, 31, 40]) {
+      // The writer stays around, so it is asked throughout rather than its edit set aside.
+      fs.utimesSync(transcript, start / 1000 + at * 60, start / 1000 + at * 60);
+      await reportCheckouts([outcome], { ...deps, now: start + at * MIN });
+    }
     expect(sends).toEqual([0, 1, 3, 7, 15, 31]);
     expect(logs.filter((l) => l.includes("could not reach conv_cap")).map((l) => l.match(/trying again in (\d+)m/)![1])).toEqual(["1", "2", "4", "8", "16"]);
     const episode = (loadCheckoutState(stateFile).roots[root] as any).stuck;
