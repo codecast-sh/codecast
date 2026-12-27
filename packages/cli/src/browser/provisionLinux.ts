@@ -49,7 +49,7 @@ import { cloudIdleProbeScript } from "../cloud/idleProbe.js";
 import announceA11yBusScript from "../computer/linux/announce-a11y-bus.py" with { type: "text" };
 import { SSHD_KEEPALIVE_SCRIPT } from "../cloud/reach.js";
 import { keychainSigningIdentity } from "../computer/helperApp.js";
-import { HOLD_NEW_DAEMON_SCRIPT, holdHostRecords, recordsHoldReason, recordsHoldScript } from "../hosts/recordsHold.js";
+import { HELD_CONFIG, startHostHold, type HostHold } from "../hosts/recordsHold.js";
 import { SCREEN_DISPLAY, SCREEN_SIZE, RTSP_PORT, HLS_PORT, VNC_PORT, NOVNC_PORT } from "./hostScreen.js";
 export { SCREEN_DISPLAY, SCREEN_SIZE, RTSP_PORT, HLS_PORT, VNC_PORT, NOVNC_PORT };
 
@@ -735,7 +735,7 @@ const defaultPushDeps: PushCodecastConfigDeps = {
  * host so it is visible and revocable in the token list. It ships with the
  * device it was minted for, so the host reads it as bound to itself.
  */
-export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<PushCodecastConfigDeps> = {}): Promise<void> {
+export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<PushCodecastConfigDeps> = {}, settings: { auto_update?: boolean } = {}): Promise<void> {
   const deps = { ...defaultPushDeps, ...overrides };
   const cfg = deps.localConfig();
   const secret = typeof cfg.auth_token === "string" ? secretFromStored(cfg.auth_token) : cfg.auth_token;
@@ -759,6 +759,7 @@ export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<Pu
     sync_mode: cfg.sync_mode ?? "all",
     created_at: cfg.created_at,
     updated_at: new Date().toISOString(),
+    ...settings,
   };
   deps.ship(host, remoteCfg);
 }
@@ -803,14 +804,13 @@ export async function provisionLinuxHost(
   if (opts.shared && !runScript(host, sharedHostMarkScript(), 60_000).includes("SHARED-MARK-OK")) throw new Error("could not mark the host shared");
 
   // A held machine hands its hold on (hosts/recordsHold.ts): an image's own daemon stays off meanwhile.
-  const keep = recordsHoldReason();
-  if (keep) runScript(host, HOLD_NEW_DAEMON_SCRIPT, 60_000);
-  const { agents, mirror, git, tools } = await provisionHostCast(host, { ...opts, keepRecords: keep }, onProgress);
+  const hold = startHostHold("linux", (script) => runScript(host, script, 120_000));
+  const { agents, mirror, git, tools } = await provisionHostCast(host, { ...opts, hold }, onProgress);
 
   // After the config push and the home mirror, which both write files this sets, and before the daemon can take a session.
-  if (keep) {
+  if (hold) {
     onProgress("keeping every record there, as here: setting it and reading it back…");
-    holdHostRecords(keep, (script) => runScript(host, script, 120_000));
+    hold.beforeDaemon();
   }
 
   let device = "daemon skipped";
@@ -849,7 +849,7 @@ export async function provisionLinuxHost(
 
 export async function provisionHostCast(
   host: RemoteHost,
-  opts: { gitIdentity?: string; /** Why the host must keep its records, when it must. */ keepRecords?: string | null },
+  opts: { gitIdentity?: string; /** Set when the host must keep its records. */ hold?: HostHold | null },
   onProgress: (m: string) => void,
 ): Promise<Pick<ProvisionReport, "agents" | "mirror" | "git" | "tools">> {
   onProgress("installing bun runtime…");
@@ -867,7 +867,7 @@ export async function provisionHostCast(
 
   installLinuxCast(host, onProgress);
   // Before Claude first runs there (the dialog below), since its start deletes old session records.
-  if (opts.keepRecords) runScript(host, recordsHoldScript(opts.keepRecords), 120_000);
+  opts.hold?.beforeConfig();
 
   // The agent CLIs at the laptop's versions when missing (claude, codex,
   // gemini, grok) and a user-local Node ≥ 20 that shadows apt's node 18 via
@@ -881,7 +881,7 @@ export async function provisionHostCast(
   // On a shared host this user is its admin (the marker says so), whose home
   // only they can read: their logins go there as on a private host.
   onProgress("pushing codecast identity + claude credential…");
-  await pushCodecastConfig(host);
+  await pushCodecastConfig(host, {}, opts.hold ? HELD_CONFIG : {});
   const cred = copyCredentialToRemote(host);
   if (!cred.pushed) onProgress(`  (claude credential not pushed: ${cred.reason} — sessions there will need a healthy local login)`);
 
