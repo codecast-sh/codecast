@@ -16341,9 +16341,10 @@ trigger
   .option("-s, --status <status>", `Only this status (${TRIGGER_STATUSES.join(", ")})`, choiceOption(TRIGGER_STATUSES))
   .option("-a, --all", "Include completed, failed and cancelled triggers")
   .option("-q, --query <text>", "Only triggers whose title or prompt contains this text")
-  .option("-l, --long", "Add each trigger's gist and its last run's summary")
+  .option("-l, --long", "Add each trigger's gist and its last report's length and date")
   .option("--project <ref>", "The triggers feeding this project (short id, id or title substring), whoever armed them, that you may manage")
-  .option("--json", "Machine-readable output (full trigger rows)")
+  .option("--json", "Machine-readable output: full trigger rows, each with last_run_report { length, at } or null. The report's text (last_run_summary) moved behind --report")
+  .option("--report", "With --json, each row's last_run_summary; with --long, the first 80 characters of each last report")
   .action(async (options) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -16382,8 +16383,9 @@ trigger
         .filter((t: any) => options.all || options.status || !["completed", "failed", "cancelled"].includes(t.status))
         .filter((t: any) => !query || [t.title, t.display_title, t.prompt].some((v) => typeof v === "string" && v.toLowerCase().includes(query)));
 
+      const { lsReportLine, showTriggerJson } = await import("./triggerShowReport.js");
       if (options.json) {
-        console.log(JSON.stringify(filtered, null, 2));
+        console.log(JSON.stringify(filtered.map((t: any) => showTriggerJson(t, !!options.report)), null, 2));
         return;
       }
 
@@ -16409,10 +16411,12 @@ trigger
         console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(triggerScheduleText(t))}  ${fmt.muted(triggerRunsIn(t))}`);
         if (!options.long) continue;
         if (t.display_summary) console.log(`            ${fmt.muted(t.display_summary.slice(0, 100))}`);
-        if (t.last_run_summary) console.log(`            ${fmt.muted(`last: ${t.last_run_summary.slice(0, 80)}`)}`);
+        const report = lsReportLine(t, !!options.report);
+        if (report) console.log(`            ${fmt.muted(report)}`);
       }
 
-      console.log(fmt.muted(`\n${filtered.length} trigger(s). cast trigger show <id> for one in full`));
+      const sized = options.long && !options.report && filtered.some((t: any) => lsReportLine(t, false));
+      console.log(fmt.muted(`\n${filtered.length} trigger(s). cast trigger show <id> for one in full${sized ? "; --report prints the reports" : ""}`));
     } catch (error) {
       console.error("Failed to list triggers:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -16786,7 +16790,7 @@ trigger
 
 trigger
   .command("log")
-  .description("A trigger's last run: its session (cast read <id> opens it), its summary, and any firing its precheck skipped")
+  .description("A trigger's last run: its session (cast read <id> opens it), its report printed in full, and any firing its precheck skipped")
   .argument("<id>", TRIGGER_ID_ARG)
   .option("--json", "Machine-readable output: the last run's session, summary and precheck fields")
   .action(async (id, options: { json?: boolean }) => {

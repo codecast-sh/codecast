@@ -53,3 +53,12 @@ describe("--json", () => {
     expect(showTriggerJson(row({ last_run_summary: undefined }), false).last_run_report).toBeNull();
   });
 });
+
+describe("ls --long", () => {
+  test("the size without --report, the first 80 characters with it, nothing without a report", async () => {
+    const { lsReportLine } = await import("./triggerShowReport.js");
+    expect(lsReportLine(row(), false)).toBe(`last report: ${REPORT.length.toLocaleString("en-US")} characters, Dec 27 21:14 UTC`);
+    expect(lsReportLine(row(), true)).toBe(`last: ${REPORT.slice(0, 80)}`);
+    expect(lsReportLine(row({ last_run_summary: undefined }), false)).toBeNull();
+  });
+});
