@@ -42,6 +42,28 @@ test("a dry run says who it would open for and changes nothing", async () => {
   expect(await w.page(slug)).toEqual(before);
 });
 
+test("closing and opening again each clear the copies held on the way to a reader; a dry run clears none", async () => {
+  // The deployment that has an edge, and no secret to ask it with: each clear stays on its row and no request goes out.
+  const saved = { site: process.env.CONVEX_SITE_URL, secret: process.env.EDGE_CLEAR_SECRET };
+  process.env.CONVEX_SITE_URL = "https://convex.codecast.sh";
+  delete process.env.EDGE_CLEAR_SECRET;
+  try {
+    const w = await world();
+    const { slug } = await old(w);
+    const clears = () => w.t.run(async (ctx: any) => (await ctx.db.query("page_clears").collect()).map((r: any) => [r.slug, r.seq]));
+    await set(w, slug, "team", { dry_run: true });
+    expect(await clears()).toEqual([]);
+    await set(w, slug);
+    expect(await clears()).toEqual([[slug, 1]]);
+    await set(w, slug, "public");
+    expect(await clears()).toEqual([[slug, 2]]);
+  } finally {
+    if (saved.site === undefined) delete process.env.CONVEX_SITE_URL;
+    else process.env.CONVEX_SITE_URL = saved.site;
+    if (saved.secret !== undefined) process.env.EDGE_CLEAR_SECRET = saved.secret;
+  }
+});
+
 test("--public puts it back exactly as it stood", async () => {
   const w = await world();
   const { slug } = await old(w);
