@@ -1197,6 +1197,7 @@ const SUMMARY_HIDDEN_CONVERSATION_FIELDS = [
   "first_prompt",
   "last_message_preview",
   "image_preview_url",
+  "settle_ask",
 ] as const;
 
 function matchChildByPrompt(
@@ -8563,6 +8564,9 @@ export type InboxEnrichSkip = {
   adopted?: boolean;
   auq?: boolean;
   refs?: boolean;
+  /** Whether a child may be shown to this viewer at all (the scan's listed):
+   *  the team board's, whose rows' children carry a sharing level of their own. */
+  listed?: (child: any) => Promise<boolean>;
 };
 
 // A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,
@@ -8781,7 +8785,7 @@ async function enrichInboxSessionRow(
     const implChild = children.find(
       (c: any) => c.parent_message_uuid === "plan-handoff" && !c.is_subagent
     );
-    if (implChild) {
+    if (implChild && (!skip?.listed || (await skip.listed(implChild)))) {
       implementationSession = { _id: implChild._id.toString(), title: implChild.title };
     }
     // Until when a subagent child is genuinely PRODUCING, not merely alive (see
@@ -8790,7 +8794,8 @@ async function enrichInboxSessionRow(
     producingUntil = producingUntilOf(children, maps);
     // With the sessions a person dragged under it (lib/ownedChildRows).
     for (const c of await withAdoptedChildren(ctx, conv._id, children, !!skip?.adopted)) {
-      if ((c.is_subagent || (c.parent_conversation_id && !c.parent_message_uuid)) && c.message_count > 0) {
+      if ((c.is_subagent || (c.parent_conversation_id && !c.parent_message_uuid)) && c.message_count > 0
+        && (!skip?.listed || (await skip.listed(c)))) {
         subagentChildren.push(c);
       }
     }
@@ -8925,7 +8930,7 @@ async function enrichInboxSessionRow(
     inbox_rest: userRestStampOf(conv)?.rest ?? null,
     inbox_rest_at: userRestStampOf(conv)?.at ?? null,
     settle_verdict: isSettleVerdictCurrent(conv) ? (conv.settle_verdict ?? null) : null,
-    settle_ask: currentSettleAsk(conv, isSettleVerdictCurrent(conv)),
+    settle_ask: conv.team_summary_only ? null : currentSettleAsk(conv, isSettleVerdictCurrent(conv)),
     is_pinned: pinned,
     inbox_pinned_at: conv.inbox_pinned_at ?? null,
     inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
@@ -8963,7 +8968,7 @@ async function enrichInboxSessionRow(
     // id string or "agent"; the client mutes the chip when it's the viewer.
     last_comment_author: conv.last_comment_author ?? null,
     last_comment_author_id: conv.last_comment_author_id ?? null,
-    last_comment_excerpt: conv.last_comment_excerpt ?? null,
+    last_comment_excerpt: conv.team_summary_only ? null : (conv.last_comment_excerpt ?? null),
     last_comment_at: conv.last_comment_at ?? null,
     session_error: conv.session_error,
     // True when the latest turn is an unresolved Claude Code auth/API-error
@@ -9136,7 +9141,9 @@ function spellAbsentAsNull<T extends Record<string, any>>(row: T): T {
 }
 
 // Build a subagent child row (lighter — children carry no AUQ/plan context).
-async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: number, parentId: Id<"conversations">, getDoc: (id: any) => Promise<any>) {
+// `mayOpen` is the viewer's own access to the child (conversationAccessMemo).
+async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: number, parentId: Id<"conversations">, getDoc: (id: any) => Promise<any>, mayOpen: (conv: any) => Promise<boolean>) {
+  const ask = currentSettleAsk(child, isSettleVerdictCurrent(child));
   const childDaemon = maps.liveConvIds.has(child._id.toString());
   const childAgentStatus = trustedAgentStatus(
     maps.agentStatusMap.get(child._id.toString()),
@@ -9190,7 +9197,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     last_turn_origin: child.last_turn_origin ?? null,
     loop_state: child.loop_state && child.loop_state.status !== "stopped" ? child.loop_state : null,
     settle_verdict: isSettleVerdictCurrent(child) ? (child.settle_verdict ?? null) : null,
-    settle_ask: currentSettleAsk(child, isSettleVerdictCurrent(child)),
+    settle_ask: ask && (await mayOpen(child)) ? ask : null,
     is_idle: childIsIdle,
     awaiting_input: false,
     is_unresponsive: false,
@@ -9366,6 +9373,9 @@ export async function scanInboxConversations(
   // My owner row for one conversation, exact whatever the owner window held
   // (see the scan): what every stamp of owned_by_me and assigned_ping reads.
   ownerRowFor: (conv: any) => Promise<any | null>;
+  /** Whether the viewer may be shown this row at all. On the team board a
+   *  teammate's child passes the team's listing rule itself, not its parent's. */
+  listed: (conv: any) => Promise<boolean>;
   // Every cap that fired, by name. Never silent (sync-convergence C2).
   truncated: Set<InboxTruncation>;
   // Pinned rows past the newest INBOX_PINNED_CHILDREN_SCAN, in pin order.
@@ -9728,8 +9738,10 @@ export async function scanInboxConversations(
   // is the teammate's own triage, not this board's). The caller's own rows are
   // skipped here; they were already gathered by the by_user scans above (which
   // also cover the caller's PRIVATE sessions, correctly visible to themselves).
-  if (opts.teamScope) {
-    const teamFilter = await createTeamFeedFilter(ctx, opts.teamScope);
+  const teamFilter = opts.teamScope ? await createTeamFeedFilter(ctx, opts.teamScope) : null;
+  const listed = async (c: any): Promise<boolean> =>
+    !teamFilter || c.user_id.toString() === userId.toString() || teamFilter.isVisible(c) || !!(await ownerRowFor(c));
+  if (teamFilter) {
     // The caller's own triage of teammates' rows (inbox_hides): a stash or
     // dismiss on a row they neither run nor own cannot live on the row, so it
     // lives here, and the board skips it the same way it skips the owner's.
@@ -9916,7 +9928,7 @@ export async function scanInboxConversations(
 
   return {
     conversations, maps, deliberateIds, clusterCutoff, selectionIds: new Set(selection.members.keys()), belowFold, viewer: uidStr,
-    ownedByMeIds, myOwnerRowById, ownerRowFor, truncated, pinnedOverflowIds, escalatedOnlyIds, recentSubagents, poolChildren,
+    ownedByMeIds, myOwnerRowById, ownerRowFor, listed, truncated, pinnedOverflowIds, escalatedOnlyIds, recentSubagents, poolChildren,
   };
 }
 
@@ -10046,6 +10058,7 @@ export async function computeInboxSessions(
   // owners read's own memo, so a parent or starter the scan already read for
   // a row's owners is not read again.
   const getDoc = inboxMemoGet(ctx);
+  const mayOpen = conversationAccessMemo(ctx, userId);
   // Rows are independent — enrich them concurrently (sequential per-row awaits
   // made this heartbeat-hot path slow enough to time out under load; see
   // computeSessionsLiveness). Assembly below stays in candidate order.
@@ -10064,9 +10077,11 @@ export async function computeInboxSessions(
     // and the scan was the read that hit the system-operation limit.
     // A row only its escalation seats skips it always: a wait put to the
     // viewer files by its own liveness, never a child's.
-    const rowSkip = (!opts.show_all && pinnedOverflowIds.has(conv._id.toString())) || escalatedOnlyIds.has(conv._id.toString())
-      ? { ...(enrichSkip ?? {}), children: true }
-      : enrichSkip;
+    const rowSkip: InboxEnrichSkip = {
+      ...(enrichSkip ?? {}),
+      listed: scan.listed,
+      ...((!opts.show_all && pinnedOverflowIds.has(conv._id.toString())) || escalatedOnlyIds.has(conv._id.toString()) ? { children: true } : {}),
+    };
     const { row, subagentChildren, dismissed, stashed, hidden } = await enrichInboxSessionRow(ctx, conv, maps, now, belowFoldFor(scan, conv), rowSkip, getDoc);
     if ((dismissed || stashed) && !row.implementation_session) {
       const impl = implHandoffByParent.get(conv._id.toString());
@@ -10159,7 +10174,7 @@ export async function computeInboxSessions(
       if (topLevelIds.has(child._id.toString())) continue;
       const childOwnerRow = await scan.ownerRowFor(child);
       if (parentOwns && !nestedOnParentCard(child, userId, childOwnerRow)) continue;
-      const childRow = await buildSubagentChildRow(child, maps, now, r.conv._id, (id) => ctx.db.get(id));
+      const childRow = await buildSubagentChildRow(child, maps, now, r.conv._id, (id) => ctx.db.get(id), mayOpen);
       if (parentOwns) Object.assign(childRow, parentOwnedChildFields(child, r.conv._id));
       await stampInboxViewerFields(childRow, child, userId, childOwnerRow, getDoc);
       stampChildRow?.(child, childRow);
@@ -10175,7 +10190,7 @@ export async function computeInboxSessions(
     const id = child._id.toString();
     if (!namedIds.has(id) || childRowIds.has(id) || topLevelIds.has(id) || !child.parent_conversation_id) continue;
     if (!(child.is_subagent || !child.parent_message_uuid)) continue;
-    const childRow = await buildSubagentChildRow(child, maps, now, child.parent_conversation_id, (docId) => ctx.db.get(docId));
+    const childRow = await buildSubagentChildRow(child, maps, now, child.parent_conversation_id, (docId) => ctx.db.get(docId), mayOpen);
     await stampInboxViewerFields(childRow, child, userId, await scan.ownerRowFor(child), getDoc);
     stampChildRow?.(child, childRow);
     childRowIds.add(id);
@@ -11555,6 +11570,7 @@ export async function collectInboxSessionsPaginated(
   const result = await q.paginate(args.paginationOpts);
 
   const getDoc = makeMemoGet(ctx);
+  const mayOpen = conversationAccessMemo(ctx, userId);
   const rows: any[] = [];
   for (const conv of result.page) {
     if (conv.inbox_dismissed_at || conv.inbox_stashed_at) continue; // dismissed/stashed: own accumulation path
@@ -11572,7 +11588,7 @@ export async function collectInboxSessionsPaginated(
       if (isAdoptedChild(child)) continue;
       const childOwnerRow = await sessionOwnerRow(ctx, child._id, userId);
       if (parentOwns && !nestedOnParentCard(child, userId, childOwnerRow)) continue;
-      const childRow = await buildSubagentChildRow(child, maps, now, conv._id, (id) => ctx.db.get(id));
+      const childRow = await buildSubagentChildRow(child, maps, now, conv._id, (id) => ctx.db.get(id), mayOpen);
       if (parentOwns) Object.assign(childRow, parentOwnedChildFields(child, conv._id));
       await stampInboxViewerFields(childRow, child, userId, childOwnerRow, getDoc);
       stripInboxLiveness(childRow);
@@ -11757,18 +11773,18 @@ export async function collectInboxSessionsByIds(ctx: any, userId: Id<"users">, i
   return { sessions };
 }
 
-export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">, myOwnerRow: any | null, now: number, getDoc: (id: any) => Promise<any>): Promise<any> {
+export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">, myOwnerRow: any | null, now: number, getDoc: (id: any) => Promise<any>, listed?: InboxEnrichSkip["listed"]): Promise<any> {
   // A child its parent owns comes back as the inbox read sends it, on its
   // parent's card (nestedOnParentCard): the slim child row, not the full one,
   // or the two feeders rewrite the row on every catch-up.
   if (await sentOnParentCard(ctx, conv, viewerId, myOwnerRow)) {
-    const childRow = await buildSubagentChildRow(conv, EMPTY_INBOX_MAPS, now, conv.parent_conversation_id, getDoc);
+    const childRow = await buildSubagentChildRow(conv, EMPTY_INBOX_MAPS, now, conv.parent_conversation_id, getDoc, conversationAccessMemo(ctx, viewerId));
     Object.assign(childRow, parentOwnedChildFields(conv, conv.parent_conversation_id));
     await stampInboxViewerFields(childRow, conv, viewerId, myOwnerRow, getDoc);
     stripInboxLiveness(childRow);
     return childRow;
   }
-  const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { auq: true, adopted: true }, getDoc);
+  const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { auq: true, adopted: true, listed }, getDoc);
   await stampInboxViewerFields(row, conv, viewerId, myOwnerRow, getDoc);
   stripInboxLiveness(row);
   return row;
