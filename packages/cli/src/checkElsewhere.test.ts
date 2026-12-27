@@ -256,7 +256,7 @@ describe("no machine has room: cast check names every machine tried", () => {
   test("a host cast never picks by itself is not the one it calls reserved or unknown", async () => {
     const mac = registered("mac-1", { provider: "scaleway-mac", platform: "darwin" });
     const alone = await noneOffered([mac]);
-    expect(alone).toContain("no registered host takes a typecheck by itself: each is a Mac or has no address");
+    expect(alone).toContain("no registered host takes a typecheck by itself: each is a Mac or has no address (`cast remote hosts` lists them)");
     expect(alone).not.toContain("free");
     expect(await noneOffered([registered("i-new", { address: "" })])).toBe(alone);
     // A free Mac beside a reserved Linux host: the sentence is about the one a typecheck can go to.
