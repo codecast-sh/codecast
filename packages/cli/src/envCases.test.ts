@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { caseSetLines, heldTreeProblem, putCaseSet, putCaseSetMeta, withCaseFile } from "./envCases.js";
 import { execFileSync } from "node:child_process";
+import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { ownTempFolder } from "./test-helpers/ownTempFolder.js";
 import { LOCAL_CASES_ENV, runEnv, runWithCases } from "./envCommand.js";
 import { heldCaseId, type EnvDeclaration } from "@codecast/shared/contracts/envs";
 import { CASES_FILE_ENV } from "@codecast/shared/contracts/envCases";
@@ -16,6 +18,7 @@ import { CASES_FILE_ENV } from "@codecast/shared/contracts/envCases";
 // heldTreeProblem's cases spawn about twenty git processes each, and a loaded machine outlasts bun's 5s default with
 // them (ct-115680).
 setDefaultTimeout(60_000);
+ownTempFolder();
 
 const SECRET = "SECRET-PITCH-TEXT";
 const plain = { green: "", yellow: "", red: "", cyan: "", dim: "", bold: "", reset: "" };
@@ -50,6 +53,24 @@ describe("withCaseFile", () => {
     expect(out).toBe(7);
     expect(fs.existsSync(path.dirname(seen))).toBe(false);
     expect(calls[0]).toMatchObject({ url: "/cli/envs/cases/open", body: { env: "acme/x", split: "held", session_id: "jx1", task_id: "ct-2" } });
+  });
+
+  test("clears the leftovers of killed runs, unless the machine is held", async () => {
+    const state = isolateCodecastDir();
+    try {
+      const left = path.join(os.tmpdir(), "cast-cases-left");
+      fs.mkdirSync(left);
+      fs.utimesSync(left, new Date(0), new Date(0));
+      const list = path.join(state.dir, "host-trees.json");
+      fs.writeFileSync(list, JSON.stringify({ hold: { host: "records are being kept" } }));
+      await withCaseFile(fakeServer().post, "acme/x", "held", {}, async () => 0);
+      expect(fs.existsSync(left)).toBe(true);
+      fs.rmSync(list);
+      await withCaseFile(fakeServer().post, "acme/x", "held", {}, async () => 0);
+      expect(fs.existsSync(left)).toBe(false);
+    } finally {
+      state.restore();
+    }
   });
 
   test("removes the file when the run throws", async () => {

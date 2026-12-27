@@ -249,6 +249,53 @@ describe("cast run over a local stand-in host", () => {
     expect(answer.state?.phase).toBeDefined();
   }, 60_000);
 
+  test("a held host keeps old run folders, snapshots and runners and still settles a lost run; unheld they go", async () => {
+    const list = path.join(host, ".codecast", "host-trees.json");
+    const runs = path.join(host, ".codecast", "run", "runs");
+    // Snapshots land in the repository the runner answered with (a mirror of its own), named in every spec.
+    const earlier = await start(["true"]);
+    await awaitRun(t, earlier, capture(), { quiet: true });
+    const repo = JSON.parse(fs.readFileSync(path.join(runs, earlier.id, "spec.json"), "utf-8")).repo as string;
+    const longAgo = Date.now() - 3 * 86_400_000;
+    const place = (id: string, state: Partial<RunStateWire>) => {
+      fs.mkdirSync(path.join(runs, id));
+      fs.writeFileSync(path.join(runs, id, "state.json"), JSON.stringify({ id, host: "h", createdAt: longAgo, timings: {}, ...state }));
+    };
+    const oldRunner = path.join(host, ".codecast", "run", "bin", "0ld.js");
+    const ref = (id: string) => `refs/codecast/run/${id}`;
+    const refs = () => git(host, "-C", repo, "for-each-ref", "--format=%(refname)", "refs/codecast/run/");
+    fs.writeFileSync(list, JSON.stringify({ hold: { host: "records are being kept" } }));
+    try {
+      place("roldfinished1", { phase: "done", finishedAt: longAgo, code: 0 });
+      place("rlostlongago1", { phase: "queued" });
+      git(host, "-C", repo, "update-ref", ref("roldfinished1"), earlier.sha);
+      fs.writeFileSync(oldRunner, "");
+      fs.utimesSync(oldRunner, new Date(longAgo - 7 * 86_400_000), new Date(longAgo - 7 * 86_400_000));
+      const held = await start(["true"]);
+      expect(await awaitRun(t, held, capture(), { quiet: true })).toBe(0);
+      await pollUntil(() => runnerJson<RunStateWire>(["status", "rlostlongago1"]).phase === "done", "the lost run to be settled", { ms: 20_000, every: 200 });
+      expect(["roldfinished1", "rlostlongago1", held.id].map((id) => fs.existsSync(path.join(runs, id)))).toEqual([true, true, true]);
+      expect(refs()).toContain(ref("roldfinished1"));
+      expect(refs()).toContain(ref(held.id));
+      expect(fs.existsSync(oldRunner)).toBe(true);
+
+      const died = "rdiedmidsubmit2";
+      const spec = JSON.parse(fs.readFileSync(path.join(runs, held.id, "spec.json"), "utf-8"));
+      fs.mkdirSync(path.join(runs, died));
+      fs.writeFileSync(path.join(runs, died, "submit.pid"), "0");
+      expect(runnerJson<{ accepted: boolean }>(["submit"], JSON.stringify({ ...spec, id: died, argv: ["true"] })).accepted).toBe(true);
+      expect(fs.readdirSync(runs).filter((n) => n.startsWith(`${died}.kept-`))).toHaveLength(1);
+
+      fs.rmSync(list);
+      const free = await start(["true"]);
+      expect(await awaitRun(t, free, capture(), { quiet: true })).toBe(0);
+      await pollUntil(() => !fs.existsSync(path.join(runs, "roldfinished1")) && !refs().includes(ref("roldfinished1")), "the old run to go", { ms: 20_000, every: 200 });
+      expect(fs.existsSync(oldRunner)).toBe(false);
+    } finally {
+      fs.rmSync(list, { force: true });
+    }
+  }, 120_000);
+
   test("a host whose shell prints at startup is reported, not silently swallowed", async () => {
     const rec = await start(["bash", "-c", "echo real-output"]);
     const noisy: Transport = { ...t, stream: (command) => t.stream(`echo "Welcome to the host"; ${command}`) };

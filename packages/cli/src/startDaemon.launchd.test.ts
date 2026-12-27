@@ -149,6 +149,25 @@ describe("binary watchdog loop, executed", () => {
     expect(live).toBe("");
     expect(rotated.length).toBe(100);
   });
+
+  test.each<[string, string | null, boolean]>([
+    ["no never-touch list", null, false],
+    ["the list as codecast writes it with nothing held", `${JSON.stringify({ archive: { on: true, idle_days: 3 }, hold: { host: false, paths: [] } }, null, 2)}\n`, false],
+    ["a held host", `${JSON.stringify({ archive: { on: false, idle_days: 3 }, hold: { host: "records are being kept", paths: [] } }, null, 2)}\n`, true],
+    ["a held path", JSON.stringify({ archive: { on: false, idle_days: 3 }, hold: { host: false, paths: [{ path: "/x" }] } }), true],
+    ["a list it cannot make out", "{ not json", true],
+  ])("an earlier copy of a log is replaced only when nothing is held: %s", (_name, list, held) => {
+    const r = runOnce("exit 0", (home) => {
+      const at = (n: string) => path.join(home, ".codecast", n);
+      if (list !== null) fs.writeFileSync(at("host-trees.json"), list);
+      fs.writeFileSync(at("daemon.log.1"), "earlier");
+      fs.writeFileSync(at("daemon.log"), "x".repeat(100));
+    });
+    const [live, one, two] = ["daemon.log", "daemon.log.1", "daemon.log.2"].map((n) => r.read(n));
+    r.cleanup();
+    expect(live).toBe("");
+    expect([one, two]).toEqual(held ? ["earlier", "x".repeat(100)] : ["x".repeat(100), ""]);
+  });
 });
 
 // The real `cast restart` action and the real bounce after an update, against

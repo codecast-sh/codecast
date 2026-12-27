@@ -14,6 +14,7 @@
 // before it still reports the latest status.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { dropRecordFileAsync, keptDir, mayDelete } from "./workspace/recordHold.js";
 
 export const SPOOL_EXT = ".jsonl";
 // Retention. A spool is drained on every watcher event and at boot, so a file
@@ -116,6 +117,7 @@ export async function drainAllStatusSpools<T>(dir: string): Promise<Array<{ sess
  * Retention pass: drop a spool nothing has written to in SPOOL_TTL_MS, and cut
  * an oversized one back to its newest SPOOL_MAX_BYTES on a line boundary. The
  * newest end is what a replay still cares about, so overflow drops the oldest.
+ * A held host (workspace/recordHold.ts) sets the file aside whole in both cases.
  */
 export async function sweepStatusSpools(
   dir: string,
@@ -127,7 +129,7 @@ export async function sweepStatusSpools(
     try {
       const stat = await fs.promises.stat(filePath);
       if (now - stat.mtimeMs > SPOOL_TTL_MS) {
-        await fs.promises.unlink(filePath);
+        await dropRecordFileAsync(filePath, "agent-status");
         removed.push(sessionId);
         continue;
       }
@@ -137,6 +139,10 @@ export async function sweepStatusSpools(
       // The cut lands mid-record, so the kept bytes start after the first
       // newline in the tail — and hold nothing at all if there is none.
       const nl = tail.indexOf(0x0a);
+      if (!mayDelete(filePath)) {
+        await fs.promises.mkdir(keptDir("agent-status"), { recursive: true, mode: 0o700 });
+        await fs.promises.writeFile(path.join(keptDir("agent-status"), `${path.basename(filePath)}.${now}.${process.pid}`), buf, { flag: "wx", mode: 0o600 });
+      }
       await fs.promises.writeFile(filePath, nl < 0 ? Buffer.alloc(0) : tail.subarray(nl + 1));
       trimmed.push(sessionId);
     } catch {}

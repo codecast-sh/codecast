@@ -368,6 +368,7 @@ import { restartWaitsForSends } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
 import { isManagedInstall } from "./managedInstall.js";
 import { startLogRotation } from "./logRotation.js";
+import { dropRecordFile, dropRecordFileAsync, mayDelete, numberLog } from "./workspace/recordHold.js";
 import { readInventoryAsync, toInvocableList } from "./capabilities/inventory.js";
 import {
   isTranscriptFileInSyncScope,
@@ -15532,7 +15533,7 @@ export async function indexHookClaims(
     try {
       const mtimeMs = (await fs.promises.stat(full)).mtimeMs;
       if (mtimeMs < pruneMs) {
-        await fs.promises.unlink(full).then(() => { pruned++; }, () => {});
+        await dropRecordFileAsync(full, "session-registry").then(() => { pruned++; }, () => {});
         return;
       }
       if (mtimeMs < cutoffMs) return;
@@ -15732,7 +15733,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
         if (isDaemonGuessForSubagent(reg, findSessionJsonlPath(sessionId))) {
           // The daemon's own guess for a subagent, which could only have named
           // its parent's pid (isSubagentTranscriptPath). Not this session's process.
-          try { fs.unlinkSync(registryFile); } catch {}
+          try { dropRecordFile(registryFile, "session-registry"); } catch {}
         } else if ((await psOne("comm=", pid, psDefaultWait)).stdout.trim()) {
           // Alive and a claude-like process.
           const foreign = agentType !== "codex" && await foreignProcessVerdict(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined);
@@ -15741,7 +15742,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           } else if (foreign) {
             // The pid lives on but runs another session now (a reused pid, or an
             // in-process switch): this registration is stale, not this session's.
-            if (foreign === "confirmed") try { fs.unlinkSync(registryFile); } catch {}
+            if (foreign === "confirmed") try { dropRecordFile(registryFile, "session-registry"); } catch {}
           } else {
           const result = { pid, tty, sessionId, termProgram };
           cacheSessionProcess(sessionId, result);
@@ -15753,7 +15754,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           // which terminal last ran the session; the delivery path reads it
           // before resuming (handHostGrace.ts).
           rememberDeadClaim(sessionId, reg);
-          try { fs.unlinkSync(registryFile); } catch {}
+          try { dropRecordFile(registryFile, "session-registry"); } catch {}
         }
       }
     } catch {}
@@ -23065,7 +23066,9 @@ function reaperLog(message: string, mirror = true): void {
   try {
     // Nothing rotates this file, and the per-pass summary appends every ~5 min
     // forever — keep the tail, drop the oldest half once it gets large.
-    if (fs.statSync(REAPER_LOG_FILE).size > REAPER_LOG_MAX_BYTES) {
+    // A held host keeps all of it, in numbered copies.
+    if (fs.statSync(REAPER_LOG_FILE).size > REAPER_LOG_MAX_BYTES && !mayDelete(REAPER_LOG_FILE)) numberLog(REAPER_LOG_FILE);
+    else if (fs.statSync(REAPER_LOG_FILE).size > REAPER_LOG_MAX_BYTES) {
       const kept = fs.readFileSync(REAPER_LOG_FILE, "utf8").slice(-REAPER_LOG_MAX_BYTES / 2);
       fs.writeFileSync(REAPER_LOG_FILE, kept.slice(kept.indexOf("\n") + 1));
     }
@@ -30762,6 +30765,7 @@ const WARM_POOL_RECENCY_WINDOW_MS = 15 * 60 * 1000;
  */
 export async function sweepStatusLineStamps(cutoff: number): Promise<void> {
   const dir = path.join(defaultConfigDir(), STATUSLINE_STAMP_DIR);
+  if (!mayDelete(dir)) return;
   let names: string[];
   try {
     names = await fs.promises.readdir(dir);
@@ -31022,7 +31026,7 @@ function requestTurnClaimRecovery(): Promise<void> {
 }
 
 function forgetStatusFile(sessionId: string): void {
-  if (isSafeStatusSessionId(sessionId)) void fs.promises.unlink(path.join(AGENT_STATUS_DIR, `${sessionId}.json`)).catch(() => {});
+  if (isSafeStatusSessionId(sessionId)) void dropRecordFileAsync(path.join(AGENT_STATUS_DIR, `${sessionId}.json`), "agent-status").catch(() => {});
 }
 
 function makeTurnClaimRecovery(syncService: SyncService): TurnClaimRecovery {
@@ -31279,7 +31283,7 @@ function startWatchdog(
           const predatesBoot = data.ts * 1000 < MACHINE_BOOTED_AT;
           if (!paneStaleEnough(data.status, ageMs, predatesBoot)) continue;
           const convId = deps.conversationCache[sessionId];
-          if (!convId) { await fs.promises.unlink(filePath).catch(() => {}); continue; }
+          if (!convId) { await dropRecordFileAsync(filePath, "agent-status").catch(() => {}); continue; }
           // A turn that was still open is the turn claim's to settle or resume
           // (turnClaims.ts). A status from before the ledger existed opens it.
           // A claim released since (a kill, a restart) refuses it: then the
@@ -31320,7 +31324,7 @@ function startWatchdog(
             const outcome = await reviveMidWorkSession(deps.syncService, sessionId, convId, data.status, ageMs, now, revivesThisPass);
             if (outcome === "revived") revivesThisPass++;
             if (outcome !== "declined") {
-              if (outcome === "revived") await fs.promises.unlink(filePath).catch(() => {});
+              if (outcome === "revived") await dropRecordFileAsync(filePath, "agent-status").catch(() => {});
               continue;
             }
           }
@@ -31891,6 +31895,7 @@ async function main(): Promise<void> {
     checkDiskVersionMismatch().catch(() => {});
     checkSourceChanged().catch(() => {});
     sweepHostDiskIfDue().catch(() => {});
+    import("./workspace/heldRoom.js").then((m) => m.reportHeldRoom((line) => log(line, "warn"))).catch(() => {});
     ensureWatchdogSupervised().catch(() => {});
   }, HEALTH_REPORT_INTERVAL_MS);
   // The source this daemon booted on, read before anything can change it.
@@ -32953,7 +32958,7 @@ async function main(): Promise<void> {
       // published; the completion itself belongs to publishHookStatus, behind
       // the hibernation defer.
       if (data.status === "stopped" && statusChanged && filePath) {
-        try { fs.unlinkSync(filePath); } catch {}
+        try { dropRecordFile(filePath, "agent-status"); } catch {}
       }
 
       if (data.status === "permission_blocked" && !permissionRecordPending.has(sessionId) && !permissionSettling.has(sessionId)) {
@@ -33505,7 +33510,7 @@ async function main(): Promise<void> {
         // An unfinished turn's file is the watchdog's to settle (midWorkRevive.ts).
         const paneLive = !panes || panes.has(resumeSessionCache.get(f.sessionId) ?? "");
         if (!statusFileExpired(f.data?.status, f.mtimeMs, now, ttlMs, paneLive)) continue;
-        await fs.promises.unlink(f.filePath).catch(() => {});
+        await dropRecordFileAsync(f.filePath, "agent-status").catch(() => {});
         lastHookStatus.delete(f.sessionId);
         awaitingAskUserQuestion.delete(f.sessionId);
         preAskUserQuestionStatus.delete(f.sessionId);
