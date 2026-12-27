@@ -90,6 +90,7 @@ export const PREFERENCE_MAP: Record<string, string> = {
   decision_waiting: "decision",
   // and a comment on a decision you own or discuss.
   decision_comment: "decision",
+  decision_time_moved: "decision",
   // Someone asking into your team (yours to decide), and being let into one:
   // both addressed to one person by name, the same class as a mention.
   team_join_request: "mention",

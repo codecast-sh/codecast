@@ -86,3 +86,17 @@ test("a dismissed card is settled elsewhere when the person's own words answered
   const read = await t.query(api.staleCards.forCli, { api_token: TOKEN, from: NOW - 5 * H, to: NOW });
   expect((read as any).stale.map((s: any) => [s.short_id, s.kind, s.from])).toEqual([["sd-1", "dismissed_settled", NOW - 3 * H - 17 * M]]);
 });
+
+test("a card waiting past its own time is sent only to a cast that knows the kind", async () => {
+  const t = convexTest(schema, allModules);
+  await t.run(async (ctx) => {
+    const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+    await ctx.db.insert("api_tokens", { user_id: ada, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any);
+    const conv = await ctx.db.insert("conversations", { user_id: ada, is_private: true, agent_type: "claude_code", session_id: "s", short_id: "jx7ask", title: "asking", started_at: NOW, updated_at: NOW, message_count: 1, status: "active" } as any);
+    const id = await ctx.db.insert("session_decisions", { conversation_id: conv, session_id: "s", user_id: ada, asked_user_ids: [ada], short_id: "sd-1", question: "Which room?", options: [{ label: "One" }, { label: "Two" }], blocking: true, created_at: NOW - 5 * H, status: "pending", until: { at: NOW - 2 * H } } as any);
+    await ctx.db.insert("decision_inbox", { decision_id: id, user_id: ada, status: "pending", created_at: NOW - 5 * H } as any);
+  });
+  const kinds = async (extra: object) => ((await t.query(api.staleCards.forCli, { api_token: TOKEN, from: 0, to: 0, pending: true, ...extra })) as any).stale.map((s: any) => s.kind);
+  expect(await kinds({})).toEqual([]);
+  expect(await kinds({ time_passed: true })).toEqual(["time_passed"]);
+});

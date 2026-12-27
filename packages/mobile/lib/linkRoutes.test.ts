@@ -366,6 +366,10 @@ describe('source, replay and Ops issue links', () => {
 });
 
 describe('mobileNotificationRoute', () => {
+  test('a card that must be answered sooner opens the card', () => {
+    expect(mobileNotificationRoute({ link: '/decisions/sd-12', entity_type: 'conversation', entity_id: 'c1', conversation_id: 'c1' })).toBe('/decisions/sd-12');
+  });
+
   test('a stored path link opens its native screen', () => {
     expect(mobileNotificationRoute({ link: '/decisions/sd-3816', entity_type: 'task', entity_id: 'abc' })).toBe('/decisions/sd-3816');
     expect(mobileNotificationRoute({ link: '/workflows/runs/jx7run', entity_type: 'task', entity_id: 'abc' })).toBe('/run/jx7run');
