@@ -363,14 +363,14 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
         </RNText>
       ) : null}
 
-      {!compact && !undelivered && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
+      {!compact && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && userMessage && (
         <RNText style={styles.userMessage} numberOfLines={1}>
           {withLead}<RNText style={styles.userMessageCaret}>&gt; </RNText>
           {userMessage}
         </RNText>
       )}
 
-      {!compact && ownersModel && !undelivered && !stateView && !(session.idle_summary || session.subtitle) && !userMessage ? (
+      {!compact && ownersModel && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && !userMessage ? (
         <RowWithOwner session={session} line {...place} />
       ) : null}
       {/* The priority chip is extra information: it rides the bottom chip

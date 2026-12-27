@@ -274,3 +274,15 @@ test("the bar's lift counts from its host's bottom, not the window's: Android's 
   expect(undo.undoBarLift(852, 700)).toBe(152);
   expect(undo.undoBarLift(852, 900)).toBe(0);
 });
+
+// An open question carries its ask with no summary beside it.
+test('a phone row with only an ask draws the ask and not the last message under it', () => {
+  const asking = row(S, { owners_model: false, settle_verdict: 'needs_input', settle_ask: { need: 'answer', text: 'Deploy to prod?' }, idle_summary: undefined, subtitle: undefined, last_user_message: 'ship the login fix' });
+  store.useInboxStore.setState({ sessions: { [S]: asking } } as any);
+  const text = JSON.stringify(rowTree(asking).toJSON());
+  expect(text).toContain('Deploy to prod?');
+  expect(text).not.toContain('ship the login fix');
+  const quiet = { ...asking, settle_ask: undefined };
+  store.useInboxStore.setState({ sessions: { [S]: quiet } } as any);
+  expect(JSON.stringify(rowTree(quiet).toJSON())).toContain('ship the login fix');
+});
