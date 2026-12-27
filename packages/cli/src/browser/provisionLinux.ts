@@ -49,6 +49,7 @@ import { cloudIdleProbeScript } from "../cloud/idleProbe.js";
 import announceA11yBusScript from "../computer/linux/announce-a11y-bus.py" with { type: "text" };
 import { SSHD_KEEPALIVE_SCRIPT } from "../cloud/reach.js";
 import { keychainSigningIdentity } from "../computer/helperApp.js";
+import { HOLD_NEW_DAEMON_SCRIPT, holdHostRecords, recordsHoldReason, recordsHoldScript } from "../hosts/recordsHold.js";
 import { SCREEN_DISPLAY, SCREEN_SIZE, RTSP_PORT, HLS_PORT, VNC_PORT, NOVNC_PORT } from "./hostScreen.js";
 export { SCREEN_DISPLAY, SCREEN_SIZE, RTSP_PORT, HLS_PORT, VNC_PORT, NOVNC_PORT };
 
@@ -801,7 +802,16 @@ export async function provisionLinuxHost(
   // Before any credential step: from here on the host itself refuses every laptop's pushes.
   if (opts.shared && !runScript(host, sharedHostMarkScript(), 60_000).includes("SHARED-MARK-OK")) throw new Error("could not mark the host shared");
 
-  const { agents, mirror, git, tools } = await provisionHostCast(host, opts, onProgress);
+  // A held machine hands its hold on (hosts/recordsHold.ts): an image's own daemon stays off meanwhile.
+  const keep = recordsHoldReason();
+  if (keep) runScript(host, HOLD_NEW_DAEMON_SCRIPT, 60_000);
+  const { agents, mirror, git, tools } = await provisionHostCast(host, { ...opts, keepRecords: keep }, onProgress);
+
+  // After the config push and the home mirror, which both write files this sets, and before the daemon can take a session.
+  if (keep) {
+    onProgress("keeping every record there, as here: setting it and reading it back…");
+    holdHostRecords(keep, (script) => runScript(host, script, 120_000));
+  }
 
   let device = "daemon skipped";
   if (!opts.skipDaemon) {
@@ -839,7 +849,7 @@ export async function provisionLinuxHost(
 
 export async function provisionHostCast(
   host: RemoteHost,
-  opts: { gitIdentity?: string },
+  opts: { gitIdentity?: string; /** Why the host must keep its records, when it must. */ keepRecords?: string | null },
   onProgress: (m: string) => void,
 ): Promise<Pick<ProvisionReport, "agents" | "mirror" | "git" | "tools">> {
   onProgress("installing bun runtime…");
@@ -856,6 +866,8 @@ export async function provisionHostCast(
   );
 
   installLinuxCast(host, onProgress);
+  // Before Claude first runs there (the dialog below), since its start deletes old session records.
+  if (opts.keepRecords) runScript(host, recordsHoldScript(opts.keepRecords), 120_000);
 
   // The agent CLIs at the laptop's versions when missing (claude, codex,
   // gemini, grok) and a user-local Node ≥ 20 that shadows apt's node 18 via
