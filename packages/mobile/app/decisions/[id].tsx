@@ -79,7 +79,7 @@ export default function DecisionScreen() {
   const look = appAnswerLook(Theme);
 
   // The next decision after this one, wrapping, never this one.
-  const members = useDecisionSet(scope.kind === 'set' ? scope.set : NO_SET);
+  const members = useDecisionSet(scope.kind === 'set' ? scope.set : id ? [id] : NO_SET);
   const setNext = scope.kind === 'set' ? nextOpenInSet(scope.set, [id, row?.short_id, row?._id], (r) => members.get(r) === 'open' || members.get(r) === 'loading') : null;
   const nextId = useMemo(() => {
     if (scope.kind !== 'queue') return setNext;
@@ -128,7 +128,7 @@ export default function DecisionScreen() {
       <>
         <Stack.Screen options={{ title: inSet ? `${inSet.at + 1} of ${scope.kind === 'set' ? scope.set.length : 0}` : 'Decision', ...setSteps }} />
         <View style={[styles.center, { backgroundColor: Theme.bg }]}>
-          <Text style={styles.muted}>{detail === undefined ? 'Loading…' : 'This decision is gone.'}</Text>
+          <Text style={styles.muted}>{detail === undefined && members.get(id ?? '') !== 'missing' ? 'Loading…' : 'This decision is gone.'}</Text>
         </View>
       </>
     );

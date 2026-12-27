@@ -32,7 +32,7 @@ mock.module("next/navigation", () => ({
 const convexReact = { ...(await import("convex/react")) };
 mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: (q: Record<string, unknown>) => Object.fromEntries(Object.keys(q).map((r) => [r, r === "sd-404" ? null : undefined])), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
 const noThrow = { ...(await import("../../../hooks/useQueryNoThrow")) };
-mock.module("../../../hooks/useQueryNoThrow", () => ({ ...noThrow, useQueryNoThrow: () => ({ data: undefined }) }));
+mock.module("../../../hooks/useQueryNoThrow", () => ({ ...noThrow, useQueryNoThrow: (_q: unknown, args: any) => ({ data: args?.decision_id === "sd-404" ? null : undefined }) }));
 const list = { ...(await import("../DecisionList")) };
 mock.module("../DecisionList", () => ({ ...list, DecisionList: ({ customContent }: any) => <div data-the-list>{customContent?.([])}</div> }));
 
@@ -111,6 +111,15 @@ test("a decision the reader cannot open says so in the set and is never next", a
   const { host, unmount } = await mount("set=sd-1,sd-404");
   expect(host.querySelector('[data-decision-set-row="sd-404"]')!.textContent).toContain("Not yours to open");
   expect(host.querySelector("[data-decision-next-decision]")!.textContent).toContain("All answered");
+  await unmount();
+}, 30_000);
+
+test("a set opened at a decision the reader cannot open keeps the way to the others", async () => {
+  const { host, unmount } = await mount("set=sd-404,sd-1", "sd-404");
+  expect(host.textContent).toContain("not yours to read");
+  expect(host.querySelector("[data-decision-set-open]")!.textContent).toContain("1 of 2");
+  await act(async () => { (host.querySelector('[aria-label="Next decision"]') as HTMLButtonElement).click(); });
+  expect(replaced).toEqual(["/decisions/sd-1?set=sd-404,sd-1"]);
   await unmount();
 }, 30_000);
 

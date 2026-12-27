@@ -46,16 +46,19 @@ import { Button } from "../ui/button";
 export function DecisionDocument({ id, pager = true, nav }: { id: string; pager?: boolean; nav?: ReactNode }) {
   const page = useDecisionPage(id);
   if (!page.detail || !page.decision) {
-    if (page.missing && page.ready) return <Empty text="This decision does not exist, or it is not yours to read." />;
+    if (page.missing && page.ready) return <MissingDecision id={id} pager={pager} />;
     return <AppLoader />;
   }
   return <DocumentBody decision={page.decision} detail={page.detail} answerable={page.answerable} pager={pager} nav={nav} />;
 }
 
-function Empty({ text }: { text: string }) {
+/** A set's unreadable member keeps the way through the set: its pager holds the only list and Share a narrow window has. */
+function MissingDecision({ id, pager }: { id: string; pager: boolean }) {
+  const step = useDecisionStep([id]);
   return (
     <div className="flex flex-col items-center justify-center h-full gap-3 text-center px-6">
-      <div className="text-lg text-sol-text">{text}</div>
+      <div className="text-lg text-sol-text">This decision does not exist, or it is not yours to read.</div>
+      {pager && step?.scope.kind === "set" && <DecisionPager step={step} activeId={id} />}
       <Link href="/decisions" className="text-sm text-sol-text-dim hover:text-sol-text">Back to the queue</Link>
     </div>
   );
