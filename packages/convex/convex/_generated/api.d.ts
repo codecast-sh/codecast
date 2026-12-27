@@ -1169,6 +1169,7 @@ import type * as syncOutbox from "../syncOutbox.js";
 import type * as syncOutboxSchema from "../syncOutboxSchema.js";
 import type * as syncOutboxWriter from "../syncOutboxWriter.js";
 import type * as systemConfig from "../systemConfig.js";
+import type * as targetDeviceBackfill from "../targetDeviceBackfill.js";
 import type * as taskCommentRepair from "../taskCommentRepair.js";
 import type * as taskCost from "../taskCost.js";
 import type * as taskEvidence from "../taskEvidence.js";
@@ -2407,6 +2408,7 @@ declare const fullApi: ApiFromModules<{
   syncOutboxSchema: typeof syncOutboxSchema;
   syncOutboxWriter: typeof syncOutboxWriter;
   systemConfig: typeof systemConfig;
+  targetDeviceBackfill: typeof targetDeviceBackfill;
   taskCommentRepair: typeof taskCommentRepair;
   taskCost: typeof taskCost;
   taskEvidence: typeof taskEvidence;

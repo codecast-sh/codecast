@@ -35,9 +35,11 @@ const WAITING_STATUSES = ["pending", "injected"] as const;
 const QUEUE_SCAN = 50;
 
 /** The statuses a row can still go to a machine from, now or after a retry or release. */
-const DELIVERABLE_LATER = ["pending", "held", "injected", "failed"] as const;
+export const DELIVERABLE_LATER = ["pending", "held", "injected", "failed"] as const;
 /** pendingMessageWrites.UNOWNED_TARGET_DEVICE, spelled out: importing it here would put that module behind every entry (entryClosure.test.ts). */
 const UNOWNED_TARGET = "none";
+/** The machine a conversation's messages are stamped for. */
+export const targetDeviceOf = (conv: { owner_device_id?: string | null }): string => conv.owner_device_id || UNOWNED_TARGET;
 /** Rows restamped per status when a session changes machine. */
 const RESTAMP_SCAN = 200;
 
@@ -92,8 +94,8 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
   // takes its waiting messages along: left on the old stamp, they are found
   // only among the account's 50 oldest, so behind any backlog the new machine
   // never sees them (five sessions moved off a dead Mac, 2026-12-23).
-  const restampQueue = async (id: any, owner: string | undefined) => {
-    const target = owner || UNOWNED_TARGET;
+  const restampQueue = async (id: Id<"conversations">, owner: string | undefined) => {
+    const target = targetDeviceOf({ owner_device_id: owner });
     for (const status of DELIVERABLE_LATER) {
       const rows: any[] = await rawDb.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).take(RESTAMP_SCAN);
       for (const row of rows) if (row.target_device_id !== target) await db.patch(row._id, { target_device_id: target });
@@ -102,8 +104,8 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
 
   const patchConversation = async (id: any, fields: any) => {
     if ("owner_device_id" in fields) {
-      const before = await rawDb.get(id);
-      if (before && (before.owner_device_id ?? null) !== (fields.owner_device_id ?? null)) await restampQueue(id, fields.owner_device_id);
+      const before = await rawDb.get(id as Id<"conversations">);
+      if (before && (before.owner_device_id ?? null) !== (fields.owner_device_id ?? null)) await restampQueue(id as Id<"conversations">, fields.owner_device_id);
     }
     if (fields.has_pending_messages === false) return db.patch(id, { ...fields, pending_since: undefined, person_waiting_since: undefined });
     const conv = await rawDb.get(id);
@@ -133,7 +135,9 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     const before = await rawDb.get(id);
     const moved = !!before && fields.conversation_id !== undefined && fields.conversation_id !== before.conversation_id;
     const joins = !!before && (moved || (fields.status === "pending" && wasParked(before)));
-    const res = await db.patch(id, joins ? { ...fields, deliverable_at: Date.now() } : fields);
+    // A row carried to another session is that session's machine's to deliver.
+    const seat = moved ? await rawDb.get(fields.conversation_id as Id<"conversations">) : null;
+    const res = await db.patch(id, { ...fields, ...(joins ? { deliverable_at: Date.now() } : {}), ...(seat ? { target_device_id: targetDeviceOf(seat) } : {}) });
     if (fields.status === "delivered" && before?.sender_notice_id && before.status !== "delivered") {
       await withdrawNotice(before);
     }
