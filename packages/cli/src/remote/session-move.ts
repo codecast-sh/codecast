@@ -1434,7 +1434,7 @@ export function loadRemoteHost(hostId?: string): RemoteHost {
  * The OWNERSHIP flip + resume is a separate Convex mutation the caller runs.
  */
 export async function performMoveToRemote(host: RemoteHost, sessionId: string): Promise<MoveResult> {
-  // A host behind this laptop's cast refuses the move before anything moves
+  // A host whose cast cannot take the session refuses the move before anything moves
   // (cloud/prepare.ts readyHostCast); readyHostHome below checks again.
   const { readyHostCast } = await import("../cloud/prepare.js");
   await readyHostCast(host, host.address, (m) => console.error(`  ${m}`), { session: sessionId });

@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { RemoteHost } from "../remote/session-move.js";
+import { bunWrapperScript, entryArgv } from "../bunIsolation.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { HOST_HOLDS_SCRIPT, noteInHostLog, parseHostHolds, readHostUpdates, restartHeldBy } from "./startRestart.js";
 
@@ -58,7 +59,6 @@ test("landings and gates run by hand are found in the process list, and only the
     ["/usr/local/bin/cast workflow run-daemon abc", ["a flow run"]],
     ["/usr/local/bin/cast line merge --pr 12", ["a landing"]],
     ["cast land --all", ["a landing"]],
-    ["bun /srv/cli/src/main.ts flow merge --direct", ["a landing"]],
     ["/bin/bash /usr/local/bin/cast ci gate", ["a release gate"]],
     ["codecast -- line deploy run dp-4", ["a deploy"]],
     ["/usr/local/bin/cast _daemon", []],
@@ -71,6 +71,32 @@ test("landings and gates run by hand are found in the process list, and only the
   }
   runs("cast land --token KEY=abc");
   expect(exec(host, HOST_HOLDS_SCRIPT)).not.toContain("KEY=abc");
+  runs();
+});
+
+test("a landing, gate, deploy or run under this repo's own bun wrapper is found by the line the wrapper really runs", () => {
+  // Stands in for bun and prints the command line a process list would show for it.
+  put("bin/bun", '#!/bin/sh\necho "$0 $*"\n', 0o755);
+  const bun = path.join(home, "bin/bun");
+  for (const file of ["main.ts", "index.js"]) {
+    const entry = path.join(home, "src", file);
+    put("bin/cast", bunWrapperScript(`'${bun}'`, entry), 0o755);
+    for (const start of [[path.join(home, "bin/cast")], entryArgv(bun, entry, "linux")]) {
+      const line = (...args: string[]) => execFileSync(start[0]!, [...start.slice(1), ...args], { encoding: "utf8" }).trim();
+      expect(line("ci", "gate")).toContain("--cwd");
+      const cases: Array<[string[], string[]]> = [
+        [["line", "merge", "--pr", "12"], ["a landing"]],
+        [["ci", "gate"], ["a release gate"]],
+        [["line", "deploy"], ["a deploy"]],
+        [["flow", "run"], ["a flow run"]],
+        [["_daemon"], []],
+      ];
+      for (const [args, want] of cases) {
+        runs(line(...args));
+        expect([args, holds()]).toEqual([args, want]);
+      }
+    }
+  }
   runs();
 });
 

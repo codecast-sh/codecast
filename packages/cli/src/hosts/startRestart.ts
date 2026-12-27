@@ -36,7 +36,8 @@ const CHECK_DONE = "HOLD-CHECK-DONE";
  * Work on the host a daemon restart must wait for, one `HOLD <what>` line
  * each: the pid files of flow runs and deploys (workflow/runResume.ts,
  * lineDeployRunner.ts), jobs of `cast run` (run/hostRunner.ts), and landings and gates
- * run by hand, which hold no pid file, from the process list. Plain sh, so it
+ * run by hand, which hold no pid file, from the process list, where bun's own
+ * options may stand before cast's entry (bunIsolation.ts). Plain sh, so it
  * answers on a host whose cast predates it, and it prints labels only: a
  * command line can hold a prompt or a key.
  */
@@ -49,6 +50,7 @@ export const HOST_HOLDS_SCRIPT = [
   `ps -eo args= | awk '
     function base(s) { sub(/.*\\//, "", s); return s }
     { i = 1; if (base($1) ~ /^(bun|node|sh|bash)$/) i = 2
+      if (base($1) == "bun") while ($i ~ /^--/) i += ($i == "--cwd") ? 2 : 1
       if (base($i) !~ /^(cast|codecast|main\\.[jt]s|index\\.[jt]s)$/) next
       i++; if ($i == "--") i++
       v = $i; w = $(i + 1)

@@ -132,9 +132,9 @@ export interface RunnerIo {
   /** Why the cloud host could not run a Claude session now (it has no live
    *  login and this machine has none to give it), or null when it can. */
   hostLoginGap(deviceId: string): Promise<string | null>;
-  /** Why the cloud host's cast cannot be brought to this machine's version
-   *  (hosts/updateHost castForPrepare installs it when behind), or null when
-   *  it runs at least that version. */
+  /** Why the cloud host's cast cannot take the session, or null when it can:
+   *  hosts/updateHost castForPrepare says which version a start needs there
+   *  and when it may install one. */
   hostCastGap(deviceId: string, session?: string): Promise<string | null>;
   /** Whether the cloud host can take one more session now (cloud/hostHeadroom):
    *  `refuse` when it is out of memory, `small` when it has room but less memory

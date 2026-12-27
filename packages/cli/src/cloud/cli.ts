@@ -219,7 +219,7 @@ export function registerCloudCommand(program: Command): void {
       const { readyHostHome } = await import("./prepare.js");
       const { summarizeHostTools } = await import("./hostTools.js");
       const home = await readyHostHome(toRemoteHost(up), { cloudId: up.id, onProgress: say, skipLogins: !deviceId, toolsInstall: false });
-      // A host behind this laptop's cast is reported here, not fatal: the wake
+      // A host whose cast cannot take a session is reported here, not fatal: the wake
       // boots the box, and placements and moves refuse it themselves.
       console.log(JSON.stringify({
         host: up.id, address: up.address, device_id: deviceId ?? null,

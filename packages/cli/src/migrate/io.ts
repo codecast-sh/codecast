@@ -183,7 +183,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
     hosts.set(deviceId, entry);
     return entry;
   };
-  // Hosts proven to run at least this laptop's cast in this batch.
+  // Hosts whose cast was found able to take a session (hostCastGap) in this batch.
   const castReady = new Set<string>();
   // Each session's footprint, read once by the rehearsal and used again for the host's tools.
   const footprints = new Map<string, Footprint>();
