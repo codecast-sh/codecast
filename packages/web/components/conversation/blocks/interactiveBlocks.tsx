@@ -706,7 +706,8 @@ export function ImageBlock({ image, notes }: { image: ImageData; notes?: readonl
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
 
   useWatchEffect(() => {
-    setLoaded(hasDecodedSrc(src));
+    // A picture already drawn stays drawn while its next source decodes.
+    setLoaded((drawn) => (drawn && !!src) || hasDecodedSrc(src));
     setErrored(false);
   }, [src]);
 

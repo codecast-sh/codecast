@@ -1,0 +1,156 @@
+import { dom, w, restoreGlobals } from "../../components/__tests__/fixtures/composeDom";
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { retryPendingSend, useInboxStore } from "../../store/inboxStore";
+import { closeDomWindow } from "../../test-helpers/domGlobals";
+import { subscribeComposeHandoff, type ComposeHandoff } from "../composeBridge";
+import { rememberUploadedImage, uploadedImageSrc } from "../uploadedImages";
+import { applyComposeHandoff, handOffComposeStart, receiveComposeHandoffs } from "../composeHandoff";
+
+// The popup and the main window are two renderers with two stores. One process
+// holds one store, so the popup's half runs first and its steps are recorded
+// off the real channel; the store is then emptied and stands in for the main
+// window, which plays them back.
+
+afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
+
+const REAL_ID = "jx7000000000000000000000handoff1"; // 32 chars => isConvexId
+const TEXT = "[Image 1] moving machines does not work";
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const until = async (ready: () => boolean) => {
+  const deadline = Date.now() + 4_000;
+  while (!ready() && Date.now() < deadline) await tick(10);
+  expect(ready()).toBe(true);
+};
+const st = () => useInboxStore.getState();
+let calls: Array<{ action: string; args: any[] }> = [];
+let land: () => void = () => {};
+
+function emptyWindow() {
+  useInboxStore.setState({
+    currentUser: { _id: "user_handoff", name: "Tester" } as any,
+    sessions: {}, conversations: {}, messages: {}, drafts: {}, pending: {}, pendingMessages: {}, pendingSessionCreates: {}, recentVisits: [],
+  } as any);
+  calls = [];
+  const created = new Promise<void>((r) => { land = r; });
+  (st() as any)._setDispatch(async (action: string, args: any[]) => {
+    calls.push({ action, args });
+    if (action === "createSession") { await created; return REAL_ID; }
+    return undefined;
+  });
+}
+beforeEach(emptyWindow);
+
+/** The popup: a send with a picture still uploading, its create, the upload
+ *  and the expanded words landing after it. */
+async function popupSends(): Promise<{ stubId: string; clientId: string; steps: ComposeHandoff[] }> {
+  const all: ComposeHandoff[] = [];
+  const off = subscribeComposeHandoff((s) => all.push(s));
+  const { stubId, materialize } = st().beginOptimisticSession({
+    agentType: "claude_code", projectPath: "/src/app", gitRoot: "/src/app", deferCreate: true,
+    create: (id) => st().createSessionFromStub(id),
+  });
+  const clientId = st().addOptimisticMessage(stubId, TEXT, [{ media_type: "image/png", preview_url: "blob:x", uploading: true }] as any) as unknown as string;
+  void handOffComposeStart(stubId, materialize());
+  await until(() => all.length === 1);
+  land();
+  await until(() => all.some((s) => s.convexId));
+  rememberUploadedImage("kg1", new Blob(["png"], { type: "image/png" }));
+  st().resolvePendingUploads(REAL_ID, clientId, [{ media_type: "image/png", storage_id: "kg1" }] as any);
+  st().stampPendingDispatchContent(REAL_ID, clientId, `${TEXT} (expanded)`);
+  st().settleOptimisticMessage(REAL_ID, clientId);
+  await until(() => all.some((s) => s.message?._isSettled));
+  off();
+  return { stubId, clientId, steps: all };
+}
+
+test("the main window holds the session and its message before the server answers, and never sends it", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+
+  const convexAt = steps.findIndex((s) => s.convexId);
+  expect(convexAt).toBeGreaterThan(0);
+  applyComposeHandoff(steps[0]);
+  expect(st().sessions[stubId]).toMatchObject({ project_path: "/src/app", message_count: 0, title: TEXT });
+  expect(st().pendingMessages[stubId]).toMatchObject([{ _clientId: clientId, content: TEXT, images: [{ preview_url: "blob:x", uploading: true }] }]);
+  expect(st().recentVisits.map((v) => v.key)).toEqual([stubId]);
+  // A follow-up typed now waits for the popup's create instead of making one.
+  const followUp = st().awaitConvexId(stubId);
+
+  for (const s of steps.slice(1)) applyComposeHandoff(s);
+  expect(await followUp).toBe(REAL_ID);
+  expect(st().sessions[stubId]).toBeUndefined();
+  expect(st().sessions[REAL_ID]).toBeDefined();
+  expect(st().recentVisits.map((v) => v.key)).toEqual([REAL_ID]);
+  expect(st().pendingMessages[REAL_ID]).toHaveLength(1);
+  expect(st().pendingMessages[REAL_ID][0]).toMatchObject({ _clientId: clientId, images: [{ storage_id: "kg1" }], _dispatchContent: `${TEXT} (expanded)`, _isSettled: true });
+  await tick(50);
+  expect(calls.filter((c) => c.action === "createSession" || c.action === "sendMessage")).toEqual([]);
+});
+
+test("the create landing first does not make this window send words the popup is still expanding", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  applyComposeHandoff({ ...steps[0], message: { ...steps[0].message!, images: undefined } });
+  applyComposeHandoff({ conversationId: stubId, convexId: REAL_ID });
+  await tick(50);
+  expect(st().pendingMessages[REAL_ID]?.[0]).toMatchObject({ _clientId: clientId });
+  expect(calls.filter((c) => c.action === "sendMessage")).toEqual([]);
+});
+
+test("a handoff that arrives after the server's row and the echo adds nothing twice", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  st().syncRecord("sessions", REAL_ID, { _id: REAL_ID, session_id: stubId, title: "t", message_count: 1, updated_at: 5, agent_type: "claude_code" });
+  st().setMessages(REAL_ID, [{ _id: "m1", role: "user", content: TEXT, timestamp: 5, client_id: clientId }] as any, { initialized: true } as any);
+  for (const s of steps) applyComposeHandoff(s);
+  expect(st().sessions[stubId]).toBeUndefined();
+  expect(st().pendingSessionCreates).toEqual({});
+  expect(Object.values(st().pendingMessages).flat()).toEqual([]);
+});
+
+test("the popup hears when a window took the session, and hears nothing when none is there", async () => {
+  const start = () => {
+    const { stubId, materialize } = st().beginOptimisticSession({ agentType: "claude_code", projectPath: "/src/app", deferCreate: true, create: (id) => st().createSessionFromStub(id) });
+    st().addOptimisticMessage(stubId, "hello");
+    return Promise.race([handOffComposeStart(stubId, materialize()).then((id) => id === stubId), tick(200).then(() => false)]);
+  };
+  expect(await start()).toBe(false);
+  const off = receiveComposeHandoffs();
+  expect(await start()).toBe(true);
+  off();
+});
+
+test("an uploaded picture crosses with its bytes, so the other window paints it without the server", async () => {
+  const { stubId, steps } = await popupSends();
+  const landed = steps.find((s) => s.message?.images?.[0]?.storage_id === "kg1")!;
+  expect(Object.keys(landed.pictures ?? {})).toEqual(["kg1"]);
+  expect(steps.filter((s) => Object.keys(s.pictures ?? {}).length)).toHaveLength(1);
+
+  emptyWindow();
+  expect(uploadedImageSrc("kg2")).toBeUndefined();
+  applyComposeHandoff({ conversationId: stubId, message: landed.message, pictures: { kg2: new Blob(["png"], { type: "image/png" }) } });
+  expect(uploadedImageSrc("kg2")).toStartWith("blob:");
+});
+
+test("Retry on a handed-over message that failed sends it from this window", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  applyComposeHandoff({ ...steps[0], message: { ...steps[0].message!, images: undefined } });
+  applyComposeHandoff({ conversationId: stubId, message: { ...steps[0].message!, images: undefined, _isFailed: true } });
+  expect(st().pendingMessages[stubId]?.[0]).toMatchObject({ _isFailed: true });
+  land();
+  await tick();
+  expect(await retryPendingSend(stubId, clientId, TEXT)).toBe("resent");
+  await until(() => calls.some((c) => c.action === "sendMessage"));
+  expect(calls.filter((c) => c.action === "sendMessage")).toMatchObject([{ args: [REAL_ID, TEXT, null, clientId] }]);
+});
+
+test("a thread whose agent was switched before sending is still named from its first words", () => {
+  for (const [from, to] of [["codecast", "claude_code"], ["claude_code", "codecast"]]) {
+    const { stubId } = st().beginOptimisticSession({ agentType: from, deferCreate: true, create: async () => REAL_ID });
+    st().setConversationAgent(stubId, to as any);
+    st().addOptimisticMessage(stubId, "fix the login page");
+    expect(st().sessions[stubId].title).toBe("fix the login page");
+    expect((st().conversations[stubId] as any).title).toBe("fix the login page");
+  }
+});
