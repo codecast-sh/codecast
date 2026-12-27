@@ -145,7 +145,7 @@ describe("resolveCloudHost — the default skips a host reserved for one job", (
     expect(resolveCloudHost().id).toBe("i-2");
     expect(resolveCloudHost("i-1").id).toBe("i-1");
     patchHost("i-2", { reservedFor: "evals" });
-    expect(() => resolveCloudHost()).toThrow("every registered cloud host is reserved for one job (i-1: Acme line, i-2: evals)");
+    expect(() => resolveCloudHost()).toThrow("every registered cloud host is reserved for one job or not set up yet (i-1: Acme line, i-2: evals)");
   });
 });
 
