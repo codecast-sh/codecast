@@ -10,6 +10,7 @@ import { replaceGlobals } from "../../test-helpers/globals";
 // everyone else; the sign-in goes in a header, the bytes stay in memory, and a
 // long thread asks only for the pictures near the screen.
 
+const realTimeout = setTimeout;
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://codecast.sh/conversation/abc?share=1", pretendToBeVisual: true });
 let near: Array<(visible: boolean) => void> = [];
 class Observer {
@@ -158,6 +159,61 @@ test("in a canvas the picture is filled in, or its box, and leaves on release", 
   await act(async () => { canvas.querySelector("button")!.click(); await new Promise((r) => setTimeout(r, 5)); });
   expect(canvas.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
   expect(canvas.textContent).toBe("");
+});
+
+const { holdClosedPicture, peekClosedPicture } = await import("../../lib/closedPictures");
+const settle = () => new Promise((r) => setTimeout(r, 5));
+
+test("a page of pictures asks for eight at a time; a failure and a request that hangs free their places, and one nobody shows any more is never asked for", async () => {
+  const answers: Array<(r: Response | Error) => void> = [];
+  const timers: Array<() => void> = [];
+  const restore = replaceGlobals({
+    fetch: (url: string) => { asked.push({ url, auth: null }); return new Promise((ok, no) => answers.push((r) => (r instanceof Error ? no(r) : ok(r)))); },
+    setTimeout: ((fn: () => void, ms: number) => (ms === 30_000 ? timers.push(fn) : realTimeout(fn, ms))) as any,
+  });
+  try {
+    const tokens = Array.from({ length: 14 }, () => address(next++).split("/").pop()!);
+    const releases = tokens.map((token) => holdClosedPicture("https://server.test", token, jwt!, () => {}));
+    const names = () => asked.map((a) => tokens.indexOf(a.url.split("/").pop()!));
+    expect(names()).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+
+    releases[8]!(); // scrolled away while it waited
+    answers[0]!(new Response("png"));
+    await settle();
+    expect(names().slice(8)).toEqual([9]);
+    answers[1]!(new Error("offline"));
+    answers[2]!(new Response("no", { status: 502 }));
+    await settle();
+    expect(names().slice(9)).toEqual([10, 11]);
+    timers[3]!(); // no answer for 30 seconds
+    expect(names().slice(11)).toEqual([12]);
+    answers[3]!(new Response("png")); // it still draws, and frees no second place
+    await settle();
+    expect(peekClosedPicture(tokens[3]!, jwt, false).state).toBe("ready");
+    expect(names()).toHaveLength(12);
+
+    // Back on screen it takes a place at the end, once.
+    releases.push(holdClosedPicture("https://server.test", tokens[8]!, jwt!, () => {}));
+    for (let i = 4; i < 14; i++) { answers[i]?.(new Response("png")); await settle(); }
+    expect(names().slice(12)).toEqual([13, 8]);
+    for (const release of releases) release();
+  } finally { restore(); }
+});
+
+test("a renewed sign-in that is turned away too counts as a failure that can be tried again", async () => {
+  const src = address(next++);
+  answer = { status: 401 };
+  await render(<PictureImg src={src} />);
+  await scrollTo();
+  expect(box.querySelector("[data-closed-picture]")!.getAttribute("data-closed-picture")).toBe("signed-out");
+  signIn("ada", 7);
+  await render(<PictureImg src={src} />);
+  await scrollTo();
+  expect(asked.length).toBe(2);
+  expect(box.querySelector("[data-closed-picture]")!.getAttribute("data-closed-picture")).toBe("failed");
+  answer = { status: 200, body: "png" };
+  await act(async () => { box.querySelector("button")!.click(); await settle(); });
+  expect(box.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
 });
 
 test("while a sign-in that ran out is renewed nobody is told the picture is not for them", async () => {
