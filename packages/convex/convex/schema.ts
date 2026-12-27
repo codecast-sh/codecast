@@ -2661,8 +2661,9 @@ export default defineSchema({
     // Optional only for backward compat with rows created before this field existed (backfilled
     // to from_user_id, which they're equal to); enqueuePendingMessage always sets it on new rows.
     owner_user_id: v.optional(v.id("users")),
-    // The device that delivers this row as it was queued: its conversation's owner_device_id, or "none" for an unowned
-    // conversation (pendingMessageWrites.ts). A daemon reads its own rows through it before any other device's, since
+    // The device that delivers this row: its conversation's owner_device_id, or "none" for an unowned conversation.
+    // Stamped as it is queued (pendingMessageWrites.ts) and again when the conversation changes device or the row is
+    // carried to another one (lib/queueWait.ts). A daemon reads its own rows through it before any other device's, since
     // the account's 500 oldest rows read whole let one device's stuck backlog hide every other device's messages
     // (Dec 1). A hint for the read only: the live conversation decides who delivers. Unset on rows from before it.
     target_device_id: v.optional(v.string()),
