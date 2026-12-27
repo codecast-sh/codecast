@@ -272,8 +272,8 @@ async function answerShape(res, origin) {
  * is asked for its front page with the cookies and with nothing. An answer the cookies
  * change opens that host, unless it is a refusal itself (401, 403). The same answer both
  * times means the cookies add nothing: a session of the page host's own, or a host that is
- * open anyway. An origin that cannot be asked, or fails both times, is no proof, so that
- * throws unreachable. No header is sent, and the cookies go over https only.
+ * open anyway. An origin that cannot be asked, or answers either request with a server error,
+ * is no proof, so that throws unreachable. No header is sent, and the cookies go over https only.
  */
 async function opensBackend({ origins, cookies, fetchImpl, signal }) {
   const ask = async (origin, headers) => {
@@ -282,9 +282,8 @@ async function opensBackend({ origins, cookies, fetchImpl, signal }) {
   };
   const opens = async (origin) => {
     const [held, bare] = await Promise.all([ask(origin, { Cookie: cookieHeaderOf(cookies) }), ask(origin, {})]);
-    if (held.shape !== bare.shape) return held.status !== 401 && held.status !== 403;
-    if (held.status >= 500) throw new PageError("unreachable");
-    return false;
+    if (held.status >= 500 || bare.status >= 500) throw new PageError("unreachable");
+    return held.shape !== bare.shape && held.status !== 401 && held.status !== 403;
   };
   try {
     return (await Promise.all([...origins].filter((o) => o.startsWith("https://")).map(opens))).includes(true);
@@ -300,8 +299,8 @@ async function opensBackend({ origins, cookies, fetchImpl, signal }) {
  * with those cookies alone, which must get the page. Then the backend's own hosts are
  * asked, which those cookies must not open (opensBackend). Returns {cookies, host}.
  * Throws a PageError: headers-gone or own-origin-now (the app may not reach its
- * page now, or no longer when the answer is in: a server or its headers removed
- * meanwhile get no cookie out), unreachable (no answer within FETCH_TIMEOUT_MS
+ * page now, or no longer when the exchange ends, however it ended: a server or its
+ * headers removed meanwhile get no cookie out, and the stop is what is said), unreachable (no answer within FETCH_TIMEOUT_MS
  * included), proxy (the proxy refused the headers), no-cookie (it
  * set none), cookie-domain (a cookie that works beyond the page host) or
  * cookie-refused (it refuses the page without the headers, the strict setting).
@@ -310,7 +309,14 @@ async function opensBackend({ origins, cookies, fetchImpl, signal }) {
  * `getAccess()` is accessOfPage's answer, `getConvex()` the Convex address saved for
  * the server (a host of the backend), both read fresh.
  */
-async function exchangeProxyCookies({ page, slug, gate, getAccess, getConvex, fetchImpl = fetch, now = Date.now, timeoutMs = FETCH_TIMEOUT_MS }) {
+async function exchangeProxyCookies(args) {
+  const done = await exchange(args).then((got) => ({ got }), (err) => ({ err }));
+  openAccess(args.getAccess());
+  if (done.err) throw done.err;
+  return done.got;
+}
+
+async function exchange({ page, slug, gate, getAccess, getConvex, fetchImpl = fetch, now = Date.now, timeoutMs = FETCH_TIMEOUT_MS }) {
   const url = new URL(`${page.base}/${slug}?app=1${gateQs(gate)}`);
   const pageHost = url.hostname;
   // One limit for the whole exchange: the shim, and everyone who asks meanwhile, waits for its answer.
@@ -348,8 +354,6 @@ async function exchangeProxyCookies({ page, slug, gate, getAccess, getConvex, fe
   }
   if (!opened) throw new PageError("cookie-refused");
   if (await opensBackend({ origins: backendOrigins(backend()), cookies: handed.cookies, fetchImpl, signal })) throw new PageError("cookie-domain");
-  // The server or its headers may have been removed while the proxy was answering: then nothing is handed out.
-  openAccess(getAccess());
   return { cookies: handed.cookies, host: pageHost };
 }
 

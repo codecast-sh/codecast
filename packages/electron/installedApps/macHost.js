@@ -205,7 +205,9 @@ function createMacHost(deps) {
       const code = err && err.code ? err.code : "unreachable";
       // Only the code is logged: never the cookie, the headers or an address.
       log(`proxy cookie for ${slug}: ${code}`);
-      accessSeen.set(slug, accessStateOf(code === "own-origin-now" ? "own-origin" : code));
+      // Any other failure says nothing about the headers: what the shim was last told stands.
+      const stop = accessStateOf(code === "own-origin-now" ? "own-origin" : code);
+      if (stop !== "ok") accessSeen.set(slug, stop);
       return stopFor(slug, code);
     }
   }

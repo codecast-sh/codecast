@@ -303,6 +303,28 @@ test("a shim that asked while the headers were already gone hears when they come
   });
 });
 
+test("an exchange that fails while the shim is stopped does not forget the stop: the headers back, it hears", async () => {
+  const r = rig();
+  let fail;
+  let arrived;
+  const waiting = new Promise((resolve) => { arrived = resolve; });
+  r.state.answer = () => new Promise((_, reject) => { fail = () => reject(new PageError("unreachable")); arrived(); });
+  await withShim(r, async (shim) => {
+    const reply = shim.host("proxy-cookies");
+    await waiting;
+    assert.deepEqual(await shim.nextEvent("host-access"), { state: "ok" });
+    r.state.access = "headers-gone";
+    r.host.accessChanged();
+    assert.equal((await shim.nextEvent("host-access")).state, "headers-gone");
+    fail();
+    await reply;
+    r.state.access = "ok";
+    r.host.accessChanged();
+    await shim.host("report", {});
+    assert.deepEqual(shim.events.filter((e) => e.event === "host-access").map((e) => e.data.state), ["ok", "headers-gone", "ok"]);
+  });
+});
+
 test("an app page that now shares the backend's origin is stopped the same way", async () => {
   const r = rig();
   await withShim(r, async (shim) => {

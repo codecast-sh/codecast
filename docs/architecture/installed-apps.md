@@ -631,16 +631,16 @@ codecast-sh/codecast#693 ("B").
   every known origin of the backend (`backendOrigins`: the server, the saved
   Convex address, its `.convex.site` twin) for `/`, once with the cookies and once
   with nothing, no access header on either. What is compared is the status, where a
-  redirect goes (without its query, which differs each time), the content type and
-  the title of a page. If the cookies change the answer, and to something other
+  redirect goes (its path on the same host, the host alone for another one, never
+  the query, which differs each time), the content type and the title of a page. If the cookies change the answer, and to something other
   than a 401 or a 403, the exchange ends as "cookie-domain". The same answer both
   times is a session of the page host's own, or a host that is open anyway. A host
-  that cannot be asked, or answers 5xx both times, proves nothing, so the exchange
-  ends as "unreachable". A host Codecast was never told of is not checked, so
+  that cannot be asked, or answers 5xx to either request, proves nothing, so the
+  exchange ends as "unreachable". A host Codecast was never told of is not checked, so
   `docs/SELF-HOSTING.md` asks for a separate access application for the page host.
 - **A server or its headers removed meanwhile.** The app's access is read once more
-  right before the cookies are returned, so an exchange that was waiting for the
-  proxy ends as the stop, never as a cookie. The whole exchange has 15 seconds.
+  when the exchange ends, whether it got a cookie or failed, so one that was waiting
+  for the proxy ends as the stop, never as a cookie or as another reason. The whole exchange has 15 seconds.
 - **Install refuses** a proxy that sets no cookie ("no-cookie") and one that
   refuses the page when it gets only the cookie, with no headers ("cookie-refused",
   the strict setting: Cloudflare calls it Strict service token authentication).

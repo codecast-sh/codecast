@@ -157,7 +157,6 @@ test("a host-only cookie whose session the proxy accepts on a host of the backen
     "a 404 behind the sign-in": (h) => (holds(h) ? new Response("", { status: 404 }) : signIn()),
     "a page where a sign-in page was": (h) => html(holds(h) ? "Codecast" : "Sign in"),
     "a redirect inside the host": (h) => (holds(h) ? new Response("", { status: 302, headers: { location: "/inbox" } }) : signIn()),
-    "a server error behind the sign-in": (h) => (holds(h) ? new Response("", { status: 502 }) : signIn()),
     "an answer behind a 403": (h) => (holds(h) ? new Response("ok") : new Response("", { status: 403 })),
   };
   for (const origin of [SERVER, convex, site]) {
@@ -189,6 +188,8 @@ test("a backend that cannot be asked is no proof that the cookie stays out: noth
     "no connection": () => { throw new TypeError("fetch failed"); },
     "no connection with the cookie": (_, h) => { if (holds(h)) throw new TypeError("fetch failed"); return signIn(); },
     "a server error either way": () => new Response("", { status: 502 }),
+    "a server error with the cookie": (_, h) => (holds(h) ? new Response("", { status: 502 }) : signIn()),
+    "a server error with nothing": (_, h) => (holds(h) ? signIn() : new Response("", { status: 503 })),
   };
   for (const [name, backend] of Object.entries(broken)) assert.equal(await codeOf(ask(pagesOver(proxy({ backend })))), "unreachable", name);
 });
@@ -224,6 +225,24 @@ test("the server or its headers removed while an answer is held back: no cookie 
       release();
       assert.equal(await code, "headers-gone", `${name}: ${held}`);
     }
+  }
+});
+
+test("an exchange that fails after the headers went says they went, not how it failed", async () => {
+  const fails = {
+    "the page refuses the cookie": () => ({ mode: "strict" }),
+    "a backend host is down": () => ({ backend: () => new Response("", { status: 502 }) }),
+    "the cookie opens the backend": () => ({ backend: (_, h) => (holds(h) ? html("Codecast") : signIn()) }),
+    "no connection": () => ({ backend: () => { throw new TypeError("fetch failed"); } }),
+  };
+  for (const [name, options] of Object.entries(fails)) {
+    const settings = settingsOf();
+    const p = proxy(options());
+    const fetchImpl = async (url, init) => {
+      if (!new Headers(init.headers || {}).has("x-proxy-secret")) settings.set({ customServerAccess: undefined });
+      return p.fetchImpl(url, init);
+    };
+    assert.equal(await codeOf(ask(createServerPages({ server: SERVER, settings, vault, fetchImpl }))), "headers-gone", name);
   }
 });
 
