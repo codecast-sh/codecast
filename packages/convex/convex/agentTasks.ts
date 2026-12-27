@@ -24,6 +24,7 @@ import { canAccessChannel } from "./chatAccess";
 import { mailFilterAdmits } from "./lib/whiskEvents";
 import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
+import { wakeRearmsSince } from "./lib/seatKill";
 import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -38,7 +39,7 @@ import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, rearmStoppedTriggers, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
@@ -152,9 +153,20 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
 }
 
 export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
-  await patchTask(ctx, task, { status: "completed" });
+  // One a stop had already taken loses that mark, so bringing the session back leaves it cancelled.
+  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined });
   return true;
 }
+
+/** A message is about to clear this session's stop (pendingMessageWrites.rearmTriggersOnWake). `person` wrote it. */
+export const rearmOnWake = internalMutation({
+  args: { conversation_id: v.id("conversations"), person: v.optional(v.id("users")) },
+  handler: async (ctx, args) => {
+    const conv = await ctx.db.get(args.conversation_id);
+    if (!conv) return 0;
+    return await rearmStoppedTriggers(ctx, conv, args.person ? { by: args.person } : { since: wakeRearmsSince(conv) });
+  },
+});
 
 // One pass of the run rule over runs stamped before it: every spawned run
 // nests under the session that armed it, and a repeating run with no parent

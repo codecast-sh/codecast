@@ -228,7 +228,7 @@ import { join } from "path";
 const ARMED_RELEVANT = [
   "status", "schedule_type", "interval_ms", "event_filter",
   "last_run_failed", "last_run_needs_attention", "originating_conversation_id",
-  "canceled_on_kill_at",
+  "canceled_on_kill_at", "canceled_on_kill_from",
 ];
 
 // Every `ctx.db.patch(…)` call in the file with its full, paren-balanced text.
