@@ -444,7 +444,7 @@ export const generateIdleSummary = internalAction({
 const LIVE_CHECK_MS = 5 * 60_000;
 
 /** Why the settle check does not run for a session now, or null when it does. */
-export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?: number; silent?: boolean }): Promise<{ scheduled: false; reason: string } | null> {
+export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?: number; silent?: boolean; preview_current?: boolean }): Promise<{ scheduled: false; reason: string } | null> {
   if (!conv || !conv.message_count) return { scheduled: false, reason: "no_content" };
   // A nested row speaks through its lead; one adopted into the inbox stands
   // as its own card, so it needs a verdict of its own (ct-113549).
@@ -469,7 +469,7 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
   // A turn that just ended has its live check on the way, which tells; a
   // silent verdict written first would read as current and swallow it.
   if (args.silent && Date.now() - (session?.agent_status_updated_at ?? 0) < LIVE_CHECK_MS) return { scheduled: false, reason: "live_check_due" };
-  if (conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at) return { scheduled: false, reason: "current" };
+  if (!(args.silent && args.preview_current) && conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at) return { scheduled: false, reason: "current" };
   // A verdict can put a row that is not waiting under Needs You, and an open
   // app chimes for a wait no agent answers (shared agentAnswersRow; one passed
   // up to its people is theirs): that is not silent.
@@ -494,10 +494,10 @@ type SilentCheck = { refusal: string | null; updated_at: number; waiting: boolea
 
 /** Whether a silent check would ask about a session now, and where it files today. */
 export const silentCheck = internalQuery({
-  args: { conversation_id: v.id("conversations") },
-  handler: async (ctx, { conversation_id }): Promise<SilentCheck> => {
+  args: { conversation_id: v.id("conversations"), preview_current: v.optional(v.boolean()) },
+  handler: async (ctx, { conversation_id, preview_current }): Promise<SilentCheck> => {
     const conv = await ctx.db.get(conversation_id);
-    const refusal = await settleCheckRefusal(ctx, conv, { silent: true });
+    const refusal = await settleCheckRefusal(ctx, conv, { silent: true, preview_current });
     return { refusal: refusal?.reason ?? null, updated_at: conv?.updated_at ?? 0, waiting: !!conv && (await placedNeedsInput(ctx, conv)), owner: conv?.user_id ?? null };
   },
 });
@@ -508,9 +508,10 @@ export type SilentSettle = SettlePass & { left?: string; waiting: boolean; owner
 
 /** Ask about one session. With `run` the answer is written, told to nobody, beside a record that undoes it; without, it is only returned. */
 export const settleSilently = internalAction({
-  args: { conversation_id: v.id("conversations"), run: v.optional(v.number()) },
-  handler: async (ctx, { conversation_id, run }): Promise<SilentSettle> => {
-    const { refusal, updated_at, waiting, owner }: SilentCheck = await ctx.runQuery(internal.idleSummary.silentCheck, { conversation_id });
+  args: { conversation_id: v.id("conversations"), run: v.optional(v.number()), preview_current: v.optional(v.boolean()) },
+  handler: async (ctx, { conversation_id, run, preview_current }): Promise<SilentSettle> => {
+    if (preview_current && run !== undefined) throw new Error("A preview cannot write a correction");
+    const { refusal, updated_at, waiting, owner }: SilentCheck = await ctx.runQuery(internal.idleSummary.silentCheck, { conversation_id, preview_current });
     if (refusal) return { cost_usd: 0, answered: null, left: refusal, waiting, owner };
     const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, { conversation_id });
     const pass = await askSettle(ctx, conversation_id, snapshot?.tail ?? [], snapshot?.context, SILENT_TIMEOUT_MS);

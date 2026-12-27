@@ -316,14 +316,15 @@ export const checks = internalAction({
 /** Sessions one preview asks about. */
 export const PREVIEW_MAX = 25;
 
-/** What `checks` would write for these sessions, asked the same way and saved nowhere. */
+/** Ask about named sessions without writing. preview_current includes already
+ * judged rows and still honors all other silent check refusals. */
 export const previewChecks = internalAction({
-  args: { ids: v.array(v.id("conversations")) },
-  handler: async (ctx, { ids }): Promise<{ cost_usd: number; sessions: Array<{ conversation_id: Id<"conversations">; waiting: boolean; verdict?: string; summary?: string; left?: string }> }> => {
+  args: { ids: v.array(v.id("conversations")), preview_current: v.optional(v.boolean()) },
+  handler: async (ctx, { ids, preview_current }): Promise<{ cost_usd: number; sessions: Array<{ conversation_id: Id<"conversations">; waiting: boolean; verdict?: string; summary?: string; left?: string }> }> => {
     if (ids.length > PREVIEW_MAX) throw new Error(`previewChecks takes at most ${PREVIEW_MAX} sessions`);
     let cost_usd = 0;
     const sessions = await Promise.all(ids.map(async (conversation_id) => {
-      const pass: SilentSettle = await ctx.runAction(internal.idleSummary.settleSilently, { conversation_id });
+      const pass: SilentSettle = await ctx.runAction(internal.idleSummary.settleSilently, { conversation_id, preview_current });
       cost_usd += pass.cost_usd;
       return { conversation_id, waiting: pass.waiting, verdict: pass.verdict, summary: pass.summary, left: pass.left ?? (pass.verdict ? undefined : "no_verdict") };
     }));
