@@ -60,7 +60,7 @@ test("a refused sign-in for a dev server says to sign in on the page", () => {
 
 const TEAMS = ["data", "teams", "--limit", "5000", "--format", "jsonArray"];
 test("the named runs make their own calls, recorded under their name", () => {
-  for (const [name, args] of [["product-fit", TEAMS], ["product-fit", ["users:listUsers", "{}"]], ["session-links", ["sessionLinkSweep:look", '{"ids":[]}']]] as const) {
+  for (const [name, args] of [["product-fit", TEAMS], ["product-fit", ["users:listUsers", "{}"]]] as const) {
     const r = run([...args], { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: name } });
     expect(r.code).toBe(0);
     expect(r.held).toBe(true);
@@ -72,10 +72,8 @@ test("the named runs make their own calls, recorded under their name", () => {
 test("a named run gets no other call, and an unknown name none at all", () => {
   for (const [name, args] of [
     ["product-fit", ["data", "users", "--limit", "5000", "--format", "jsonArray"]],
-    ["product-fit", ["sessionLinkSweep:look", "{}"]],
-    ["session-links", ["users:listUsers", "{}"]],
-    ["session-links", ["sessionLinkSweep:other", "{}"]],
-    ["session-links", ["sessionLinkSweep:look", "{}", "--push"]],
+    ["product-fit", ["teams:list", "{}"]],
+    ["product-fit", ["users:listUsers", "{}", "--push"]],
     ["anything", ["users:listUsers", "{}"]],
   ] as [string, string[]][]) {
     const r = run(args, { env: { CODECAST_PROD_RUN: name } });
@@ -84,16 +82,10 @@ test("a named run gets no other call, and an unknown name none at all", () => {
   }
 });
 
-test("the calls the two scripts make are the ones named", () => {
-  const read = (file: string) => readFileSync(join(REPO, file), "utf-8");
-  const report = [...read("scripts/product-fit-scorecard.ts").matchAll(/convexRows\((\[.*?\])\)/g)].map((m) => JSON.parse(m[1]!) as string[]);
+test("the calls the weekly report makes are the ones named", () => {
+  const report = [...readFileSync(join(REPO, "scripts/product-fit-scorecard.ts"), "utf-8").matchAll(/convexRows\((\[.*?\])\)/g)].map((m) => JSON.parse(m[1]!) as string[]);
   expect(report).toHaveLength(3);
   for (const args of report) expect(run(args, { env: { CODECAST_PROD_RUN: "product-fit" } }).code).toBe(0);
-  const links = read("packages/convex/scripts/session-links.ts");
-  const steps = links.slice(links.indexOf("const STEPS"), links.indexOf("} as const"));
-  const fns = new Set([...links.matchAll(/sessionLinkSweep:(\w+)/g), ...links.matchAll(/ask\("(\w+)"/g), ...steps.matchAll(/(?:find|write): "(\w+)"/g)].map((m) => m[1]!));
-  expect(fns.size).toBe(9);
-  for (const fn of fns) expect(run([`sessionLinkSweep:${fn}`, "{}"], { env: { CODECAST_PROD_RUN: "session-links" } }).code).toBe(0);
 });
 
 const WARNED = readFileSync(join(REPO, "packages/convex/run.sh"), "utf-8").match(/^WARNS_ONLY=(\w+)/m)![1]!;

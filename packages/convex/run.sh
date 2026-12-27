@@ -16,24 +16,18 @@
 set -e
 # For now the production key is for deploy.sh alone, reading included. Until
 # that ends this script goes on for a person at their own terminal, who is asked
-# first, and for the runs and the person named below. Every other caller is
+# first, and for the run and the person named below. Every other caller is
 # refused (exit 2) before a key is fetched or a file is moved.
 # KEY_FOR_DEPLOY_ONLY=no ends it.
 KEY_FOR_DEPLOY_ONLY=yes
 NAMED_RUN="${CODECAST_PROD_RUN:-}"
 WARNS_ONLY=jasonbenn # the person whose calls go on with a warning: warns only until agreed, "" ends it
-# The named runs and the exact calls each may make.
+# The named run and the exact calls it may make.
 named_run_call() {
     case "$NAMED_RUN: $*" in
         "product-fit: data teams --limit 5000 --format jsonArray") ;;
         "product-fit: data team_memberships --limit 20000 --format jsonArray") ;;
         "product-fit: users:listUsers {}") ;;
-        "session-links: sessionLinkSweep:"*)
-            [ $# -le 2 ] || return 1
-            case "${1#sessionLinkSweep:}" in
-                find|look|turnOff|findMessages|turnOffMessages|makePrivate|under|underOne|stillOpen) ;;
-                *) return 1 ;;
-            esac ;;
         *) return 1 ;;
     esac
 }
