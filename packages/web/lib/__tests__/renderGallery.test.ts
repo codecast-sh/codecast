@@ -25,6 +25,7 @@ import { pipelineCommandRepo } from "../line/flowCommandOutput";
 import { CONVERSATION_FENCE_LANG } from "../conversationFence";
 import { DIFF_FENCE } from "../castDiff";
 import { planPlace } from "../planReview";
+import { gistSource, needsGist } from "@codecast/shared/contracts/messageGist";
 
 const ROOT = join(import.meta.dir, "../../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -200,5 +201,13 @@ describe("render gallery", () => {
     const drawn = flowDiagram(pushedFlow(records.workflows[0]));
     expect(drawn.steps.find((s) => s.slot)?.slot?.filled).toBe("generated");
     expect(records.workflowRuns.find((r) => r._id === GALLERY_FLOW.libraryRun)?.workflow_slug).toBe("check");
+  });
+
+  test("a long session message and a long trigger each carry a stored summary", () => {
+    const gists = renderGalleryRecords(1_790_000_000_000, "u1", "team:t1", "conv1").messageGists;
+    const summarized = gists.map((g) => rows.find((r) => r._id === g._id)!.content);
+    expect(summarized.filter((c) => c.startsWith("<session-message"))).toHaveLength(2);
+    expect(summarized.filter((c) => c.startsWith("<scheduled-task"))).toHaveLength(1);
+    for (const content of summarized) expect(needsGist(gistSource(content))).toBe(true);
   });
 });

@@ -7928,6 +7928,15 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   color: var(--sol-text);
 }
 
+/* In a narrow pane the summary of a quiet row (quietRow.tsx) takes the row's
+   whole width, under its name, time and control. */
+[data-quiet-row] { container-type: inline-size; }
+@container (max-width: 640px) {
+  [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
+  [data-quiet-row] > [data-cc-row-head] > [data-message-gist],
+  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] { order: 80; flex: 1 0 100%; }
+}
+
 /* ---- MODERN · HEADER -------------------------------------------------------
    One calm line: the title in the reading size, the facts as plain muted
    text with dots between (the [data-cc-facts] rules above already strip
