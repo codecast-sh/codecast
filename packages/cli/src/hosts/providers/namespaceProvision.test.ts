@@ -208,7 +208,7 @@ describe("restarting a Namespace host's daemon", () => {
   test("a wake or placement that finds the host behind restarts the daemon the same way", async () => {
     running();
     const versions = ["1.2.0", "1.2.3"];
-    const line = await castForPrepare(remote, "devbox", () => {}, {}, { updates: () => "on", heldBy: async () => null, laptop: () => "1.2.3", read: () => versions.shift() ?? "1.2.3", release: () => ({ version: "1.2.3", binaries: {} }) });
+    const line = await castForPrepare(remote, "devbox", () => {}, {}, { updates: () => "on", heldBy: async () => null, note: () => {}, laptop: () => "1.2.3", read: () => versions.shift() ?? "1.2.3", release: () => ({ version: "1.2.3", binaries: {} }) });
     expect(line).toBe("host cast updated to 1.2.3 and its daemon restarted onto it");
     expect(devboxServiceCalls()).toEqual([]);
   });

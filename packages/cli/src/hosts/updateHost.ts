@@ -134,15 +134,19 @@ export interface CastForPrepareDeps {
  * downgrade (a host on a newer release, or trying a newer checkout build,
  * keeps it). What happens to one behind it is the host's own setting:
  *
- * - Automatic updates off (or settings nobody could read): nothing is
- *   installed. The start goes on from START_NEEDS_CAST up, and below it throws
- *   HostCastBehind naming both versions and who can update.
- * - Automatic updates on: it gets exactly this laptop's release, not latest,
- *   proven by reading the host's version back; throws HostCastBehind when that
- *   fails. The daemon moves onto it now only when no work on the host waits on
- *   it (restartHeldBy), else at its next restart, and never on a Mac, where a
- *   restart ends the sessions. The returned line says which, and the host's
- *   own log names the machine and session (noteInHostLog).
+ * - Automatic updates off (or settings nobody could read), or work on the host
+ *   that a daemon restart would cut into (restartHeldBy): nothing is installed.
+ *   The start goes on from START_NEEDS_CAST up, and below it throws
+ *   HostCastBehind naming both versions, the reason and who can update.
+ * - Otherwise it gets exactly this laptop's release, not latest, proven by
+ *   reading the host's version back; throws HostCastBehind when that fails.
+ *
+ * Installing is what restarts the daemon, whoever asks for it: nearly every
+ * cast command on the host runs ensureDaemonRunning (index.ts), which moves an
+ * older daemon onto the installed cast at once. So running work is asked about
+ * before the install, and the host's log names the machine and session before
+ * it too (noteInHostLog). Work that began during the install only keeps this
+ * path from restarting the daemon itself.
  *
  * A cast that gives no version may be newer than this laptop's, so it is
  * asked once more with longer to answer, and if it still gives none the host
@@ -167,11 +171,20 @@ export async function castForPrepare(
     return known === laptop ? `cast ${known} on the host` : `cast ${known} on the host, ahead of this laptop's ${laptop}`;
   }
   const shown = current === CAST_UNREADABLE ? "that gives no version" : (current ?? "none");
+  const note = deps.note ?? noteInHostLog;
+  const heldBy = () => (deps.heldBy ?? restartHeldBy)(host, from.deviceId);
+  const by = await startedBy(from.session);
   const updates = (deps.updates ?? readHostUpdates)(host);
-  if (updates !== "on") {
-    const why = updates === "off" ? "its automatic updates are off" : "its update setting could not be read";
-    if (known && compareVersions(known, START_NEEDS_CAST) >= 0) {
-      const line = `cast ${known} on the host, behind this laptop's ${laptop}; ${why}, so it stays`;
+  const held = updates === "on" ? await heldBy() : null;
+  if (updates !== "on" || held) {
+    const why = held ? `an update would restart its daemon under running work (${held})`
+      : updates === "off" ? "its automatic updates are off" : "its update setting could not be read";
+    const enough = !!known && compareVersions(known, START_NEEDS_CAST) >= 0;
+    if (held) {
+      try { note(host, `host_start_update_held: cast ${shown} kept, ${laptop} not installed: ${held}; by ${by}`); } catch { /* the start's own output says it too */ }
+    }
+    if (enough) {
+      const line = `cast ${known} on the host, behind this laptop's ${laptop}; ${why}, so it stays${held ? " until a start finds the host quiet" : ""}`;
       log(line);
       return line;
     }
@@ -195,6 +208,11 @@ export async function castForPrepare(
     throw fail(`cast ${want} could not be fetched: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
+    note(host, `host_start_update: installing cast ${want} over ${shown}, which restarts the daemon; by ${by}`);
+  } catch (err) {
+    throw fail(`its log could not be written, so nothing was installed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
     (deps.update ?? updateHostCast)(host, platform, { restart: false, release }, log);
   } catch (err) {
     throw fail(`installing ${want} failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -206,25 +224,19 @@ export async function castForPrepare(
   return line;
 
   async function moveDaemon(): Promise<string> {
-    // A Mac restart ends the sessions it runs, so its daemon never moves here.
-    if (platform === "darwin") return "; its daemon moves over on its next restart";
-    const note = deps.note ?? noteInHostLog;
-    const by = await startedBy(from.session);
-    // Asked after the install, which takes minutes: work may have started meanwhile.
-    const held = await (deps.heldBy ?? restartHeldBy)(host, from.deviceId);
-    if (held) {
-      try { note(host, `host_start_update: cast ${shown} -> ${want}, daemon not restarted: ${held}; by ${by}`); } catch { /* the start's own line says it too */ }
-      return `; its daemon was not restarted (${held}) and moves over on its next restart`;
+    const soon = "moves over by itself soon, at the next cast command there";
+    // A Mac restart ends the sessions it runs, so this path never makes one.
+    if (platform === "darwin") return `; its daemon ${soon}`;
+    // Asked again: the install takes minutes, and work may have started meanwhile.
+    const began = await heldBy();
+    if (began) {
+      try { note(host, `host_start_update: cast ${want} installed, daemon not restarted by this start: ${began}; by ${by}`); } catch { /* the line before the install names the cause */ }
+      return `; work began there meanwhile (${began}), so this start did not restart its daemon, which ${soon}`;
     }
-    // A restart the host's log cannot name does not happen.
-    try {
-      note(host, `host_start_restart: cast ${shown} -> ${want}, daemon restarted to run it; by ${by}`);
-    } catch (err) {
-      return `; its daemon was not restarted (its log could not be written: ${err instanceof Error ? err.message : String(err)}) and moves over on its next restart`;
-    }
+    try { note(host, `host_start_restart: daemon restarted onto cast ${want}; by ${by}`); } catch { /* as above */ }
     const restart = (deps.restart ?? restartOnto)(host, platform);
     return "refused" in restart
-      ? "; its daemon keeps the old build until its sessions can stop (cast hosts update --force)"
+      ? `; this start could not restart its daemon (${restart.refused}), which ${soon}`
       : " and its daemon restarted onto it";
   }
 }

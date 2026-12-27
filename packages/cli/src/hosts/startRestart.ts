@@ -73,7 +73,7 @@ export async function messagesWaitingFor(deviceId: string): Promise<number> {
 }
 
 /**
- * Why the host's daemon must not restart now, or null. A check that fails is a
+ * Why nothing may restart the host's daemon now, an install included, or null. A check that fails is a
  * reason too: a restart nobody could clear is the one that cuts work off.
  */
 export async function restartHeldBy(

@@ -128,17 +128,22 @@ own automatic updates setting decides:
   when the host has at least the version a start needs (`START_NEEDS_CAST`,
   1.1.674, the oldest the home mirror sends to). Below that it is refused, with
   the version there, the one needed and who can update it.
-- **On:** the host gets this machine's version. Its daemon restarts only when
-  the host has no flow run, landing, deploy, release gate or `cast run` job and
-  no message waiting to be delivered (`hosts/startRestart.ts`). Otherwise, or
-  when that cannot be read, the new version takes effect at the daemon's next
-  restart, and the start says so. A gate that runs as a script of its own,
-  outside cast, is not seen.
+- **On, with work running there:** nothing is installed either, and the same
+  minimum applies. Installing is what restarts the daemon: nearly every cast
+  command on the host moves an older daemon onto the installed cast at once.
+  Work is a flow run, landing, deploy, release gate or `cast run` job, or a
+  message waiting to be delivered (`hosts/startRestart.ts`); a check that fails
+  counts as work. A gate that runs as a script of its own, outside cast, is not
+  seen. The next start that finds the host quiet updates it.
+- **On, and quiet:** the host gets this machine's version and its daemon
+  restarts onto it. If work began during the install, the start leaves the
+  restart alone and says that the daemon moves over soon by itself.
 
-Each restart is written to the host's `~/.codecast/daemon.log` first, as
-`host_start_restart` with the machine and session that caused it; one that was
-put off is written as `host_start_update`. `cast hosts update` does none of
-this: it is a person's own request.
+The host's `~/.codecast/daemon.log` names the machine and session before
+anything is installed (`host_start_update`), again when this path restarts the
+daemon (`host_start_restart`), and when running work kept an update off
+(`host_start_update_held`). `cast hosts update` does none of this: it is a
+person's own request.
 
 ## Verified on the existing AWS host
 
