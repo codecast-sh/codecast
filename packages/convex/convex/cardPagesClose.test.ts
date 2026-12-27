@@ -1,5 +1,5 @@
 // `cast publish set <page> --team`: a page a decision already put out opens, from then on, for the people a new one opens
-// for (lib/cardPages closeToCards), and `--public` puts it back.
+// for (lib/cardPages audienceChange), and `--public` puts it back.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -198,4 +198,23 @@ test("the write judges the page as it stands then: a lock put on since is kept, 
   await w.t.run((ctx: any) => ctx.db.patch(_id, { password_hash: undefined }));
   expect(await write()).toMatchObject({ skip: null, done: true });
   expect(await write()).toMatchObject({ skip: "already_closed", done: false });
+});
+
+test("an edit link given out while the page was open edits nothing once it is closed, and works again when it is opened", async () => {
+  const w = await world();
+  const conv = await w.session("team");
+  const { slug } = await w.publish(conv, { access: { edit_mode: "link" }, source_path: "/w/linked.html" });
+  await w.ask(conv, { report_slug: slug });
+  const { edit_key: key, owner_key: owner } = await w.page(slug);
+  const edit = (k: string, text: string) => w.post("/cli/artifacts/edit", { slug, key: k, content: `${BODY}<p>${text}</p>` });
+  expect(key).toBeTruthy();
+  expect((await edit(key, "one")).body).toMatchObject({ version: 2 });
+
+  expect((await set(w, slug)).result).toBe("closed");
+  expect((await edit(key, "two")).status).toBe(403);
+  expect((await w.page(slug)).version).toBe(2);
+  expect((await edit(owner, "three")).body).toMatchObject({ version: 3 });
+
+  expect((await set(w, slug, "public")).result).toBe("opened");
+  expect((await edit(key, "four")).body).toMatchObject({ version: 4 });
 });

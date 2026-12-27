@@ -17,6 +17,7 @@ import {
   lineDiff,
   accessSummary,
   teamGateRefusal,
+  contentTypeFor,
 } from "./lib/artifactRules";
 import { newSecret, newSlug } from "./lib/slug";
 import {
@@ -142,46 +143,6 @@ export const corsPreflight = httpAction(async () => new Response(null, { status:
 function apiBaseFrom(request: Request): string {
   const url = new URL(request.url);
   return /^(localhost|127\.)/.test(url.hostname) ? url.origin : `https://${url.host}`;
-}
-
-const CONTENT_TYPES: Record<string, string> = {
-  html: "text/html; charset=utf-8",
-  htm: "text/html; charset=utf-8",
-  css: "text/css; charset=utf-8",
-  js: "text/javascript; charset=utf-8",
-  mjs: "text/javascript; charset=utf-8",
-  json: "application/json",
-  txt: "text/plain; charset=utf-8",
-  md: "text/plain; charset=utf-8",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  svg: "image/svg+xml",
-  webp: "image/webp",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-  woff: "font/woff",
-  woff2: "font/woff2",
-  ttf: "font/ttf",
-  otf: "font/otf",
-  mp4: "video/mp4",
-  webm: "video/webm",
-  mov: "video/quicktime",
-  m4v: "video/mp4",
-  mp3: "audio/mpeg",
-  m4a: "audio/mp4",
-  ogg: "audio/ogg",
-  wav: "audio/wav",
-  pdf: "application/pdf",
-  wasm: "application/wasm",
-  csv: "text/csv; charset=utf-8",
-};
-
-function contentTypeFor(path: string): string {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
 /** Normalize a bundle-relative path; null = rejected. Blocks traversal,

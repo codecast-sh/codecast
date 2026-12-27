@@ -79,16 +79,33 @@ function line(r: AudienceRow): string {
   return `  ${r.slug}  ${SAYS[r.result] ?? r.result}  ${fmt.muted(bits.join(" · "))}`;
 }
 
+function stop(message: string): never {
+  console.error(fmt.error(message));
+  process.exit(1);
+}
+
+/** Whether this call changes who a page opens for. `isSet`: it is `cast publish set`. Anywhere else --team and --dry-run
+ *  would be dropped without a word, and a dry run would be the real thing, so there they stop the call. */
+export function setsAudience(isSet: boolean, page: string | undefined, options: { team?: boolean; public?: boolean; dryRun?: boolean }): boolean {
+  const setting = isSet && (!!options.team || (!!options.public && page === "-"));
+  if ((options.team || options.dryRun) && !setting) stop("--team and --dry-run go with: cast publish set <page> --team [--dry-run]. Nothing was changed.");
+  return setting;
+}
+
+/** Such a call names one page, or a list on stdin, and changes nothing else. */
+export function refuseOtherChanges(pages: string[], options: object): void {
+  if (pages.length > 1) stop("One page at a time, or a list on stdin: cast publish set - --team. Nothing was changed.");
+  const o = options as Record<string, unknown>;
+  const others = ["title", "password", "passwordStdin", "emailGate", "expires", "editMode", "session", "comments", "new", "task", "plan"];
+  if (others.some((k) => o[k] !== undefined)) stop(`${o.team ? "--team" : "set - --public"} changes who a page opens for and nothing else. Set the other flags in a call of their own. Nothing was changed.`);
+}
+
 export async function runSetAudience(
   deps: PublishDeps,
   target: string,
   slugOf: (target: string) => Promise<string>,
   options: { team?: boolean; public?: boolean; dryRun?: boolean; json?: boolean },
 ): Promise<void> {
-  const stop = (message: string): never => {
-    console.error(fmt.error(message));
-    process.exit(1);
-  };
   if (options.team && options.public) stop("Pass --team or --public, not both.");
   const audience = options.team ? "team" : "public";
   let slugs: string[] = [];

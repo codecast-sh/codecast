@@ -46,7 +46,7 @@ import type { WorkspaceKey } from "./lib/accessKeys";
 import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
-import { CARD_GATE_MESSAGE, gateFailure, isExpired, isGated, isMemberGated, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
+import { CARD_GATE_MESSAGE, editLinkOpens, gateFailure, isExpired, isGated, isMemberGated, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
 import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, audienceChange } from "./lib/cardPages";
 import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow, pageStanding } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
@@ -396,7 +396,9 @@ export const resolveEvidence = internalQuery({
 });
 
 // Auth check for the link-edit flow: owner_key always may edit; edit_key only
-// when edit_mode is "link". Same null for wrong key and missing artifact.
+// when edit_mode is "link" and the page is open: a link names nobody, so on a
+// member-gated page it edits nothing until the page is opened again. Same null
+// for wrong key and missing artifact.
 export const editTarget = internalQuery({
   args: { slug: v.string(), key: v.string() },
   handler: async (ctx, args) => {
@@ -407,7 +409,7 @@ export const editTarget = internalQuery({
       .first();
     if (!artifact) return null;
     const isOwner = !!artifact.owner_key && args.key === artifact.owner_key;
-    const isEditor = artifact.edit_mode === "link" && !!artifact.edit_key && args.key === artifact.edit_key;
+    const isEditor = editLinkOpens(artifact, args.key);
     if (!isOwner && !isEditor) return null;
     return { artifact, is_owner: isOwner };
   },
@@ -1306,7 +1308,7 @@ async function admissionFor(
     (h) => teamGateAdmitsHolder(ctx, artifact, h),
   );
   const editor = !blocked && (role === "owner"
-    || (artifact.edit_mode === "link" && !!artifact.edit_key && presented.edit_key === artifact.edit_key)
+    || editLinkOpens(artifact, presented.edit_key)
     || (artifact.edit_mode === "team" && role === "teammate"));
   return { identity, role, editor, blocked };
 }

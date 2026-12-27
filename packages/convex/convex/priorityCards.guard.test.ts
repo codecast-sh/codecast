@@ -48,6 +48,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "lib/temporaryTraces.ts:traceOf": { ignores: "a card of any kind on a temporary session (a priority card too) is a pointer at it, so the session is permanent: nothing is deleted or handed over" },
   "lib/conversationRows.ts:CONVERSATION_ROW_TABLES": { ignores: "deleting a session deletes its rows; a card's corrections stay pending for the next pass" },
   "lib/cardReaders.ts:readersAtWork": { ignores: "reads checking cards only; a priority card is never held for readers" },
+  "lib/cardPages.ts:cardsFiling": { ignores: "finds the cards a page is closed to; a priority card has no page team (decisionPageTeam) and only its person may read it (userMayRead), so it lets in nobody else" },
   // Hand-offs: who it is asked of, who holds it, which stack it sits in.
   "decisionHandoff.ts:passCore": { handles: "openForHandoff refuses a card" },
   "decisionHandoff.ts:escalateCore": { handles: "openForHandoff refuses a card" },

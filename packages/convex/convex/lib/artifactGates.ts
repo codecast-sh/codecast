@@ -60,6 +60,15 @@ export function isMemberGated(a: { team_gate?: string | null; card_gate?: readon
   return !!a.team_gate || !!a.card_gate;
 }
 
+/** Whether `key` is the page's edit link and may edit it now. A link names nobody, so while the page is member gated
+ *  it edits nothing. The key is kept: a page that is opened again takes its old link back. */
+export function editLinkOpens(
+  a: { edit_mode?: string | null; edit_key?: string | null; team_gate?: string | null; card_gate?: readonly unknown[] | null },
+  key: string | null | undefined,
+): boolean {
+  return a.edit_mode === "link" && !!a.edit_key && key === a.edit_key && !isMemberGated(a);
+}
+
 /** A member's token for a member-gated page: `<user id>.<digest>`. The digest
  * is keyed on owner_key (a secret the page holds), so nobody can mint one for
  * a page or a user; the user id in it is who the token was handed to, and the
