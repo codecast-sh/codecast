@@ -24978,9 +24978,7 @@ export type StartedPaneState = "ready" | "booting" | "trust" | "fatal" | "gone";
 
 const STARTED_PANE_FATAL_ERRORS = [
   "cannot be launched inside another",
-  "command not found",
-  "No such file or directory",
-  "ENOENT",
+  "command not found", "No such file or directory", "ENOENT",
   "Claude Code didn't start because this", // its trust question was answered No
 ];
 const TRUST_PROMPT_RE = /trust this folder|safety check|Is this a project/i;
@@ -27178,8 +27176,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
         // Escape is Cancel on an open dialog, and a card answer is here to answer it.
         const answersOpenDialog = !!parsePollMessage(content) && !!parseInteractivePrompt(preInjectPane, true);
         // The trust dialog has a ⚠ row of its own when the folder declares hooks, and Escape there is "No, exit".
-        const trustOpen = classifyTmuxLiveState(extractTmuxLiveRegion(preInjectPane)) === "trust";
-        if (warningPatterns.test(preInjectPane) && !answersOpenDialog && !trustOpen) {
+        if (warningPatterns.test(preInjectPane) && !answersOpenDialog && classifyTmuxLiveState(extractTmuxLiveRegion(preInjectPane)) !== "trust") {
           if (!parsePollMessage(content)) await inputGuard(async () =>
             (await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-80"])).stdout)();
           logDelivery(`Clearing startup warnings for ${shortId} before injection`);
