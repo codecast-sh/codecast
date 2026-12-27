@@ -297,6 +297,7 @@
     "./contracts/priorityFocus": "./contracts/priorityFocus.ts",
     "./contracts/snooze": "./contracts/snooze.ts",
     "./contracts/decisionPark": "./contracts/decisionPark.ts",
+    "./contracts/answeredWindow": "./contracts/answeredWindow.ts",
     "./contracts/decisionReexplain": "./contracts/decisionReexplain.ts",
     "./contracts/sessionTags": "./contracts/sessionTags.ts",
     "./contracts/internalHost": "./contracts/internalHost.ts",
