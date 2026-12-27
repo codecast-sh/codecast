@@ -88,6 +88,11 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
     alsoMatches: (d: SessionDecisionItem) => search.hits.has(d._id),
     pending: search.pendingFor,
   }), [search.setQuery, search.hits, search.pendingFor]);
+  // Unsearched, Answered reads back unbroken in the feed and the list alike: an older card a search brought waits for
+  // the walk to reach it.
+  const shown = useMemo(() => (answeredTab && !searching
+    ? { ...rows, workspace: rows.workspace.filter((d) => d.status !== "answered" || (d.resolved_at ?? d.created_at) >= history.reachedBack) }
+    : rows), [rows, answeredTab, searching, history.reachedBack]);
   // A search whose answer for the typed words is still on its way is not done, so the feed says it is searching.
   const older = searching
     ? { load: search.more, done: search.done && !search.pendingFor(search.typed), loading: search.loading, failed: search.failed }
@@ -116,7 +121,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
     <DecisionList
       title="Decisions"
       state={state}
-      rows={rows}
+      rows={shown}
       routeOf={routeOf}
       renderPreview={(d, onClose) => (isTerminalAsk(d) ? null : <DecisionPeek d={d} onClose={onClose} />)}
       activeItemId={openDecisionId(rows, activeId)}
@@ -134,10 +139,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
       older={answeredTab ? { hasMore: !older.done, load: older.load, loading: older.loading } : undefined}
       customContent={cards ? () => <div className="flex-1 overflow-y-auto"><DecisionQueueList /></div> : feed ? (items) => (
         <AnsweredFeed
-          rows={searching
-            ? items.filter((d) => search.hits.has(d._id) || matchesDecisionSearch(d, search.typed))
-            // Unsearched, the feed reads back unbroken: an older card a search brought waits for the walk to reach it.
-            : items.filter((d) => (d.resolved_at ?? d.created_at) >= history.reachedBack)}
+          rows={searching ? items.filter((d) => search.hits.has(d._id) || matchesDecisionSearch(d, search.typed)) : items}
           onEnd={older.load} exhausted={older.done} loading={older.loading} failed={older.failed} searching={searching}
         />
       ) : undefined}
