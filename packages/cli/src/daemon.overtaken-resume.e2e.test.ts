@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { executeRemoteCommandForTests, hibernationConcurrencyForTests as h, killLocalPanesForConversation, resumeOrRepair, RESUME_IN_FLIGHT_TIMEOUT_MS, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
+import { executeRemoteCommandForTests, hibernationConcurrencyForTests as h, killLocalPanesForConversation, repairAndResumeSession, resumeOrRepair, RESUME_IN_FLIGHT_TIMEOUT_MS, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
 import { deviceId } from "./remote/device.js";
 import { resumeStallsForTests as stalls } from "./resumeClaim.js";
 import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
@@ -123,41 +123,80 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
 
   // How `cast migrate` stops a session: this machine still owns it, so only the counted stop says it is leaving.
   const panes = (id: string) => (tmuxRun(["list-sessions", "-F", "#{session_name} #{@codecast_session_id}"]).stdout?.toString() ?? "").split("\n").filter((l) => l.includes(` ${id}`));
-  const quiesced = async (run: (quiesce: (id: string) => Promise<void>) => Promise<void>) => {
-    const reports: string[] = [];
-    const server = Bun.serve({ port: 0, fetch: async (r) => { reports.push(await r.text()); return Response.json({ claimed: true }); } });
+  type Move = { quiesce: (id: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; onExport: (hook: () => Promise<void>) => void };
+  const quiesced = async (run: (move: Move) => Promise<void>) => {
+    const reports: string[] = [], at = new Date().toISOString();
+    let repairs = 0, exporting = async () => {};
+    const server = Bun.serve({ port: 0, fetch: async (r) => {
+      if (new URL(r.url).pathname === "/cli/export") {
+        await exporting();
+        return Response.json({ conversation: { id: "c", title: "t", session_id: "s", agent_type: "claude_code", project_path: cwd, model: null, message_count: 1, started_at: at, updated_at: at },
+          messages: [{ role: "user", content: "from the server", timestamp: at }], done: true });
+      }
+      reports.push(await r.text());
+      return Response.json({ claimed: true });
+    } });
     const url = `http://127.0.0.1:${server.port}`;
+    const configPath = path.join(process.env.CODECAST_DIR!, "config.json");
+    fs.writeFileSync(configPath, JSON.stringify({ convex_url: url, site_url: url, auth_token: "t", user_id: "u" }));
     setSyncServiceForTests(new Proxy({}, { get: (_t, k) => k === "then" ? undefined : async () =>
       k === "getConversationOwnerInfo" ? { ownerDeviceId: deviceId(), ownerIsRemote: false } : null }) as any);
     try {
-      await run(async (id) => {
-        await executeRemoteCommandForTests("cmd-q", "quiesce_session", { convex_url: url, site_url: url, auth_token: "t" } as any,
-          JSON.stringify({ conversation_id: `conv-${id}`, session_id: id, mode: "force" }));
-        expect(reports.join()).toContain("quiesced");
+      await run({
+        quiesce: async (id) => {
+          await executeRemoteCommandForTests("cmd-q", "quiesce_session", { convex_url: url, site_url: url, auth_token: "t" } as any,
+            JSON.stringify({ conversation_id: `conv-${id}`, session_id: id, mode: "force" }));
+          expect(reports.join()).toContain("quiesced");
+        },
+        // As delivery and resume_session do it: the real resume, then the real repair.
+        deliver: (id, title) => resumeOrRepair(id, () => resume(id, title), () => { repairs++; return repairAndResumeSession(id, "", {}, cwd, `conv-${id}`, "claude", { userInitiated: true }); }),
+        repairs: () => repairs,
+        onExport: (hook) => { exporting = hook; },
       });
-    } finally { setSyncServiceForTests(null); server.stop(true); }
+    } finally { setSyncServiceForTests(null); server.stop(true); fs.rmSync(configPath, { force: true }); }
   };
 
-  test("quiesced for a move while it waits for the later one: it starts nothing", () => bootingForever(() => quiesced(async (quiesce) => {
+  test("quiesced for a move while it waits for the later one: it starts nothing", () => bootingForever(() => quiesced(async ({ quiesce, deliver, repairs }) => {
     const id = newSession(), stall = stallFirst("beforeLook");
-    const first = resume(id);
+    const first = deliver(id);
     await waitFor(stall.reached, { timeoutMs: 20_000 });
     expireGuard(id);
     const launching = stallFirst("afterLook");
-    const second = resume(id, "Hostname check waiting");
+    const second = deliver(id, "Hostname check waiting");
     await waitFor(launching.reached, { timeoutMs: 20_000 });
     stall.open();
     await new Promise((r) => setTimeout(r, 2_000));
     launching.open();
     await waitFor(() => launches(id) === 1, { timeoutMs: 20_000 });
     await quiesce(id);
-    await Promise.all([first, second]);
+    expect(await Promise.all([first, second])).toEqual(["cancelled", "cancelled"]);
+    expect(repairs()).toBe(0);
     expect(launches(id)).toBe(1);
     expect(panes(id)).toEqual([]);
   })), 150_000);
 
+  test("quiesced for a move while its agent boots: nothing repairs it, and nothing keeps its pane alive", () => bootingForever(() => quiesced(async ({ quiesce, deliver, repairs }) => {
+    const id = newSession(), only = deliver(id);
+    await waitFor(() => launches(id) === 1, { timeoutMs: 20_000 });
+    await new Promise((r) => setTimeout(r, 4_000)); // registered, still booting
+    await quiesce(id);
+    expect(await only).toBe("cancelled");
+    expect(repairs()).toBe(0);
+    expect(launches(id)).toBe(1);
+    expect(panes(id)).toEqual([]);
+  })), 90_000);
+
+  test("quiesced for a move during a repair: the transcript stays as it was, and nothing starts", () => quiesced(async ({ quiesce, onExport }) => {
+    const id = newSession(), transcript = path.join(projectDir, `${id}.jsonl`), before = fs.readFileSync(transcript, "utf-8");
+    onExport(() => quiesce(id));
+    expect(await repairAndResumeSession(id, "", {}, cwd, `conv-${id}`, "claude", { userInitiated: true })).toBe(false);
+    expect(fs.readFileSync(transcript, "utf-8")).toBe(before);
+    expect(launches(id)).toBe(0);
+    expect(panes(id)).toEqual([]);
+  }), 90_000);
+
   for (const side of ["beforeLook", "afterLook"] as const) {
-    test(`quiesced for a move ${side === "beforeLook" ? "before" : "after"} its last look, with no other resume: it starts nothing`, () => quiesced(async (quiesce) => {
+    test(`quiesced for a move ${side === "beforeLook" ? "before" : "after"} its last look, with no other resume: it starts nothing`, () => quiesced(async ({ quiesce }) => {
       const id = newSession(), stall = stallFirst(side);
       const only = resumeOrRepair(id, () => resume(id), async () => { throw new Error("repaired"); });
       await waitFor(stall.reached, { timeoutMs: 20_000 });
