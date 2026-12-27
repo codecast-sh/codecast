@@ -22,7 +22,7 @@ import { remoteExec } from "../browser/remote.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { installMacCast } from "./updateMac.js";
 import { MAC_HOST_PATH, restartMacDaemon } from "./provisionMac.js";
-import { noteInHostLog, readHostUpdates, restartHeldBy, startedBy } from "./startRestart.js";
+import { noteInHostLog, readHostUpdates, restartHeldBy, startedBy, WORK_UNKNOWN } from "./startRestart.js";
 import { SAFE_RECEIVER_VERSION } from "../cloud/mirror/receiver.js";
 
 export type HostCastPlatform = "linux" | "darwin" | "devbox";
@@ -177,7 +177,8 @@ export async function castForPrepare(
   const updates = (deps.updates ?? readHostUpdates)(host);
   const held = updates === "on" ? await heldBy() : null;
   if (updates !== "on" || held) {
-    const why = held ? `an update would restart its daemon under running work (${held})`
+    const why = held?.startsWith(WORK_UNKNOWN) ? `${held}, and an update would restart its daemon`
+      : held ? `an update would restart its daemon under running work (${held})`
       : updates === "off" ? "its automatic updates are off" : "its update setting could not be read";
     const enough = !!known && compareVersions(known, START_NEEDS_CAST) >= 0;
     if (held) {
@@ -231,7 +232,7 @@ export async function castForPrepare(
     const began = await heldBy();
     if (began) {
       try { note(host, `host_start_update: cast ${want} installed, daemon not restarted by this start: ${began}; by ${by}`); } catch { /* the line before the install names the cause */ }
-      return `; work began there meanwhile (${began}), so this start did not restart its daemon, which ${soon}`;
+      return `; ${began.startsWith(WORK_UNKNOWN) ? began : `work began there meanwhile (${began})`}, so this start did not restart its daemon, which ${soon}`;
     }
     try { note(host, `host_start_restart: daemon restarted onto cast ${want}; by ${by}`); } catch { /* as above */ }
     const restart = (deps.restart ?? restartOnto)(host, platform);

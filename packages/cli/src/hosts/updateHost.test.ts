@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { RemoteHost } from "../remote/session-move.js";
 import { CAST_UNREADABLE, SLOW_HOST_READ_MS, START_NEEDS_CAST, castForPrepare, hostCastPlatform, hostCastQuery, parseHostCastAnswer, readHostCastVersion } from "./updateHost.js";
+import { WORK_UNKNOWN } from "./startRestart.js";
 import { HostCastBehind, type CastRelease } from "./installRelease.js";
 
 const host = { user: "ubuntu", address: "10.0.0.1", keyPath: "/k" } as RemoteHost;
@@ -107,9 +108,13 @@ test("work on a host below what a start needs refuses the start with the reason"
   expect(err).toBeInstanceOf(HostCastBehind);
   expect(err.message).toContain(`the host runs cast 1.1.673, and starting work there needs ${START_NEEDS_CAST} or newer; an update would restart its daemon under running work (a flow run on it), so nothing was installed or started`);
   expect(r.calls).toEqual([]);
+  const unsure = await run("1.1.900", ["1.1.673"], { held: [`${WORK_UNKNOWN} (ssh: timeout)`] }).call().then(() => null, (e) => e);
+  expect(unsure.message).toContain(`; ${WORK_UNKNOWN} (ssh: timeout), and an update would restart its daemon, so nothing was installed or started`);
 });
 
 test("work that began during the install: this start restarts nothing, and says the daemon moves over soon by itself", async () => {
+  const unsure = await run("1.1.213", ["1.1.200", "1.1.213"], { held: [null, `${WORK_UNKNOWN} (ssh: timeout)`] }).call();
+  expect(unsure).toContain(`; ${WORK_UNKNOWN} (ssh: timeout), so this start did not restart its daemon`);
   const r = run("1.1.213", ["1.1.200", "1.1.213"], { held: [null, "a landing on it"] });
   expect(await r.call()).toBe("host cast updated to 1.1.213; work began there meanwhile (a landing on it), so this start did not restart its daemon, which moves over by itself soon, at the next cast command there");
   expect(r.order).toEqual(["held? dev-1", "note host_start_update", "install", "held? dev-1", "note host_start_update"]);

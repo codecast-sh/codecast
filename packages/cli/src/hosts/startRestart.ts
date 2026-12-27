@@ -15,10 +15,19 @@ type Exec = typeof remoteExec;
 
 const HOST_PATH = 'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"';
 
-/** Prints the host's `auto_update` line when it has one, and SETTINGS-READ when its settings could be read. */
-export const HOST_UPDATES_SCRIPT =
-  `${HOST_PATH}; CODECAST_NO_AUTO_UPDATE=1 cast config 2>/dev/null | ` +
-  `awk '/^  auto_update:/ { print } /^  wip_snapshots_enabled:/ { print "SETTINGS-READ" }'`;
+/**
+ * Prints the host's `auto_update` line when it has one, and SETTINGS-READ when
+ * its settings could be read: every cast prints `web_url` then. A cast before
+ * 1.1.200 never prints `auto_update`, so without that line the settings file
+ * says whether updates were turned off.
+ */
+export const HOST_UPDATES_SCRIPT = [
+  HOST_PATH,
+  "out=$(CODECAST_NO_AUTO_UPDATE=1 cast config 2>/dev/null)",
+  `printf '%s\\n' "$out" | awk '/^  auto_update:/ { print; said = 1 } /^  web_url:/ { print "SETTINGS-READ" } END { exit !said }' || ` +
+    `{ grep -Eq '"auto_update" *: *false' "$HOME/.codecast/config.json" 2>/dev/null && echo "  auto_update: false"; }`,
+  "true",
+].join("\n");
 
 /** As config/automaticUpdates.ts reads it: settings nobody could read count as off, since a person may have turned updates off in them. */
 export function parseHostUpdates(out: string): "on" | "off" | "unreadable" {
@@ -74,6 +83,9 @@ export async function messagesWaitingFor(deviceId: string): Promise<number> {
   return (await client.query(api.pendingMessages.getPendingMessagesForDaemon, { api_token: token, device_id: deviceId })).length;
 }
 
+/** How restartHeldBy's answer begins when the check itself failed, and no work was seen. */
+export const WORK_UNKNOWN = "whether work runs on it could not be read";
+
 /**
  * Why nothing may restart the host's daemon now, an install included, or null. A check that fails is a
  * reason too: a restart nobody could clear is the one that cuts work off.
@@ -90,7 +102,7 @@ export async function restartHeldBy(
     if (waiting) holds.push(waiting === 1 ? "a message to deliver" : `${waiting} messages to deliver`);
     return holds.length ? `${holds.join(", ")} on it` : null;
   } catch (err) {
-    return `whether work runs on it could not be read (${err instanceof Error ? err.message : String(err)})`;
+    return `${WORK_UNKNOWN} (${err instanceof Error ? err.message : String(err)})`;
   }
 }
 
