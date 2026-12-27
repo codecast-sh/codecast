@@ -6,7 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import { ridesParentCard } from "@codecast/shared/contracts";
 import { isAdoptedChild } from "../inboxFilters";
 import { inboxOwnersOf } from "./inboxOwners";
-import { isExpiredTemporary, teamReadLevelMemo } from "../privacy";
+import { isExpiredTemporary, teamReadLevelMemo } from "./access";
 import { sessionOwnerRow } from "../sessionOwners";
 import { mayBeTeamOwned } from "./viewerTriage";
 
