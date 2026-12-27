@@ -516,9 +516,15 @@ export class KnownValueStore {
    * call on by a small matcher beside it (`early`). While the values stay the
    * same nothing is built: the minute tick usually changes nothing, and every
    * caller that waited on one Vault poll asks. Resolves once the values of this
-   * call are in force, or their build failed.
+   * call are in force, or their build failed. The Vault's first list after a
+   * start is built in one go: only transcripts wait for it (settleVault), and
+   * nothing else may pass with it in hand and not in force.
    */
   rebuildSoon(): Promise<void> {
+    if (this.waitingSince !== null) {
+      this.rebuild();
+      return Promise.resolve();
+    }
     try {
       const values = this.collect();
       if (this.building ? this.wanted && sameValues(this.wanted, values) : this.holds(values)) {
@@ -560,11 +566,11 @@ export class KnownValueStore {
     return !!this.built && this.built.matcher === active && sameValues(this.built.values, values);
   }
 
-  /** Hide the values the installed matcher lacks. The Vault's first list is not covered: transcripts wait for it (settleVault). */
+  /** Hide the values the installed matcher lacks. */
   private cover(values: KnownValue[]): void {
     const held = new Map<string, boolean>();
     for (const { value, vault } of this.built?.values ?? []) held.set(value, !!vault || !!held.get(value));
-    const missing = values.filter(({ value, vault }) => (vault ? !held.get(value) && this.waitingSince === null : !held.has(value)));
+    const missing = values.filter(({ value, vault }) => (vault ? !held.get(value) : !held.has(value)));
     early = missing.length ? buildMatcher(missing) : null;
   }
 

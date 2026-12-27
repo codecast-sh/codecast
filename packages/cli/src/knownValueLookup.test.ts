@@ -184,6 +184,26 @@ describe("a rebuild on a running daemon", () => {
     } finally { t.store.stop(); }
   }, 60_000);
 
+  test("the Vault's first list after a start is in force as soon as it has arrived", async () => {
+    const list = Array.from({ length: 20_000 }, (_, i) => vault(`made up line ${i}, kept`, `made_up_${i % 800}`));
+    let held: KnownValue[] = [];
+    let land = () => {};
+    const store = new KnownValueStore({
+      home: "/nonexistent", configDir: "/nonexistent/c", env: () => ({}),
+      vault: { values: () => held, refresh: () => new Promise<boolean>((r) => { land = () => { held = list; r(true); }; }), settled: () => held.length > 0 },
+    });
+    try {
+      store.start();
+      expect(shows(1)).toBe(true);
+      land();
+      // The loop gets no turn here: only what already waits on the answer runs.
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      expect(Array.from({ length: 200 }, (_, i) => i * 100).filter(shows)).toEqual([]);
+      await store.whenVaultSettled();
+      expect(store.vaultWait()).toBe(null);
+    } finally { store.stop(); }
+  }, 60_000);
+
   test("112,000 values that share a beginning hold the loop for a small part of the build", async () => {
     const t = setup(112_000);
     try {
