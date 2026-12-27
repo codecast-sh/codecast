@@ -51,6 +51,11 @@ export async function keptWorkspaces(ctx: { db: any }, job: string): Promise<Set
   return kept;
 }
 
+/** The same for a temporary session its person asked to delete, said once, when its conversation goes. */
+export function noteRequestedSessionDelete(readable: boolean): void {
+  console.log(`kept sessions: a person's own request deleted 1 session${readable ? "" : "; the setting cannot be read"}`);
+}
+
 /** A person's own request deletes their logs whether or not they are being kept. The log says how many went, and no more. */
 export async function noteRequestedLogDelete(ctx: { db: any }, userId: Id<"users">, count: number): Promise<void> {
   if (!count) return;

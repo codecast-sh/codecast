@@ -2,9 +2,10 @@
 // keptWorkspaces); every other workspace's go on being deleted, and once a workspace is off the list its own go too.
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
+import { reviveOnActivity } from "./lib/accessKeys";
 import { KEPT_WORKSPACES_KEY, keptWorkspaces } from "./lib/recordsKept";
 import { ANA_TOKEN, api, seed, useVaultTestEnv } from "./secrets.testkit";
-import { convOf, due, phase, setup, sleep, sweep, temporary, type World } from "./temporarySessions.testkit";
+import { convOf, due, phase, rowOf, setup, sleep, sweep, temporary, type World } from "./temporarySessions.testkit";
 
 setDefaultTimeout(60_000);
 useVaultTestEnv();
@@ -129,6 +130,83 @@ test("a delete already under way stops at its next pass, and sessions still expi
   await sweep(w.t);
   expect(await phase(w.t, idle)).toBe("expired");
   expect((await w.there()).team).toBe(true);
+});
+
+const press = (w: World, conversation_id: any) => w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id });
+const logs = () => {
+  const lines: string[] = [];
+  spy = spyOn(console, "log").mockImplementation((...a: unknown[]) => { lines.push(a.join(" ")); });
+  return lines;
+};
+const requestLines = (lines: string[]) => lines.filter((l) => l.startsWith("kept sessions:"));
+
+test("a session its person asked to delete goes after its day although its team is listed, and the log counts it once", async () => {
+  const w = await setup();
+  const conv = await temporary(w, 0);
+  await keep(w.t, `team:${w.team}`);
+  expect(await press(w, conv)).toMatchObject({ status: "expired" });
+  const said = logs();
+  await sweep(w.t);
+  expect(!!(await convOf(w.t, conv))).toBe(true);
+  await due(w.t);
+  await sweep(w.t);
+  expect(await convOf(w.t, conv)).toBeNull();
+  expect(requestLines(said)).toEqual(["kept sessions: a person's own request deleted 1 session"]);
+});
+
+test("the request counts too when the session had expired by itself, or its delete was already under way", async () => {
+  for (const at of ["expired", "deleting"]) {
+    const w = await sessions();
+    await keep(w.t, `team:${w.team}`);
+    await sweep(w.t);
+    expect((await w.there()).team).toBe(true);
+    if (at === "deleting") await w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) if (r.conversation_id === w.conv.team) await ctx.db.patch(r._id, { phase: "deleting" }); });
+    const before = (await rowOf(w.t, w.conv.team)).delete_at;
+    expect(await press(w, w.conv.team)).toEqual({ status: "expired", delete_at: before });
+    await sweep(w.t);
+    expect((await w.there()).team).toBe(false);
+  }
+});
+
+const BACK: [string, (w: World, conv: any) => Promise<unknown>][] = [
+  ["Keep, marked again", async (w, conv) => { await w.as(w.me).mutation(api.sessionDelete.keepTemporary, { conversation_id: conv }); expect((await rowOf(w.t, conv)).delete_requested).toBeUndefined(); await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv }); }],
+  ["new words in it", (w, conv) => w.t.run(async (ctx: any) => reviveOnActivity(ctx, await ctx.db.get(conv), Date.now() + 1_000))],
+];
+for (const [name, back] of BACK) {
+  test(`a request taken back (${name}) no longer counts when the session expires by idling`, async () => {
+    const w = await setup();
+    const conv = await temporary(w, 0);
+    await keep(w.t, `team:${w.team}`);
+    await press(w, conv);
+    await back(w, conv);
+    expect(await rowOf(w.t, conv)).toMatchObject({ phase: "active" });
+    expect((await rowOf(w.t, conv)).delete_requested).toBeUndefined();
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { updated_at: Date.now() - 2 * 3_600_000 }));
+    await sweep(w.t);
+    expect(await phase(w.t, conv)).toBe("expired");
+    await due(w.t);
+    await sweep(w.t);
+    expect(!!(await convOf(w.t, conv))).toBe(true);
+  });
+}
+
+test("with a setting that cannot be read, a requested delete still goes and no other", async () => {
+  errors();
+  const w = await sessions();
+  await raw(w.t, BROKEN[0]!);
+  await press(w, w.conv.team);
+  await sweep(w.t);
+  expect(await w.there()).toEqual({ team: false, own: true });
+});
+
+test("a delete stopped half way leaves no request behind", async () => {
+  const w = await sessions();
+  await press(w, w.conv.team);
+  const id = (await rowOf(w.t, w.conv.team))._id;
+  await w.t.run((ctx: any) => ctx.db.patch(id, { phase: "deleting", rescue_reason: "doc" }));
+  await sweep(w.t);
+  expect(await rowOf(w.t, w.conv.team)).toMatchObject({ phase: "permanent" });
+  expect((await rowOf(w.t, w.conv.team)).delete_requested).toBeUndefined();
 });
 
 test("a setting that cannot be read deletes nothing for anybody and says so", async () => {
