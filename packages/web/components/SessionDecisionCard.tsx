@@ -787,6 +787,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
         {askingRole && <RoleFace role={askingRole} size={14} className="shrink-0" />}
         <span className="truncate max-w-[16rem]">{askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : item.blocking ? "Waiting on your decision" : "Asked for your steer"}</span>
         <span className="opacity-70">{place ? `· ${place.position} of ${place.total}` : "· answer"}</span>
+        {decisionRow && <CardUntilFact decision={decisionRow} />}
         <ChevronUp className="w-3.5 h-3.5" />
       </button>
     </div>

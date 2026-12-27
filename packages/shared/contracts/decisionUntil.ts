@@ -13,6 +13,8 @@ export type DecisionUntil = {
   then?: string;
   /** The time it had before the last move. */
   moved_from?: number;
+  /** The session last sent word that this time passed; it has heard once that message arrived. */
+  sent?: { to: "asker" | "holder"; id: string; at: number };
   /** Set once somebody was told that this time passed. */
   told?: UntilTold;
 };
@@ -43,6 +45,7 @@ export function nextUntil(current: DecisionUntil | undefined, input: UntilInput 
     at: input.at,
     ...(then ? { then } : {}),
     ...(moved_from !== undefined ? { moved_from } : {}),
+    ...(same && current?.sent ? { sent: current.sent } : {}),
     ...(same && current?.told ? { told: current.told } : {}),
   };
 }

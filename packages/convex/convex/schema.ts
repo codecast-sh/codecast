@@ -5525,6 +5525,7 @@ export default defineSchema({
       at: v.number(),
       then: v.optional(v.string()),
       moved_from: v.optional(v.number()),
+      sent: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder")), id: v.string(), at: v.number() })),
       told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), at: v.number() })),
     })),
     // answered / dismissed are the human's verdicts; withdrawn is the agent taking its own question back
