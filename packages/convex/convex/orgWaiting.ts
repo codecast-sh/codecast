@@ -232,12 +232,14 @@ export async function collectOrgWaiting(
   }
 
   const getDoc = makeMemoGet(ctx);
+  // The team board's rule for a row's children (scanInboxConversations).
+  const listed = async (c: any) => !teamFilter || String(c.user_id) === me || teamFilter.isVisible(c) || !!(await ownerRowOf(c));
   const built = await Promise.all(waiting.map(async (c) => {
     const ownerRow = await ownerRowOf(c);
     const redact = !!teamFilter && String(c.user_id) !== me && !ownerRow && !teamFilter.contentVisible(c);
     const [waitsOn, session] = await Promise.all([
       waitsOnOf(ctx, c, getDoc),
-      viewerInboxRow(ctx, redact ? { ...c, team_summary_only: true } : c, userId, ownerRow, now, getDoc),
+      viewerInboxRow(ctx, redact ? { ...c, team_summary_only: true } : c, userId, ownerRow, now, getDoc, listed),
     ]);
     return { row: { _id: c._id, workspace, waits_on: waitsOn } as OrgWaitingRow, session };
   }));
