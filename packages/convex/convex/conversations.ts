@@ -102,10 +102,9 @@ import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwn
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
-import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
-import { listingRule, makeMemoGet, spellAbsentAsNull, type InboxEnrichSkip } from "./lib/inboxRowParts";
+import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
-import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
+import { CHILDREN_HORIZON, listingRule, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
