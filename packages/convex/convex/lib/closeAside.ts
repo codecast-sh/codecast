@@ -4,8 +4,9 @@
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
 // closeInFlightReason. Pure reads, no writes.
 import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
-import { cascadeTakesDownRow, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
+import { cascadeTakesDownRow, goesDownWithLead, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { isBlockedConversation, isCurrentBlock, nestParentIdOf } from "../ccAccountsShared";
+import { readersAtWork, readersDone } from "./cardReaders";
 import { closeInFlightOf, nestedInFlightFrom, type CloseFacts, type NestedInFlight } from "@codecast/shared/contracts/closeKind";
 
 // The nested group a hide of `lead` takes down with it (cleanup.ts
@@ -27,6 +28,16 @@ export async function nestedGroupOf(ctx: { db: any }, lead: any): Promise<any[]>
     if (nestParentIdOf(child) === leadId) out.push(child);
   }
   return out;
+}
+
+/** The nested sessions a station's end leaves running when its run stops the
+ *  station's own session (killConversation's `spare`): each that has a process
+ *  of its own, by the rule a close uses (goesDownWithLead), and the readers
+ *  still at work on its card. A reader that has given its verdict ends with it. */
+export async function outlivesStation(ctx: { db: any }, hand: any): Promise<Set<string>> {
+  const [group, atWork, done] = await Promise.all([nestedGroupOf(ctx, hand), readersAtWork(ctx, hand._id), readersDone(ctx, hand._id)]);
+  const own = group.filter((c) => !goesDownWithLead(c)).map((c) => String(c._id));
+  return new Set([...atWork, ...own.filter((id) => !done.has(id))]);
 }
 
 /** Whether a hide of a lead takes this member of its nested group down (the

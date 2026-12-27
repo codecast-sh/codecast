@@ -61,6 +61,12 @@ export async function readersAtWork(ctx: { db: any }, askerId: unknown): Promise
   return new Set(cards.flatMap((c) => owing(c).map((r) => String(r.conversation_id))));
 }
 
+/** The readers that have given their verdict on a session's cards: they have nothing left to do and end with it. */
+export async function readersDone(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
+  const cards: DecisionRow[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerId)).collect();
+  return new Set(cards.flatMap((c) => (c.checks ?? []).map((k) => String(k.conversation_id))));
+}
+
 /** A card resolved while it was still being read, its asker already stopped: the readers that stop spared have nothing
  *  left to read and nobody left to stop them. A live asker's readers end with it. */
 export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: DecisionRow): Promise<void> {
