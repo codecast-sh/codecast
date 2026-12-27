@@ -40,8 +40,8 @@ need whether it now does anything different to people.
 ## What the decision is
 
 The problem is what went wrong for people, in the evidence's own words. Most
-decisions are whether to ship a built change: code, a prompt or a rule someone
-built, waiting to land. Hold the change to the complaint as the
+decisions are whether to ship a built change: code, a prompt or a rule,
+waiting to land. Hold the change to the complaint as the
 evidence states it, never to a restatement it happens to satisfy, and count
 everything it does to anyone it reaches, a harm at the same size as a gain.
 Your lean is the course that leaves people best off on what has been seen to
@@ -75,8 +75,7 @@ pointing at what to see:
 10. What was not run.
 
 A picture is the thing as people meet it, never text drawn to stand for it,
-and fits a phone's width. Every conversation, side and count carries the
-command that produced it (`data-source`).
+and fits a phone's width.
 
 **A batch** (several sends, nodes or items asked at once) is one decision whose
 page shows every item whole. Its answers allow all, none, or these by name.
@@ -87,14 +86,14 @@ it. Four parts, each said once and kept short:
 
 - The question: one short sentence with one clause. For a built change,
   "Ship" and what it does for people, in their words; any other decision asks
-  its real choice as plainly.
+  its real choice as plainly. Reasons and downsides go in the context.
 - The context: markdown, in short labelled parts. The phone folds it after
   about 150 pixels, so the case comes first.
   - What happened: who or what found it, when and how, and why it is a
     problem: the rule it breaks, who set it and what it protects, or the
     harm it did.
   - Before and after: the words or screen a person got, quoted, and the same
-    moment after.
+    moment after, from a real run of the change.
   - How many: one real-world rate, what went out to people out of how many
     over what window. Test or replay counts go in the before and after or
     the downside, called tests.

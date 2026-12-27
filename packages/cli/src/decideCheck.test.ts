@@ -26,10 +26,24 @@ describe("each reader's brief", () => {
     const pages = { report_url: "https://codecast.sh/a/abc123?m=u1.key", options: [{ label: "Blue", url: "https://codecast.sh/a/def456?m=u1.other" }] };
     for (const angle of READER_ANGLES) {
       const brief = readerBrief(angle, { ...card, pages }, null);
-      expect(brief).toContain("Its page: https://codecast.sh/a/abc123?m=u1.key");
-      expect(brief).toContain('The page of the answer "Blue": https://codecast.sh/a/def456?m=u1.other');
+      expect(brief).toContain("Its page: https://codecast.sh/a/abc123?m=u1.key (closed to everyone outside this card's team)");
+      expect(brief).toContain('The page of the answer "Blue": https://codecast.sh/a/def456?m=u1.other (closed to everyone outside this card\'s team)');
       expect(brief).toContain("never write that part into your findings");
       expect(readerBrief(angle, card, null)).not.toContain("is a key");
+    }
+  });
+
+  test("on a card with an open and a closed page, each says for itself whether it is closed", () => {
+    const [open, shut] = ["https://codecast.sh/a/abc123", "https://codecast.sh/a/def456?m=u1.key"];
+    const [isOpen, isShut] = ["(not closed to people outside this card's team)", "(closed to everyone outside this card's team)"];
+    for (const angle of READER_ANGLES) {
+      const openReport = readerBrief(angle, { ...card, pages: { report_url: open, options: [{ label: "Blue", url: shut }] } }, null);
+      expect(openReport).toContain(`Its page: ${open} ${isOpen}`);
+      expect(openReport).toContain(`The page of the answer "Blue": ${shut} ${isShut}`);
+      const shutReport = readerBrief(angle, { ...card, pages: { report_url: shut, options: [{ label: "Blue", url: open }] } }, null);
+      expect(shutReport).toContain(`Its page: ${shut} ${isShut}`);
+      expect(shutReport).toContain(`The page of the answer "Blue": ${open} ${isOpen}`);
+      for (const brief of [openReport, shutReport]) expect(brief).not.toContain("The page is closed");
     }
   });
 
