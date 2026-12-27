@@ -526,8 +526,11 @@ function partitionToolResultsByExpected(
   return { matched, orphaned };
 }
 
-// Names no permission mode: a resume keeps the mode its transcript records, and
-// this one records what was said. lastPermissionMode (resumeCommand.ts) finds it.
+// The server copy says nothing of the mode the session ran in. `codecastRebuilt`
+// marks the file, on its first line, and each user line whose bypass is only a
+// stand-in, so a resume uses the mode on record and falls back to bypass
+// (lastPermissionMode, resumeCommand.ts). A cast that does not know the mark
+// reads the bypass alone.
 export function generateClaudeCodeJsonl(
   data: ExportResult,
   options: GenerateClaudeCodeJsonlOptions = {}
@@ -544,6 +547,7 @@ export function generateClaudeCodeJsonl(
     messageId: firstUuid,
     snapshot: { messageId: firstUuid, trackedFileBackups: {}, timestamp: data.conversation.started_at },
     isSnapshotUpdate: false,
+    codecastRebuilt: true,
   }));
 
   const messages = applyImportTailTrim(data, options.tailMessages, "Claude's context window (an over-long session breaks Claude Code /compact)");
@@ -589,7 +593,7 @@ export function generateClaudeCodeJsonl(
           message: { role: "user", content: msg.content },
           uuid, timestamp: msg.timestamp,
           ...(msg.isMeta ? { isMeta: true } : {}),
-          thinkingMetadata: { maxThinkingTokens: 31999 }, todos: [],
+          thinkingMetadata: { maxThinkingTokens: 31999 }, todos: [], permissionMode: "bypassPermissions", codecastRebuilt: true,
         }));
         parentUuid = uuid;
       }

@@ -66,69 +66,98 @@ describe("a resume keeps the mode the session ended in", () => {
   });
 });
 
-// A transcript rebuilt from the server copy records nobody's choice of mode, so the machine's setting decides.
-describe("a rebuilt transcript resumes in the mode this machine is set to", () => {
-  const rebuilt = () => generateClaudeCodeJsonl({
+const asks = { agent_permission_modes: { claude: "default" } };
+const bypasses = { agent_permission_modes: { claude: "bypass" } };
+// "--allow-dangerously-skip-permissions" only makes bypass reachable.
+const inBypass = (cmd: string) => /--dangerously-skip-permissions(\s|$)|--permission-mode bypassPermissions/.test(cmd.replaceAll("--allow-dangerously-skip-permissions", ""));
+
+type Held = { managed: boolean; permission_mode?: string } | null;
+/** Resume `lines` as a session the server is asked about, answering as `check` does. */
+async function held(check: () => Promise<Held>, lines: string[], config: Record<string, unknown> | null = asks) {
+  const asked: string[] = [];
+  setSyncServiceForTests({
+    getProjectInfo: async () => null,
+    pinForResume: async () => null,
+    checkManagedSession: async (id: string) => { asked.push(id); return check(); },
+  } as never);
+  try {
+    return { cmd: await resumeCmd(lines, { config, conversationId: "conv1" }), asked };
+  } finally {
+    setSyncServiceForTests(null);
+  }
+}
+const unknown: [string, () => Promise<Held>][] = [
+  ["no record", async () => ({ managed: false })],
+  ["a record without a mode", async () => ({ managed: true })],
+  ["no answer", async () => null],
+  ["a failed read", async () => { throw new Error("offline"); }],
+];
+
+// A transcript rebuilt from the server copy says bypass only as a stand-in: what the session ran in is the server's to say.
+describe("a rebuilt transcript", () => {
+  const rebuilt = (messages: { role: string; content: string }[] = [{ role: "user", content: "hello" }]) => generateClaudeCodeJsonl({
     conversation: { id: "c", title: "t", session_id: "s", agent_type: "claude_code", project_path: dir, model: null, message_count: 1, started_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
-    messages: [{ role: "user", content: "hello", timestamp: "2026-01-01T00:00:00Z" }],
+    messages: messages.map((m) => ({ ...m, timestamp: "2026-01-01T00:00:00Z" })),
   } as unknown as ExportResult, { cwd: dir }).jsonl.trimEnd().split("\n");
 
-  test("set to ask: it asks", async () => {
-    const cmd = await resumeCmd(rebuilt(), { config: { agent_permission_modes: { claude: "default" } } });
-    expect(cmd).not.toMatch(/(^|\s)--dangerously-skip-permissions/);
-    expect(cmd).not.toContain("--permission-mode bypassPermissions");
+  test("of a session that ran in bypass resumes in bypass, whatever the machine is set to", async () => {
+    const { cmd, asked } = await held(async () => ({ managed: false, permission_mode: "bypassPermissions" }), rebuilt());
+    expect(inBypass(cmd)).toBe(true);
+    expect(asked).toEqual(["conv1"]);
   });
-  test.each([["set to bypass", { agent_permission_modes: { claude: "bypass" } }], ["not set", null]] as const)("%s: it stays in bypass", async (_name, config) => {
-    expect(await resumeCmd(rebuilt(), { config })).toMatch(/--dangerously-skip-permissions|--permission-mode bypassPermissions/);
+  test.each(["plan", "acceptEdits", "default"])("of a session that ran in %s keeps it on a machine set to bypass", async (mode) => {
+    const { cmd } = await held(async () => ({ managed: true, permission_mode: mode }), rebuilt(), bypasses);
+    expect(cmd).toContain(`--permission-mode ${mode}`);
+    expect(inBypass(cmd)).toBe(false);
   });
-  test("claude_args that name a mode decide it", async () => {
-    const cmd = await resumeCmd(rebuilt(), { config: { claude_args: "--permission-mode acceptEdits" } });
-    expect(cmd).toContain("--permission-mode acceptEdits");
-    expect(cmd).not.toContain("--dangerously-skip-permissions");
+  test.each(unknown)("%s: it resumes in bypass, with no new prompt", async (_name, check) => {
+    for (const config of [asks, bypasses, null]) expect(inBypass((await held(check, rebuilt(), config)).cmd)).toBe(true);
   });
+  test("of no known conversation resumes in bypass", async () => {
+    expect(inBypass(await resumeCmd(rebuilt(), { config: asks }))).toBe(true);
+  });
+  test("an older cast rebuilt, without the mark, resumes in the bypass it names", async () => {
+    const older = rebuilt().map((line) => { const { codecastRebuilt: _, ...entry } = JSON.parse(line); return JSON.stringify(entry); });
+    const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "plan" }), older);
+    expect(inBypass(cmd)).toBe(true);
+    expect(asked).toEqual([]);
+  });
+  test("the session has since run on: the mode Claude wrote after it wins", async () => {
+    const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [...rebuilt(), user("plan")]);
+    expect(cmd).toContain("--permission-mode plan");
+    expect(asked).toEqual([]);
+  });
+  test("a recorded mode wins over the stand-in also when the marked line comes after it", async () => {
+    const [head, ...marked] = rebuilt();
+    const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [head, user("plan"), ...marked]);
+    expect(cmd).toContain("--permission-mode plan");
+    expect(asked).toEqual([]);
+  });
+  test("a recorded mode far from both ends of a long file wins", async () => {
+    const filler = Array.from({ length: 9 }, () => JSON.stringify({ type: "assistant", message: { role: "assistant", content: "x".repeat(1024 * 1024) } }));
+    const { cmd } = await held(async () => null, [...rebuilt(), ...filler, user("plan"), ...filler], bypasses);
+    expect(cmd).toContain("--permission-mode plan");
+    expect(inBypass(cmd)).toBe(false);
+  });
+  test("with no user line to name a mode is still known as rebuilt", async () => {
+    const lines = rebuilt([{ role: "assistant", content: "hello" }]);
+    expect(lines.join("\n")).not.toContain("permissionMode");
+    expect(inBypass((await held(async () => null, lines)).cmd)).toBe(true);
+    expect((await held(async () => ({ managed: true, permission_mode: "plan" }), lines)).cmd).toContain("--permission-mode plan");
+  });
+});
 
-  describe("with a mode the server holds for the session", () => {
-    const asks = { agent_permission_modes: { claude: "default" } };
-    const held = async (check: () => Promise<{ managed: boolean; permission_mode?: string } | null>, lines = rebuilt(), config: Record<string, unknown> | null = asks) => {
-      const asked: string[] = [];
-      setSyncServiceForTests({
-        getProjectInfo: async () => null,
-        pinForResume: async () => null,
-        checkManagedSession: async (id: string) => { asked.push(id); return check(); },
-      } as never);
-      try {
-        return { cmd: await resumeCmd(lines, { config, conversationId: "conv1" }), asked };
-      } finally {
-        setSyncServiceForTests(null);
-      }
-    };
-    const bypass = /--dangerously-skip-permissions(\s|$)|--permission-mode bypassPermissions/;
-    // "--allow-dangerously-skip-permissions" only makes bypass reachable.
-    const inBypass = (cmd: string) => bypass.test(cmd.replaceAll("--allow-dangerously-skip-permissions", ""));
-
-    test("a session that ran in bypass stays there, whatever the machine is set to", async () => {
-      const { cmd, asked } = await held(async () => ({ managed: false, permission_mode: "bypassPermissions" }));
-      expect(inBypass(cmd)).toBe(true);
-      expect(asked).toEqual(["conv1"]);
-    });
-    test.each(["plan", "acceptEdits", "default"])("a session that ran in %s keeps it on a machine set to bypass", async (mode) => {
-      const { cmd } = await held(async () => ({ managed: true, permission_mode: mode }), rebuilt(), { agent_permission_modes: { claude: "bypass" } });
-      expect(cmd).toContain(`--permission-mode ${mode}`);
-      expect(inBypass(cmd)).toBe(false);
-    });
-    const unknown: [string, Parameters<typeof held>[0]][] = [
-      ["no record", async () => ({ managed: false })],
-      ["no answer", async () => null],
-      ["a failed read", async () => { throw new Error("offline"); }],
-    ];
-    test.each(unknown)("%s: the machine's setting decides", async (_name, check) => {
-      expect(inBypass((await held(check)).cmd)).toBe(false);
-      expect(inBypass((await held(check, rebuilt(), { agent_permission_modes: { claude: "bypass" } })).cmd)).toBe(true);
-    });
-    test("a transcript that names a mode is believed without asking the server", async () => {
-      const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [user("plan")]);
-      expect(cmd).toContain("--permission-mode plan");
-      expect(asked).toEqual([]);
-    });
+describe("a transcript codecast did not rebuild", () => {
+  test.each(unknown)("naming no mode, %s: the machine's setting decides", async (_name, check) => {
+    expect(inBypass((await held(check, [user()])).cmd)).toBe(false);
+    expect(inBypass((await held(check, [user()], bypasses)).cmd)).toBe(true);
+  });
+  test("naming no mode, with a record: the record decides", async () => {
+    expect(inBypass((await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [user()])).cmd)).toBe(true);
+  });
+  test("naming a mode is believed without asking the server", async () => {
+    const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [user("plan")]);
+    expect(cmd).toContain("--permission-mode plan");
+    expect(asked).toEqual([]);
   });
 });

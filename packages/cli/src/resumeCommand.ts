@@ -430,45 +430,73 @@ export function chooseClaudeAutoTrim(data: ExportResult): number | undefined {
   return chooseClaudeTailMessagesForTokenBudget(data, CLAUDE_AUTO_TRIM_TARGET_TOKENS);
 }
 
+/** Whether codecast wrote this transcript entry itself, rebuilding the file from the server copy (generateClaudeCodeJsonl). */
+const isRebuiltEntry = (entry: { codecastRebuilt?: unknown }) => entry.codecastRebuilt === true;
+
 /**
  * The latest `permissionMode` a transcript records, so auto-resume keeps the
- * mode the session ended in.
+ * mode the session ended in. The stand-in on a line codecast rebuilt is no
+ * record, wherever it lies.
  */
 export function extractJsonlPermissionMode(jsonlContent: string): string | undefined {
   const lines = jsonlContent.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].includes('"permissionMode"')) continue;
     try {
-      const mode = JSON.parse(lines[i]).permissionMode;
-      if (typeof mode === "string") return mode;
+      const entry = JSON.parse(lines[i]);
+      if (typeof entry.permissionMode === "string" && !isRebuiltEntry(entry)) return entry.permissionMode;
     } catch {}
   }
   return undefined;
 }
 
-export function latestJsonlPermissionModeFromFile(jsonlPath: string): string | undefined {
-  return lastFlagFromFileWindows(jsonlPath, (window) => extractJsonlPermissionMode(window) ?? "") || undefined;
+/** Whether codecast rebuilt this transcript file: its first line says so. */
+function isRebuiltTranscript(jsonlPath: string): boolean {
+  try {
+    const fd = fs.openSync(jsonlPath, "r");
+    try {
+      return isRebuiltEntry(JSON.parse(readWindow(fd, 0, Math.min(fs.fstatSync(fd).size, 64 * 1024)).split("\n", 1)[0]));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** The latest mode recorded anywhere in a file longer than the scan windows, which may lie between them. */
+function permissionModeBetweenWindows(jsonlPath: string): string | undefined {
+  try {
+    return fs.statSync(jsonlPath).size > MODEL_SCAN_WINDOW_BYTES ? extractJsonlPermissionMode(fs.readFileSync(jsonlPath, "utf-8")) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * The mode a session last ran in: its transcript's, else the one the server
- * holds for it. A transcript rebuilt from the server copy records none, and a
- * session that ran in bypass must not come back at a prompt with nobody there.
- * The server tells the mode only to the account that ran the session. Undefined
- * when neither knows, and the machine's own setting decides.
+ * The mode a session last ran in. The one its own transcript records wins; with
+ * none, the server's record of the session, which it tells only to the account
+ * that ran the session. When neither knows, a transcript codecast rebuilt
+ * resumes in bypass, never at a prompt nobody answers, and for any other this is
+ * undefined and the machine's own setting decides. A transcript an older cast
+ * rebuilt carries no mark, so the bypass it names stands.
  */
 export async function lastPermissionMode(
   jsonlPath: string,
   conversationId: string | undefined,
   server: { checkManagedSession(conversationId: string): Promise<{ permission_mode?: string } | null> } | null,
 ): Promise<string | undefined> {
-  const recorded = latestJsonlPermissionModeFromFile(jsonlPath);
-  if (recorded || !conversationId || !server) return recorded;
+  const inWindows = lastFlagFromFileWindows(jsonlPath, (window) => extractJsonlPermissionMode(window) ?? "");
+  if (inWindows) return inWindows;
+  const rebuilt = isRebuiltTranscript(jsonlPath);
+  // Bypass stands in only where nothing at all is recorded.
+  const recorded = rebuilt ? permissionModeBetweenWindows(jsonlPath) : undefined;
+  if (recorded) return recorded;
+  let held: string | undefined;
   try {
-    return (await server.checkManagedSession(conversationId))?.permission_mode ?? undefined;
-  } catch {
-    return undefined;
-  }
+    if (conversationId && server) held = (await server.checkManagedSession(conversationId))?.permission_mode;
+  } catch { /* no answer */ }
+  return held ?? (rebuilt ? "bypassPermissions" : undefined);
 }
 
 /**

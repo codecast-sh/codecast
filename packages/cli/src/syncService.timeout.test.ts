@@ -36,6 +36,16 @@ describe("withTimeout", () => {
   });
 });
 
+describe("SyncService.checkManagedSession", () => {
+  it("answers null after 5 s when the read never comes back, so a resume goes on", async () => {
+    const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+    (sync as any).client = { query: () => new Promise(() => { /* never resolves */ }) };
+    const start = Date.now();
+    expect(await sync.checkManagedSession("conv")).toBeNull();
+    expect(Date.now() - start).toBeGreaterThanOrEqual(4_900);
+  }, 30_000);
+});
+
 describe("SyncService.addMessages timeout regression", () => {
   it("throws (instead of hanging silently) when the convex mutation never resolves", async () => {
     const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });

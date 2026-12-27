@@ -2635,11 +2635,11 @@ export class SyncService {
 
   async checkManagedSession(conversationId: string): Promise<{ managed: boolean; session_id?: string; pid?: number; permission_mode?: string } | null> {
     try {
-      const result = await this.client.query("managedSessions:isSessionManaged" as any, {
+      // A resume waits on this: a half-open connection must not hold it.
+      return await withTimeout(this.client.query("managedSessions:isSessionManaged" as any, {
         conversation_id: conversationId,
         api_token: this.apiToken,
-      });
-      return result;
+      }), 5_000, "isSessionManaged");
     } catch {
       return null;
     }

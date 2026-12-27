@@ -42,7 +42,10 @@ describe("docs shots stay out of production code", () => {
 
   test("main.tsx loads the mode only when the flag is on", () => {
     const main = readFileSync(join(WEB, "src/main.tsx"), "utf-8");
-    expect(main).toMatch(/if \(DOCS_SHOTS\) void import\("\.\.\/lib\/docsShots\/install"\)/);
+    const load = 'import("../lib/docsShots/install")';
+    expect(main.split(load)).toHaveLength(2);
+    // Inside the flag's own block: no brace closes it before the import.
+    expect(main).toMatch(/if \(DOCS_SHOTS\) \{[^{}]*import\("\.\.\/lib\/docsShots\/install"\)/);
   });
 
   test("the flag is off in production builds", () => {
