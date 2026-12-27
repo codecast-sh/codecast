@@ -1,8 +1,8 @@
 // What an agent driving this tab may not do in the person's name. A tab the
 // cast browser drives carries the agent-tab stamp (lib/desktopHandoff.ts) and
-// is signed in as the person, so the server cannot tell its presses from
-// theirs: the controls that open an Ask first secret, approve its read, or
-// take the guard off stay disabled here, saying who does it.
+// is signed in as the person. The controls that open an Ask first secret,
+// approve its read, or take the guard off stay disabled here, saying who does
+// it. For answers to a card see convex lib/answerRoute.ts.
 
 import { approvesPersonsAct } from "@codecast/shared/contracts/commandRun";
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
