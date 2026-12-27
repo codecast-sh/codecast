@@ -52,6 +52,7 @@ import type { PublishDeps } from "../castApi.js";
 import { fmt, icons } from "../colors.js";
 import { fail } from "../externalDataCli.js";
 import { metasOnce, readSecrets } from "../secrets/command.js";
+import { WHY_OPTION } from "../secrets/approval.js";
 import { targetFlags } from "./bridge/commands.js";
 import type { TargetChoice } from "./cliEngine.js";
 import { openSessionTab, type SessionTab } from "./sessionTab.js";
@@ -450,7 +451,7 @@ export function registerTypeSecretCommand(br: Command, deps: PublishDeps): void 
     .description("Type a Vault secret into a field without seeing it, on any https page (target: #e12 ref or CSS selector)")
     .option("--field <field>", `Which value: ${SECRET_TYPE_FIELDS.join(", ")} (default: a key's value, a login's password)`)
     .option("--append", "Insert at the caret instead of replacing what the field holds")
-    .option("--why <text>", "The task, as a verb phrase; an Ask first secret shows it to the person who approves")
+    .option(...WHY_OPTION)
     .option("--json", "Print {typed, name, origin, field}")
     .addHelpText(
       "after",

@@ -6,6 +6,9 @@
 import { saysWhy } from "@codecast/shared/contracts/keyAccessCard";
 import type { SecretNeedsApproval } from "@codecast/shared/contracts/secrets";
 
+/** `--why` on every verb that reads a secret. */
+export const WHY_OPTION = ["--why <text>", "One plain sentence: what you will do with it and why. It is the title of the card a person approves"] as const;
+
 /** The exit code of a read held for a person's approval. */
 export const NEEDS_APPROVAL_EXIT = 3;
 
