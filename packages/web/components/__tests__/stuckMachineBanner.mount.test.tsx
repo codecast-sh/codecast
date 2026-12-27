@@ -595,3 +595,50 @@ test("a new machine wait starting while account blocks are open never resets unt
     void client.close();
   }
 }, 60_000);
+
+test("sessions held for causes of their own each name it, with the press that ends it and no blame on the machine", async () => {
+  const now = Date.now();
+  const HOUR = 3_600_000;
+  const before = useInboxStore.getState();
+  const mini: any = { device_id: "mini", label: "mini", display_name: "Mac Mini", platform: "darwin", last_seen: now, is_remote: false, local_project_roots: [], online: true, agent_clis: ["claude", "codex"] };
+  const held = (id: string, title: string, hours: number, pending_hold_reason: string, agent_type = "claude_code"): any => ({
+    _id: id.padEnd(32, "0"), title, status: "active", agent_type, message_count: 8, pending_hold_reason,
+    owner_device_id: "mini", user_id: VIEWER, owned_by_me: true, project_path: "/repo",
+    updated_at: now - hours * HOUR, agent_status: "stopped", last_heartbeat: now - hours * HOUR - HOUR,
+    has_pending: true, pending_since: now - hours * HOUR, is_unresponsive: true,
+  });
+  const rows = [
+    held("h1", "Update the signup page", 5, "antigravity is not installed on this machine; start the conversation again to send it", "antigravity"),
+    held("h2", "Fix the flaky date test", 3, "resuming this session keeps failing"),
+    held("h3", "Review the export job", 2, "waiting for the running turn to end"),
+  ];
+  useInboxStore.setState({
+    clientStateInitialized: true, currentUser: { _id: VIEWER } as any, machineRoster: [mini],
+    settingsData: { [settingsDataKey("devices", VIEWER)!]: { value: [mini] } } as any,
+    sessions: Object.fromEntries(rows.map((r) => [r._id, r])) as any,
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
+    ));
+    const list = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Show list"));
+    if (list) await act(async () => list.click());
+    const lane = host.querySelector("[data-stuck-machine-lane]")!;
+    expect(host.textContent).toContain("2 blocked");
+    expect(lane.textContent).toContain("Antigravity isn't installed");
+    expect(lane.textContent).toContain("Its session won't start");
+    // A hold that ends by itself is the conversation's to say.
+    expect(lane.textContent).not.toContain("Review the export job");
+    expect(lane.textContent).not.toContain("Move to");
+    expect([...lane.querySelectorAll("[data-hold-fix]")].map((b) => b.textContent)).toEqual(["Switch to Claude", "Restart"]);
+  } finally {
+    await act(async () => root.unmount());
+    useInboxStore.setState(before, true);
+    host.remove();
+    void client.close();
+  }
+}, 60_000);

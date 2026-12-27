@@ -85,6 +85,8 @@ export const daemonHeartbeatArgs = {
   managed_provider_ids: v.optional(v.array(v.string())),
   // What keeps this machine from reading each cloud agent provider (schema devices.cloud_agent_blocks).
   cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
+  // The agent CLIs installed on this machine (schema devices.agent_clis).
+  agent_clis: v.optional(v.array(v.string())),
   // Installed agent-feature snippets (by slug) + stable mode on this device.
   settings: v.optional(deviceSettingsValidator),
   // A newer release the daemon could update to; "" once it checked and found

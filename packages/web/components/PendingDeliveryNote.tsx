@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useDaemonHealth, holdsUndeliveredMessage } from "../hooks/useDaemonHealth";
+import { formatDuration, useDaemonHealth, holdsUndeliveredMessage } from "../hooks/useDaemonHealth";
 import { describeDaemonHealth } from "../lib/daemonHealthCopy";
 import { withDaemonHealth, type PendingBannerState } from "../lib/pendingBanner";
 import { copyToClipboard } from "../lib/utils";
@@ -10,7 +10,7 @@ import { HostWakeNote } from "./HostWakeStatus";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { HostWake } from "../hooks/useHostWake";
-import { useDevices } from "./DeviceBadge";
+import { useDevices, useRosterDevice } from "./DeviceBadge";
 import { useInboxStore } from "../store/inboxStore";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { strandedMoveTarget } from "../lib/machinePicker";
@@ -86,6 +86,7 @@ export function PendingDeliveryNote({
   // (sessions.owner_device_id); health is judged for that daemon alone.
   const ownerDeviceId = useConversationOwnerDevice(conversationId);
   const health = useDaemonHealth(ownerDeviceId);
+  const ownerDevice = useRosterDevice(ownerDeviceId);
   const hostWake = useHostWake(ownerDeviceId);
   const launch = useCastMachineLaunch(ownerDeviceId);
   const wake = hostWake ?? launch;
@@ -124,6 +125,10 @@ export function PendingDeliveryNote({
   const copy = describeDaemonHealth(health);
   if (!copy) return <>{children}</>;
   const color = `var(${copy.colorVar})`;
+  // A machine that is down is named as down. Its command helps only the person sitting at it.
+  const silentFor = health.kind === "offline" ? health.offlineMs : health.kind === "quiet" ? health.quietMs : null;
+  const away = silentFor != null && ownerDevice ? { name: deviceDisplayName(ownerDevice), age: formatDuration(silentFor) } : null;
+  const commandHelps = !away || ownerDeviceId === localDeviceId;
   const onCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
     await copyToClipboard(copy.command);
@@ -134,16 +139,22 @@ export function PendingDeliveryNote({
     <div className="flex items-start flex-wrap gap-2 mt-2 pl-8 text-xs" data-testid="pending-message-daemon" style={{ color }}>
       <span className="w-1.5 h-1.5 mt-1.5 rounded-full animate-pulse flex-shrink-0" style={{ background: color }} />
       <span className="text-sol-text-muted leading-relaxed">
-        <span style={{ color }} className="font-medium">Delivery delayed — </span>
-        {copy.detail}{" "}
-        <button
+        {away ? (
+          <span title={copy.detail}>
+            <span style={{ color }} className="font-medium">{health.kind === "offline" ? `${away.name} is offline` : `${away.name} isn't responding`}</span>
+            {" · "}{away.age}
+          </span>
+        ) : (
+          <><span style={{ color }} className="font-medium">Delivery delayed — </span>{copy.detail}</>
+        )}{" "}
+        {commandHelps && <button
           onClick={onCopy}
           className="ml-1 px-1.5 py-px rounded border font-mono align-baseline transition-colors hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)]"
           style={{ borderColor: `color-mix(in srgb, ${color} 40%, transparent)`, color }}
           title="Copy command"
         >
           {copied ? "copied!" : copy.command}
-        </button>
+        </button>}
       </span>
       {moveTarget && conversationId && (
         <button

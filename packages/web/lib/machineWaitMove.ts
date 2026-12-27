@@ -55,6 +55,17 @@ function disabledTagForCode(code: EligibilityReasonCode | undefined, targetUsabl
   }
 }
 
+/** Why none of these machines can take the sessions, or null when one can or there is none. A reason an online machine
+ *  gave comes before "offline": the person can see that machine is up, and wants to know what stops it. */
+export function moveRefusal(options: readonly Pick<MoveTargetOption, "device" | "movableCount" | "disabledDetail">[]): string | null {
+  if (options.length === 0 || options.some((o) => o.movableCount > 0)) return null;
+  const online = options.filter((o) => o.device.online);
+  const counts = new Map<string, number>();
+  for (const { disabledDetail } of online.length ? online : options) if (disabledDetail) counts.set(disabledDetail, (counts.get(disabledDetail) ?? 0) + 1);
+  const [said] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [];
+  return said ? said.charAt(0).toUpperCase() + said.slice(1) : null;
+}
+
 export function moveTargetsForWait(
   sourceDeviceId: string,
   sessions: readonly any[],

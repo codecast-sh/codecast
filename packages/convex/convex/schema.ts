@@ -1424,6 +1424,12 @@ export default defineSchema({
     // the fields has neither.
     pending_since: v.optional(v.number()),
     person_waiting_since: v.optional(v.number()),
+    // Why the session's daemon is currently holding its head pending message
+    // (copied from pending_messages.delivery_disposition_reason by
+    // lib/queueWait.ts). Present only while a live daemon has already read the
+    // queue and explicitly held this session (e.g. missing folder, uninstalled
+    // agent, unreachable terminal, open prompt) — never a stuck machine queue.
+    pending_hold_reason: v.optional(v.string()),
     // When messages already waiting last became this machine's to deliver: the
     // session left the start queue, finished a move, or changed machine. No
     // message counts as waiting on the machine before it (lib/queueWait.ts).
@@ -3246,6 +3252,9 @@ export default defineSchema({
     // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
     // (read only while that is unset); the heartbeat never writes these.
     cc_auto_switch: v.optional(v.boolean()),
+    // The agent CLIs installed on this machine (AgentClientId), heartbeat-reported.
+    // Unset: not known (an older daemon, or a login shell that did not answer).
+    agent_clis: v.optional(v.array(v.string())),
     // Same-account resume once the limit window resets (no switch). Only an
     // explicit true turns it on; unset is off (recoveryModeOf). Shares cc_auto_switch_state.
     cc_auto_continue: v.optional(v.boolean()),

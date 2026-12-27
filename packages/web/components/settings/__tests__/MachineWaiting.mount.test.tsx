@@ -1,5 +1,5 @@
 // A machine sessions wait on: the list of those sessions on Settings → Machines,
-// showing plain-English status (Offline / Overloaded / Queue stuck) and
+// showing plain-English status (Offline / Overloaded / Not picked up) and
 // opening each session longest-wait first.
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
@@ -61,7 +61,7 @@ afterAll(() => closeDomWindow(dom));
 
 test("labels a stalled, offline, or overloaded machine in plain English", async () => {
   await show([waiting("a", 5), waiting("b", 2)]);
-  expect(text()).toContain("Queue stuck");
+  expect(text()).toContain("Not picked up");
   expect(text()).toContain("2 sessions waiting · 5h");
 
   await show([waiting("a", 5)], [device("desk", { online: false, last_seen: now - 6 * HOUR })]);

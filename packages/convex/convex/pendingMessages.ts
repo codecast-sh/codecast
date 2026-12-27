@@ -1,7 +1,8 @@
 import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { recordOutsideInput } from "./lib/outsideInput";
-import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
+import { UNCONFIRMED_DELIVERY_REASON, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
+import { holdOf } from "./lib/queueWait";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
 import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
@@ -2027,7 +2028,8 @@ export type HealAction =
   | { kind: "deliver_control" }
   | { kind: "repend" }
   | { kind: "fail_unconfirmed" }
-  | { kind: "expire_unconfirmed" };
+  | { kind: "expire_unconfirmed" }
+  | { kind: "expire_continue" };
 
 // A row the agent took an Enter for (paste_verified_at) whose echo never came
 // (UNCONFIRMED_DELIVERY_REASON) fails visibly instead of being typed again,
@@ -2038,6 +2040,10 @@ export { UNCONFIRMED_DELIVERY_REASON, isUnconfirmedRow };
 // How long an unconfirmed row stays open for a retry or a late echo. Past it
 // the row is cancelled, so the healer's scan of open rows stays bounded.
 export const UNCONFIRMED_ROW_TTL_MS = 24 * 60 * 60_000;
+// How long an automatic "continue" (isRecoveryContinueClientId) stays queued. It asks
+// for the turn a limit or a restart cut off; a day on, that session has moved on or
+// ended, and the row only keeps it reading as waiting (two held 7 and 10 days, 2026-12-27).
+export const RECOVERY_CONTINUE_TTL_MS = 24 * 60 * 60_000;
 // How long a submitted row waits for its echo when no daemon serves its session.
 export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
 
@@ -2047,10 +2053,11 @@ export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
 // reconnect: the old cron bumped retry_count every 30s as a liveness poke, exhausting the
 // undeliverable budget while nothing was actually being delivered.
 export function planStuckMessageHeal(
-  msg: { status: string; content: string; created_at: number; paste_verified_at?: number; delivery_disposition_reason?: string },
+  msg: { status: string; content: string; created_at: number; client_id?: string; paste_verified_at?: number; delivery_disposition_reason?: string },
   now: number
 ): HealAction {
   const age = now - msg.created_at;
+  if (age > RECOVERY_CONTINUE_TTL_MS && isRecoveryContinueClientId(msg.client_id)) return { kind: "expire_continue" };
 
   if (msg.status === "injected") {
     if (age < INJECT_ACK_GRACE_MS) return { kind: "skip" };
@@ -2150,6 +2157,33 @@ export function planDeadSessionRevive(
   if (msg.status !== "injected" && msg.status !== "failed") return false;
   if (now - msg.created_at >= DEAD_SESSION_REVIVE_WINDOW_MS) return false;
   return planStuckMessageHeal(msg, now).kind === "repend";
+}
+
+export type UnservedInjectedAction = "skip" | "deliver_control" | "fail_unconfirmed" | "expire_unconfirmed";
+
+// Daemons only poll `pending`, never `injected`. Once an `injected` row sits on
+// a session with no live process and dead-session revival no longer applies
+// (paste-verified, past the 6h revive window, or already revived once and past
+// the unserved wait), leaving it `injected` strands `has_pending_messages: true`
+// forever and makes the inbox blame the machine for a stuck queue. Past 24h
+// (UNCONFIRMED_ROW_TTL_MS) expire it quietly to `cancelled`; inside 24h fail it
+// as unconfirmed so a person can still see and retry it, while clearing the flag.
+export function planUnservedInjectedHeal(
+  msg: { status: string; content: string; created_at: number; paste_verified_at?: number; dead_session_revived_at?: number },
+  now: number,
+): UnservedInjectedAction {
+  if (msg.status !== "injected") return "skip";
+  if (now - msg.created_at < INJECT_ACK_GRACE_MS) return "skip";
+  if (isControlMessage(msg.content)) return "deliver_control";
+  if (msg.paste_verified_at !== undefined) {
+    return now - msg.paste_verified_at >= UNSERVED_UNCONFIRMED_WAIT_MS ? "fail_unconfirmed" : "skip";
+  }
+  if (planDeadSessionRevive(msg, now)) return "skip";
+  if (msg.dead_session_revived_at !== undefined && now - msg.dead_session_revived_at < UNSERVED_UNCONFIRMED_WAIT_MS) {
+    return "skip";
+  }
+  if (now - msg.created_at > UNCONFIRMED_ROW_TTL_MS) return "expire_unconfirmed";
+  return "fail_unconfirmed";
 }
 
 // The cron only revives a stranded message when its session is live AND settled — i.e. ready to
@@ -2487,6 +2521,8 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
     const hostedChecked = new Set<string>();
     const registerOnly = new Set<string>();
     const pendingFlag = new Map<string, boolean>();
+    const convHoldReason = new Map<string, string | undefined>();
+    const syncHoldFor = new Map<string, { convId: Id<"conversations">; msgId: Id<"pending_messages"> }>();
     for (const msg of candidates) {
       // Fenced rows use delivery attempts and permits; legacy elapsed-time
       // healing must never reinterpret their state or synthesize a retry.
@@ -2498,6 +2534,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         if (conversation && isHostedAgentType(conversation.agent_type)) hosted.set(conversationId, conversation);
         if (conversation?.register_only) registerOnly.add(conversationId);
         pendingFlag.set(conversationId, !!conversation?.has_pending_messages);
+        convHoldReason.set(conversationId, conversation?.pending_hold_reason);
         if (!conversation) {
           gone.add(conversationId);
           ready.delete(conversationId);
@@ -2509,7 +2546,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         waiting++;
         continue;
       }
-      if (planStuckMessageHeal(msg, now).kind === "expire_unconfirmed") {
+      if (["expire_unconfirmed", "expire_continue"].includes(planStuckMessageHeal(msg, now).kind)) {
         acted.add(msg._id);
         await patchPendingMessageStatus(ctx, msg, { status: "cancelled" as const });
         expiredUnconfirmed++;
@@ -2549,21 +2586,31 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       if (msg.delivery_hold_screen && !live.has(conversationId)) {
         acted.add(msg._id);
         await ctx.db.patch(msg._id, { delivery_disposition_reason: undefined, delivery_hold_screen: undefined });
+      } else if (msg.status === "pending" && msg.delivery_disposition_reason && !convHoldReason.get(conversationId) && !syncHoldFor.has(conversationId)) {
+        // Backfill pending_hold_reason onto conversations whose pending row was
+        // held before queueWait tracked the field (self-heals once, no-op after).
+        syncHoldFor.set(conversationId, { convId: msg.conversation_id, msgId: msg._id });
       }
       // Session not ready to receive (busy / blocked / stopped / gone): leave the message
       // exactly as-is — preserved, never dropped — and revive it once the session is idle.
-      // A session with no live process is the exception: see planDeadSessionRevive.
-      // No daemon serves the session any more: a submitted row it never confirmed
-      // will not confirm now, so it fails visibly rather than holding Working.
-      // A daemon that only paused (a laptop asleep, a restart) comes back and
-      // syncs the echo, so this waits far longer than the idle case.
-      if (!ready.has(conversationId) && !live.has(conversationId) && !gone.has(conversationId)
-        && (msg.paste_verified_at ?? now) <= now - UNSERVED_UNCONFIRMED_WAIT_MS
-        && planStuckMessageHeal(msg, now).kind === "fail_unconfirmed") {
-        acted.add(msg._id);
-        await failUnconfirmed(ctx, msg);
-        failedUnconfirmed++;
-        continue;
+      // A session with no live process is the exception: see planDeadSessionRevive and
+      // planUnservedInjectedHeal.
+      if (!ready.has(conversationId) && !live.has(conversationId) && !gone.has(conversationId)) {
+        const unserved = planUnservedInjectedHeal(msg, now);
+        if (unserved !== "skip") {
+          acted.add(msg._id);
+          if (unserved === "deliver_control") {
+            await markPendingDelivered(ctx, msg);
+            controlsAcked++;
+          } else if (unserved === "expire_unconfirmed") {
+            await patchPendingMessageStatus(ctx, msg, { status: "cancelled" as const });
+            expiredUnconfirmed++;
+          } else {
+            await failUnconfirmed(ctx, msg);
+            failedUnconfirmed++;
+          }
+          continue;
+        }
       }
       if (!ready.has(conversationId)) {
         const revivable = !live.has(conversationId) && !gone.has(conversationId)
@@ -2607,6 +2654,18 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
     }
     for (const convId of reflag) {
       await ctx.db.patch(convId, { has_pending_messages: true });
+    }
+    for (const { convId, msgId } of syncHoldFor.values()) {
+      const pending = await ctx.db
+        .query("pending_messages")
+        .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", convId).eq("status", "pending"))
+        .take(50);
+      const head = pending.sort(byQueueOrder)[0];
+      const hold = head && holdOf(head);
+      if (hold && hold !== convHoldReason.get(String(convId))) {
+        acted.add(msgId);
+        await ctx.db.patch(convId, { pending_hold_reason: hold });
+      }
     }
 
     if (revived > 0 || controlsAcked > 0 || failedUnconfirmed > 0 || expiredUnconfirmed > 0 || notified > 0 || rewoken.size > 0) {
