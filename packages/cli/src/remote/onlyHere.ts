@@ -9,8 +9,6 @@ import { SYNC_REBUILT_DIRS } from "../cloud/syncSide.js";
 import { execFileSync } from "../proc.js";
 import { shq } from "../shq.js";
 
-const REBUILT = new Set(SYNC_REBUILT_DIRS);
-
 /** What a landing adds: its files, and the folders they need that were not there. */
 export interface Added { files: Set<string>; folders: Set<string> }
 
@@ -30,6 +28,8 @@ export const ADDED_ARGS = ["diff-tree", "-r", "-t", "-z", "--no-renames", "--dif
  * own path, so equal contents lose nothing; `lost` go whatever they hold.
  */
 export function inTheWay(added: Added, untracked: readonly string[]): { same: string[]; lost: string[] } {
+  // Read here, never as the module loads: syncSide, session-move and this file import each other.
+  const rebuilt = new Set(SYNC_REBUILT_DIRS);
   const same: string[] = [], lost: string[] = [];
   for (const file of untracked) {
     const rel = file.replace(/\/$/, "");
@@ -38,7 +38,7 @@ export function inTheWay(added: Added, untracked: readonly string[]): { same: st
     const parts = rel.split("/");
     for (let i = parts.length - 1; i > 0; i--) {
       if (!added.files.has(parts.slice(0, i).join("/"))) continue;
-      if (!parts.slice(i).some((p) => REBUILT.has(p) || p === ".DS_Store")) lost.push(rel);
+      if (!parts.slice(i).some((p) => rebuilt.has(p) || p === ".DS_Store")) lost.push(rel);
       break;
     }
   }
