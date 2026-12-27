@@ -28,7 +28,9 @@ beforeAll(async () => {
   }
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   (globalThis as any).ResizeObserver = class { observe() {} disconnect() {} unobserve() {} };
-  (globalThis as any).requestAnimationFrame = (f: () => void) => setTimeout(f, 0);
+  // A browser makes a frame once the work already queued is done. A bare timer that runs late comes in the same turn as the
+  // pieces before it, ahead of React's commit, and two frames' pieces are then counted as one commit.
+  (globalThis as any).requestAnimationFrame = (f: () => void) => setTimeout(() => setImmediate(f), 0);
   (globalThis as any).cancelAnimationFrame = (n: number) => clearTimeout(n);
   React = await import("react");
   act = React.act;
