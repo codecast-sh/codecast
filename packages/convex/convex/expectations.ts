@@ -691,7 +691,7 @@ async function proposalByRef(ctx: Ctx, proposalRef: string): Promise<Doc<"expect
  * accepts a proposal already where the person asked it to go: the web's
  * dispatch may follow the queue's own answer to the card.
  */
-export async function resolveProposalCore(ctx: Ctx, userId: Id<"users">, proposalRef: string, action: "apply" | "drop", opts: { settled?: boolean; standIn?: boolean } = {}) {
+export async function resolveProposalCore(ctx: Ctx, userId: Id<"users">, proposalRef: string, action: "apply" | "drop", opts: { settled?: boolean; standIn?: boolean; agentTab?: boolean } = {}) {
   const proposal = await proposalByRef(ctx, proposalRef);
   const project = proposal ? await ctx.db.get(proposal.project_id) : null;
   if (!proposal || !project || !(await canAccessProject(ctx, userId, project))) notFound(`Proposal ${proposalRef.trim()} not found`);
@@ -702,7 +702,7 @@ export async function resolveProposalCore(ctx: Ctx, userId: Id<"users">, proposa
   const card = proposal!.decision_id ? await ctx.db.get(proposal!.decision_id) : null;
   // A stand-in never answers the person's card: the card is withdrawn below.
   if (!opts.standIn && card?.status === "pending" && personMayResolve(card, userId) && proposalAnswerIndex(card.options ?? [], action) >= 0) {
-    await finalizeAnswer(ctx as any, card, { status: "answered", answer_index: proposalAnswerIndex(card.options ?? [], action) }, { kind: "user", id: String(userId), user_id: userId }, { deliver: false, now });
+    await finalizeAnswer(ctx as any, card, { status: "answered", answer_index: proposalAnswerIndex(card.options ?? [], action) }, { kind: "user", id: String(userId), user_id: userId, ...(opts.agentTab ? { agent_tab: true } : {}) }, { deliver: false, now });
     const after = await ctx.db.get(proposal!._id);
     if (after?.status !== want) throw new Error(`${proposal!.short_id} cannot apply:\n${after?.refused ?? "the document changed under it"}`);
     return { short_id: proposal!.short_id, status: want, ...(after.applied_version ? { version: after.applied_version } : {}) };

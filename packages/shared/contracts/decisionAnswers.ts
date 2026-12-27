@@ -65,6 +65,11 @@ export function decisionAnswerLabel(
   return verdict.answer_index !== undefined ? label(verdict.answer_index) : undefined;
 }
 
+/** What follows an answer given over one already on record: the asking agent reads which answer it replaces. */
+export function restatedAnswerDetail(answer: string | undefined, replaced: string | undefined): string {
+  return answer === replaced ? "This confirms my earlier answer." : `This changes my earlier answer, which was: ${replaced}`;
+}
+
 // The client id the server's delivery of an answer carries (sessionDecisions
 // deliverAnswer), and its reading: the hosted turn engine tells an answer from
 // typed input by it, so both sides go through this pair.

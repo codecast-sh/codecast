@@ -1,5 +1,5 @@
 /** What an answer writes on a decision: the server takes or drops them together. */
-export const DECISION_ANSWER_FIELDS: readonly string[] = ["status", "answer_index", "answer_text", "answer_json", "resolved_at"];
+export const DECISION_ANSWER_FIELDS: readonly string[] = ["status", "answer_index", "answer_text", "answer_json", "resolved_at", "answered_by"];
 
 // The locks a write's acknowledgement settles: the fields an owners change
 // paints (sessionOwnersSlice applySessionOwners: the owners read's facts and

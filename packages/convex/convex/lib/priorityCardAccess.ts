@@ -7,6 +7,7 @@
 // session or hands one off, and fails on one nobody has classified.
 
 import type { Id } from "../_generated/dataModel";
+import { carriedByAgent } from "./answerRoute";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 export { isPriorityCard };
@@ -18,9 +19,9 @@ export const PRIORITY_CARD_REFUSED = "Only the person whose priorities these are
 export const PRIORITY_CARD_HANDOFF_REFUSED = "A priority card stays with its person: it is not passed, escalated or stacked";
 
 /** Why `by` may not answer or dismiss a priority card, or null: only its person, in their own name (not an agent answering for them). */
-export function priorityCardRefusal(row: { priority_card?: unknown; user_id: Id<"users"> }, by: { kind: string; user_id?: Id<"users">; via?: unknown }): string | null {
+export function priorityCardRefusal(row: { priority_card?: unknown; user_id: Id<"users"> }, by: { kind: string; user_id?: Id<"users">; via?: unknown; agent_tab?: boolean }): string | null {
   if (!isPriorityCard(row)) return null;
-  return by.kind === "user" && String(by.user_id) === String(row.user_id) && !by.via ? null : PRIORITY_CARD_REFUSED;
+  return by.kind === "user" && String(by.user_id) === String(row.user_id) && !carriedByAgent(by) ? null : PRIORITY_CARD_REFUSED;
 }
 
 /**

@@ -24,7 +24,7 @@ import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOr
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, restatedAnswerDetail, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
@@ -86,6 +86,7 @@ import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, 
 import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
 import { optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { AGENT_TAB_REFUSED, answeredByStamp, carriedByAgent } from "./lib/answerRoute";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
@@ -760,9 +761,10 @@ export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
 // session that asked holds too. presence: the grant string a passkey
 // confirmation handed that person's client (passkeys.ts presenceBegin). Only
 // Vault's Ask first reads them (secretApprovalRefusal).
-export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; signed_in?: boolean; presence?: string };
+export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; presence?: string };
 
 export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assistant's question";
+export const HOSTED_ANSWER_IN_PERSON = "The owner answers a hosted assistant's question themself: open the card on the web or the phone and answer it there.";
 
 // A hosted conversation's question is its consent gate
 // (docs/architecture/hosted-assistant.md): only the conversation's owner
@@ -774,8 +776,8 @@ export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assista
 export async function hostedAnswerRefusal(ctx: Ctx, row: { conversation_id?: Id<"conversations"> }, by: AnsweredBy): Promise<string | null> {
   const conversation: any = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
   if (!conversation || !isHostedAgentType(conversation.agent_type)) return null;
-  if (by.kind === "user" && String(by.user_id) === String(conversation.user_id)) return null;
-  return HOSTED_ANSWER_REFUSED;
+  if (by.kind !== "user" || String(by.user_id) !== String(conversation.user_id)) return HOSTED_ANSWER_REFUSED;
+  return carriedByAgent(by) ? HOSTED_ANSWER_IN_PERSON : null;
 }
 
 export const FOLDER_MOVE_ANSWER_REFUSED = "Only the session's owner answers a folder move card, on the web or the phone";
@@ -787,7 +789,7 @@ export const FOLDER_MOVE_ANSWER_REFUSED = "Only the session's owner answers a fo
 async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy): Promise<string | null> {
   const conversation: any = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
   if (!conversation?.folder_move || String(conversation.folder_move.card_id) !== String(row._id)) return null;
-  if (by.kind === "user" && by.signed_in && String(by.user_id ?? "") === String(conversation.user_id) && !by.via) return null;
+  if (by.kind === "user" && by.signed_in && String(by.user_id ?? "") === String(conversation.user_id) && !carriedByAgent(by)) return null;
   return FOLDER_MOVE_ANSWER_REFUSED;
 }
 
@@ -795,8 +797,14 @@ async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy)
 // conversation's question is its owner's, and a Vault Ask first decision is a
 // signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
+// A refusal the recorded tab alone causes says only what to do.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
+  if (!by.agent_tab) return cardRefusal(ctx, row, by, verdict);
+  return (await cardRefusal(ctx, row, { ...by, agent_tab: undefined }, verdict)) ?? ((await cardRefusal(ctx, row, by, verdict)) ? AGENT_TAB_REFUSED : null);
+}
+
+async function cardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
+  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
 }
 
 // The one place a decision is resolved, for every path (web resolve, CLI
@@ -826,7 +834,7 @@ export async function finalizeAnswer(
     answer_json: verdict.answer_json,
     resolved_at: now,
     resolved_by: by.user_id,
-    answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) },
+    answered_by: answeredByStamp(by),
     grant_id: by.grant_id,
   });
   if (by.via) await makePermanent(ctx, by.via, "decision"); // the answer names the session that carried it
@@ -845,7 +853,7 @@ export async function finalizeAnswer(
 
 // The "Decision: …" user message into the asking session, the one delivery
 // for every server path (finalizeAnswer, settleClientResolution).
-async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string) {
+async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string, clientId = decisionAnswerClientId(String(row._id))) {
   const label = answerLabel(row, verdict);
   if (verdict.status !== "answered" || !label) return;
   const conversation = await ctx.db.get(row.conversation_id);
@@ -853,7 +861,7 @@ async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: P
   const answer = formatDecisionAnswer({ id: String(row._id), question: row.question, answer: label, detail });
   await enqueuePendingMessage(ctx, conversation, by.user_id ?? conversation.user_id, {
     content: [answer, await closedPagesNote(ctx, row)].filter(Boolean).join("\n\n"),
-    client_id: decisionAnswerClientId(String(row._id)),
+    client_id: clientId,
     human: by.kind === "user",
     // Only the owner answers a hosted conversation's question
     // (hostedAnswerRefusal), so this always wakes it as an approval; every
@@ -1012,29 +1020,33 @@ async function noticeAnsweredForPeople(ctx: Ctx, row: DecisionRow, verdict: Verd
 // store's answerDecision). The client already sent the answer message into
 // the session, so nothing is delivered here; the row gets its answered_by
 // stamp and the shared side effects. `row` is the PRE-patch row. The one
-// exception is a decision bound to a run (the-line.md L4): the client never
-// delivers those, so the server delivers when the run did not consume it.
+// exceptions are a decision bound to a run (the-line.md L4) and an answer with
+// a recorded route (lib/answerRoute.ts), which the server may refuse: the
+// client never delivers those, so the server delivers when the run did not
+// consume it.
 export async function settleClientResolution(
   ctx: Ctx,
   row: DecisionRow,
   patch: { status?: string; answer_index?: number; answer_text?: string; answer_json?: any; answer_unconfirmed?: string[] },
   userId: Id<"users">,
   now: number,
-  presence?: string,
+  opts: { presence?: string; agentTab?: boolean } = {},
 ) {
   if (patch.status !== "answered" && patch.status !== "dismissed") return;
   // The app sends the answer itself: one that got here before this row could mark it gets its note as a message of its own.
   const late = patch.answer_unconfirmed ? await lateUnconfirmedNote(ctx, { ...row, ...patch } as DecisionRow) : null;
   const asker = late ? await ctx.db.get(row.conversation_id) : null;
   if (late && asker) await enqueuePendingMessage(ctx, asker, userId, { content: late, client_id: `decision-note:${row._id}:${now}` });
+  const by: AnsweredBy = { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts.presence, ...(opts.agentTab ? { agent_tab: true } : {}) };
   // A person changing an answer on record (answerOpenToChange): the client sent
   // the new answer into the session, and the side effects already ran when
   // the row first settled, so the row only learns who answered last, and the
   // waits it met carry the new answer (taskWaits.restateAnswer).
   if (!takesAnswerFrom(row, userId)) {
     if (patch.status === "answered" && answerOpenToChange(row)) {
-      await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
+      await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
+      if (opts.agentTab && !row.silent) await deliverAnswer(ctx, row, patch as Verdict, by, restatedAnswerDetail(answerLabel(row, patch as Verdict), answerLabel(row, { ...row, status: "answered" } as Verdict)), `decision-change:${row._id}:${now}`);
       await putInAnswerersInbox(ctx, row, patch, userId);
     }
     return;
@@ -1045,10 +1057,9 @@ export async function settleClientResolution(
     answer_text: patch.answer_text,
     answer_json: patch.answer_json,
   };
-  const by: AnsweredBy = { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence };
-  await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
+  await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
   const consumed = await settleResolution(ctx, row, verdict, by, now);
-  if (row.workflow_run_id && !consumed) await deliverAnswer(ctx, row, verdict, by);
+  if ((row.workflow_run_id || (opts.agentTab && !row.silent)) && !consumed) await deliverAnswer(ctx, row, verdict, by);
   await putInAnswerersInbox(ctx, row, patch, userId);
 }
 
@@ -2104,14 +2115,15 @@ async function answererFor(
 export async function answerCore(
   ctx: Ctx,
   auth: { userId: Id<"users"> },
-  args: { decision_id: string; session_id?: string; for_human?: boolean; answer_index?: number; answer_json?: any; answer_text?: string },
+  args: { decision_id: string; session_id?: string; for_human?: boolean; answer_index?: number; answer_json?: any; answer_text?: string; agent_tab?: boolean },
 ): Promise<any> {
   const row = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
   if (row.status !== "pending" && row.status !== "checking") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
   const now = Date.now();
-  const by = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
-  if ("error" in by) return by;
+  const answerer = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
+  if ("error" in answerer) return answerer;
+  const by: AnsweredBy = args.agent_tab ? { ...answerer, agent_tab: true } : answerer;
   // With its readers, only its own people answer (a person at their own word through --for-human among them).
   if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { error: `Decision is ${row.status}`, ...resolvedSummary(row) };
   const refusal = await answerRefusal(ctx, row, by);
@@ -2119,10 +2131,10 @@ export async function answerCore(
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
   if ("error" in verdict) return verdict;
   // An approval or landing card's refusal turns on the answer (an author's Approve, a relayed Ship): refused before anything closes it.
-  const cardRefusal = (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
-  if (cardRefusal) return { error: cardRefusal };
+  const refused = await answerRefusal(ctx, row, by, verdict);
+  if (refused) return { error: refused };
   const result = await finalizeAnswer(ctx, row, verdict, by, { deliver: true, now });
-  return { id: row._id, short_id: row.short_id, ...result, answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) } };
+  return { id: row._id, short_id: row.short_id, ...result, answered_by: answeredByStamp(by) };
 }
 
 export const answer = mutation({

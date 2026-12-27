@@ -22,12 +22,13 @@ import { bumpRedaction, recordSecretEvent } from "./secretApprovals";
 import { managerNames, peopleWith, teamAdmins, vaultAccessFor } from "./secretAccess";
 import { noticeManagers } from "./secretAccessWrites";
 import { displayName } from "./displayNames";
+import { carriedByAgent } from "./answerRoute";
 
 type Ctx = { db: any; scheduler?: any };
 type SecretRow = Doc<"secrets">;
 type Ask = Doc<"secret_access_asks">;
 type Verdict = { status: string; answer_index?: number };
-type AnsweredBy = { kind: string; user_id?: Id<"users">; signed_in?: boolean; presence?: string; via?: unknown };
+type AnsweredBy = { kind: string; user_id?: Id<"users">; signed_in?: boolean; presence?: string; via?: unknown; agent_tab?: boolean };
 
 /** The people an ask goes to: the secret's managers but the asker, else its team's admins but the asker. */
 async function answerers(ctx: Ctx, row: SecretRow, asker: Id<"users">): Promise<Id<"users">[]> {
@@ -128,7 +129,7 @@ export async function accessAskRefusal(
   const secret: SecretRow | null = await ctx.db.get(ask.secret_id);
   if (!secret) return null;
   const whoCan = async () => `Only ${await managerNames(ctx, secret, by.kind === "user" ? (by.user_id ?? null) : null)} can answer this: they manage ${secret.name}`;
-  if (by.kind !== "user" || !by.signed_in || by.via || !by.user_id) return "An access ask is answered by a person who manages the secret, signed in on the web or the phone";
+  if (by.kind !== "user" || !by.signed_in || carriedByAgent(by) || !by.user_id) return "An access ask is answered by a person who manages the secret, signed in on the web or the phone";
   if (String(by.user_id) === String(ask.user_id)) return "You asked for it: one of its managers answers";
   const judge = await vaultAccessFor(ctx, by.user_id);
   const manages = judge.roleOf(secret) === "manage";

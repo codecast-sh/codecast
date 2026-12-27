@@ -5633,6 +5633,8 @@ export default defineSchema({
         // A person's answer given by their agent at their word (`cast decide
         // answer --for-human`): the session that carried it.
         via: v.optional(v.id("conversations")),
+        // The recorded route (lib/answerRoute.ts).
+        agent_tab: v.optional(v.boolean()),
       })
     ),
     // Set when a role answered under a grant.
