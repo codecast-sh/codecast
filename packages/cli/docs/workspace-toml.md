@@ -40,6 +40,52 @@ copy-on-write view of the same blocks, so copying a large credential directory
 costs no time and no disk. A filesystem without reflinks — and every other
 platform — falls back to a plain copy, so behaviour is identical either way.
 
+### `[setup.starter]`: a tracked file a new worktree starts from
+
+A private file that no worktree should get a copy of, and the tracked file each
+new worktree gets in its place:
+
+```toml
+[setup.starter]                    # private file = tracked file it starts from
+"app/.env" = "app/.env.worktree"
+"app/.env.local" = ""              # a file with one comment line
+```
+
+A starter path is never copied from the main checkout: `copy` and
+`.wt-setup-files` drop it in any spelling (`./app/.env`, `app//.env`, and any
+case on macOS), a copied folder leaves it and any link leading to it out, and a
+cloud start, a session move, a live sync and `cast sync` leave it on its own
+machine in both directions. A path counts when any manifest at hand names it:
+the main checkout's, the checkout acquire runs in, a cloud start's input, or
+the one a workspace's record saved.
+
+The file is written by `cast ws acquire` (also with `--skip-setup`), a pool
+claim, `cast ws heal`, deploy trees and the scratch trees codecast makes for
+evals and reviews. Its bytes come from git, never from a file on disk: the new
+tree's commit, or HEAD of the main checkout when that commit lacks it. A source
+in neither, or one that is not a regular file there, refuses the tree. Every
+path is checked before the first write:
+
+- a parent folder that is a link, or a folder at the path, is refused; a path
+  whose folder the tree does not have is skipped;
+- a regular file already there stays as it is;
+- a link (one a checkout hook made, say) is replaced in a tree that was never
+  ready. In a tree that was, attaching to it leaves the link and names it, and
+  heal and deploy refuse before they change anything. `cast ws starter <name>`
+  replaces it on purpose;
+- the file is written beside the path with mode 600 and renamed over it, so a
+  write never goes through a link.
+
+The main checkout never gets a starter, nor does a clone a session move finds
+already on the host. Acquire prints one line naming the files it wrote, never
+their contents. A starter path inside a `share` entry is refused, since the
+link would put the write in the main checkout.
+
+A manifest that cannot be read, including one with a key `[setup]` does not
+know, makes no worktree on any route: `cast ws acquire` and the daemon refuse,
+and the daemon does not fall back to its older plain `git worktree add` copy. A
+repository with `[setup.starter]` never takes that fallback, whatever failed.
+
 ### `share` — gitignored directories the worktree borrows
 
 Each entry is symlinked from the main checkout into the same relative path in

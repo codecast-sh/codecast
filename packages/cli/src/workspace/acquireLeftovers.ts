@@ -1,5 +1,6 @@
 // What an acquire leaves when it fails or is killed, and how a failure or a retry of the same request removes it
 // (ct-111636), with what a release shares: the record's and the seed's removal, and the argv git helpers.
+import { STARTER_SOURCE_REF_PREFIX } from "./starter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -135,6 +136,8 @@ export function dropSeed(repoRoot: string, state: PersistedWorkspaceState): void
   let snapshot: string | null = null;
   try { snapshot = resolveCommit(repoRoot, state.startPoint); } catch { /* ref already gone */ }
   try { gitArgv(repoRoot, ["update-ref", "-d", state.startPoint]); } catch { /* already gone */ }
+  // The laptop's starter sources pushed beside the seed (starter.ts STARTER_SOURCE_REF_PREFIX).
+  try { gitArgv(repoRoot, ["update-ref", "-d", `${STARTER_SOURCE_REF_PREFIX}/${state.name}`]); } catch { /* none was pushed */ }
   const tip = branchTip(repoRoot, state.branch);
   if (state.seedBase && tip !== null && (tip === state.seedBase || tip === snapshot)) {
     try { gitArgv(repoRoot, ["branch", "-D", state.branch]); } catch { /* checked out elsewhere, or gone */ }

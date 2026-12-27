@@ -8,6 +8,7 @@ import { MANIFEST_REL_PATH } from "../workspace/resolver.js";
 import { detectProject } from "../workspace/detect.js";
 import { parseManifest } from "../workspace/manifest.js";
 import { collectCopyFiles, manifestCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
+import { STARTER_SOURCE_REF_PREFIX, starterSourceCommit, startersAtHand, withoutStarters } from "../workspace/starter.js";
 import { buildMirrorBundle } from "./mirror/bundle.js";
 import { kindForPath, transformForHost } from "./mirror/transform.js";
 import { collectProjectContext, CREDENTIAL_FILE_NAMES, matchesContextPattern } from "./mirror/discovery.js";
@@ -332,7 +333,10 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
   absoluteRemotePath(repoPath);
   const ref = cloudSeedRef(name);
   if (!seed.snapshot || !SHA_RE.test(seed.snapshot)) throw new Error("seed has no snapshot to push");
-  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`], {
+  // The laptop's [setup.starter] sources travel beside the seed as objects: the host's own checkout may be older.
+  const starterCommit = starterSourceCommit(seedCwd, startersAtHand([seedCwd]));
+  const starterRef = starterCommit ? [`${starterCommit}:${STARTER_SOURCE_REF_PREFIX}/${name}`] : [];
+  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`, ...starterRef], {
     encoding: "utf-8", stdio: "pipe", timeout: 300_000,
     env: { ...process.env, GIT_SSH_COMMAND: sshShell(sshBase(host)) },
   }), `push laptop seed for ${name} to cloud checkout`);
@@ -343,7 +347,7 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
 export function dropLaptopSeed(host: RemoteHost, repoPath: string, name: string): void {
   try {
     const ref = cloudSeedRef(name);
-    remote(host, `cd ${shq(repoPath)} && git update-ref -d ${shq(ref)}`);
+    remote(host, `cd ${shq(repoPath)} && git update-ref -d ${shq(ref)}; git update-ref -d ${shq(`${STARTER_SOURCE_REF_PREFIX}/${name}`)} 2>/dev/null || true`);
   } catch { /* best effort */ }
 }
 
@@ -389,9 +393,10 @@ export const DANGLING_SEED_REFS_SCRIPT =
 
 /** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
 export function namedCopyEntries(root: string): string[] {
+  const starters = startersAtHand([root]);
   const named = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup.copy ?? [];
-  if (named.length) return named;
-  return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
+  if (named.length) return withoutStarters(named, starters);
+  return fs.existsSync(path.join(root, ".wt-setup-files")) ? withoutStarters(detectProject(root).setup.copy, starters) : [];
 }
 
 /** Whether a repo-relative path, or a folder around it, is named like a credential. */

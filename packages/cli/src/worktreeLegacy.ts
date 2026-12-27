@@ -1,6 +1,8 @@
 // The plain-git worktree path (daemon.ts createWorktree's fallback when a repo has
 // no workspace.toml): add the worktree under .codecast/worktrees, retrying git's
 // lock contention, and copy the setup files a checkout needs.
+import { mainCheckoutOf } from "./mainCheckout.js";
+import { hasStarters, unreadableManifest } from "./workspace/starter.js";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -109,7 +111,66 @@ export function requireOwnCheckout(worktreePath: string, name = path.basename(wo
   if (fs.existsSync(worktreePath) && !ownCheckout(worktreePath)) throw new Error(halfMadeWorktree(worktreePath, name));
 }
 
+/**
+ * Why this repository may not take the legacy route, or null: a workspace manifest that cannot be read (any key it
+ * does not know included) makes no tree on any route, and one that names [setup.starter] files (here or in its main
+ * checkout) only through acquire, which writes them; the legacy copy would bring the private files instead.
+ */
+export function legacyRouteRefusal(repoRoot: string): string | null {
+  for (const root of [repoRoot, mainCheckoutOf(repoRoot)]) {
+    if (!root) continue;
+    const unreadable = unreadableManifest(root);
+    if (unreadable) return `the workspace manifest cannot be read, so no worktree is made: ${unreadable}`;
+  }
+  return hasStarters(repoRoot) ? "this repository names [setup.starter] files, which only cast ws acquire writes" : null;
+}
+
+/**
+ * The daemon's worktree create. Two routes:
+ *   1. With .codecast/workspace.toml: the workspace module (manifest-driven copy, starters, install, hooks, contract),
+ *      projected to the WorktreeResult shape.
+ *   2. LEGACY: a plain git worktree and a .wt-setup-files copy, for repositories that never opted in, and as a fallback
+ *      when the first route fails, except where legacyRouteRefusal says that copy would be wrong.
+ */
+export async function createWorktreeEitherRoute(
+  repoRoot: string,
+  name: string,
+  opts: { log: (message: string) => void; onManifest?: () => void },
+): Promise<WorktreeResult | { error: string }> {
+  const { log } = opts;
+  let newPathError: string | undefined;
+  if (fs.existsSync(path.join(repoRoot, ".codecast/workspace.toml"))) {
+    try {
+      opts.onManifest?.();
+      const ws = await import("./workspace/index.js");
+      const result = await ws.acquireWorkspace(repoRoot, name);
+      log(`[WORKTREE] new-path: ${name} state=${result.workspace.state} detected=${result.workspace.manifest.detected ?? "none"}`);
+      if (result.workspace.state === "ready") return ws.toWorktreeResult(result.workspace);
+      // Broken contract: log details and fall through to legacy as safety net.
+      const failures = result.workspace.contract?.checks
+        .filter((c) => !c.ok)
+        .map((c) => `${c.name}${c.reason ? `: ${c.reason}` : ""}`)
+        .join("; ");
+      newPathError = `workspace ${name} is broken: ${failures}`;
+      log(`[WORKTREE] new-path ${name} broken, falling back. failures: ${failures}`);
+    } catch (err) {
+      newPathError = (err as Error).message;
+      log(`[WORKTREE] new-path ${name} threw, falling back: ${newPathError}`);
+    }
+  }
+  const refusal = legacyRouteRefusal(repoRoot);
+  if (refusal) {
+    log(`[WORKTREE] ${name}: no legacy route: ${refusal}`);
+    return { error: newPathError ?? refusal };
+  }
+  const legacy = createWorktreeLegacy(repoRoot, name, log);
+  // The workspace's own error says why far better than the legacy retry's.
+  return "error" in legacy && newPathError ? { error: newPathError } : legacy;
+}
+
 export function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): WorktreeResult | { error: string } {
+  const refusal = legacyRouteRefusal(repoRoot);
+  if (refusal) return { error: refusal };
   const worktreeDir = path.join(repoRoot, CODECAST_WORKTREE_DIR);
   const worktreePath = path.join(worktreeDir, name);
   const branchName = `codecast/${name}`;

@@ -172,6 +172,37 @@ function globRe(p) {
 const patterns = (list) => (list || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter(Boolean).map((p) => p.includes("/") ? { re: globRe(p) } : { re: globRe(p), base: true });
 const always = patterns(scope.always), never = patterns(scope.never);
 const matches = (list, rel) => list.some((m) => m.re.test(rel) || (m.base && rel.split("/").some((seg) => m.re.test(seg))));
+// [setup.starter] paths of this side's repository stay on their own machine too (workspace/starter.ts), read here
+// from its manifests and its main checkout's, so both sides leave them whichever machine built the request. A link a
+// checkout hook left at one, leading to the main checkout's same file, stays with them and stops nothing.
+const STARTER = await (async () => {
+  const none = { names: [], top: null, main: null };
+  if (req.op === "ls") return none;
+  let top, common;
+  try { [top, common] = (await out(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"])).split("\n"); } catch { return none; }
+  const main = path.basename(common) === ".git" ? path.dirname(common) : null;
+  const names = [];
+  for (const dir of [top, main]) {
+    if (!dir) continue;
+    const file = path.join(dir, ".codecast", "workspace.toml");
+    let text;
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e && e.code === "ENOENT") continue; throw new Error(file + " cannot be read, so the files to leave behind are unknown; nothing was copied"); }
+    let setup;
+    try { setup = (Bun.TOML.parse(text) || {}).setup; } catch { throw new Error(file + " cannot be read, so the files to leave behind are unknown; nothing was copied"); }
+    for (const key of Object.keys((setup && setup.starter) || {})) {
+      const n = key.split("/").filter((p) => p && p !== ".").join("/");
+      if (n && !names.includes(n)) names.push(n);
+    }
+  }
+  return { names, top, main };
+})();
+req.credentials = req.credentials.concat(STARTER.names.filter((n) => !req.credentials.includes(n)));
+const starterLinkToMain = (rel) => {
+  if (!STARTER.main || !STARTER.top) return false;
+  const inRepo = path.relative(STARTER.top, path.join(cwd, rel));
+  if (!STARTER.names.some((n) => fold(n) === fold(inRepo))) return false;
+  try { return fs.realpathSync(path.join(cwd, rel)) === fs.realpathSync(path.join(STARTER.main, inRepo)); } catch { return false; }
+};
 // Credential files that stay on their own machine, matched as remote/leaveBehind.ts isLeftBehind does.
 const fold = (p) => p.normalize("NFC").toLowerCase();
 const credentials = req.credentials.map(fold);
@@ -230,7 +261,7 @@ async function snapshotOnce(commit, ref) {
       if (e.name === ".git" || e.name === ".DS_Store") continue;
       if (MACHINE.includes(r)) continue;
       if (isCredential(r)) {
-        if (e.isSymbolicLink() && fs.existsSync(path.join(cwd, r))) throw new Error(r + " is a link, so a file that must stay on its own machine may also be here under another name; nothing was copied");
+        if (e.isSymbolicLink() && fs.existsSync(path.join(cwd, r)) && !starterLinkToMain(r)) throw new Error(r + " is a link, so a file that must stay on its own machine may also be here under another name; nothing was copied");
         skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
         continue;
       }

@@ -3,6 +3,7 @@
 // (convex/envs.ts); and `cast goal envs`, the levels a goal names. The
 // line's eval station calls `cast env eval --task` to run the task's goal's
 // L0..L2 envs on the base and the branch and report the paired delta.
+import { NO_HOOKS, writeNewTreeStarters } from "./workspace/starter.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -332,7 +333,8 @@ export function withTreeAt<T>(root: string, sha: string, fn: (dir: string) => Pr
     }
   };
   try {
-    execFileSync("git", ["worktree", "add", "--detach", "--quiet", dir, sha], { cwd: root, stdio: ["ignore", "ignore", "pipe"] });
+    execFileSync("git", [...NO_HOOKS, "worktree", "add", "--detach", "--quiet", dir, sha], { cwd: root, stdio: ["ignore", "ignore", "pipe"] });
+    writeNewTreeStarters(dir, root);
     link("", 0);
   } catch (err) {
     cleanup();

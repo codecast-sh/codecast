@@ -25,6 +25,7 @@ import { shq } from "../remote/session-move.js";
 import { mergeManifests } from "../workspace/resolver.js";
 import { detectProject } from "../workspace/detect.js";
 import { MANIFEST_REL_PATH, parseManifest } from "../workspace/manifest.js";
+import { startersAtHand, withoutStarters } from "../workspace/starter.js";
 import type { RunJob, RunSpec } from "../workspace/types.js";
 import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } from "../infraExit.js";
 import type { RunSpecWire, RunStateWire } from "./hostRunner.js";
@@ -119,7 +120,7 @@ export function planRun(cwd: string, argv: string[]): RunPlan {
   // Not resolveManifest: its agent-config walk (worktree copies) costs seconds and a run carries none of it.
   const manifest = mergeManifests(detectProject(seedCwd), parseManifest(path.join(seedCwd, MANIFEST_REL_PATH)));
   const spec: RunSpec = manifest.run ?? { keepDeps: 3, maxUploadMb: 50, jobs: [] };
-  const present = manifest.setup.copy.filter((rel) => !/[*?[]/.test(rel) && fs.existsSync(path.join(seedCwd, rel)));
+  const present = withoutStarters(manifest.setup.copy, startersAtHand([seedCwd], [manifest])).filter((rel) => !/[*?[]/.test(rel) && fs.existsSync(path.join(seedCwd, rel)));
   const ignored = present.length ? String(spawnSync("git", ["-C", seedCwd, "check-ignore", "--stdin"], { input: present.join("\n"), encoding: "utf-8" }).stdout ?? "").split("\n").filter(Boolean) : [];
   return { seedCwd, cwdRel, argv, job: matchJob(spec.jobs, argv) ?? matchJob(BUILTIN_JOBS, argv), spec, install: spec.install ?? manifest.setup.install, ports: manifest.ports, notSent: ignored };
 }

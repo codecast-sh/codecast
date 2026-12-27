@@ -326,7 +326,7 @@ import { harnessRefreshDue, markHarnessRefreshed } from "./harnessRefreshStamp.j
 import { decideSourceRestart, type SourceRestartState } from "./sourceRestart.js";
 import { startShadowFsmonitorReaper } from "./shadowFsmonitorReap.js";
 import { blankStartRefusal, forgetRemakeFailure, isolatedResumeCwd, isolatedWorktree, remakeFailure } from "./isolatedStart.js";
-import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
+import { createWorktreeEitherRoute, type WorktreeResult } from "./worktreeLegacy.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { decideEscape, interruptKeysForClient, turnLooksActive } from "./escapeInterrupt.js";
 import { markSynced, markExamined, updateSyncRecord, getSyncRecord, findUnsyncedFilesAsync, endsMidLine, type SyncRecord } from "./syncLedger.js";
@@ -10978,44 +10978,24 @@ async function stopWorktreePools(): Promise<void> {
  *   2. LEGACY: minimal git worktree + .wt-setup-files copy. Preserved
  *      verbatim for repos that haven't opted in.
  *
- * On any failure of the new path, we fall through to the legacy path so the
- * daemon never regresses below pre-integration capability.
+ * On a failure of the new path, we fall through to the legacy path so the
+ * daemon never regresses below pre-integration capability, except where the
+ * legacy copy would be wrong: a manifest that cannot be read makes no tree at
+ * all, and a repository with [setup.starter] never takes the legacy route,
+ * whatever failed (its copy knows nothing of starters).
  */
 async function createWorktree(
   repoRoot: string,
   name: string,
 ): Promise<WorktreeResult | { error: string }> {
-  const manifestPath = path.join(repoRoot, ".codecast/workspace.toml");
-  let newPathError: string | undefined;
-  if (fs.existsSync(manifestPath)) {
-    try {
-      // This repo creates worktrees, so it earns a warm pool. Registering here
-      // (not from a repo scan) is how the daemon learns which repos are worth
-      // pre-building for; acquireWorkspace below claims a warm slot when one is
-      // ready and records this create so the pool re-arms for a burst.
-      void registerWorktreePool(repoRoot).catch(() => {});
-      const ws = await import("./workspace/index.js");
-      const result = await ws.acquireWorkspace(repoRoot, name);
-      log(
-        `[WORKTREE] new-path: ${name} state=${result.workspace.state} detected=${result.workspace.manifest.detected ?? "none"}`,
-      );
-      if (result.workspace.state === "ready") {
-        return ws.toWorktreeResult(result.workspace);
-      }
-      // Broken contract — log details and fall through to legacy as safety net.
-      const failures = result.workspace.contract?.checks
-        .filter((c) => !c.ok)
-        .map((c) => `${c.name}${c.reason ? `: ${c.reason}` : ""}`)
-        .join("; ");
-      log(`[WORKTREE] new-path ${name} broken, falling back. failures: ${failures}`);
-    } catch (err) {
-      newPathError = (err as Error).message;
-      log(`[WORKTREE] new-path ${name} threw, falling back: ${newPathError}`);
-    }
-  }
-  const legacy = createWorktreeLegacy(repoRoot, name, log);
-  // The workspace's own error says why far better than the legacy retry's.
-  return "error" in legacy && newPathError ? { error: newPathError } : legacy;
+  return createWorktreeEitherRoute(repoRoot, name, {
+    log,
+    // This repo creates worktrees, so it earns a warm pool. Registering here
+    // (not from a repo scan) is how the daemon learns which repos are worth
+    // pre-building for; acquireWorkspace claims a warm slot when one is
+    // ready and records this create so the pool re-arms for a burst.
+    onManifest: () => void registerWorktreePool(repoRoot).catch(() => {}),
+  });
 }
 
 

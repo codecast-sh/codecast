@@ -7,6 +7,7 @@
 // level), and ct-102479 and ct-102537 ended with an order to publish by hand. A cast that does not know a key the files
 // name would publish without it, so the publish runs `--strict`: the cast that publishes judges, publishes nothing,
 // and the station names the cast that can.
+import { NO_HOOKS } from "../workspace/starter.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -22,7 +23,7 @@ export function landsConfig(files: ReadonlyArray<string>): boolean {
 export async function withMergedTree<T>(cwd: string, sha: string, fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-republish-"));
   try {
-    await git(cwd, ["worktree", "add", "--detach", "--quiet", dir, sha]);
+    await git(cwd, [...NO_HOOKS, "worktree", "add", "--detach", "--quiet", dir, sha]);
     return await fn(dir);
   } finally {
     await gitTry(cwd, ["worktree", "remove", "--force", dir]);

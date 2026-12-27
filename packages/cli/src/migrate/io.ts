@@ -5,6 +5,7 @@
  * order.
  */
 
+import { NO_HOOKS, writeNewTreeStarters } from "../workspace/starter.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -367,11 +368,14 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         const worktree = dest.worktree ?? dest.localCwd;
         fs.mkdirSync(path.dirname(worktree), { recursive: true });
         try {
-          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "-B", remoteBranch, worktree, ref], { stdio: "pipe" });
+          execFileSync("git", ["-C", dest.createIn, ...NO_HOOKS, "worktree", "add", "-B", remoteBranch, worktree, ref], { stdio: "pipe" });
         } catch {
           // The branch is checked out elsewhere locally: detach at the same commit.
-          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "--detach", worktree, ref], { stdio: "pipe" });
+          execFileSync("git", ["-C", dest.createIn, ...NO_HOOKS, "worktree", "add", "--detach", worktree, ref], { stdio: "pipe" });
         }
+        const report = writeNewTreeStarters(worktree, dest.createIn);
+        const made = [...report.written, ...report.replaced];
+        if (made.length) log(`  starter files written: ${made.join(", ")}`);
       }
       const move = moveHome({ sessionId: facts.session_id, localCwd: dest.localCwd, remoteCwd, remoteRoot, remoteProjectDir }, readMoves()[facts.session_id]);
       const { checkoutAloneProbe } = await import("../cloud/prepare.js");

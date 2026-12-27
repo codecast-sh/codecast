@@ -24,6 +24,7 @@
 // that restarts finds the directories again: a finished run is handed back, a
 // live one is watched, a dead one is handed back as failed.
 
+import { NO_HOOKS, writeNewTreeStarters } from "./workspace/starter.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -181,9 +182,10 @@ export async function checkoutFor(root: string, inUse: Set<string>, now = Date.n
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(checkoutsDir(), { recursive: true });
     // Not through git(): a post-checkout hook's background job would hold its pipes.
-    await execFileToFile("git", ["-C", root, "worktree", "add", "--detach", "--quiet", dir, head]).catch((err: { stderr?: string }) => {
+    await execFileToFile("git", ["-C", root, ...NO_HOOKS, "worktree", "add", "--detach", "--quiet", dir, head]).catch((err: { stderr?: string }) => {
       throw new Error(`could not check out ${head.slice(0, 10)} of ${root}: ${(err.stderr ?? String(err)).trim().slice(0, 300)}`);
     });
+    writeNewTreeStarters(dir, root);
   }
   for (const other of fs.readdirSync(checkoutsDir())) {
     const p = path.join(checkoutsDir(), other);

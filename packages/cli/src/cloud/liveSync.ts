@@ -23,6 +23,7 @@
  * stops the sync and says where it is, instead of travelling.
  */
 
+import { NO_HOOKS, writeNewTreeStarters } from "../workspace/starter.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -249,7 +250,10 @@ export async function resolveConflicts(dir: string, state: SyncState, host: Host
 /** The laptop copy a session syncs into: created detached at the laptop repo's HEAD when missing. */
 export async function ensureSyncWorktree(repoRoot: string, name: string): Promise<string> {
   const dir = path.join(repoRoot, ".codecast", "worktrees", name);
-  if (!fs.existsSync(path.join(dir, ".git"))) await git(repoRoot, ["worktree", "add", "--detach", dir, "HEAD"]);
+  if (!fs.existsSync(path.join(dir, ".git"))) {
+    await git(repoRoot, [...NO_HOOKS, "worktree", "add", "--detach", dir, "HEAD"]);
+    writeNewTreeStarters(dir, repoRoot);
+  }
   return dir;
 }
 

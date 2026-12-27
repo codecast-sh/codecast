@@ -23,6 +23,8 @@
 import { execSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { mainCheckoutOf } from "../mainCheckout.js";
+import { isStarterPath, leadsToStarter, startersAtHand } from "./starter.js";
 import type { WorkspaceManifest } from "./types.js";
 
 export interface CopyOptions {
@@ -49,6 +51,8 @@ export interface CopyResult {
   copied: string[];
   skippedMissing: string[];
   skippedExisting: string[];
+  /** Starter paths, or links leading to one: never copied ([setup.starter], starter.ts). */
+  skippedStarter: string[];
 }
 
 /** Copy files declared in manifest.setup.copy from one worktree to another. */
@@ -63,11 +67,25 @@ export function copyFiles(
     copied: [],
     skippedMissing: [],
     skippedExisting: [],
+    skippedStarter: [],
+  };
+  // Applied again here, whatever list the manifest carries (a record saved before the table existed included):
+  // a starter path any manifest at hand names is never copied, nor a link that leads to one's file.
+  const starters = startersAtHand([fromRoot, toWorktree], [manifest]);
+  const sourceRoots = [fromRoot, fs.existsSync(fromRoot) ? mainCheckoutOf(fromRoot) : null];
+  const isStarter = (abs: string): boolean => {
+    const rel = path.relative(fromRoot, abs).split(path.sep).join("/");
+    return isStarterPath(rel, starters) || leadsToStarter(abs, sourceRoots, starters);
   };
 
   for (const pattern of manifest.setup.copy) {
     const src = path.join(fromRoot, pattern);
     const dest = path.join(toWorktree, pattern);
+
+    if (isStarter(src)) {
+      result.skippedStarter.push(pattern);
+      continue;
+    }
 
     if (!fs.existsSync(src)) {
       result.skippedMissing.push(pattern);
@@ -85,7 +103,11 @@ export function copyFiles(
       const mode = copyFileMode(opts.platform);
       const stat = fs.statSync(src);
       if (stat.isDirectory()) {
-        copyDirRecursive(src, dest, mode);
+        copyDirRecursive(src, dest, mode, Object.keys(starters).length ? (p) => {
+          if (!isStarter(p)) return true;
+          result.skippedStarter.push(path.relative(fromRoot, p));
+          return false;
+        } : undefined);
       } else {
         // copyFileSync follows symlinks by default — good for portability.
         copyFileCloning(src, dest, mode);
@@ -123,13 +145,14 @@ function copyFileCloning(src: string, dest: string, mode: number): void {
  * Recursive directory copy. Falls back to `cp -r` if the source is large or
  * contains symlinks that fs.cpSync can't handle.
  */
-function copyDirRecursive(src: string, dest: string, mode = 0): void {
+function copyDirRecursive(src: string, dest: string, mode = 0, keep?: (src: string) => boolean): void {
   if (typeof fs.cpSync !== "function") {
-    // Older Node — shell out.
+    // Older Node: shell out, unless some paths must be left out, which cp cannot do.
+    if (keep) throw new Error("this runtime cannot copy a folder while leaving starter paths out");
     execSync(`cp -R ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
     return;
   }
-  const opts = { recursive: true, dereference: false, mode };
+  const opts = { recursive: true, dereference: false, mode, ...(keep ? { filter: keep } : {}) };
   try {
     fs.cpSync(src, dest, opts);
   } catch (err) {

@@ -54,6 +54,12 @@ export interface SetupSpec {
   generate: string[];
   /** Migrations / seed data (e.g., ["bun run db:migrate"]). */
   migrate: string[];
+  /**
+   * [setup.starter]: private path -> the tracked path a new worktree's copy is
+   * written from ("" = a file with one comment line). These paths are never
+   * copied from the main checkout (workspace/starter.ts).
+   */
+  starter?: Record<string, string>;
 }
 
 /** Commands to run when workspace is destroyed. */

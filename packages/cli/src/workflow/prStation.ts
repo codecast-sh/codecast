@@ -3,6 +3,7 @@
 // opens its pull request, or finds the one already open, which the push has
 // just updated. It leaves `$run_dir/pr.json` and prints the same JSON, so every
 // later station reads `$pr.json.<field>`.
+import { NO_HOOKS } from "../workspace/starter.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -73,7 +74,7 @@ export function writePr(dir: string, pr: PrRecord): PrRecord {
 function replay(exec: Exec, cwd: string, onto: string, from: string, local: string): { sha: string } | { reason: string } {
   const at = fs.mkdtempSync(path.join(os.tmpdir(), "cast-flow-pr-"));
   try {
-    const add = exec("git", ["worktree", "add", "--quiet", "--detach", at, onto], cwd);
+    const add = exec("git", [...NO_HOOKS, "worktree", "add", "--quiet", "--detach", at, onto], cwd);
     if (add.status !== 0) return { reason: `could not make a worktree to replay in: ${firstLine(add)}` };
     const pick = exec("git", ["cherry-pick", "--allow-empty", `${from}..${local}`], at);
     if (pick.status !== 0) {

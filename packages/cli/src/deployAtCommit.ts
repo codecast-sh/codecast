@@ -170,6 +170,8 @@ export function keptTree(target: string): (repo: string, at: string) => Promise<
         treePath = (await acquireWorkspace(repo, name, { branch: `codecast/${name}`, startPoint: at, purpose, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true })).workspace.path;
       }
       copyFiles(manifest, repo, treePath, { log: () => {}, overwrite: true });
+      // A kept tree was ready: a link a hook left at a starter path refuses the deploy (cast ws starter replaces it).
+      if (moved) (await import("./workspace/lifecycle.js")).treeStarters(manifest, repo, treePath, name, "refuse");
       const setUpAt = fs.existsSync(setupMark) ? fs.readFileSync(setupMark, "utf8").trim() : "";
       const changed = setUpAt ? await gitTry(repo, ["diff", "--name-only", setUpAt, at]) : null;
       let needsSetup = changed === null || changed.split("\n").some((f) => SETUP_INPUT.test(f.trim()));

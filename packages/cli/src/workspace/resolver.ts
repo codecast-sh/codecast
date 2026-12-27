@@ -27,6 +27,7 @@ import { readLocalConfig } from "../config/readLocalConfig.js";
 import { detectProject } from "./detect.js";
 import { DEFAULT_BROWSER, MANIFEST_REL_PATH, parseManifest } from "./manifest.js";
 import { setupMayFill } from "./share.js";
+import { startersAtHand, withStartersAtHand } from "./starter.js";
 import type { BrowserSpec, SetupSpec, WorkspaceManifest } from "./types.js";
 
 export { MANIFEST_REL_PATH };
@@ -48,7 +49,10 @@ export function resolveManifest(repoRoot: string, inputRoot = repoRoot): Workspa
     detected.setup.share = fromInput.setup.share;
   }
   const file = parseManifest(path.join(inputRoot, MANIFEST_REL_PATH));
-  return withAgentConfigCopies(mergeManifests(detected, file), inputRoot ?? repoRoot, { isInputRoot: inputRoot !== repoRoot });
+  const merged = withAgentConfigCopies(mergeManifests(detected, file), inputRoot ?? repoRoot, { isInputRoot: inputRoot !== repoRoot });
+  // Last, after the agent files: a starter path any manifest at hand names (the input root's, this checkout's,
+  // its main checkout's) is never copied, whichever list put it there.
+  return withStartersAtHand(merged, startersAtHand([inputRoot, repoRoot], [merged]));
 }
 
 export const AGENT_CONFIG_COPY_CANDIDATES: readonly string[] = [
@@ -102,6 +106,7 @@ export function mergeManifests(
     install: replaceArrayIfNonEmpty(override.setup.install, base.setup.install),
     generate: replaceArrayIfNonEmpty(override.setup.generate, base.setup.generate),
     migrate: replaceArrayIfNonEmpty(override.setup.migrate, base.setup.migrate),
+    ...((override.setup.starter ?? base.setup.starter) ? { starter: override.setup.starter ?? base.setup.starter } : {}),
   };
 
   const host = override.host ?? base.host;
