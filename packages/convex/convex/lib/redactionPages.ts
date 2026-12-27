@@ -14,7 +14,6 @@ import type { SecretKind } from "@codecast/shared/contracts/secrets";
 import { CLI_CORS_HEADERS } from "./cliRoute";
 import type { FeedRef, ValueRef } from "./secretFeed";
 
-const PAGE = 8_000;
 // Characters of JSON in one part, checked after each value read: at three bytes a character, and one 512 KB value past it, still under 16 MiB.
 const PART_CHARS = 3_000_000;
 /** Refs one part is offered, and how many of their ciphertexts it holds at once. */
@@ -27,22 +26,12 @@ const PLAIN_BYTES = 18 * 1024 * 1024;
 // same: the list would arrive short and still parse. So a longer one is refused here.
 const SENT_BYTES = 20 * 1024 * 1024 - 1024;
 
-type RedactionValue = { name: string; value: string };
-export type RedactionFeed = { version: string; values: RedactionValue[] };
-/** `values` is the first page, `more` the rest. */
-export type PagedRedactionFeed = RedactionFeed & { more?: RedactionValue[][] };
-
 /** What a person's feed holds, as refs: opening one takes redactionPart, which asks again whether it is still theirs. */
 export type RedactionPlan = { user_id: Id<"users">; version: string; rows: { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; values: ValueRef[] }[] };
-/** The values of the first `read` refs, as the inside of a JSON array. */
-export type RedactionPart = { text: string; count: number; read: number };
+/** The values of the first `read` refs: a JSON object a line (JSON holds no raw line break), one string since an array stops at 8,192. */
+export type RedactionPart = { text: string; read: number };
 
-export function pageRedactionFeed({ version, values }: RedactionFeed): PagedRedactionFeed {
-  if (values.length <= PAGE) return { version, values };
-  const more: RedactionValue[][] = [];
-  for (let i = PAGE; i < values.length; i += PAGE) more.push(values.slice(i, i + PAGE));
-  return { version, values: values.slice(0, PAGE), more };
-}
+const itemOf = (name: string, value: string) => JSON.stringify({ name, value });
 
 /** Opens refs in order until the part is full; at least one, so a reader always moves on. */
 export async function readPart(
@@ -60,16 +49,16 @@ export async function readPart(
     for (const [i, ref] of some.entries()) {
       for (const value of await open(ref, encs[i])) {
         // Kept versions of one entry mostly repeat its values.
-        const item = JSON.stringify({ name: ref.name, value });
+        const item = itemOf(ref.name, value);
         if (sent.has(item)) continue;
         sent.add(item);
         out.push(item);
         chars += item.length + 1;
       }
-      if (chars >= limit) return { text: out.join(","), count: out.length, read: at + i + 1 };
+      if (chars >= limit) return { text: out.join("\n"), read: at + i + 1 };
     }
   }
-  return { text: out.join(","), count: out.length, read: refs.length };
+  return { text: out.join("\n"), read: refs.length };
 }
 
 /** The pieces as one body, each let go once sent: joined first, a long list would sit in the action's 64 MB twice. */
@@ -122,11 +111,21 @@ export async function redactionReply(ctx: any, body: any, request: Request, sent
   const reply = replyBody(/\bgzip\b/.test(request.headers.get("accept-encoding") ?? ""));
   reply.add(`{"version":${JSON.stringify(plan.version)},"values":[`);
   let count = 0;
+  // Values already sent of the entry the last part stopped inside: its kept versions repeat them in the next part.
+  let carried = new Set<string>();
   for (let at = 0; at < refs.length; ) {
     const part: RedactionPart = await ctx.runAction((internal as any).secrets.redactionPart, { user_id: plan.user_id, refs: refs.slice(at, at + PART_REFS) });
-    if (part.count) reply.add((count ? "," : "") + part.text);
-    count += part.count;
+    const items = (part.text ? part.text.split("\n") : []).filter((item) => !carried.has(item));
+    if (items.length) reply.add((count ? "," : "") + items.join(","));
+    count += items.length;
+    const [first, last, next] = [refs[at], refs[at + part.read - 1], refs[at + part.read]];
     at += part.read;
+    if (next?.id !== last.id) carried = new Set();
+    else {
+      if (first.id !== last.id) carried = new Set();
+      const own = itemOf(last.name, "").slice(0, -2);
+      for (const item of items) if (item.startsWith(own)) carried.add(item);
+    }
   }
   reply.add("]}");
   const { body: stream, sent, bytes, gzipped } = reply.end();

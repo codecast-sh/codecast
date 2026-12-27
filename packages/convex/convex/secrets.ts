@@ -12,8 +12,8 @@
 // query returns it: values
 // leave through `reveal` (a signed-in person) and `cliRead` (an agent's
 // token, naming its session), each recording an event before the value goes
-// out, and through `redactionValues`, which feeds the caller's own daemon its
-// redaction list. An Ask first secret holds an agent's read until a person
+// out, and through `redactionPlan` and `redactionPart`, which feed the caller's
+// own daemon its redaction list. An Ask first secret holds an agent's read until a person
 // approves it for that session (a decision on the conversation). Rotate keeps
 // the previous value for 7 days (`versions`, `restore`). Every refusal is a
 // sentence that says what to do next.
@@ -36,7 +36,7 @@ import { notifyAsked } from "./lib/secretAskNotice";
 import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
-import { pageRedactionFeed, readPart, type PagedRedactionFeed, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
+import { readPart, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
@@ -1474,24 +1474,25 @@ export const recordRedactionSync = internalMutation({
   },
 });
 
-/** What the caller's feed holds, as refs (redactionRows). Access is judged again, and each value's first copy to this user recorded (recordRedactionSync), before any value is opened. */
-async function planFeed(ctx: any, api_token: string): Promise<RedactionPlan | { error: string }> {
-  const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token });
-  if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
-  const got: { version: string; rows: FeedRow[] } = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
-  const unsent = got.rows.filter((r) => r.unsent).map((r) => r.id);
-  const byRole = got.rows.filter((r) => r.byRole).map((r) => r.id);
-  const dropped = new Set<string>(unsent.length || byRole.length ? await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, unsent, by_role: byRole }) : []);
-  // A row judged away keeps only the kept versions that reached this user; its current value stays.
-  const rows = got.rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, workspace: r.workspace, values: dropped.has(String(r.id)) ? r.values.filter((_, i) => r.ifDropped.includes(i)) : r.values }));
-  return { user_id: userId, version: got.version, rows };
-}
-
-/** The daemon's known-value feed (memory only), for the /cli/vault/redaction-values route: the plan, then its values
- *  a part at a time (redactionPart), each its own call (lib/redactionPages.ts). Not an agent's read (no use is counted). */
+/**
+ * What the caller's daemon redacts (memory only), as refs: the /cli/vault/redaction-values
+ * route plans it here, then opens it a part at a time (redactionPart,
+ * lib/redactionPages.ts). Access is judged again, and each value's first copy to this
+ * user recorded (recordRedactionSync), before any is opened. No use is counted: not an agent's read.
+ */
 export const redactionPlan = internalAction({
   args: { api_token: v.string() },
-  handler: async (ctx, args): Promise<RedactionPlan | { error: string }> => planFeed(ctx, args.api_token),
+  handler: async (ctx, args): Promise<RedactionPlan | { error: string }> => {
+    const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
+    if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
+    const got = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
+    const unsent = got.rows.filter((r) => r.unsent).map((r) => r.id);
+    const byRole = got.rows.filter((r) => r.byRole).map((r) => r.id);
+    const dropped = new Set<string>(unsent.length || byRole.length ? await ctx.runMutation(internal.secrets.recordRedactionSync, { user_id: userId, unsent, by_role: byRole }) : []);
+    // A row judged away keeps only the kept versions that reached this user; its current value stays.
+    const rows = got.rows.map(({ id, name, kind, workspace, values, ifDropped }) => ({ id, name, kind, workspace, values: dropped.has(String(id)) ? values.filter((_, i) => ifDropped.includes(i)) : values }));
+    return { user_id: userId, version: got.version, rows };
+  },
 });
 
 export const redactionHeld = internalQuery({
@@ -1506,24 +1507,6 @@ export const redactionPart = internalAction({
       const held: boolean[] = await ctx.runQuery(internal.secrets.redactionHeld, { user_id: args.user_id, refs });
       return loadCiphertexts(ctx, refs.map((r, i) => (held[i] ? r : {})));
     }, openValues),
-});
-
-/** The whole feed as one reply, for a caller of the function itself: past 16 MiB only the route answers. */
-export const redactionValues = action({
-  args: { api_token: v.string() },
-  handler: async (ctx, args): Promise<PagedRedactionFeed | { error: string }> => {
-    const plan = await planFeed(ctx, args.api_token);
-    if ("error" in plan) return plan;
-    const encs = await loadCiphertexts(ctx, plan.rows.flatMap((row) => row.values));
-    const values: { name: string; value: string }[] = [];
-    let at = 0;
-    for (const row of plan.rows) {
-      const found = new Set<string>();
-      for (const enc of encs.slice(at, (at += row.values.length))) for (const value of await openValues(row, enc)) found.add(value);
-      for (const value of found) values.push({ name: row.name, value });
-    }
-    return pageRedactionFeed({ version: plan.version, values });
-  },
 });
 
 /**

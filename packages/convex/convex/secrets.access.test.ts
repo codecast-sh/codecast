@@ -3,7 +3,7 @@
 // teammate's input asks before a session reads it; an access ask is answered
 // only by a person who manages it; narrowing marks a value someone still holds.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { ANA_TOKEN, BEN_TOKEN, STRIPE, answer, api, read, seed, useVaultTestEnv } from "./secrets.testkit";
+import { ANA_TOKEN, BEN_TOKEN, STRIPE, answer, api, read, seed, useVaultTestEnv, daemonFeed } from "./secrets.testkit";
 import { seedPresence } from "./passkeys.testkit";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { GIVE_ALWAYS, GIVE_FOR_SESSION } from "@codecast/shared/contracts/secretAccess";
@@ -60,7 +60,7 @@ test("without use nothing leaves: agent reads, reveals, activity and the same-va
   expect(r.error).toMatch(/restricted to Ana .*managed by Ana.*cast vault request stripe-live --why/);
   expect(await s.as(s.ben).action(api.secrets.reveal, { ref: "stripe-live" })).toMatchObject({ error: expect.stringMatching(/restricted/) });
   expect(await s.as(s.ben).query(api.secrets.events, { ref: "stripe-live" })).toMatchObject({ error: expect.stringMatching(/restricted/) });
-  const feed = await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN });
+  const feed = await daemonFeed(s.t, BEN_TOKEN);
   expect(JSON.stringify(feed)).not.toContain(LIVE);
   // Ana, who manages it, reads as before.
   expect((await read(s.t, ["stripe-live"])).secrets[0].payload.value).toBe(LIVE);
@@ -336,9 +336,9 @@ test("a send from a session holding a teammate's input carries that teammate int
 test("the feed: users with use hold a restricted value; someone who lost use and held only a daemon copy stops", async () => {
   const s = await setup();
   const made = await s.as(s.ana).action(api.secrets.create, { name: "payroll", kind: "key", payload: { value: "payroll-secret-77" }, team_id: s.acme, access: { team: "none", grants: [{ to: { user: String(s.ben) }, role: "use" }] } });
-  expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).toContain("payroll-secret-77");
+  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).toContain("payroll-secret-77");
   await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
-  expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).not.toContain("payroll-secret-77");
+  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("payroll-secret-77");
   // His daemon held it, so the value is marked out with Ana.
   expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).exposed).toBe(true);
 });
@@ -352,7 +352,7 @@ test("the feed keeps an older value only for whoever it reached while it was cur
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v2-0002" } });
   await Bun.sleep(5);
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   // His agent read the first value, so it stays redacted; the second and third never reached him.
   expect(feed).toContain("payroll-v1-0001");
   expect(feed).not.toContain("payroll-v2-0002");
@@ -362,7 +362,7 @@ test("the feed keeps an older value only for whoever it reached while it was cur
     const [oldest] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", made.id)).collect();
     await ctx.db.delete(oldest._id);
   });
-  expect(JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).not.toContain("payroll-v2-0002");
+  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("payroll-v2-0002");
 });
 
 test("a restore deletes the version it brings back, and the value after it still stays out of a non-holder's feed", async () => {
@@ -376,7 +376,7 @@ test("a restore deletes the version it brings back, and the value after it still
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
   const v1 = await s.t.run(async (ctx: any) => (await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", made.id)).collect())[0]);
   expect(await s.as(s.ana).action(api.secrets.restore, { ref: made.short_id, version: String(v1._id) })).toMatchObject({ short_id: made.short_id });
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(feed).not.toContain("payroll-v2-0002");
   expect(feed).not.toContain("payroll-v3-0003");
 });
@@ -550,7 +550,7 @@ test("a session give carries the value it opened, not the kept values that never
   const card = await decisionOf(s, asked.decision);
   await answer(s.t, s.as, s.ana, asked.decision, card.options.findIndex((o: any) => o.label === GIVE_FOR_SESSION));
   expect((await benRead(s.t, ["stripe-live"])).secrets[0].payload.value).toBe("new-value-v2-000222");
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(feed).toContain("new-value-v2-000222");
   expect(feed).not.toContain("old-value-v1-000111");
 });
@@ -567,13 +567,13 @@ test("a restored value stays in the feed of whoever it reached before, and count
   const narrowed = await s.as(s.ana).mutation(api.vaultAccess.setAccess, { ref: made.short_id, access: onlyAna });
   expect(narrowed).toMatchObject({ changed: true, holders: 1 });
   expect((await s.as(s.ana).query(api.secrets.show, { ref: made.short_id })).exposed).toBe(true);
-  const feed = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const feed = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(feed).toContain("payroll-v1-0001");
   expect(feed).not.toContain("payroll-v2-0002");
   // A new value has no earlier spans: it never reached him.
   await Bun.sleep(5);
   await s.as(s.ana).action(api.secrets.rotate, { ref: made.short_id, payload: { value: "payroll-v3-0003" } });
-  const after = JSON.stringify(await s.t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }));
+  const after = JSON.stringify(await daemonFeed(s.t, BEN_TOKEN));
   expect(after).toContain("payroll-v1-0001");
   expect(after).not.toContain("payroll-v3-0003");
 });

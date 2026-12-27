@@ -161,11 +161,13 @@ inherit this.
   `CONNECTION_SECRETS_KEY`, HKDF info `codecast-secret-v1:<workspace>`. The
   workspace in the info binds a ciphertext to its workspace: a row copied or
   re-keyed into another workspace fails to decrypt rather than leaking.
-- Queries return metadata only. Values leave the backend through three
-  actions, each writing an event first: `reveal` (a signed-in person, for one
+- Queries return metadata only. Values leave the backend three
+  ways, each writing an event first: `reveal` (a signed-in person, for one
   secret; a passkey for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
-  session) and `redactionValues` (an api token, the daemon's redaction feed:
-  a `redaction_sync` the first time each value reaches each user, not a use).
+  session) and the daemon's redaction feed (an api token), which
+  `redactionPlan` plans as references, writing a `redaction_sync` the first
+  time each value reaches each user (not a use), and `redactionPart` opens a
+  part at a time, asking again for each batch whether the user still holds it.
 - Values never sync into the web store, IndexedDB, or a transcript. The web
   reveals into component state for the copy or the eye toggle and drops it.
 - The daemon pulls the values of the secrets its user can read (version
