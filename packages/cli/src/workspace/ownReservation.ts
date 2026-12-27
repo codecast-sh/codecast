@@ -9,11 +9,13 @@
  */
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { isRecordsReservation } from "@codecast/shared/contracts";
 import { codecastPath } from "../codecastDir.js";
 import { writeFileAtomic } from "../fsAtomic.js";
 import { deviceId } from "../remote/device.js";
-import { heldReason } from "./treePolicy.js";
+import { execFileAsync } from "../proc.js";
+import { heldReason, readTreePolicy, realSpelling } from "./treePolicy.js";
 
 /** How often the server is asked, after an answer or after a failed try. */
 export const RESERVATION_READ_EVERY_MS = 10 * 60_000;
@@ -45,22 +47,34 @@ async function serverRows(): Promise<ReservationRow[]> {
 
 let lastTry = -Infinity;
 let lastFailure = "";
+let asking: Promise<void> | null = null;
+let writeFailure = "";
 
 /** Test hook: forget when the server was last asked. */
 export function resetOwnReservationState(): void {
   lastTry = -Infinity;
   lastFailure = "";
+  asking = null;
+  writeFailure = "";
 }
 
 /**
  * Ask the server for this device's row, at most once per RESERVATION_READ_EVERY_MS whether the last try answered or
- * not, and record the answer. Never throws and never takes longer than RESERVATION_READ_LIMIT_MS; a failure is one
- * log line until it changes.
+ * not, and record the answer. A call while a question is under way waits for that one's answer, so no caller goes on
+ * from the answer before it. Never throws and never takes longer than RESERVATION_READ_LIMIT_MS; a failure is one log
+ * line until it changes.
  */
-export async function refreshOwnReservation(deps: { log: (line: string) => void; rows?: () => Promise<ReservationRow[]>; id?: string; now?: number }): Promise<void> {
+export function refreshOwnReservation(deps: { log: (line: string) => void; rows?: () => Promise<ReservationRow[]>; id?: string; now?: number }): Promise<void> {
+  if (asking) return asking;
   const now = deps.now ?? Date.now();
-  if (now - lastTry < RESERVATION_READ_EVERY_MS) return;
+  if (now - lastTry < RESERVATION_READ_EVERY_MS) return Promise.resolve();
   lastTry = now;
+  const run = ask(deps, now).finally(() => { if (asking === run) asking = null; });
+  asking = run;
+  return run;
+}
+
+async function ask(deps: { log: (line: string) => void; rows?: () => Promise<ReservationRow[]>; id?: string }, now: number): Promise<void> {
   const id = deps.id ?? deviceId();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -99,3 +113,111 @@ export function fetchHold(root: string, commonDir: string | null): "records" | "
  * own words, which the sweep reads (gitPlane.ts nameClashes) and which a caller joining another's fetch gets too.
  */
 export const SPARING_FETCH = { args: ["--no-prune"], config: ["gc.auto=0", "maintenance.auto=false"], env: { LC_ALL: "C" } };
+
+/**
+ * When this version last saw a hold: `at` for the whole machine (a hold on the host, a list it cannot read, a machine
+ * kept for its records), `paths` for a hold on single repositories, by their shared git directory. Every sweep under a
+ * hold renews it, and nothing removes it. No file: this machine was never held, as before.
+ */
+export const holdSeenFile = () => codecastPath("hold-seen.json");
+
+type HoldSeen = { at?: number; paths?: Record<string, number> };
+
+function readHoldSeen(): HoldSeen | null | "unreadable" {
+  let text: string;
+  try {
+    text = fs.readFileSync(holdSeenFile(), "utf-8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
+  }
+  try {
+    const raw = JSON.parse(text);
+    const at = raw?.at;
+    const paths = raw?.paths ?? {};
+    if ((at !== undefined && typeof at !== "number") || typeof paths !== "object" || Array.isArray(paths) || Object.values(paths).some((v) => typeof v !== "number")) return "unreadable";
+    return { ...(at !== undefined ? { at } : {}), paths };
+  } catch {
+    return "unreadable";
+  }
+}
+
+/** `seen` with `at` and each of `paths` at `now`, no time lowered. */
+function merged(seen: HoldSeen | null, at: number | undefined, paths: string[], now: number): HoldSeen {
+  const out: HoldSeen = { ...seen, paths: { ...seen?.paths } };
+  if (at !== undefined) out.at = Math.max(seen?.at ?? at, at);
+  for (const p of paths) out.paths![p] = Math.max(out.paths![p] ?? now, now);
+  return out;
+}
+
+/** Record a hold seen now, for the machine or for the repository whose shared git directory is `commonDir`. A file that cannot be read is left as it is: it already counts as a hold. */
+export function noteHoldSeen(hold: "records" | "held", commonDir: string, now = Date.now()): void {
+  try {
+    const seen = readHoldSeen();
+    if (seen === "unreadable") return;
+    const policy = readTreePolicy();
+    const whole = hold === "records" || "unreadable" in policy || !!policy.hold.host;
+    writeFileAtomic(holdSeenFile(), JSON.stringify(merged(seen, whole ? now : undefined, whole ? [] : [commonDir], now)));
+  } catch { /* the next sweep tries again */ }
+}
+
+const within = (p: string, dir: string) => p === dir || p.startsWith(dir === "/" ? dir : `${dir}/`);
+const spelled = (p: string) => [...new Set([path.resolve(p), realSpelling(p)])];
+/** Whether a hold recorded at `held` covered `target`, as heldReason judges a path: the one in or above the other, symlinks resolved. */
+const covers = (held: string, target: string) => spelled(held).some((h) => spelled(target).some((t) => within(t, h) || within(h, t)));
+
+/**
+ * When a hold over the repository at `root` (shared git directory `commonDir`) was last seen: null when never,
+ * "unreadable" when that cannot be told.
+ */
+export function lastHoldSeen(root: string, commonDir: string): number | null | "unreadable" {
+  const seen = readHoldSeen();
+  if (seen === null || seen === "unreadable") return seen;
+  const times = [seen.at, ...Object.entries(seen.paths ?? {}).filter(([p]) => covers(p, root) || covers(p, commonDir)).map(([, at]) => at)];
+  const known = times.filter((t): t is number => t !== undefined);
+  return known.length ? Math.max(...known) : null;
+}
+
+/** The shared git directory of the repository `p` lies in, or null: asked of the nearest folder of it that exists. */
+async function commonDirOf(p: string): Promise<string | null> {
+  for (let at = path.resolve(p); ; at = path.dirname(at)) {
+    try {
+      if (fs.statSync(at).isDirectory()) {
+        const { stdout } = await execFileAsync("git", ["-C", at, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf-8", timeout: 10_000 });
+        return String(stdout).trim() || null;
+      }
+    } catch {
+      if (fs.existsSync(at)) return null;
+    }
+    if (at === path.dirname(at)) return null;
+  }
+}
+
+/**
+ * Record every hold this machine has now, whether or not any repository is swept: the daemon's held-trash pass calls
+ * it every minute, sessions or none. The host held, a list that cannot be read, or a machine kept for its records:
+ * `at`. Each held path as written, and its repository's shared git directory when it lies in one. A machine kept for
+ * its records is asked of the server at most every ten minutes (refreshOwnReservation). Never throws.
+ */
+export async function noteHoldsListed(deps: { log: (line: string) => void; refreshReservation?: () => Promise<void>; now?: number }): Promise<void> {
+  try {
+    await (deps.refreshReservation ?? (() => refreshOwnReservation({ log: deps.log })))().catch(() => {});
+    const now = deps.now ?? Date.now();
+    const policy = readTreePolicy();
+    const own = readOwnReservation();
+    const whole = "unreadable" in policy || !!policy.hold.host || (own.known && isRecordsReservation({ reserved_for: own.reservedFor }));
+    const held = "unreadable" in policy ? [] : policy.hold.paths.map((h) => h.path);
+    if (!whole && !held.length) return;
+    // Every git question first: from the read to the write nothing waits, so what a sweep wrote meanwhile stays.
+    const commons = (await Promise.all(held.map(commonDirOf))).filter((c): c is string => !!c);
+    const seen = readHoldSeen();
+    if (seen === "unreadable") return;
+    writeFileAtomic(holdSeenFile(), JSON.stringify(merged(seen, whole ? now : undefined, [...held, ...commons], now)));
+    writeFailure = "";
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    // By its kind: the text names a temporary file of its own each time.
+    const kind = (err as NodeJS.ErrnoException)?.code ?? why;
+    if (kind !== writeFailure) deps.log(`[WORKTREE-HELD] the record of holds could not be written: ${why}`);
+    writeFailure = kind;
+  }
+}
