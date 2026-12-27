@@ -1308,8 +1308,10 @@ export const updateMessageStatus = mutation({
       v.literal("undeliverable")
     ),
     delivered_at: v.optional(v.number()),
-    // The daemon saw its paste in the composer and the Enter accepted. Only a
-    // row stamped this way may be terminalized by an observed working status.
+    // The daemon saw its paste in the composer and the Enter accepted. Marks
+    // that delivery happened (so the healer fails it as unconfirmed rather than
+    // silently re-pasting, and a later echoed send can flag it bypassed); real
+    // delivery is settled only by the transcript echo.
     paste_verified: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
     device_id: v.optional(v.string()),
@@ -1380,8 +1382,13 @@ export async function retryPendingMessageForUser(
   if ((message.kill_generation ?? 0) < (conversation.pending_kill_generation ?? 0)) {
     throw new Error("This message was stopped when the session was killed");
   }
+  const wasUnconfirmed = isUnconfirmedRow(message);
   if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) {
-    await ctx.db.patch(message._id, { user_retried_at: Date.now() });
+    // Only stamp user_retried_at when the row was failed as unconfirmed:
+    // retrying a still-pending row (whose "injected" write may merely have been
+    // lost while it sits in the agent's type-ahead) must keep the daemon's
+    // local dedup and receipt guard intact.
+    if (wasUnconfirmed) await ctx.db.patch(message._id, { user_retried_at: Date.now() });
     await wakeHostedConversation(ctx, conversation, "message");
   }
   await ctx.db.patch(conversationId, { has_pending_messages: true });

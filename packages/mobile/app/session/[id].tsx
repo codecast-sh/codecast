@@ -77,6 +77,8 @@ import { useJumpLanding } from '@/hooks/useJumpLanding';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import { usePendingMessageStatus, usePendingPermissions } from '@codecast/web/hooks/useSyncPendingPermissions';
 import { pendingCancelRef, pendingMessageHoldReason, pendingMessageUnconfirmed } from '@codecast/web/lib/pendingBanner';
+import { cancelPendingSend } from '@codecast/web/lib/cancelPendingSend';
+import { seedComposer } from '@codecast/web/lib/composerPrefill';
 import { HeldSendRow } from '@/components/HeldSendRow';
 import { TerminalOfferBar } from '@/components/terminal/TerminalOfferBar';
 import { terminalAvailable } from '@/components/terminal/PaneTerminal';
@@ -2493,6 +2495,16 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     return () => clearTimeout(draftTimerRef.current);
   }, [message, conversationId, sendingRef]);
 
+  const prefillReq = useInboxStore((s) => s.composerPrefill);
+  useEffect(() => {
+    if (!prefillReq || prefillReq.convId !== String(conversationId)) return;
+    useInboxStore.getState().setComposerPrefill(null);
+    const next = seedComposer(draftRef.current, selectedImages.length > 0, prefillReq);
+    if (next === null) return;
+    setMessage(next);
+    inputRef.current?.focus();
+  }, [prefillReq, conversationId, selectedImages.length, setMessage, inputRef]);
+
   // Web heals a resent-copy draft once the message window has loaded; the
   // seed-time check often runs against an empty store on a cold visit.
   useEffect(() => {
@@ -2977,8 +2989,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       (e) => { if (!wasDispatchFailureReported(e)) showToast("Couldn't resend. Check your connection and try again."); },
     );
   }, [id, retryFailedSend, showToast]);
-  const cancelUnconfirmedSend = useCallback((item: { _id: string; _clientId?: string }, pending: any) => {
-    void useInboxStore.getState().cancelPendingMessage(id, pendingCancelRef(item._clientId ?? item._id, pending)).catch((e) => {
+  const cancelUnconfirmedSend = useCallback((item: { _id: string; _clientId?: string; content?: string }, pending: any) => {
+    void cancelPendingSend(id, pendingCancelRef(item._clientId ?? item._id, pending), item.content).catch((e) => {
       if (!wasDispatchFailureReported(e)) showToast("Couldn't cancel. Check your connection and try again.");
     });
   }, [id, showToast]);
@@ -4544,7 +4556,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           <RNView style={styles.pendingStatusRow}>
             <FontAwesome name="exclamation-circle" size={11} color={Theme.orange} />
             <RNText style={[styles.pendingStatusText, { color: Theme.orange }]}>
-              Not confirmed by the agent
+              {hosted ? "Your assistant hasn't picked this up yet" : "No confirmation from the agent yet"}
             </RNText>
             <Pressable onPress={() => retryUnconfirmedSend(item, conversationPending)} hitSlop={8} accessibilityRole="button">
               <RNText style={[styles.pendingStatusText, { color: hosted ? Theme.text : Theme.cyan, fontWeight: '600' }]}>Resend</RNText>

@@ -2737,16 +2737,17 @@ export default defineSchema({
     quiet: v.optional(v.boolean()),
     delivered_at: v.optional(v.number()),
     // The transcript message this row's echo produced. Stamped when the echo
-    // adopts the row (content rewrite, client_id, images, from_user_id). Lets a
-    // row terminalized early by the status ack still be adopted by its late
-    // echo, while guaranteeing each row is adopted at most once — an identical
-    // later send can never re-match an already-echoed row.
+    // adopts the row (content rewrite, client_id, images, from_user_id),
+    // guaranteeing each row is adopted at most once — an identical later send
+    // can never re-match an already-echoed row.
     echo_message_id: v.optional(v.id("messages")),
     retry_count: v.number(),
     // Stamped by the daemon once it has SEEN its paste in the composer and the
-    // Enter accepted. "injected" alone is the pre-paste mark; a status ack may
-    // terminalize only a row that carries this stamp (a pre-paste mark acked by
-    // an unrelated working report lost a cast send on 2026-09-08).
+    // Enter accepted. "injected" alone is the pre-paste mark; paste_verified_at
+    // distinguishes a paste that reached the pane (so the healer fails it as
+    // unconfirmed rather than re-pasting blindly, and a later echoed send can
+    // flag it bypassed) from an attempt that died before pasting. Real delivery
+    // is settled only by the transcript echo (never by an agent status report).
     paste_verified_at: v.optional(v.number()),
     // When the stuck-message healer re-pended this row for a session with no
     // live process, so the daemon would resume it. Set once: a row is revived
@@ -2785,9 +2786,9 @@ export default defineSchema({
     // The person chose "Send anyway" on a held message: the next delivery
     // types it past the dialog check, once.
     delivery_force: v.optional(v.boolean()),
-    // When a person explicitly clicked Resend on a failed/unconfirmed row:
-    // lets the daemon bypass local dedup and reconcile/release a stale receipt
-    // against the transcript.
+    // When a person explicitly clicked Resend on an unconfirmed row: lets the
+    // daemon bypass local dedup and reconcile/release a stale receipt against
+    // the transcript (honored once per stamp, never stamped on still-pending rows).
     user_retried_at: v.optional(v.number()),
     // Explicit risk-bearing resend provenance. The original delivery remains
     // terminal abandoned-ambiguous; content is copied into a new logical

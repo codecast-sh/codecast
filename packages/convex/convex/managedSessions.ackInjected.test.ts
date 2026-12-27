@@ -3,30 +3,8 @@ import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { activeStatusAcksInjected } from "./managedSessions";
 import { retryPendingMessageForUser } from "./pendingMessages";
 import { UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
-
-// Observed processing states (working/thinking/compacting/permission_blocked)
-// NEVER prove that a specific injected pending_messages row reached the agent:
-// a heartbeat from an already-running turn (mid-turn send) or a later turn
-// after a dropped send falsely marked rows terminal "delivered" with no echo,
-// hiding lost messages from the healer forever (2026-12-24).
-describe("activeStatusAcksInjected", () => {
-  test("observed processing states never ack injected messages without an echo", () => {
-    for (const s of ["working", "thinking", "compacting", "permission_blocked"]) {
-      expect(activeStatusAcksInjected(s, undefined)).toBe(false);
-      expect(activeStatusAcksInjected(s, false)).toBe(false);
-      expect(activeStatusAcksInjected(s, true)).toBe(false);
-    }
-  });
-
-  test("settled states ack nothing", () => {
-    for (const s of ["idle", "waiting", "stopped", "connected"]) {
-      expect(activeStatusAcksInjected(s, undefined)).toBe(false);
-    }
-  });
-});
 
 describe("structural message delivery confirmation", () => {
   async function setup() {
@@ -194,5 +172,28 @@ describe("structural message delivery confirmation", () => {
     expect(retried?.paste_verified_at).toBeUndefined();
     expect(retried?.delivery_disposition_reason).toBeUndefined();
     expect(typeof retried?.user_retried_at).toBe("number");
+  });
+
+  test("retryPendingMessageForUser does NOT stamp user_retried_at on a still-pending row", async () => {
+    const { t, now, userId, convId } = await setup();
+    const pendingId = await t.run(async (ctx) =>
+      ctx.db.insert("pending_messages", {
+        conversation_id: convId,
+        from_user_id: userId,
+        owner_user_id: userId,
+        content: "already in type-ahead",
+        client_id: "c_pending",
+        status: "pending",
+        retry_count: 1,
+        created_at: now - 30_000,
+      } as any)
+    );
+
+    const status = await t.run((ctx) => retryPendingMessageForUser(ctx as any, userId, convId, { clientId: "c_pending" }));
+    expect(status).toBe("pending");
+
+    const retried = await t.run((ctx) => ctx.db.get(pendingId));
+    expect(retried?.status).toBe("pending");
+    expect(retried?.user_retried_at).toBeUndefined();
   });
 });

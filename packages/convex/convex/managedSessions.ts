@@ -761,18 +761,6 @@ export const markMessageDelivered = mutation({
   },
 });
 
-/** Whether a reported agent status proves a specific injected message reached
- * the agent. It never does: an observed working/thinking status can belong to
- * an already-running turn (a mid-turn send queued in the agent's type-ahead
- * box) or to a later message's turn after an earlier queued send was dropped.
- * Terminalizing `injected` rows on status hid lost messages from the healer
- * forever (2026-12-24). Real delivery is settled only by the transcript echo
- * (`messages.settleEchoedPending`) or explicit non-echoing acks (control/panel
- * commands, app-server, cloud agents). */
-export function activeStatusAcksInjected(_agentStatus: string, _presumed: boolean | undefined): boolean {
-  return false;
-}
-
 export const updateAgentStatus = mutation({
   args: {
     conversation_id: v.id("conversations"),
@@ -786,8 +774,8 @@ export const updateAgentStatus = mutation({
     open_tasks: v.optional(v.array(openTaskValidator)),
     // The status is the daemon's own presumption, not an observation: it just
     // pasted a message and reports "thinking" so the session reads live at
-    // once. Such a status paints the row but proves nothing about delivery —
-    // see activeStatusAcksInjected.
+    // once. Neither presumed nor observed agent statuses prove delivery of an
+    // injected row — only the transcript echo does.
     presumed: v.optional(v.boolean()),
     // When the daemon parked the pane. A number stamps the field, null clears
     // it, and absent leaves it alone — so a resume can undo the park in the

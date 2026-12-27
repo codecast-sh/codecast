@@ -24,7 +24,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt, consumeUserRetryDedup } from "./pendingPromptHold.js";
 import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
@@ -328,7 +328,7 @@ import { startShadowFsmonitorReaper } from "./shadowFsmonitorReap.js";
 import { blankStartRefusal, forgetRemakeFailure, isolatedResumeCwd, isolatedWorktree, remakeFailure } from "./isolatedStart.js";
 import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
-import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
+import { decideEscape, interruptKeysForClient, turnLooksActive } from "./escapeInterrupt.js";
 import { markSynced, markExamined, updateSyncRecord, getSyncRecord, findUnsyncedFilesAsync, endsMidLine, type SyncRecord } from "./syncLedger.js";
 import { ensureGrokFolderTrusted } from "./grokFolderTrust.js";
 import { SyncService, AuthExpiredError, isAuthError, withTimeout, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
@@ -6552,9 +6552,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
       if (onSdk()) { await claudeSdkBackend!.interrupt(conversationId); return; }
       const { tmuxTarget: pane } = await resolveSessionCommandPane(conversationId, sessionId, agent);
       if (pane) {
-        // Single Escape interrupts the running turn without cancelling a
-        // queued message Claude Code immediately dequeues on the first Escape.
-        await tmuxExec(["send-keys", "-t", pane, "Escape"]);
+        await tmuxExec(["send-keys", "-t", pane, ...interruptKeysForClient(agent)]);
         observeSessionInput(sessionId, { kind: "escape" });
       }
     },
@@ -8329,14 +8327,11 @@ async function executeRemoteCommand(
           break;
         }
         if (tmuxTarget) {
-          // Single Escape interrupts the running turn. Sending a second Escape
-          // immediately aborts any queued message Claude Code dequeued on the
-          // first Escape (dropping it before a user turn is written) and opens
-          // the Rewind dialog when the pane is idle.
-          await tmuxExec(["send-keys", "-t", tmuxTarget, "Escape"]);
+          const keys = interruptKeysForClient(agentType);
+          await tmuxExec(["send-keys", "-t", tmuxTarget, ...keys]);
           observeSessionInput(sessionId, { kind: "escape" });
           result = "escape_sent";
-          log(`[REMOTE] Sent Escape to session ${sessionId.slice(0, 8)} via tmux ${tmuxTarget} (pane=${paneState ?? "unread"} hook=${hookStatus ?? "unknown"})`);
+          log(`[REMOTE] Sent ${keys.length === 1 ? "Escape" : `${keys.length}x Escape`} to session ${sessionId.slice(0, 8)} via tmux ${tmuxTarget} (pane=${paneState ?? "unread"} hook=${hookStatus ?? "unknown"})`);
         } else {
           // A SIGINT reaching claude at its prompt EXITS the process (observed
           // 2026-08-28: pid 41092 died on an escape sent to an idle session), so
@@ -18912,6 +18907,10 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // prepareInjectedContent. Applies to poll free-text answers too: those are
   // usually one line, but nothing stops a user from writing several.
   const bracketed = clientAcceptsBracketedPaste(agentType);
+  // Settle menu answers explicitly (they bypass the normal echo/receipt path).
+  const settleMenuAnswer = async () => {
+    if (opts?.delivery && syncServiceRef) await syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure);
+  };
   const poll = parsePollMessage(content);
   if (poll) {
     // Poll keys only mean anything against a live menu. A stale card click (the
@@ -18952,12 +18951,12 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return injectViaTmuxInner(target, named ?? declineText, agentType, opts);
     }
     // Antigravity's menu takes the words itself, in its write-in row. Escape there answers "skipped" and starts a turn.
-    if (await leaveTmuxWriteIn(target, words, agentType)) return;
+    if (await leaveTmuxWriteIn(target, words, agentType)) return settleMenuAnswer();
     const written = words ?? labelToWriteIn(liveMenu, poll);
     if (written && writeInKey(liveMenu)) {
       await answerInWriteInField(tmuxFieldIo(target, agentType), liveMenu, written);
       log(`Injected poll free-text answer (write-in row) via tmux to ${target}`);
-      return;
+      return settleMenuAnswer();
     }
     if (declineText !== null) {
       await tmuxExec(["send-keys", "-t", target, "Escape"]);
@@ -18965,10 +18964,11 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       if (declineText) {
         await deliverIntoPane(target, declineText, bracketed, agentType);
         await new Promise(resolve => setTimeout(resolve, 150));
+        if (opts?.delivery) (opts.echoes ?? deliveryEchoLedger()).expect({ ...opts.delivery, payload: declineText });
         await tmuxExec(["send-keys", "-t", target, "Enter"]);
       }
       log(`Injected poll free-text answer (declined menu) via tmux to ${target}`);
-      return;
+      return settleMenuAnswer();
     }
 
     // A plan card's answer presses the menu's own line for it, by its words, or says there is none (planMenu.ts).
@@ -19028,11 +19028,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     }
     // Not waited for: the pane is locked here, and a slow server would hold the next message to it.
     if (kept) void tellContextKept(syncServiceRef && ownLines(syncServiceRef), opts?.delivery?.conversationId, kept, log);
-    // A poll answer presses menu keys and lands as a tool result, never as a
-    // user line to echo: settle it explicitly (matching the SDK path).
-    if (opts?.delivery && syncServiceRef) void syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure);
     log(`Injected poll response via tmux to ${target}`);
-    return;
+    return settleMenuAnswer();
   }
   // Newlines survive when this client's TUI brackets the paste (`paste-buffer
   // -p` only emits the markers for a program that asked for the mode) — see
@@ -19049,7 +19046,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // receipt check below.
   const finished = receipt && syncServiceRef ? await pendingMessageFinished(syncServiceRef, receipt.messageId) : false;
   const retriedAt = opts?.userRetriedAt ?? userRetriedAt(opts?.delivery?.messageId);
-  const userRetriedReceipt = !!receipt && retriedAt !== undefined && receipt.pasteAt < retriedAt;
+  // Honor each server user_retried_at stamp at most once (persisted in the
+  // receipt journal), never by comparing server and local clocks.
+  const userRetriedReceipt = !!receipt && retriedAt !== undefined && !receiptJournal!.hasHonoredRetry(receipt.messageId, retriedAt);
   if (receipt && !finished && receipt.phase !== "paste" && (receiptSettled(receipt, opts?.receiptSettleMs) || userRetriedReceipt)) {
     let transcript: string;
     try {
@@ -19067,6 +19066,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // daemon from before the ledger, or before a restart lost nothing, pairs the same way.
     echoes!.expect({ ...opts!.delivery!, payload: sanitized, submittedAt: receipt.pasteAt });
     if (echoes!.echoed(receipt.messageId) || transcriptEchoes(echoes!, { ...opts!.delivery!, payload: sanitized }, agentType ?? "claude", transcript)) {
+      if (userRetriedReceipt) receiptJournal!.markRetryHonored(receipt.messageId, retriedAt!);
       receiptJournal!.begin(opts!.delivery!, receipt.generation, sanitized);
       receiptJournal!.advance(receipt.messageId, "verified");
       if (syncServiceRef) await syncServiceRef.updateMessageStatus({ messageId: receipt.messageId, status: "delivered", deliveredAt: Date.now() });
@@ -19075,8 +19075,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   }
   if (userRetriedReceipt && !finished) {
     // The person explicitly retried an unconfirmed message and the transcript
-    // holds no echo for the prior paste: release the stale receipt so this
-    // resend writes cleanly even inside the settle window or while mid-turn.
+    // holds no echo for the prior paste: mark this retry stamp honored once and
+    // release the stale receipt so this resend writes cleanly.
+    receiptJournal!.markRetryHonored(opts!.delivery!.messageId, retriedAt!);
     receiptJournal!.release(opts!.delivery!.messageId);
     echoes!.forget(opts!.delivery!.messageId);
   }
@@ -19125,7 +19126,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // A person's message answers an open question menu (typedMenuReply); a machine's waits for one.
   // Only a menu the paste guard would hold on (assertPromptAbsent's reading) is answered.
   const answers = !pastDialog && ["claude", "antigravity"].includes(agentType ?? "claude") && !isMachineDeliveredMessage(content) && !isLateResend(opts?.delivery?.messageId);
-  if (answers && agentType === "antigravity" && await leaveTmuxWriteIn(target, withoutDeliveryId(content).trim(), agentType)) return;
+  if (answers && agentType === "antigravity" && await leaveTmuxWriteIn(target, withoutDeliveryId(content).trim(), agentType)) return settleMenuAnswer();
   const menuPane = answers ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
   const held = menuPane && !isClaudeOnboardingScreen(menuPane) ? parseInteractivePrompt(menuPane, true) : null;
   const menu = held && (parseInteractivePrompt(menuPane) ?? held);
@@ -34587,8 +34588,7 @@ async function main(): Promise<void> {
         // Exception: compaction recovery bypass allows re-delivery of messages dropped during CC compaction.
         const isCompactionRecovery = compactionRedeliveryBypass.delete(msg._id);
         const lastInjected = injectedMessageTs.get(msg._id);
-        const retriedAt = typeof msg.user_retried_at === "number" ? msg.user_retried_at : undefined;
-        const isUserRetry = retriedAt !== undefined && (!lastInjected || retriedAt > lastInjected.ts);
+        const isUserRetry = consumeUserRetryDedup(msg._id, typeof msg.user_retried_at === "number" ? msg.user_retried_at : undefined);
         if (isUserRetry) injectedMessageTs.delete(msg._id);
         if (lastInjected && !isUserRetry && (Date.now() - lastInjected.ts) < injectionDedupWindowMs(lastInjected) && !isCompactionRecovery) {
           logDelivery(`DEDUP: msg=${msg._id.slice(0, 8)} injected ${Math.round((Date.now() - lastInjected.ts) / 1000)}s ago${lastInjected.confirmed ? "" : " (unconfirmed)"}, updating status only`);
@@ -34679,10 +34679,9 @@ async function main(): Promise<void> {
             // up. sendAgentStatus updates lastSentAgentStatus so heartbeats
             // carry the new status instead of stomping it; the pane
             // reconcile corrects the rare case where the submit didn't take.
-            // Presumed, not observed: the server must not read this report as
-            // proof the paste landed (activeStatusAcksInjected) — the pending
-            // row stays "injected" until the JSONL echo or a hook-reported
-            // turn acks it, so a paste whose Enter never took is re-pended.
+            // Presumed, not observed: the pending row stays "injected" until
+            // its transcript echo settles it (messages.settleEchoedPending),
+            // so a paste whose Enter never took is detected by the healer.
             //
             // The report is owed to a DELIVERED submit only. verifyTmuxSubmitAfterPaste
             // files its verdict under the pane's session id; a stalled window or a
@@ -34702,8 +34701,8 @@ async function main(): Promise<void> {
             }
             // Restamp ts but keep the confirmed flag: markInjectedBestEffort registered the
             // entry pre-paste and may have already confirmed the status write. The paste
-            // was seen and submitted, so the entry is now vouchable and the server row
-            // gets its paste_verified stamp (a status ack may terminalize it from here).
+            // was seen and submitted, so the server row gets its paste_verified stamp
+            // (so the healer fails it visibly as unconfirmed if no echo arrives).
             injectedMessageTs.set(msg._id, {
               ts: Date.now(),
               conversationId: msg.conversation_id,

@@ -99,4 +99,83 @@ describe("explicit human resend of an unconfirmed tmux message", () => {
     expect(f.bodies).toEqual(["send the 5 photos"]);
     expect(echoes.echoed(delivery.messageId)).toBe(true);
   }, 15_000);
+
+  test("honors each server user_retried_at stamp at most once even when the server clock runs ahead", async () => {
+    const f = fixture();
+    f.state.menu = null;
+    const { journal, echoes } = tempStores();
+    const delivery = { messageId: "msg-skew", conversationId: "conv" };
+    f.hooks.prepare = () => prepareTmuxDelivery("target:0.0", delivery, paneQuery, async () => false, journal, { settleMs: 120_000 });
+
+    await f.injectViaTmux("target:0.0", "clock skew payload", "claude", { delivery, journal, echoes, receiptSettleMs: 120_000 });
+    expect(f.bodies).toEqual(["clock skew payload"]);
+
+    // Server clock is 20s ahead of this machine's local clock.
+    const skewedStamp = Date.now() + 20_000;
+    const emptyTranscript = async () => "";
+    for (let i = 0; i < 3; i++) {
+      f.state.history = "\nother";
+      await f.injectViaTmux("target:0.0", "clock skew payload", "claude", {
+        delivery,
+        journal,
+        echoes,
+        receiptSettleMs: 120_000,
+        userRetriedAt: skewedStamp,
+        readTranscript: emptyTranscript,
+      });
+    }
+    // Three passes with the same future retry stamp produce ONE re-paste, not three.
+    expect(f.bodies).toEqual(["clock skew payload", "clock skew payload"]);
+
+    // A second distinct Resend click (strictly newer server stamp) IS honored once.
+    f.state.history = "\nother2";
+    await f.injectViaTmux("target:0.0", "clock skew payload", "claude", {
+      delivery,
+      journal,
+      echoes,
+      receiptSettleMs: 120_000,
+      userRetriedAt: skewedStamp + 5_000,
+      readTranscript: emptyTranscript,
+    });
+    expect(f.bodies).toEqual(["clock skew payload", "clock skew payload", "clock skew payload"]);
+  }, 15_000);
+});
+
+describe("open-question menu answers settle explicitly", () => {
+  test("free-text answer to an open question with a write-in row settles delivered", async () => {
+    const f = fixture("tmux", true, null, true);
+    const { journal, echoes } = tempStores();
+    // Antigravity question menu with a write-in row ("3. Write-in...")
+    f.state.menu = "Which color?\n❯ 1. Red\n  2. Blue\n  3. Write-in...\nEnter to select · Esc to cancel";
+    const delivery = { messageId: "msg-writein", conversationId: "conv" };
+    // Simulate Antigravity opening its write-in field on key "3" (identified by `enter Submit · esc Back`)
+    f.hooks.input = (event: string) => {
+      if (event === "3") f.state.menu = "Which color?\n  3. Write-in...\n  Your answer:\nenter Submit · esc Back";
+      if (event === "Enter" && f.state.menu?.includes("enter Submit")) f.state.menu = null;
+    };
+
+    await f.injectViaTmux("target:0.0", "use a mix of both please", "antigravity", { delivery, journal, echoes });
+    expect(f.events).toContain("3");
+    expect(f.events).toContain("paste");
+    expect(f.statuses.some((s: any) => s.messageId === "msg-writein" && s.status === "delivered")).toBe(true);
+  }, 15_000);
+
+  test("free-text answer that declines a Claude AskUserQuestion menu settles delivered and registers echo", async () => {
+    const f = fixture("tmux", true, null, true);
+    const { journal, echoes } = tempStores();
+    // Claude AskUserQuestion menu ("Type something." synthetic row marks it as AUQ)
+    f.state.menu = "Which color?\n❯ 1. Red\n  2. Blue\n  3. Type something.\nEnter to select · Esc to cancel";
+    const delivery = { messageId: "msg-decline", conversationId: "conv" };
+    // Pressing Escape dismisses the menu back to the composer prompt
+    f.hooks.input = (event: string) => {
+      if (event === "Escape") f.state.menu = null;
+    };
+
+    await f.injectViaTmux("target:0.0", "use a mix of both please", "claude", { delivery, journal, echoes });
+    expect(f.events).toContain("Escape");
+    expect(f.bodies).toContain("use a mix of both please");
+    expect(f.statuses.some((s: any) => s.messageId === "msg-decline" && s.status === "delivered")).toBe(true);
+    const [stamped] = echoes.stamp("conv", [{ role: "user", content: "use a mix of both please", timestamp: Date.now(), messageUuid: "u-decline" }]);
+    expect(stamped.deliveryIds).toEqual(["msg-decline"]);
+  }, 15_000);
 });

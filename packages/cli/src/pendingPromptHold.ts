@@ -80,6 +80,7 @@ export function clearPromptHolds(): void {
   holds.clear();
   for (const failed of resumeFailures.values()) clearTimeout(failed.wake);
   resumeFailures.clear();
+  honoredDedupRetries.clear();
 }
 
 // A conversation whose resume keeps failing (another process runs the session,
@@ -186,6 +187,17 @@ export function setForcedPastDialog(messageId: string, forced: boolean, row?: { 
 
 export function userRetriedAt(messageId: string | undefined): number | undefined {
   return messageId ? userRetriedAtOf.get(messageId) : undefined;
+}
+
+// Server `user_retried_at` stamps already honored to bypass `injectedMessageTs`
+// dedup: comparing server stamps to server stamps avoids clock-skew loops.
+const honoredDedupRetries = new Map<string, number>();
+
+export function consumeUserRetryDedup(messageId: string, retriedAt: number | undefined): boolean {
+  if (typeof retriedAt !== "number" || (honoredDedupRetries.get(messageId) ?? -1) >= retriedAt) return false;
+  honoredDedupRetries.set(messageId, retriedAt);
+  if (honoredDedupRetries.size > 500) honoredDedupRetries.delete(honoredDedupRetries.keys().next().value!);
+  return true;
 }
 
 /**

@@ -2285,8 +2285,9 @@ export class SyncService {
     messageId: string;
     status: "pending" | "injected" | "delivered" | "failed" | "undeliverable";
     deliveredAt?: number;
-    // The paste was seen in the composer and the Enter accepted: the only
-    // "injected" a status ack may terminalize (managedSessions.ackableInjectedRow).
+    // The paste was seen in the composer and the Enter accepted: if no
+    // transcript echo arrives, the healer fails the row visibly as unconfirmed
+    // instead of re-typing it automatically.
     pasteVerified?: boolean;
   }): Promise<void> {
     return this.guarded(async () => {
@@ -2621,8 +2622,8 @@ export class SyncService {
           api_token: this.apiToken,
           ...(permissionMode ? { permission_mode: permissionMode } : {}),
           ...(openTasks ? { open_tasks: openTasks } : {}),
-          // The daemon's own post-injection presumption — painted, never taken
-          // as delivery proof (managedSessions.activeStatusAcksInjected).
+          // The daemon's own post-injection presumption — painted so the session
+          // reads live at once; agent status never proves delivery of a row.
           ...(presumed ? { presumed: true } : {}),
           ...(hibernatedAt !== undefined ? { hibernated_at: hibernatedAt } : {}),
           ...(settle?.sessionBoundary ? { session_boundary: true } : {}),
