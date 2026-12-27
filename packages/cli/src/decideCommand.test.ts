@@ -56,6 +56,14 @@ describe("cast decide --impact", () => {
   });
 });
 
+describe("cast decide --until", () => {
+  it("ls and show say an open card's time, and a closed card's no more", () => {
+    const until = { at: 10_000_000_000_000, then: "The booking lapses." };
+    expect(formatDecisionList([row({ until })], 2)).toContain("Without an answer: The booking lapses.");
+    expect(formatDecisionList([row({ until, status: "answered", answer_index: 0 })], 2)).not.toContain("Without an answer");
+  });
+});
+
 describe("cast decide edit/cancel target", () => {
   it("an explicit id always wins", () => {
     expect(pickDecisionTarget([], "k57abcdefghijklmnopqrstuv")).toEqual({ id: "k57abcdefghijklmnopqrstuv" });
