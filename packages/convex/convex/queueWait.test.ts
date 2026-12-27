@@ -299,3 +299,57 @@ describe("a delayed send reaches its target before its warning reaches the sende
     await s.write(async (db) => expect((await db.get(s.notice)).status).toBe("injected"));
   });
 });
+
+// Why the machine holds the queue, for the inbox (ct-119865): the reason of the
+// message that has waited longest, for as long as it is held.
+describe("the hold reason follows the head of the queue", () => {
+  const HOLD = "antigravity is not installed on this machine; start the conversation again to send it";
+  const reasonOf = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx: any) => (await ctx.db.get(s.conv)).pending_hold_reason ?? null);
+  const hold = (s: Awaited<ReturnType<typeof setup>>, id: any, reason: string | undefined) =>
+    s.write((db) => db.patch(id, { status: "pending", delivery_disposition_reason: reason }));
+
+  test("a held message names it, and its delivery clears it", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    expect(await reasonOf(s)).toBeNull();
+    await hold(s, id, HOLD);
+    expect(await reasonOf(s)).toBe(HOLD);
+    await s.settle(id);
+    await s.flag(false);
+    expect(await reasonOf(s)).toBeNull();
+  });
+
+  test("a later message's reason does not replace the oldest one's, and takes over once that is gone", async () => {
+    const s = await setup();
+    const first = await s.send(NOW, true);
+    const second = await s.send(NOW + MIN, true);
+    await hold(s, first, HOLD);
+    await hold(s, second, "this machine's disk is full");
+    expect(await reasonOf(s)).toBe(HOLD);
+    await s.settle(first);
+    expect(await reasonOf(s)).toBe("this machine's disk is full");
+  });
+
+  test("a message typed in at last, or whose hold was dropped, names nothing", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    await hold(s, id, HOLD);
+    await s.write((db) => db.patch(id, { delivery_disposition_reason: undefined }));
+    expect(await reasonOf(s)).toBeNull();
+    await hold(s, id, HOLD);
+    await s.write((db) => db.patch(id, { status: "injected", paste_verified_at: NOW + MIN }));
+    expect(await reasonOf(s)).toBeNull();
+  });
+
+  test("the same hold written again writes nothing on the conversation", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    await hold(s, id, HOLD);
+    const patched: string[] = [];
+    await s.t.run(async (ctx: any) => {
+      const db = makeQueueWaitDb({ ...ctx.db, get: ctx.db.get.bind(ctx.db), query: ctx.db.query.bind(ctx.db), patch: (x: any, f: any) => { patched.push(String(x)); return ctx.db.patch(x, f); } }, ctx.db);
+      await db.patch(id, { status: "pending", delivery_disposition_reason: HOLD });
+    });
+    expect(patched).toEqual([String(id)]);
+  });
+});

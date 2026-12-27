@@ -8988,6 +8988,7 @@ async function enrichInboxSessionRow(
     parked_wake_kind: conv.parked_wake_kind ?? null,
     pending_since: conv.pending_since ?? null, // how long its queue has waited, and a person's message in it (lib/queueWait.ts)
     person_waiting_since: conv.person_waiting_since ?? null,
+    pending_hold_reason: conv.pending_hold_reason ?? null,
     // What the dormant pin waits on (see schema), for the row's under-line.
     waiting_on: conv.waiting_on ?? null,
     // When the latest turn opened (see schema): a pin older than it parks nothing.
@@ -9146,6 +9147,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     parked_wake_kind: child.parked_wake_kind ?? null,
     pending_since: child.pending_since ?? null,
     person_waiting_since: child.person_waiting_since ?? null,
+    pending_hold_reason: child.pending_hold_reason ?? null,
     waiting_on: child.waiting_on ?? null,
     last_turn_at: child.last_turn_at ?? null,
     pin_predates_user_message: pinPredatesUserMessage(child),

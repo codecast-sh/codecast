@@ -14,7 +14,10 @@ import {
   stuckSendReach,
   STUCK_SEND_NOTIFY_DEADLINE_MS,
   DEAD_SESSION_REVIVE_WINDOW_MS,
+  UNCONFIRMED_ROW_TTL_MS,
+  UNSERVED_UNCONFIRMED_WAIT_MS,
   planDeadSessionRevive,
+  planUnservedInjectedHeal,
 } from "./pendingMessages";
 
 import { world } from "./sendWorld.testkit";
@@ -542,14 +545,43 @@ describe("settled recipient recovery end to end", () => {
     expect(await healAndNotifyStuckMessages(ctx as any, now + 600_000)).toMatchObject({ revived: 0, waiting: 1 });
   });
 
-  test("an old or exhausted message on a session with no live process keeps waiting", async () => {
+  test("an unrevivable injected row on a session with no live process clears instead of stranding has_pending_messages forever", async () => {
     const now = Date.now();
     const { ctx, db, tables } = world({ bobLive: false, now });
-    await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", body: "old" });
+    await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", body: "past 6h" });
     await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", body: "spent" });
     await db.patch(tables.pending_messages[0]._id, { status: "injected", created_at: now - DEAD_SESSION_REVIVE_WINDOW_MS });
     await db.patch(tables.pending_messages[1]._id, { status: "undeliverable", created_at: now - 600_000 });
-    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 0, waiting: 2 });
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 0, failedUnconfirmed: 1, waiting: 1 });
+    expect(await db.get(tables.pending_messages[0]._id)).toMatchObject({ status: "failed" });
+    expect((await db.get("convBob"))?.has_pending_messages).toBe(false);
+    expect(await db.get(tables.pending_messages[1]._id)).toMatchObject({ status: "undeliverable" });
+  });
+
+  test("an ancient (>24h) orphaned injected row on a dead session expires quietly to cancelled without waking its sender", async () => {
+    const now = Date.now();
+    const { ctx, db, tables } = world({ bobLive: false, now });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "ten days old" });
+    const msg = tables.pending_messages[0];
+    await db.patch(msg._id, { status: "injected", created_at: now - UNCONFIRMED_ROW_TTL_MS - 60_000 });
+
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 0, expiredUnconfirmed: 1, notified: 0 });
+    expect(await db.get(msg._id)).toMatchObject({ status: "cancelled" });
+    expect((await db.get("convBob"))?.has_pending_messages).toBe(false);
+    expect(tables.pending_messages.filter((r) => r.conversation_id === "convAlice")).toEqual([]);
+  });
+
+  test("planUnservedInjectedHeal", () => {
+    const now = 1_000_000_000_000;
+    expect(planUnservedInjectedHeal({ status: "pending", content: "hi", created_at: now - UNCONFIRMED_ROW_TTL_MS * 2 }, now)).toBe("skip");
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - 60_000 }, now)).toBe("skip");
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - 600_000 }, now)).toBe("skip"); // still eligible for dead-session revive
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - 600_000, dead_session_revived_at: now - 600_000 }, now)).toBe("skip");
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - 60 * 60_000, dead_session_revived_at: now - UNSERVED_UNCONFIRMED_WAIT_MS }, now)).toBe("fail_unconfirmed");
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - DEAD_SESSION_REVIVE_WINDOW_MS }, now)).toBe("fail_unconfirmed");
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - UNCONFIRMED_ROW_TTL_MS - 1 }, now)).toBe("expire_unconfirmed");
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - 60 * 60_000, paste_verified_at: now - UNSERVED_UNCONFIRMED_WAIT_MS }, now)).toBe("fail_unconfirmed");
+    expect(planUnservedInjectedHeal({ status: "injected", content: "hi", created_at: now - 60 * 60_000, paste_verified_at: now - 60_000 }, now)).toBe("skip");
   });
 
   test("planDeadSessionRevive", () => {

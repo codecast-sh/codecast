@@ -2422,6 +2422,7 @@ http.route({
         provider_key_pubkey,
         managed_provider_ids,
         cloud_agent_blocks: Array.isArray(cloud_agent_blocks) ? cloud_agent_blocks : undefined,
+        agent_clis: Array.isArray(body.agent_clis) ? body.agent_clis.filter((x: unknown): x is string => typeof x === "string").slice(0, 32) : undefined,
         settings,
         model_inventory,
         update_available: typeof update_available === "string" ? update_available : undefined,
