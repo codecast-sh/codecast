@@ -95,8 +95,6 @@ export function waitingByMachine<Row extends WaitRow & { owner_device_id?: strin
     // Cheap checks first: this walks every row the store holds.
     if (!row.has_pending && !row.last_role_is_user) return null;
     if (!mine.has(row.owner_device_id!)) return null;
-    // Work that reported itself done and has only a machine's note queued owes nobody a turn.
-    if (row.thread_state_status === "done" && row.person_waiting_since == null && keepsPinAt(row, now)) return null;
     return waitSinceAt(row, now);
   }, now);
 }
