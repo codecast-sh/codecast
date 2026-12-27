@@ -712,6 +712,50 @@ describe("each page's view", () => {
     expect(pushed).toEqual([]);
   });
 
+  // The bare Decisions page is Mine, whatever view it was last left on, so a
+  // layout holds the view on screen and not that last one.
+  it("a layout saved or updated on the Decisions page reopens on the view it showed", () => {
+    const TEAM = { tab: "team", owner: "user:u2" };
+    const tabAt = (path: string, layout?: unknown) =>
+      useInboxStore.setState({ tabs: [{ id: "t", title: "", path, createdAt: 0, layout }], activeTabId: "t", workspace: createWorkspace(), clientState: { ui: { decision_view: TEAM } } } as any);
+    const split = (path: string) => ({ type: "split", id: "b", dir: "row", sizes: [50, 50], children: [{ type: "leaf", id: "l", path }, { type: "leaf", id: "r", path: "/inbox" }] });
+    const save = saving();
+    const update = useInboxStore.getState().updateSavedView;
+    let updated: any;
+    useInboxStore.setState({ updateSavedView: (_id: string, fields: any) => { updated = fields.prefs; } } as any);
+    const reopened = (snap: any) => {
+      const pushed: string[] = [];
+      switchToWorkbench(snap, { push: (p) => { pushed.push(p); } }, "/tasks");
+      return pushed;
+    };
+    for (const [address, path, back] of [
+      ["/decisions", "/decisions", "/decisions"],
+      ["/decisions?tab=team&owner=user:u2", "/decisions", "/decisions?tab=team&owner=user:u2"],
+      ["/decisions/sd-1?tab=team&owner=user:u2", "/decisions/sd-1", "/decisions/sd-1?tab=team&owner=user:u2"],
+    ]) {
+      tabAt(address);
+      useInboxStore.getState().saveWorkbench("Deciding", path);
+      useInboxStore.getState().updateWorkbench("w", path);
+      for (const snap of [save.prefs(), updated]) {
+        tabAt("/tasks");
+        expect(reopened(snap)).toEqual([back]);
+      }
+    }
+    // Split, the Decisions pane out of focus.
+    for (const address of ["/decisions", "/decisions?tab=team&owner=user:u2"]) {
+      tabAt("/inbox", split(address));
+      useInboxStore.getState().saveWorkbench("Deciding", "/inbox");
+      useInboxStore.getState().updateWorkbench("w", "/inbox");
+      for (const snap of [save.prefs(), updated]) {
+        tabAt("/inbox");
+        switchToWorkbench(snap, { push: () => {} }, "/inbox");
+        expect((useInboxStore.getState().tabs[0] as any).layout.children.map((l: any) => l.path)).toEqual([address, "/inbox"]);
+      }
+    }
+    useInboxStore.setState({ tabs: [], activeTabId: null, updateSavedView: update } as any);
+    save.done();
+  });
+
   // A pinned Priorities pane beside the inbox: the layout's view must reach the
   // pane, which reads its own address, and the split must survive the switch.
   it("on a split stage, a switch keeps every pane and reopens each view page's pane at its bare address", () => {

@@ -2,7 +2,7 @@ import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { surfaceForPath, type SurfaceKind } from "../store/workspace";
 import { ADDRESS_VIEW_PAGES, pathOnly, captureStage, snapshotViews, type WorkbenchSnapshot } from "../store/workbench";
 import { countLeaves, leavesOf } from "../store/stageSplit";
-import { decisionsHref } from "./decisions/decisionRows";
+import { decisionView, isDecisionsPath, viewFields, withView } from "./decisions/decisionRows";
 import { isInboxRoute } from "./inboxRouting";
 import { stageRepointLeaves, stageRestore } from "./stage";
 
@@ -19,7 +19,8 @@ function sameSurface(a: SurfaceKind, b: SurfaceKind): boolean {
  *  the layout restored. The Decisions page opens on Mine at its bare address,
  *  so the view a layout holds goes in the address. */
 function restoredViewPath(page: string, snap: WorkbenchSnapshot): string {
-  return page === "/decisions" ? decisionsHref(snapshotViews(snap).decision_view as Parameters<typeof decisionsHref>[0]) : page;
+  if (!isDecisionsPath(pathOnly(page))) return page;
+  return withView(page, viewFields(decisionView((snapshotViews(snap).decision_view ?? {}) as Parameters<typeof decisionView>[0])));
 }
 
 /** A layout's place in the viewer's order. The client key outlives the swap

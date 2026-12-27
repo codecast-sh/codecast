@@ -133,6 +133,15 @@ export function addressedFields(params: { get: (key: string) => string | null } 
   return out;
 }
 
+/** The Decisions page or a page under it (a decision opened from the list). */
+export const isDecisionsPath = (pathname: string | null | undefined): boolean => pathname === "/decisions" || !!pathname?.startsWith("/decisions/");
+
+/** The list view a whole address names; none off the Decisions page, where the same params mean other things. */
+export function addressedView(address: string): Record<string, string> {
+  const [path, query = ""] = address.split("#")[0].split("?");
+  return isDecisionsPath(path) ? addressedFields(new URLSearchParams(query)) : {};
+}
+
 /** An address with the list's view on it: `/decisions` or a decision opened beside the list. Every view field it
  *  already named gives way to `fields`; its other params stay. */
 export function withView(href: string, fields: Record<string, string>): string {

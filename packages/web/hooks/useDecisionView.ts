@@ -9,9 +9,11 @@
 import { useCallback, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useInboxStore } from "../store/inboxStore";
+import { useActiveTabAddress } from "../src/compat/shellTab";
+import { useTabContext } from "../lib/tabParams";
 import { sharePageUrl } from "../lib/utils";
 import { VIEW_ID_KEY } from "../lib/savedViews";
-import { addressedFields, decisionsHref, decisionView, shownPrefs, viewFields, withView, type DecisionView } from "../lib/decisions/decisionRows";
+import { addressedView, decisionsHref, decisionView, isDecisionsPath, shownPrefs, viewFields, withView, type DecisionView } from "../lib/decisions/decisionRows";
 
 export type DecisionViewState = {
   view: DecisionView;
@@ -23,14 +25,18 @@ export type DecisionViewState = {
   shareUrl: () => string;
 };
 
-const NO_FIELDS: Record<string, string> = {};
+const decisionsAddress = (address: string) => (isDecisionsPath(address.split(/[?#]/)[0]) ? address : "");
 
-/** The list view this address names: on the Decisions page or a decision opened from it. Any other page's params are its own. */
+/** The list view this address names: on the Decisions page or a decision opened from it. Any other page's params are
+ *  its own. Outside every pane (the sidebar) it is the active tab's address: a move inside a tab never reaches the
+ *  router's params. */
 export function useAddressedDecisionView(): Record<string, string> {
+  const inPane = !!useTabContext();
   const params = useSearchParams();
   const pathname = usePathname();
-  const here = pathname === "/decisions" || !!pathname?.startsWith("/decisions/");
-  return useMemo(() => (here ? addressedFields(params) : NO_FIELDS), [here, params]);
+  const tabAddress = useActiveTabAddress(decisionsAddress);
+  const address = !inPane && tabAddress !== null ? tabAddress : `${pathname}?${params ?? ""}`;
+  return useMemo(() => addressedView(address), [address]);
 }
 
 /** The stored fields the Decisions page shows at this address (what the sidebar lights a saved view by). */
