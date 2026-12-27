@@ -27,6 +27,7 @@ import { QueueEmpty, type LastClosed } from "./QueueEmpty";
 import { cardOutcome, settledAgo } from "./ChangeCardView";
 
 import { api as _api } from "@codecast/convex/convex/_generated/api";
+import { untilSig } from "@codecast/shared/contracts/decisionUntil";
 import { FeatureUpsell } from "../agentFeatures/FeatureUpsell";
 import { modernButton } from "../ui/modernLook";
 const api = _api as any;
@@ -35,7 +36,7 @@ const api = _api as any;
 // no session and counts on no badge (isStackedAsk), but it is still theirs to
 // steer: it lists here in its own group.
 const pendingWhere = (d: SessionDecisionItem) => d.status === "pending" && inViewerQueue(d);
-const pendingSig = (d: SessionDecisionItem) => `${d.blocking}:${d.created_at}:${d.updated_at ?? 0}:${d.stack_id ?? ""}:${d.holder_key ?? ""}:${d.task_id ?? ""}:${d.asked_user_ids?.join(",") ?? ""}`;
+const pendingSig = (d: SessionDecisionItem) => `${d.blocking}:${d.created_at}:${d.updated_at ?? 0}:${d.stack_id ?? ""}:${d.holder_key ?? ""}:${d.task_id ?? ""}:${d.asked_user_ids?.join(",") ?? ""}:${untilSig(d.until)}`;
 const handledSig = (d: HandledDecisionItem) => `${d.status}:${d.resolved_at ?? 0}`;
 const answeredWhere = (d: SessionDecisionItem) => d.status === "answered" && !!d.resolved_at;
 const answeredSig = (d: SessionDecisionItem) => `${d.resolved_at ?? 0}:${d.answer_index ?? ""}`;
