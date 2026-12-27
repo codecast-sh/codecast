@@ -273,6 +273,21 @@ function encodedForms(value: string): string[] {
 const prefixKey = (s: string, i: number) =>
   (Math.imul(Math.imul(Math.imul(s.charCodeAt(i), 31) + s.charCodeAt(i + 1), 31) + s.charCodeAt(i + 2), 31) + s.charCodeAt(i + 3)) & 0x3fffffff;
 
+/** Which of `forms` stand anywhere in `text`, in one walk of it: searching it for each form in turn takes the square of
+ *  their number, and with tens of thousands of values held the daemon's loop for seconds at every rebuild. */
+function standingIn(text: string, forms: string[]): Set<string> {
+  const byKey = new Map<number, string[]>();
+  for (const form of new Set(forms)) {
+    const key = prefixKey(form, 0);
+    const list = byKey.get(key);
+    if (list) list.push(form);
+    else byKey.set(key, [form]);
+  }
+  const found = new Set<string>();
+  for (let i = 0; i < text.length; i++) for (const form of byKey.get(prefixKey(text, i)) ?? []) if (text.startsWith(form, i)) found.add(form);
+  return found;
+}
+
 export function buildMatcher(values: KnownValue[]): KnownValueMatcher {
   const byValue = new Map<string, string | undefined>();
   const fromVault = new Set<string>();
@@ -283,12 +298,15 @@ export function buildMatcher(values: KnownValue[]): KnownValueMatcher {
     if (!byValue.has(value) || (byValue.get(value) === undefined && name)) byValue.set(value, name);
   }
   const markers = ["[redacted:known]", ...new Set([...byValue.values()].map(markerFor))].join("\n");
-  for (const value of byValue.keys()) if (markers.includes(value)) byValue.delete(value);
+  const formsOf = new Map([...byValue.keys()].map((value) => [value, textForms(value, fromVault.has(value))]));
+  // A form that stands in a marker is not looked for, or redacting a text twice would redact its markers.
+  const inMarkers = standingIn(markers, [...formsOf.values()].flat());
+  for (const value of byValue.keys()) if (inMarkers.has(value)) byValue.delete(value);
   const buckets = new Map<number, Entry[]>();
   let minLength = Infinity;
   for (const [value, name] of byValue) {
-    for (const form of textForms(value, fromVault.has(value))) {
-      if (form !== value && markers.includes(form)) continue;
+    for (const form of formsOf.get(value)!) {
+      if (inMarkers.has(form)) continue;
       const key = prefixKey(form, 0);
       const list = buckets.get(key) ?? [];
       list.push({ value: form, marker: markerFor(name), name });

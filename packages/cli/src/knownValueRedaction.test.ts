@@ -146,6 +146,27 @@ describe("matcher", () => {
     expect(redactKnownValues(once)).toBe(once);
   });
 
+  test("a value that stands in any name's marker is not looked for, and another with the same encoded form keeps its own name", () => {
+    const m = buildMatcher([{ value: "billing_key9", name: "OTHER" }, { value: "opaque-Pw-7731xyz", name: "acme_billing_key9_live" }, { value: "a+b/c-Q7731", name: "FIRST", vault: true }]);
+    expect(redactWithMatcher("billing_key9 opaque-Pw-7731xyz a%2Bb%2Fc-Q7731", m)).toBe("billing_key9 [redacted:known:acme_billing_key9_live] [redacted:known:FIRST]");
+    expect(m.size).toBe(2);
+  });
+
+  test("loading grows with the number of values, not with its square", () => {
+    const load = (n: number) => {
+      const many = Array.from({ length: n }, (_, i) => ({ name: `demo${i}`, value: `made-up-${i}-Start-55qz71`, vault: true }));
+      // The fastest of a few: a busy machine slows some of them down, never speeds one up.
+      return Math.min(...Array.from({ length: 4 }, () => {
+        const t0 = performance.now();
+        expect(buildMatcher(many).size).toBe(n);
+        return performance.now() - t0;
+      }));
+    };
+    load(5_000); // warm up
+    // Four times the values: about 4 times the time, and about 16 when each value is searched for on its own.
+    expect(load(20_000) / load(5_000)).toBeLessThan(10);
+  }, 60_000);
+
   test("pass-through when no store is active", () => {
     expect(redactKnownValues("opaque-Pw-7731xyz")).toBe("opaque-Pw-7731xyz");
   });
