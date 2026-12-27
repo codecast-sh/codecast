@@ -74,6 +74,8 @@ import { RUN_OPTION, RUN_OPTIONS, parseRunCommand } from "@codecast/shared/contr
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
+import { invalidUntil, nextUntil, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
+import { tellSooner, untilInput } from "./lib/cardUntil";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
 import { settlePersonWaitCard } from "./lib/personWait";
@@ -1157,6 +1159,7 @@ export type AskArgs = {
   /** How much getting it answered matters, 1-5, and the one-line why (shared/contracts/decisionImpact.ts). */
   impact?: number;
   impact_reason?: string;
+  until?: UntilInput;
   kind?: DecisionKind;
   category?: string;
   doc_md?: string;
@@ -1224,7 +1227,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   if (parsedRun && "error" in parsedRun) return { error: parsedRun.error };
   if (parsedRun) args = { ...args, options: RUN_OPTIONS.map((o) => ({ ...o })), kind: "single", form: undefined, default_option: undefined, blocking: true };
   const kind: DecisionKind = args.kind ?? "single";
-  const shapeError = validateShape(kind, args) ?? invalidImpact(args.impact) ?? (await missingOptionPage(ctx, args.options));
+  const shapeError = validateShape(kind, args) ?? invalidImpact(args.impact) ?? invalidUntil(args.until, Date.now()) ?? (await missingOptionPage(ctx, args.options));
   if (shapeError) return { error: shapeError };
 
   const asking = await writingSessionOfRef(ctx, args.session_id, auth.userId);
@@ -1346,6 +1349,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       default_option: args.default_option,
       impact: args.impact ?? existing.impact,
       impact_reason: args.impact !== undefined ? args.impact_reason : existing.impact_reason,
+      until: nextUntil(existing.until, args.until),
       kind,
       category,
       category_proposed: args.category,
@@ -1364,6 +1368,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       project_path: conversation.project_path,
     });
     if (checked && await runOfStation(ctx, conversation)) await stopReplacedReaders(ctx, existing);
+    await tellSooner(ctx, existing, nextUntil(existing.until, args.until), now);
     const open_pages = await takeCardPages(ctx, existing._id, existing);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
@@ -1413,7 +1418,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     silent: args.silent || undefined,
     ...(trialProject ? { trial: true } : {}),
     default_option: args.default_option,
-    ...(args.impact !== undefined ? { impact: args.impact, impact_reason: args.impact_reason } : {}),
+    ...(args.impact !== undefined ? { impact: args.impact, impact_reason: args.impact_reason } : {}), until: nextUntil(undefined, args.until),
     status: checked ? "checking" : "pending",
     ...(checked ? { check_version: 1, readers: [], checks: [] } : {}),
     task_id: task?._id,
@@ -1483,6 +1488,7 @@ export const ask = mutation({
     default_option: v.optional(v.number()),
     impact: v.optional(v.number()),
     impact_reason: v.optional(v.string()),
+    until: v.optional(untilInput),
     kind: v.optional(kindValidator),
     category: v.optional(v.string()),
     doc_md: v.optional(v.string()),
@@ -1552,6 +1558,7 @@ export const edit = mutation({
     category: v.optional(v.string()),
     impact: v.optional(v.number()),
     impact_reason: v.optional(v.string()),
+    until: v.optional(v.union(v.null(), untilInput)), // null takes it off
     // `cast decide edit --reply -`: the presenter's answer to the last readers' findings, handed to the next ones.
     check_reply: v.optional(v.string()),
     // The editor starts the card's readers when the edit needs them, as for `ask`.
@@ -1580,7 +1587,7 @@ export const edit = mutation({
     const kind = (args.kind ?? row.kind ?? "single") as DecisionKind;
     const form = args.form ?? row.form;
     let defaultOption = args.clear_default ? undefined : args.default_option ?? row.default_option;
-    const shapeError = validateShape(kind, { question, options, default_option: defaultOption, form, card: args.card }) ?? invalidImpact(args.impact) ?? (await missingOptionPage(ctx, options));
+    const shapeError = validateShape(kind, { question, options, default_option: defaultOption, form, card: args.card }) ?? invalidImpact(args.impact) ?? invalidUntil(args.until, now) ?? (await missingOptionPage(ctx, options));
     if (shapeError) return { error: shapeError };
     // A proposal's decision keeps answers that can settle it (expectationsApply.proposalToAsk).
     if (args.options && (await ctx.db.query("expectation_proposals").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first())) {
@@ -1607,7 +1614,7 @@ export const edit = mutation({
     if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug ?? row.report_slug, ...options.map((o) => o.page_slug)], now);
     const followed = await followOptions(ctx, row, options, now);
     // A read card whose words change, or whose presenter answers its readers, is a new version read again (rereadOnEdit).
-    const { reread, fields: readFields } = rereadOnEdit(row, args);
+    const { reread, fields: readFields } = rereadOnEdit(row, args), until = nextUntil(row.until, args.until);
     // Readers' rewrites (decisionReexplain.ts) were of the old question, options or words.
     if (args.context_md !== undefined || args.question !== undefined || args.options !== undefined) await clearReexplains(ctx, row._id);
     await ctx.db.patch(row._id, {
@@ -1626,12 +1633,14 @@ export const edit = mutation({
       category_proposed: proposed,
       // A new score replaces the old one and its why; a why alone rewrites only the why.
       ...(args.impact !== undefined ? { impact: args.impact, impact_reason: args.impact_reason } : args.impact_reason !== undefined ? { impact_reason: args.impact_reason } : {}),
+      until,
       ...(docId ? { doc_id: docId } : {}),
       ...(task ? { task_id: task._id, station: args.station ?? task.status_id ?? task.status } : args.station ? { station: args.station } : {}),
       ...joined,
       updated_at: now,
     });
     if (reread && await runOfStation(ctx, await ctx.db.get(row.conversation_id))) await stopReplacedReaders(ctx, row);
+    await tellSooner(ctx, row, until, now);
     const open_pages = await takeCardPages(ctx, row._id, row);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
@@ -2720,7 +2729,7 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
     const askerGone = queued && (await askerEnded(ctx, viewerId, r, ended));
     // Re-explain (decisionReexplain.ts): the viewer's own rewrite, never another reader's.
     const reexplain = r.status === "pending" ? await viewerReexplain(ctx, r, viewerId) : null;
-    out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...park, problem_severity: worst });
+    out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...park, until: r.until ?? null, problem_severity: worst });
   }
   return out;
 }
