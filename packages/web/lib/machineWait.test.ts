@@ -92,10 +92,10 @@ describe("the line for a machine", () => {
     const quiet = { has_pending: false, pending_since: null, last_role_is_user: true, session_id: "0b6e2c1a-uuid", last_turn_at: NOW - 5 * HOUR, thread_state_at: NOW - 5 * HOUR + MIN };
     const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...quiet, ...over })], new Set(["mac"]), NOW);
     for (const thread_state_status of ["done", "dormant", "blocked"]) expect(waiting({ thread_state_status })).toEqual([]);
-    // Still mid turn by its own word, pinned before a later turn, or with a message queued: it waits.
+    // Still mid turn by its own word, pinned before a later turn, or with a person's message queued: it waits.
     expect(waiting({ thread_state_status: "working" })).toHaveLength(1);
     expect(waiting({ thread_state_status: "done", thread_state_at: NOW - 6 * HOUR })).toHaveLength(1);
-    expect(waiting({ thread_state_status: "done", has_pending: true, pending_since: NOW - HOUR })).toHaveLength(1);
+    expect(waiting({ thread_state_status: "done", has_pending: true, pending_since: NOW - HOUR, person_waiting_since: NOW - HOUR })).toHaveLength(1);
   });
 
   test("a message sent moments ago is not listed beside one that is stuck", () => {
