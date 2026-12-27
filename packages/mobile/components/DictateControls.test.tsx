@@ -208,10 +208,8 @@ test('hidden unless the person turned dictation on', async () => {
   setStore({ currentUser: { _id: 'u1', dictation_enabled: false } });
   const m = await mount();
   expect(m.byLabel('Dictate')).toEqual([]);
-  expect(m.byLabel('Dictation settings')).toEqual([]);
   await m.act(() => setStore({ currentUser: { _id: 'u1', dictation_enabled: true } }));
   expect(m.byLabel('Dictate').length).toBe(1);
-  expect(m.byLabel('Dictation settings').length).toBe(1);
 });
 
 test('the mic turns into Cancel (Send finishes), and the words stream in at the caret', async () => {
@@ -375,10 +373,6 @@ test("a team without OpenAI under its BAA gets a dimmed mic that says why", asyn
   // Whole, in a dialog: the sentence is longer than the one-line notice bar.
   // Not "off": the person's own switch is on; the team is what stops it.
   expect(alerts.map((a) => [a.title, a.message, a.buttons])).toEqual([["Dictation isn't available", why, undefined]]);
-  // The chevron stays, dimmed with the mic, and says the same.
-  await m.press('Dictation settings');
-  expect(sheets).toEqual([]);
-  expect(alerts.map((a) => a.message)).toEqual([why, why]);
 });
 
 test("the touchable stand-in decides disabled as React Native's own TouchableOpacity does", () => {
@@ -388,19 +382,6 @@ test("the touchable stand-in decides disabled as React Native's own TouchableOpa
   expect(src).toContain("disabled: this.props.disabled ?? this.props['aria-disabled'] ?? this.props.accessibilityState?.disabled,");
   expect(touchableDisabled({ accessibilityState: { disabled: true } })).toBe(true);
   expect(touchableDisabled({ disabled: false, accessibilityState: { disabled: true } })).toBe(false);
-});
-
-test('the chevron picks the language, kept on this device', async () => {
-  const m = await mount('');
-  await m.press('Dictation settings');
-  const first = sheets.at(-1)!;
-  expect(first.title).toBe('Dictation settings');
-  expect(first.items.find((i) => i.selected)?.label).toBe('Auto');
-  await m.act(() => first.items.find((i) => i.label === 'Japanese')!.onPress());
-  expect([...secure.values()]).toEqual(['ja']);
-  expect(m.byLabel('Dictation settings')[0]!.props.accessibilityValue).toEqual({ text: 'Japanese' });
-  await m.press('Dictation settings');
-  expect(sheets.at(-1)!.items.find((i) => i.selected)?.label).toBe('Japanese');
 });
 
 test('Cancel puts a selection back as a selection, and the next words replace it', async () => {
@@ -497,13 +478,14 @@ function expectClear(rects: ReturnType<typeof targets>) {
 
 test('every target is 44pt and none overlaps its neighbour, send included', async () => {
   const m = await mount('');
-  const idle = targets(m, ['Dictate', 'Dictation settings']);
+  const idle = targets(m, ['Dictate']);
   expectClear(idle);
   await m.press('Dictate');
   const recording = targets(m, ['Cancel dictation']);
   expectClear(recording);
-  // ✕ lands where the mic was, and send does not move.
-  expect(recording.map((r) => [r.label, r.left, r.right])).toEqual([['Cancel dictation', 2, 46], ['Send', 90, 134]]);
+  // ✕ lands where the mic was, send does not move, and a gap no target owns
+  // keeps a thumb aimed at the mic off send.
+  expect(recording.map((r) => [r.label, r.left, r.right])).toEqual([['Cancel dictation', 2, 46], ['Send', 58, 102]]);
   expect(idle.at(-1)).toEqual(recording.at(-1));
   // The live dot shows while listening and changes nothing beside it.
   expect(m.byLabel('Microphone on').length).toBe(1);
@@ -606,10 +588,10 @@ test('under Reduce Motion the dot holds still, and follows the setting as it cha
 
 test('blocked keeps the same row: nothing beside it moves', async () => {
   const open = await mount('');
-  const idle = targets(open, ['Dictate', 'Dictation settings']);
+  const idle = targets(open, ['Dictate']);
   await open.act(() => setStore({ teams: [{ _id: 't1', name: 'Clinic', policy: { regulated_data: true } }], clientState: { ui: { active_team_id: 't1' } } }));
   const m = await mount('');
-  const blocked = targets(m, ['Dictate', 'Dictation settings']);
+  const blocked = targets(m, ['Dictate']);
   expectClear(blocked);
   expect(blocked).toEqual(idle);
 });
