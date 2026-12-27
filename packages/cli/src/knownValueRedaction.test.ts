@@ -154,7 +154,7 @@ describe("matcher", () => {
 
   test("loading grows with the number of values, not with its square", () => {
     const load = (n: number) => {
-      const many = Array.from({ length: n }, (_, i) => ({ name: `demo${i}`, value: `made-up-${i}-Start-55qz71`, vault: true }));
+      const many = Array.from({ length: n }, (_, i) => ({ name: `demo${i}`, value: `made-up-${i}-Start-55qz71`, vault: true as const }));
       // The fastest of a few: a busy machine slows some of them down, never speeds one up.
       return Math.min(...Array.from({ length: 4 }, () => {
         const t0 = performance.now();
