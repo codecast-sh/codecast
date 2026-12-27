@@ -114,8 +114,6 @@ import {
   canTeamMemberReadSummary,
   canOwnerOrTeamAccess,
   checkConversationAccess,
-  conversationAccessMemo,
-  teamReadLevelMemo,
   isConversationTeamVisible,
   createTeamFeedFilter,
   resolveTeamForPath,
@@ -134,7 +132,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
-import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary, prStatusOverlay, rememberSessionId, stampPrStatus } from "./lib/access";
+import { activeTeamMembershipFor, canAccessConversation, conversationAccessMemo, isExpiredTemporary, prStatusOverlay, rememberSessionId, stampPrStatus, teamReadLevelMemo } from "./lib/access";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
