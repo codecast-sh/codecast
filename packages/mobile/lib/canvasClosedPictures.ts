@@ -1,7 +1,7 @@
 // A canvas's closed pictures on the phone: its document may load no outside
-// address, so each one's address is swapped for the picture's own bytes, or for
+// address, so each one's source is swapped for the picture's own bytes, or for
 // a grey box with the words people without access see everywhere else.
-import type { ClosedPicture } from '@codecast/web/lib/closedPictures';
+import { closedPictureOf, type ClosedPicture } from '@codecast/web/lib/closedPictures';
 
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
@@ -10,13 +10,25 @@ function standIn(words: string, colors: { surface: string; text: string }): stri
   return `data:image/svg+xml,${encodeURIComponent(svg).replace(/'/g, '%27')}`;
 }
 
-/** `html` with every closed picture address in `addresses` replaced by what may be drawn for it. */
-export function fillClosedPictures(html: string, addresses: readonly string[], pictures: readonly ClosedPicture[], colors: { surface: string; text: string }): string {
-  return addresses.reduce((out, address, i) => {
-    const picture = pictures[i];
+const IMG = /<img\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
+const SRC = /(\ssrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+
+/** The closed pictures `html` draws, each once. One that is only linked or written out stays as it is. */
+export function closedPicturesDrawn(html: string): string[] {
+  const tokens = [...html.matchAll(IMG)].map(([img]) => { const m = img.match(SRC); return closedPictureOf(m?.[2] ?? m?.[3] ?? m?.[4]); });
+  return [...new Set(tokens.filter((token): token is string => !!token))];
+}
+
+/** `html` with the source of every closed picture it draws replaced by what may be drawn for it. */
+export function fillClosedPictures(html: string, tokens: readonly string[], pictures: readonly ClosedPicture[], colors: { surface: string; text: string }): string {
+  if (!tokens.length) return html;
+  return html.replace(IMG, (img) => img.replace(SRC, (whole, name, double, single, bare) => {
+    const token = closedPictureOf(double ?? single ?? bare);
+    if (!token) return whole;
+    const picture = pictures[tokens.indexOf(token)];
     const src = picture?.state === 'ready'
       ? picture.url
       : standIn(!picture || picture.state === 'loading' ? 'Loading picture' : picture.state === 'failed' ? 'This picture could not be loaded' : 'This picture is only for people in its workspace', colors);
-    return out.split(address).join(src);
-  }, html);
+    return `${name}"${src}"`;
+  }));
 }

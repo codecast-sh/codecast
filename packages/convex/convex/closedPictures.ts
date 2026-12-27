@@ -30,12 +30,16 @@ const byToken = (ctx: { db: any }, token: string): Promise<Doc<"closed_pictures"
  * session follow, and by choice not the one for reading the session: a teammate
  * who gets only its summary still opens a picture they hold the address of.
  * The promise is "people of the workspace", and a picture posted in a task
- * would otherwise stay grey for the colleagues reading that task.
+ * would otherwise stay grey for the colleagues reading that task. An owner of
+ * the session opens it too, also in a private one: the session was handed to
+ * them to steer, and they read every word around the picture.
  */
 async function mayOpen(ctx: { db: any }, userId: Id<"users">, picture: Doc<"closed_pictures">): Promise<boolean> {
-  if (isExpiredTemporary(await ctx.db.get(picture.conversation_id))) return false;
+  const session: Doc<"conversations"> | null = await ctx.db.get(picture.conversation_id);
+  if (isExpiredTemporary(session)) return false;
   const stamp = await accessStampFor(ctx, "closed_pictures", picture);
-  return authorizedFor(stamp, String(userId), await heldKeysFor(ctx, userId));
+  if (authorizedFor(stamp, String(userId), await heldKeysFor(ctx, userId))) return true;
+  return !!session && (await checkConversationAccess(ctx as any, userId, session)) === "owner";
 }
 
 export const isClosed = internalQuery({

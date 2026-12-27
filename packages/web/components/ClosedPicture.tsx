@@ -8,9 +8,7 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useClosedPicture } from "../hooks/useClosedPicture";
 import { useOnScreen } from "../hooks/useOnScreen";
 import { useT } from "../hooks/useI18n";
-import { closedPictureOf, type ClosedPicture } from "../lib/closedPictures";
-
-const signInHref = () => `/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+import { closedPictureOf, signInHref, type ClosedPicture } from "../lib/closedPictures";
 
 /** What stands where a closed picture would be. The caption stays: the writer's words are part of the message, not of the picture. */
 export function ClosedPictureBox({ picture, caption, address, onRetry }: { picture: ClosedPicture; caption?: string; address?: string; onRetry?: () => void }) {

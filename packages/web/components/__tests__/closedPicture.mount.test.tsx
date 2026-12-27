@@ -133,7 +133,7 @@ test("an ordinary picture is drawn from its own address, untouched", async () =>
   expect(asked).toEqual([]);
 });
 
-test("in a canvas or a doc the picture is filled in, or its box, and leaves on release", async () => {
+test("in a canvas the picture is filled in, or its box, and leaves on release", async () => {
   const [mine, open] = [address(next++), "https://convex.codecast.sh/api/storage/1"];
   box.insertAdjacentHTML("beforeend", `<div id="c"><img src="${mine}"><img src="${open}"></div>`);
   const canvas = box.querySelector("#c")!;
@@ -146,5 +146,16 @@ test("in a canvas or a doc the picture is filled in, or its box, and leaves on r
 
   canvas.innerHTML = `<img src="${mine}">`;
   hydrateClosedPictures(canvas, "https://server.test", null);
-  expect(canvas.textContent).toBe("This picture is only for people in its workspace");
+  expect(canvas.textContent).toContain("This picture is only for people in its workspace");
+  expect(canvas.querySelector("a")!.getAttribute("href")).toBe("/login?return_to=" + encodeURIComponent("/conversation/abc?share=1"));
+
+  answer = { status: 502 };
+  canvas.innerHTML = `<p><img alt="chart" src="${address(next++)}"></p>`;
+  hydrateClosedPictures(canvas, "https://server.test", jwt);
+  await scrollTo();
+  expect(canvas.textContent).toContain("could not be loaded");
+  answer = { status: 200, body: "png" };
+  await act(async () => { canvas.querySelector("button")!.click(); await new Promise((r) => setTimeout(r, 5)); });
+  expect(canvas.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
+  expect(canvas.textContent).toBe("");
 });

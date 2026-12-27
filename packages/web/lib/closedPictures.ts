@@ -17,6 +17,9 @@ export const webOrigin = (): string | null => (typeof window === "undefined" ? n
 /** The token when `src` is a closed picture's address, null for an ordinary picture. */
 export const closedPictureOf = (src: string | null | undefined): string | null => closedPictureToken(src, webOrigin());
 
+/** Where someone signed out goes from a picture's box, and comes back from. */
+export const signInHref = () => `/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+
 const LOADING: ClosedPicture = { state: "loading" };
 export const SIGNED_OUT: ClosedPicture = { state: "signed-out" };
 

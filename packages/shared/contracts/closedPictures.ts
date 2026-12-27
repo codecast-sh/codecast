@@ -33,8 +33,13 @@ export function closedPictureToken(address: string | null | undefined, origin?: 
   return own ? m[2].toLowerCase() : null;
 }
 
+// A whole address: a token that runs on, has a file's extension or a further
+// path is some other address, and so is a bare /i/ with a path or host before it.
+const IN_TEXT = /(https?:\/\/[^\s"'<>()\[\]\\]+)?\/i\/[0-9a-f]{32}(?![\w%-]|\.\w|\/[\w.%-])/gi;
+const STARTS_A_PATH = /[\s"'`=(,;>\[]/;
+
 /** Every closed picture address a text names, each once, as written. */
 export function closedPictureAddresses(text: string, origin?: string | null): string[] {
-  const found = text.match(/(?:https?:\/\/[^\s"'<>()\[\]\\]+)?\/i\/[0-9a-f]{32}(?![0-9a-z])/gi) ?? [];
-  return [...new Set(found)].filter((address) => closedPictureToken(address, origin));
+  const found = [...text.matchAll(IN_TEXT)].filter((m) => m[1] || !m.index || STARTS_A_PATH.test(text[m.index - 1]));
+  return [...new Set(found.map((m) => m[0]))].filter((address) => closedPictureToken(address, origin));
 }
