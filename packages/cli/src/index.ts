@@ -161,6 +161,7 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
+import { foreignDaemonService, ownsDaemonService } from "./daemonService.js";
 import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
@@ -1005,7 +1006,7 @@ function getLaunchdDaemonPid(): number | null {
  */
 function systemdDaemon(action: "start" | "stop"): boolean {
   const unit = findSystemDaemonUnit();
-  if (!unit) return false;
+  if (!unit || !ownsDaemonService()) return false;
   // A shared box's own-file switch: no sudo. On stop the daemon still has to
   // exit (stopDaemon kills it next); Restart= then finds the file gone and
   // leaves the unit down instead of reviving it.
@@ -1017,8 +1018,13 @@ function systemdDaemon(action: "start" | "stop"): boolean {
   return spawnSync("sudo", ["-n", "systemctl", ...verb, unit], { stdio: "ignore", timeout: 60_000 }).status === 0;
 }
 
+/** Why this command must leave the machine's daemon service alone (daemonService.ts), or null. */
+function foreignService(): string | null {
+  return foreignDaemonService(getManagedDaemonPlistPath());
+}
+
 function kickstartManagedDaemon(force = false): boolean {
-  if (!getManagedDaemonPlistPath() || !process.getuid) return false;
+  if (!getManagedDaemonPlistPath() || !process.getuid || foreignService()) return false;
 
   const domain = `gui/${process.getuid!()}/sh.codecast.daemon`;
   const result = spawnSync("launchctl", ["kickstart", ...(force ? ["-k"] : []), domain], { stdio: "ignore" });
@@ -1055,6 +1061,7 @@ function launchAgentStaysLoaded(): boolean {
 }
 
 function ownsDaemonInstallation(): boolean {
+  if (foreignService()) return false;
   if (!getManagedDaemonPlistPath()) return true;
   const { executablePath, args } = getExecutableInfo();
   return daemonLauncherMatchesCommand(fs.readFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, "utf-8"), executablePath, args);
@@ -1117,7 +1124,7 @@ async function saveTelemetryEnvChoice(): Promise<void> {
 function startDaemonQuiet(): void {
   if (!daemonSupportedOnPlatform()) return;
   ensureConfigDir();
-  if (isDaemonRunning()) return;
+  if (isDaemonRunning() || foreignService()) return;
   if (systemdDaemon("start")) return;
   // Never beside this user's unit, even when it could not be started from here.
   if (findSystemDaemonUnit()) return;
@@ -1537,7 +1544,7 @@ function stopDaemon(): void {
   // startDaemon (or next login) can bootstrap it back.
   const managedPlistPath = getManagedDaemonPlistPath();
   const launchdUid = process.getuid ? `gui/${process.getuid()}` : null;
-  if (managedPlistPath && launchdUid) {
+  if (managedPlistPath && launchdUid && ownsDaemonService()) {
     const status = getMacLaunchdDaemonStatus();
     if (status?.pid) pidsToWait.add(status.pid);
     spawnSync("launchctl", ["bootout", launchdUid, managedPlistPath], { stdio: "ignore" });
@@ -1568,7 +1575,9 @@ function stopDaemon(): void {
   // person, and `ps` on a loaded machine has run for 26s. The pid file SIGTERM
   // above already covers the normal case, so a `ps` that times out costs this
   // one invocation its split brain catch and nothing else.
+  const foreign = foreignService();
   const sweep = () => {
+    if (foreign) return; // the others are the service's, not this state folder's
     try {
       for (const orphanPid of ownDaemonPids(snapshotProcessTable({ timeout: 5_000 }))) {
         try {
@@ -1681,6 +1690,12 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   const existingPid = getDaemonPid();
   if (existingPid) {
     console.log(opts.afterStop ? `Daemon restarted (PID: ${existingPid})` : `Daemon is already running (PID: ${existingPid})`);
+    return;
+  }
+  const foreign = foreignService();
+  if (foreign) {
+    console.error(`${foreign} No daemon was started.`);
+    process.exitCode = 1;
     return;
   }
   if (systemdDaemon("start")) {
@@ -1822,6 +1837,8 @@ async function runOnboarding(config: Config): Promise<void> {
 
   if (autostartDisabledByEnv()) {
     console.log("CODECAST_NO_AUTOSTART is set: not starting the daemon here; whatever supervises it starts it.");
+  } else if (foreignService()) {
+    console.log(`${foreignService()} No daemon was started.`);
   } else if (!isDaemonRunning()) {
     console.log("Starting daemon...");
     await saveTelemetryEnvChoice();
@@ -5190,6 +5207,11 @@ program
     }
     if (options.tmux || options.repair) {
       console.error("--tmux and --repair restart a session: pass the session ID (cast restart jx7c6zk --tmux)");
+      process.exit(1);
+    }
+    const foreign = foreignService();
+    if (foreign) {
+      console.error(`${foreign} Nothing was restarted.`);
       process.exit(1);
     }
     const startedAt = Date.now();
@@ -9674,6 +9696,8 @@ function ensureAutostart(): boolean {
   if (autostartDisabledByEnv()) return false;
   // Nothing may restart a daemon a messaging-only machine never runs.
   if (messagingOnly(readConfig())) return false;
+  // launchd and systemd take the service for the account, whatever $HOME it was written under.
+  if (!ownsDaemonService()) return false;
   if (findSystemDaemonUnit()) {
     retireUserDaemonService();
     return false;
@@ -9806,6 +9830,10 @@ program
     // authenticated yet before configuring autostart for a daemon that can't run.
     if (!options.disable && !readConfig()?.auth_token) {
       console.error(`Not signed in yet. Run ${fmt.cmd("cast auth")} first; it sets up auto-start too.`);
+      process.exit(1);
+    }
+    if (process.platform !== "win32" && !ownsDaemonService()) {
+      console.error(`Auto-start belongs to this account's own state folder, and this command uses ${CONFIG_DIR} (HOME or CODECAST_DIR points there). Nothing was changed.`);
       process.exit(1);
     }
     switch (process.platform) {
