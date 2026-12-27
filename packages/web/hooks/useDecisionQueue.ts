@@ -252,7 +252,7 @@ export function usePendingDecisionItems(conversationId: string | null | undefine
       if (!conversationId) return "";
       let sig = "";
       for (const d of Object.values(st.sessionDecisions) as any[]) {
-        if (sessionAsk(d, conversationId) && d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
+        if (sessionAsk(d, conversationId) && d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}:${untilSig(d.until)}|`;
       }
       return sig;
     },
