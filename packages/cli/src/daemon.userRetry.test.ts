@@ -139,12 +139,39 @@ describe("explicit human resend of an unconfirmed tmux message", () => {
     });
     expect(f.bodies).toEqual(["clock skew payload", "clock skew payload", "clock skew payload"]);
   }, 15_000);
+
+  test("honors user_retried_at at most once when this machine starts with no receipt", async () => {
+    const f = fixture();
+    f.state.menu = null;
+    const { journal, echoes } = tempStores();
+    const delivery = { messageId: "msg-no-receipt", conversationId: "conv" };
+    f.hooks.prepare = () => prepareTmuxDelivery("target:0.0", delivery, paneQuery, async () => false, journal, { settleMs: 120_000 });
+
+    const stamp = Date.now() - 5_000;
+    const emptyTranscript = async () => "";
+    for (let i = 0; i < 3; i++) {
+      f.state.history = `\npass-${i}`;
+      await f.injectViaTmux("target:0.0", "moved machine payload", "claude", {
+        delivery,
+        journal,
+        echoes,
+        receiptSettleMs: 120_000,
+        userRetriedAt: stamp,
+        readTranscript: emptyTranscript,
+      });
+    }
+    // Empty journal + 5s-old stamp: three passes produce ONE paste, not two.
+    expect(f.bodies).toEqual(["moved machine payload"]);
+  }, 15_000);
 });
 
 describe("open-question menu answers settle explicitly", () => {
-  test("free-text answer to an open question with a write-in row settles delivered", async () => {
+  test("free-text answer to an open question with a write-in row settles delivered without blocking the pane lock", async () => {
     const f = fixture("tmux", true, null, true);
     const { journal, echoes } = tempStores();
+    // Make updateMessageStatus hang forever: settleMenuAnswer must NOT await it while the pane lock is held.
+    let statusCalled: any = null;
+    f.deps.syncService.updateMessageStatus = (args: any) => { statusCalled = args; return new Promise(() => {}); };
     // Antigravity question menu with a write-in row ("3. Write-in...")
     f.state.menu = "Which color?\n❯ 1. Red\n  2. Blue\n  3. Write-in...\nEnter to select · Esc to cancel";
     const delivery = { messageId: "msg-writein", conversationId: "conv" };
@@ -157,10 +184,10 @@ describe("open-question menu answers settle explicitly", () => {
     await f.injectViaTmux("target:0.0", "use a mix of both please", "antigravity", { delivery, journal, echoes });
     expect(f.events).toContain("3");
     expect(f.events).toContain("paste");
-    expect(f.statuses.some((s: any) => s.messageId === "msg-writein" && s.status === "delivered")).toBe(true);
+    expect(statusCalled).toMatchObject({ messageId: "msg-writein", status: "delivered" });
   }, 15_000);
 
-  test("free-text answer that declines a Claude AskUserQuestion menu settles delivered and registers echo", async () => {
+  test("plain-text answer that declines a Claude AskUserQuestion menu registers echo and does not eagerly mark delivered", async () => {
     const f = fixture("tmux", true, null, true);
     const { journal, echoes } = tempStores();
     // Claude AskUserQuestion menu ("Type something." synthetic row marks it as AUQ)
@@ -174,8 +201,24 @@ describe("open-question menu answers settle explicitly", () => {
     await f.injectViaTmux("target:0.0", "use a mix of both please", "claude", { delivery, journal, echoes });
     expect(f.events).toContain("Escape");
     expect(f.bodies).toContain("use a mix of both please");
-    expect(f.statuses.some((s: any) => s.messageId === "msg-decline" && s.status === "delivered")).toBe(true);
+    // Must NOT eagerly write "delivered": if Enter failed to submit, the row must stay unconfirmed until the echo settles it.
+    expect(f.statuses.some((s: any) => s.messageId === "msg-decline" && s.status === "delivered")).toBe(false);
     const [stamped] = echoes.stamp("conv", [{ role: "user", content: "use a mix of both please", timestamp: Date.now(), messageUuid: "u-decline" }]);
     expect(stamped.deliveryIds).toEqual(["msg-decline"]);
+  }, 15_000);
+
+  test("poll-envelope free-text decline settles delivered explicitly", async () => {
+    const f = fixture("tmux", true, null, true);
+    const { journal, echoes } = tempStores();
+    f.state.menu = "Which color?\n❯ 1. Red\n  2. Blue\n  3. Type something.\nEnter to select · Esc to cancel";
+    const delivery = { messageId: "msg-poll-decline", conversationId: "conv" };
+    f.hooks.input = (event: string) => {
+      if (event === "Escape") f.state.menu = null;
+    };
+
+    await f.injectViaTmux("target:0.0", JSON.stringify({ __cc_poll: true, text: "use a mix of both please" }), "claude", { delivery, journal, echoes });
+    expect(f.events).toContain("Escape");
+    expect(f.bodies).toContain("use a mix of both please");
+    expect(f.statuses.some((s: any) => s.messageId === "msg-poll-decline" && s.status === "delivered")).toBe(true);
   }, 15_000);
 });
