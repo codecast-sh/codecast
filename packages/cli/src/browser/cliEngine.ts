@@ -57,7 +57,7 @@ import { ensurePinnedTab, pinnedTabBrowser, recoverGoneTab, touchBoundTarget } f
 import { retryOnStall, shouldRetryAfterStall, STALL_NOTE, STALL_RETRY_DELAY_MS } from "./stall.js";
 import { formatBytes, keepsOwnLogin, listRealProfiles } from "./profile.js";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
-import { DEFAULT_START, startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser, type StartOptions } from "./managedBrowser.js";
+import { DEFAULT_START, refuseHeldProfile, startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser, type StartOptions } from "./managedBrowser.js";
 import { hideCloneControls, registerAdvancedClone } from "./advanced.js";
 import { clearState, probeLiveness, readState, stopInstance, writeState } from "./instance.js";
 import { provisionLocalLogins } from "./credentials.js";
@@ -2230,6 +2230,8 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
       if (o.wipe) o.all = true;
       const { session } = await ctx(o);
       if ((isRealSession(session) || isPaneSession(session)) && (o.all || o.wipe)) die("Ordinary browser commands cannot stop or wipe a separate browser.");
+      const managed = o.wipe ? readState() : null;
+      if (managed) refuseHeldProfile(managed.userDataDir);
       // Detach the engine and close the tab it was pinned to; the browser
       // stays for everyone else. A pane is the human's: only the engine lets
       // go of it, and the pane stays where they put it.

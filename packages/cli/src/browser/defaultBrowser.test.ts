@@ -116,6 +116,29 @@ for (const driver of ["engine", "builtin"] as const) {
       expect(result.text).not.toContain("CLONE_LAUNCH");
     });
 
+    test("a held machine refuses `stop --wipe` before it closes anything; one that is not wipes", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-browser-wipe-"));
+      dirs.push(dir);
+      const profile = path.join(dir, "browser", "profiles", "default");
+      const cookies = path.join(profile, "Cookies");
+      const instance = path.join(dir, "browser", "instance.json");
+      fs.mkdirSync(profile, { recursive: true });
+      fs.writeFileSync(cookies, "x");
+      // A browser that has gone: a pid no process can have.
+      fs.writeFileSync(instance, JSON.stringify({ pid: 2 ** 30, port: 1, userDataDir: profile }));
+      const list = path.join(dir, "host-trees.json");
+      fs.writeFileSync(list, JSON.stringify({ hold: { host: "records are being kept" } }));
+      const refused = await run(driver, ["advanced", "clone", "stop", "--wipe"], dir);
+      expect(refused.code, refused.text).toBe(1);
+      expect(refused.text).toContain("the browser profile is kept: on this host's never-touch list: records are being kept");
+      expect(refused.text).not.toContain("CLOSE_TAB");
+      expect([cookies, instance].map((f) => fs.existsSync(f))).toEqual([true, true]);
+      fs.rmSync(list);
+      const wiped = await run(driver, ["advanced", "clone", "stop", "--wipe"], dir);
+      expect(wiped.code, wiped.text).toBe(0);
+      expect(fs.existsSync(cookies)).toBe(false);
+    });
+
     test("advanced clone use does not change the next ordinary invocation", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-browser-advanced-"));
       dirs.push(dir);
@@ -251,4 +274,20 @@ test("full and short agent instructions make separate Chrome a last resort", () 
   expect(guide).toContain("cast read");
   const stub = renderSectionBody(snippetBySlug("browser")!, "stub", "1.0.0");
   expect(stub).toContain("unless the human still needs them");
+});
+
+test("a held machine refuses `start --fresh` over a profile, and launches nothing", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-browser-fresh-"));
+  dirs.push(dir);
+  const cookies = path.join(dir, "browser", "profiles", "default", "Cookies");
+  fs.mkdirSync(path.dirname(cookies), { recursive: true });
+  fs.writeFileSync(cookies, "x");
+  fs.writeFileSync(path.join(dir, "host-trees.json"), JSON.stringify({ hold: { host: "records are being kept" } }));
+  const script = `const { startLocalBrowser, DEFAULT_START } = await import(${JSON.stringify(path.join(import.meta.dir, "managedBrowser.ts"))}); await startLocalBrowser({ ...DEFAULT_START, fresh: true });`;
+  const child = Bun.spawn([process.execPath, "--eval", script], { env: { ...process.env, CODECAST_DIR: dir, NO_COLOR: "1" }, stdout: "ignore", stderr: "pipe" });
+  const said = await new Response(child.stderr).text();
+  expect(await child.exited, said).toBe(1);
+  expect(said).toContain("the browser profile is kept: on this host's never-touch list: records are being kept");
+  expect(fs.existsSync(cookies)).toBe(true);
+  expect(fs.existsSync(path.join(dir, "browser", "instance.json"))).toBe(false);
 });

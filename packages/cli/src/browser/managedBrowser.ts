@@ -31,6 +31,7 @@ import { fmt, icons } from "../colors.js";
 import { isReachable } from "./recovery.js";
 import { hostHasNoHumanChrome } from "./bridge/real.js";
 import { loadHostExtension } from "./hostExtension.js";
+import { heldReason } from "../workspace/treePolicy.js";
 import { authorizesTeardown } from "@codecast/shared/contracts";
 
 const OK = `${fmt.success(icons.check)}`;
@@ -59,6 +60,12 @@ function die(msg: string, hint?: string): never {
   console.error(`${fmt.error(icons.cross)} ${msg}`);
   if (hint) console.error(`  ${fmt.muted(hint)}`);
   process.exit(1);
+}
+
+/** End the command, before it changes anything, when it would delete `profile` on a machine that keeps its records. */
+export function refuseHeldProfile(profile: string): void {
+  const held = fs.existsSync(profile) ? heldReason(profile) : null;
+  if (held) die(`the browser profile is kept: ${held}`, "a person can lift the hold");
 }
 
 /** One line on the clone's Google session being its own, not the human's.
@@ -125,6 +132,7 @@ export async function startLocalBrowser(o: StartOptions): Promise<InstanceState>
     let sourceProfile: string | null = null;
 
     if (o.fresh) {
+      refuseHeldProfile(userDataDir);
       fs.rmSync(userDataDir, { recursive: true, force: true });
       fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
       if (!o.quiet) console.log(`${OK} fresh profile (logged out of everything)`);
