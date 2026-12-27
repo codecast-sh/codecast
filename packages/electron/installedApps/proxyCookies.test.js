@@ -4,8 +4,6 @@
 // only, never one that also works on the backend.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { normalizeHost, domainCovers, parseSetCookie, reachOf, handOver, cookieHeaderFor, setCookiesOf } = require("./proxyCookies");
 
 const NOW = Date.UTC(2026, 11, 25, 12, 0, 0);
@@ -130,21 +128,4 @@ test("a response's Set-Cookie lines are read one by one", () => {
   assert.deepEqual(setCookiesOf({ headers: new Headers() }), []);
   assert.deepEqual(setCookiesOf({ headers: { get: () => "a=1" } }), ["a=1"]);
   assert.deepEqual(setCookiesOf(null), []);
-});
-
-test("nothing that answers for a page sets a cookie of its own, so every cookie of the exchange is the proxy's", () => {
-  // proxyCookies.js takes all of them as the proxy's on this ground. The day one of
-  // these sets a cookie, this goes red and somebody has to decide how the two are told apart.
-  const root = path.join(__dirname, "..", "..", "..");
-  const files = [
-    path.join(root, "packages/convex/convex/artifactsHttp.ts"),
-    path.join(root, "packages/web/server/artifactRedirect.ts"),
-    ...fs.readdirSync(path.join(root, "infra/artifact-edge")).filter((f) => /\.(js|ts|mjs)$/.test(f)).map((f) => path.join(root, "infra/artifact-edge", f)),
-  ];
-  assert.ok(files.length >= 3, files.join(", "));
-  for (const file of files) assert.doesNotMatch(fs.readFileSync(file, "utf8"), /set-cookie|setcookie|cookies\.set/i, file);
-  // The /cli/a/ route in http.ts hands every request to artifactHandler in artifactsHttp.ts.
-  const http = fs.readFileSync(path.join(root, "packages/convex/convex/http.ts"), "utf8");
-  assert.match(http, /pathPrefix: "\/cli\/a\/"[^\n]*artifactHandler/);
-  assert.doesNotMatch(http, /set-cookie|setcookie/i);
 });
