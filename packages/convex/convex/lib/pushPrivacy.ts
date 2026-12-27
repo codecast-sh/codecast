@@ -58,6 +58,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   decision_assigned: ["decision in your areas", "decisions in your areas"],
   decision_waiting: ["decision waiting on you", "decisions waiting on you"],
   decision_comment: ["comment on a decision", "comments on decisions"],
+  decision_time_moved: ["decision needs an answer sooner", "decisions need an answer sooner"],
   team_join_request: ["request to join", "requests to join"],
   team_join_approved: ["team you joined", "teams you joined"],
   passkey_changed: ["passkey change", "passkey changes"],

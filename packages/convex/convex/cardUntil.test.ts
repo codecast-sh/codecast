@@ -1,0 +1,180 @@
+// A card's own time (shared/contracts/decisionUntil.ts): what an ask and an edit store, which edits send it back to its
+// readers, who hears that there is less time, and who is told once it has passed. The time never closes or answers it.
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { anyApi } from "convex/server";
+import schema from "./schema";
+import { hashToken } from "./apiTokens";
+import { allModules } from "./testModules.testkit";
+
+setDefaultTimeout(60_000);
+
+const api = anyApi as any;
+const TOKEN = "a".repeat(64);
+const HOUR = 3_600_000;
+const then = "The booking lapses.";
+const backends: any[] = [];
+afterEach(async () => {
+  for (const t of backends.splice(0)) await t.finishAllScheduledFunctions?.(() => {}).catch?.(() => {});
+});
+
+async function world(opts: { until?: object; asker?: Record<string, unknown>; holder?: boolean; role?: boolean; card?: Record<string, unknown> } = {}) {
+  const t = convexTest(schema, allModules);
+  backends.push(t);
+  const now = Date.now();
+  const ids = await t.run(async (ctx: any) => {
+    const ana = await ctx.db.insert("users", { name: "Ana", timezone: "America/New_York" });
+    const team = await ctx.db.insert("teams", { name: "Acme", created_at: now, invite_code: "x", features: { org: true } } as any);
+    await ctx.db.insert("team_memberships", { user_id: ana, team_id: team, role: "admin", joined_at: now } as any);
+    await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now });
+    const conv = (extra: Record<string, unknown>) => ctx.db.insert("conversations", { user_id: ana, team_id: team, agent_type: "claude_code", started_at: now, updated_at: now, message_count: 3, is_private: false, status: "active", project_path: "/repo", ...extra } as any);
+    const asker = await conv({ session_id: "s-ask", short_id: "jx7ask1", title: "Booking a room", ...opts.asker });
+    const task = await ctx.db.insert("tasks", { short_id: "ct-9", title: "Room", status: "in_progress", task_type: "task", priority: "medium", source: "human", user_id: ana, team_id: team, workspace: `team:${team}`, created_at: now, updated_at: now } as any);
+    const holder = opts.holder ? await conv({ session_id: "s-hold", short_id: "jx7hold", active_task_id: task }) : null;
+    if (holder) await ctx.db.patch(task, { conversation_ids: [holder], assigned_conversation_id: holder } as any).catch(() => {});
+    if (opts.role) await ctx.db.insert("org_roles", { short_id: "or-1", scope_type: "team", team_id: team, host_user_id: ana, name: "Release Captain", handle: "release", scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "user", user_id: ana }, status: "active", created_by: ana, created_at: now, updated_at: now } as any);
+    const card = await ctx.db.insert("session_decisions", {
+      conversation_id: asker, session_id: "s-ask", user_id: ana, short_id: "sd-1", question: "Which room?", options: [{ label: "One" }, { label: "Two" }],
+      blocking: true, status: "pending", check_version: 1, report_slug: "Page01", readers: [], checks: [], task_id: task, team_id: team, asked_user_ids: [ana],
+      created_at: now - 5 * HOUR, updated_at: now - 5 * HOUR, ...(opts.until ? { until: opts.until } : {}), ...opts.card,
+    } as any);
+    await ctx.db.insert("decision_inbox", { decision_id: card, user_id: ana, status: "pending", created_at: now } as any);
+    return { ana, team, task, asker, holder, card };
+  });
+  const all = (table: string) => t.run((ctx: any) => ctx.db.query(table).collect()) as Promise<any[]>;
+  const card = () => t.run((ctx: any) => ctx.db.get(ids.card)) as Promise<any>;
+  const edit = (args: object) => t.mutation(api.sessionDecisions.edit, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask", ...args }) as Promise<any>;
+  const sweep = () => t.mutation(api.hiddenCards.tellHiddenCards, {}) as Promise<any>;
+  const sent = async () => (await all("pending_messages")).filter((m) => String(m.client_id ?? "").startsWith("card-until:"));
+  const notices = async () => (await all("notifications")).filter((n) => n.type === "decision_time_moved");
+  return { t, now, ...ids, cardId: ids.card, card, all, edit, sweep, sent, notices };
+}
+const DEAD = { inbox_killed_at: 1 };
+
+describe("an ask", () => {
+  test("stores the time and the sentence, refuses a past one, and asked again without one keeps it", async () => {
+    const w = await world();
+    const ask = (until?: object) => w.t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: "s-ask", question: "Which day?", options: [{ label: "Mon" }, { label: "Tue" }], context_md: "Why.", ...(until ? { until } : {}) }) as Promise<any>;
+    expect((await ask({ at: w.now - 1 })).error).toContain("already passed");
+    const at = w.now + 5 * HOUR;
+    const asked = await ask({ at, then });
+    expect(asked.error).toBeUndefined();
+    const row = () => w.t.run((ctx: any) => ctx.db.get(asked.id)) as Promise<any>;
+    expect((await row()).until).toEqual({ at, then });
+    await ask();
+    expect((await row()).until).toEqual({ at, then });
+    const shown = await w.t.mutation(api.sessionDecisions.listForSession, { api_token: TOKEN, session_id: "s-ask" }) as any;
+    expect(shown.decisions.find((d: any) => d.id === asked.id).until).toEqual({ at, then });
+  });
+});
+
+describe("an edit", () => {
+  test("a later time alone keeps the card with its person, remembers the old time, and rings nobody", async () => {
+    const w = await world();
+    const at = w.now + HOUR;
+    await w.t.run((ctx: any) => ctx.db.patch(w.cardId, { until: { at, then } }));
+    const res = await w.edit({ until: { at: at + HOUR }, check: true });
+    expect(res).toMatchObject({ status: "pending" });
+    expect(res.reread).toBeUndefined();
+    expect(await w.card()).toMatchObject({ status: "pending", check_version: 1, until: { at: at + HOUR, then, moved_from: at } });
+    expect(await w.notices()).toHaveLength(0);
+  });
+
+  test("an earlier time keeps it there too and tells its person both times, in their zone", async () => {
+    const at = Date.UTC(2030, 0, 7, 22, 0); // 5 PM in New York
+    const w = await world({ until: { at, then } });
+    expect((await w.edit({ until: { at: at - 2 * HOUR } })).status).toBe("pending");
+    const [note, ...more] = await w.notices();
+    expect(more).toHaveLength(0);
+    expect(note).toMatchObject({ recipient_user_id: w.ana, actor_name: "Booking a room", link: "/decisions/sd-1", message: 'needs an answer by Mon, Jan 7, 3:00 PM EST, moved from Mon, Jan 7, 5:00 PM EST: "Which room?"' });
+  });
+
+  test("a first time on a card already with its person tells them, and a card nobody was asked yet tells nobody", async () => {
+    const w = await world();
+    await w.edit({ until: { at: w.now + HOUR } });
+    expect((await w.notices())[0].message).not.toContain("moved from");
+    expect((await w.card()).status).toBe("pending");
+    const unasked = await world({ card: { status: "checking" } });
+    await unasked.t.run(async (ctx: any) => { for (const i of await ctx.db.query("decision_inbox").collect()) await ctx.db.delete(i._id); });
+    await unasked.edit({ until: { at: unasked.now + HOUR } });
+    expect(await unasked.notices()).toHaveLength(0);
+  });
+
+  test("a changed sentence is wording: the card is read again", async () => {
+    const at = Date.now() + HOUR;
+    const w = await world({ until: { at, then } });
+    expect(await w.edit({ until: { at, then: "Nothing changes." }, check: true })).toMatchObject({ status: "checking", reread: true });
+    expect(await w.card()).toMatchObject({ status: "checking", check_version: 2, until: { at, then: "Nothing changes." } });
+  });
+
+  test("taking a bare time off moves nothing else; a time already past is refused", async () => {
+    const w = await world({ until: { at: Date.now() + HOUR } });
+    expect((await w.edit({ until: { at: w.now - 1 } })).error).toContain("already passed");
+    expect((await w.edit({ until: null })).status).toBe("pending");
+    expect((await w.card()).until).toBeUndefined();
+  });
+});
+
+describe("once the time passes", () => {
+  const past = () => ({ at: Date.now() - HOUR, then });
+
+  test("the asking session is told once, and only then does the card say so; it stays open", async () => {
+    const w = await world({ until: past() });
+    expect((await w.sweep()).passed).toEqual(["sd-1"]);
+    const [line, ...more] = await w.sent();
+    expect(more).toHaveLength(0);
+    expect(String(line.conversation_id)).toBe(String(w.asker));
+    expect(line.content).toContain("has passed");
+    expect(line.content).toContain('happens without an answer: "The booking lapses."');
+    expect(line.content).toContain("cast decide edit sd-1 --until");
+    expect(line.content).toContain("nobody chose anything");
+    expect(await w.card()).toMatchObject({ status: "pending", until: { told: { to: "asker" } } });
+    expect((await w.sweep()).passed).toEqual([]);
+    expect(await w.sent()).toHaveLength(1);
+    expect((await w.all("decision_inbox"))[0].status).toBe("pending");
+  });
+
+  test("a new time that passes is told about again", async () => {
+    const w = await world({ until: past() });
+    await w.sweep();
+    await w.edit({ until: { at: Date.now() + HOUR } });
+    expect((await w.card()).until.told).toBeUndefined();
+    expect((await w.sweep()).passed).toEqual([]);
+    await w.t.run(async (ctx: any) => { const c = await ctx.db.get(w.cardId); await ctx.db.patch(w.cardId, { until: { ...c.until, at: Date.now() - 1 } }); });
+    expect((await w.sweep()).passed).toEqual(["sd-1"]);
+    expect(await w.sent()).toHaveLength(2);
+  });
+
+  test("a gone asker: another live session on its task hears, told whose card it is", async () => {
+    const w = await world({ until: past(), asker: DEAD, holder: true });
+    await w.sweep();
+    const [line] = await w.sent();
+    expect(String(line.conversation_id)).toBe(String(w.holder));
+    expect(line.content).toContain("--session jx7ask1");
+    expect((await w.card()).until.told.to).toBe("holder");
+  });
+
+  test("no session left: the role that answers for the flow gets a task, once", async () => {
+    const w = await world({ until: past(), asker: DEAD, role: true });
+    await w.sweep();
+    await w.sweep();
+    const filed = (await w.all("tasks")).filter((x) => String(x.title).includes("has passed"));
+    expect(filed).toHaveLength(1);
+    expect((await w.card()).until.told.to).toBe("role");
+  });
+
+  test("nobody to tell: the card claims nothing and the next sweep tries again", async () => {
+    const w = await world({ until: past(), asker: DEAD });
+    expect((await w.sweep()).passed).toEqual([]);
+    expect((await w.card()).until.told).toBeUndefined();
+  });
+
+  test("a card with no time, or one still ahead, tells nobody", async () => {
+    const none = await world();
+    const ahead = await world({ until: { at: Date.now() + HOUR, then } });
+    for (const w of [none, ahead]) {
+      expect((await w.sweep()).passed).toEqual([]);
+      expect(await w.sent()).toHaveLength(0);
+    }
+  });
+});
