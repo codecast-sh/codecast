@@ -164,6 +164,22 @@ test("a refused card goes to its live asker, then the session holding its task, 
   expect(await w.get(w.card)).toMatchObject({ status: "pending", unpassed: { why: "refused" } });
 });
 
+test.each([
+  ["may read it, quotes it", {}, true],
+  ["may not read it, names it only", { is_private: true }, false],
+  ["may read only a summary, names it only", { team_visibility: "summary" }, false],
+])("the task for a refused card whose team %s", async (_, session, quoted) => {
+  const w = await world({ role: true, asker: { ...DEAD, ...session }, checks: [["cold", "pass"]] });
+  const [member] = await w.all("team_memberships");
+  await w.patch(member._id, { visibility: "full" });
+  await w.verdict("s-record0", "revise");
+  await w.step();
+  const [filed] = (await w.all("tasks")).filter((x) => x.labels?.includes("stuck-card"));
+  expect(filed.description).toContain("sd-1");
+  expect(filed.description.includes("Ship change 1?")).toBe(quoted);
+  expect(filed.description.includes("Checked.")).toBe(quoted);
+});
+
 test("an asker a person killed is not told or woken; a presenter whose run still waits on the card is", async () => {
   const killed = await world({ asker: DEAD, checks: [["cold", "revise"]] });
   await killed.verdict("s-record0", "pass");
