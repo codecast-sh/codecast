@@ -53,6 +53,9 @@ in=$(cat)
 printf '%s' "$in" > "$FAKE_NS/stdin-$n"
 case "$in" in *"echo PROVISION-BASE-OK"*) echo PROVISION-BASE-OK;; esac
 case "$in" in *"CAST-RELEASE="*) echo "CAST-RELEASE=\${FAKE_CAST_VERSION:-1.2.3}";; esac
+case "$in" in *"echo DAEMON-LEFT"*) if [ -e "$FAKE_NS/in-use" ]; then echo DAEMON-LEFT; else echo DAEMON-OFF; fi;; esac
+case "$in" in *"echo RECORDS-HOLD-SET"*) echo RECORDS-HOLD-SET;; esac
+case "$in" in *"cleanup_days=read"*) if [ -e "$FAKE_NS/held" ]; then cat "$FAKE_NS/held"; fi;; esac
 case "$in" in *DAEMON-PREP-OK*) echo DAEMON-PREP-OK;; esac
 case "$last" in *DAEMON-PID*) echo "DAEMON-PID=4242";; esac
 `;
