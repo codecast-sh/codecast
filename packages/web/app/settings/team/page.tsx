@@ -101,7 +101,7 @@ export default function TeamPage() {
   const [roleChangeInProgress, setRoleChangeInProgress] = useState<Id<"users"> | null>(null);
   const [githubOrgName, setGithubOrgName] = useState("");
   const [isSyncingGithub, setIsSyncingGithub] = useState(false);
-  const [syncResult, setSyncResult] = useState<{ imported: any[]; skipped: any[]; total: number } | null>(null);
+  const [syncResult, setSyncResult] = useState<{ invited: any[]; skipped: Array<{ github_username: string; reason: string }>; total: number } | null>(null);
 
   // The dialog belongs to one team. If the active team changes underneath it
   // (the delete landed from another window, or the workspace was switched),
@@ -406,7 +406,7 @@ export default function TeamPage() {
         <SettingsSection
           title="GitHub org sync"
           icon={Github}
-          description="Import members from a GitHub organization to your team."
+          description="Email an invite to the members of a GitHub organization you own. Each person joins when they accept."
           actions={<GithubConnectControl user={user} need="read:org" returnTo="/settings/team" label="Allow org access" />}
         >
           <SettingsField
@@ -416,10 +416,15 @@ export default function TeamPage() {
               syncResult && (
                 <span>
                   <span className="text-sol-text">
-                    Imported {syncResult.imported.length} of {syncResult.total} members
+                    Invited {syncResult.invited.length} of {syncResult.total} members
                   </span>
                   {syncResult.skipped.length > 0 && (
-                    <span> · Skipped {syncResult.skipped.length} (already members)</span>
+                    <span>
+                      {" · Skipped "}
+                      {Object.entries(
+                        syncResult.skipped.reduce<Record<string, number>>((n, s) => ({ ...n, [s.reason]: (n[s.reason] ?? 0) + 1 }), {}),
+                      ).map(([reason, count]) => `${count} (${reason})`).join(", ")}
+                    </span>
                   )}
                 </span>
               )
@@ -440,7 +445,7 @@ export default function TeamPage() {
                 size="sm"
                 variant="cyan"
               >
-                {isSyncingGithub ? "Syncing..." : "Sync org"}
+                {isSyncingGithub ? "Inviting..." : "Invite members"}
               </Button>
             </div>
           </SettingsField>
