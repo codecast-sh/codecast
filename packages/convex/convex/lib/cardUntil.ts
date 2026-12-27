@@ -42,7 +42,9 @@ export async function tellSooner(ctx: Ctx, before: Doc<"session_decisions">, now
       recipient_ids: [userId],
     });
   }
-  if (row.holder?.kind === "role") {
+  // The lead heard of it when it was asked; one still on its first read has not been asked of anybody.
+  const asked = before.status === "pending" || before.held_delivery?.announce === false;
+  if (asked && row.holder?.kind === "role") {
     await fireRoleNeedsInput(ctx as any, row.holder.id as Id<"org_roles">, {
       short_id: conv?.short_id ?? String(row.conversation_id).slice(0, 7),
       title: (conv?.title ?? "").slice(0, 80),
