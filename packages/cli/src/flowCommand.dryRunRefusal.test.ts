@@ -70,7 +70,7 @@ function runTree(root: string, name: string): string {
   return tree;
 }
 
-type World = { cwd: string; runs?: Record<string, unknown>; tasks?: Record<string, unknown>; liveRun?: string; role?: unknown };
+type World = { cwd: string; runs?: Record<string, unknown>; tasks?: Record<string, unknown>; liveRun?: string; role?: unknown; reserved?: string | null; askedMachine?: string };
 type Ran = { code: number | null; out: string; err: string; posted: string[] };
 
 /** `cast flow run ship-now <args>`, in this process over a stub server; `code` is null when it finished without exiting. */
@@ -95,6 +95,7 @@ async function run(w: World, ...args: string[]): Promise<Ran> {
     writeWorkspace: async () => ({ kind: "personal" }),
     requireFlows: async () => {},
     ownRole: async () => w.role ?? null,
+    ...(w.reserved === undefined ? {} : { reservationOf: async (id: string) => { w.askedMachine = id; return w.reserved === null ? null : { name: "Box A", reserved_for: w.reserved }; } }),
   };
   const program = new Command().exitOverride();
   registerFlowCommands(program, deps);
@@ -366,5 +367,36 @@ describe("a run placed on another machine", () => {
 
   test("goes on when the server would place it", async () => {
     expect((await start(repo(), { project_path: "/src/b" })).unchecked.join()).toContain("Linux B's own checkout");
+  });
+});
+
+// ct-119796: whole change runs started on machines kept for one job, and nothing said so.
+describe("a machine reserved for one job", () => {
+  const kept = process.env.CAST_RUN_RESERVED;
+  afterEach(() => { if (kept === undefined) delete process.env.CAST_RUN_RESERVED; else process.env.CAST_RUN_RESERVED = kept; });
+
+  test("is named before the run, for the starter's own machine too, and refuses nothing", async () => {
+    delete process.env.CAST_RUN_RESERVED;
+    const w: World = { cwd: repo().root, tasks: { "ct-1": { short_id: "ct-1", title: "T" } }, reserved: "nightly job" };
+    const dry = await run(w, "--branch", "feature", "--task", "ct-1", "--dry-run");
+    expect(dry.code).toBeNull();
+    expect(w.askedMachine).toBe(deviceId());
+    expect(dry.err).toContain("note: Box A is reserved for one job (nightly job)");
+    expect(dry.err).toContain('CAST_RUN_RESERVED="<why>"');
+  });
+
+  test("is said with the reason once one is given", async () => {
+    process.env.CAST_RUN_RESERVED = "this is the nightly job";
+    const { err } = await run({ cwd: repo().root, tasks: { "ct-1": { short_id: "ct-1", title: "T" } }, reserved: "nightly job" }, "--branch", "feature", "--task", "ct-1", "--dry-run");
+    expect(err).toContain("this run goes there because: this is the nightly job");
+    expect(err).not.toContain("--device");
+  });
+
+  test("an open machine, and one the server says nothing of, get no note", async () => {
+    for (const reserved of ["  ", null]) {
+      const { code, err } = await run({ cwd: repo().root, tasks: { "ct-1": { short_id: "ct-1", title: "T" } }, reserved }, "--branch", "feature", "--task", "ct-1", "--dry-run");
+      expect(code).toBeNull();
+      expect(err).not.toContain("reserved");
+    }
   });
 });

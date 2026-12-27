@@ -3039,6 +3039,7 @@ function groupDeps(): GroupDeps {
       },
       requireFlows: (ws) => requireWorkspaceFeature(ws, "line"),
       flowDeviceConfig: () => readConfig()?.flow,
+      reservationOf: async (id) => (await import("./workflow/placedChange.js")).reservationOf(id),
       ownRole,
     },
   };

@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { commandGroup } from "../commandGroupLookup.js";
 import { defaultHostOf, dialsWithoutWakingNow, ensureUp, hostReservations, hostsOpenToRuns, pickedUnnamed, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { RESERVED_WHY, reservedReason } from "../reservedMachine.js";
 import { currentCheckHosts, readCheckHosts } from "../hosts/adopt.js";
 import { remoteRepoPath } from "../remote/session-move.js";
 import { resolveSeedRoots } from "../cloud/prepare.js";
@@ -33,9 +34,6 @@ import {
   type Transport,
 } from "./client.js";
 import type { HostInfoWire, RunStateWire } from "./hostRunner.js";
-
-/** Why a run may go to a host reserved for one job. An environment variable, so a script can carry it before every machine has a cast that asks. */
-const RESERVED_WHY = "CAST_RUN_RESERVED";
 
 export const RUN_USAGE = `Usage: cast run [options] -- <command...>
 
@@ -229,7 +227,7 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
     // Asked now: the id may come from a brief or an old listing, and nothing here has read the reservation since.
     const [now] = await hostReservations(undefined, undefined, [named]);
     const job = now!.host.reservedFor;
-    const why = process.env[RESERVED_WHY]?.trim();
+    const why = reservedReason();
     if (job && !why) throw new InfraError(`${flag} is reserved for one job (${job}) and takes no other run`, `leave --host out and cast picks a host (a typecheck: cast check <project> --elsewhere). Only when this run is part of that job, say why: ${RESERVED_WHY}="<why>" cast run --host ${flag} …`);
     if (job) log(`${flag} is reserved for one job (${job}); this run goes there because: ${why}`);
     else if (!now!.told) log(`${flag} may be reserved for one job: its reservation could not be read`);

@@ -188,6 +188,19 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange, si
   return sent;
 }
 
+/** The caller's machine with this id, for flowReservedNote; null when it is unknown or the server does not say in time, since the note never holds a start up. */
+export async function reservationOf(deviceId: string): Promise<{ name: string; reserved_for?: string | null } | null> {
+  try {
+    const { convexClient } = await import("../remote/convexClient.js");
+    const { client, token, api } = await convexClient({ timeoutMs: 5000 });
+    const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
+    const d = devices.find((x) => x.device_id === deviceId);
+    return d ? { name: d.display_name || d.label || deviceId.slice(0, 8), reserved_for: d.reserved_for } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default. Exits
  * with why when the machine is offline, or when --foreground (which runs here) meets a placement.
