@@ -58,6 +58,8 @@ export interface FlowDeps {
   requireFlows: (ws: Workspace) => Promise<void>;
   /** This machine's `flow` config: the default machine a flow run is placed on (workflow/placedChange.ts). */
   flowDeviceConfig?: () => import("./workflow/placedChange.js").FlowDeviceConfig | undefined;
+  /** The machine a run would go to and what it is reserved for, as the server has it. */
+  reservationOf?: typeof import("./workflow/placedChange.js").reservationOf;
   /** The role the calling session speaks for, or null: one whose switch is off starts nothing (startFacts.ts roleStartRefusal). */
   ownRole?: () => Promise<any | null>;
 }
@@ -381,6 +383,9 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
       const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground);
       if (placed && opts.checkout) { console.error(`--checkout runs this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
+      const machine = await deps.reservationOf?.(placed?.device_id ?? (await import("./remote/device.js")).deviceId());
+      const reserved = machine && (await import("./reservedMachine.js")).flowReservedNote(machine);
+      if (reserved) console.error(reserved);
 
       // Which change: a branch or PR names its own; else a session's edits, unless only a task was named.
       let sessionRef = opts.checkout ? undefined : typeof opts.session === "string" ? opts.session : opts.session === true || (!opts.task && !opts.branch && !opts.pr) ? asker || undefined : undefined;
