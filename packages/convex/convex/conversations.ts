@@ -100,7 +100,7 @@ import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, is
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
-import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession, stashedForViewer } from "./lib/viewerTriage";
+import { isTeamOwnedConversation, overlayViewerTriage, putAwayRowFields, recordViewerTriage, refuseHidingTeamSession, stashedForViewer } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, stampWorkItems, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
@@ -8880,18 +8880,7 @@ async function enrichInboxSessionRow(
     settle_ask: conv.team_summary_only ? null : currentSettleAsk(conv, isSettleVerdictCurrent(conv)),
     is_pinned: pinned,
     inbox_pinned_at: conv.inbox_pinned_at ?? null,
-    inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
-    inbox_stashed_at: conv.inbox_stashed_at ?? null,
-    inbox_snoozed_until: conv.inbox_snoozed_until ?? null,
-    inbox_stash_hidden: conv.inbox_stash_hidden ?? null,
-    fire_and_forget: conv.fire_and_forget ?? null,
-    inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
-    // The retired marker: classifyWorkState uses it to keep a killed row out of
-    // the Working bucket no matter what stale flags it still carries.
-    inbox_killed_at: conv.inbox_killed_at ?? null,
-    inbox_closed_at: conv.inbox_closed_at ?? null,
-    inbox_adopted_at: conv.inbox_adopted_at ?? null,
-    inbox_stash_ride: conv.inbox_stash_ride ?? null,
+    ...putAwayRowFields(conv),
     ...processRowFields(conv),
     // The daemon's own status: every reader derives what it means at its own
     // clock (trustedStatusAt), since a verdict does not replay (ct-56054).
@@ -9163,16 +9152,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     inbox_deferred_at: child.inbox_deferred_at ?? null,
     is_pinned: false,
     inbox_pinned_at: null,
-    inbox_dismissed_at: child.inbox_dismissed_at ?? null,
-    inbox_stashed_at: child.inbox_stashed_at ?? null,
-    inbox_snoozed_until: child.inbox_snoozed_until ?? null,
-    inbox_stash_hidden: child.inbox_stash_hidden ?? null,
-    fire_and_forget: child.fire_and_forget ?? null,
-    inbox_dimmed_at: child.inbox_dimmed_at ?? null,
-    inbox_killed_at: child.inbox_killed_at ?? null,
-    inbox_closed_at: child.inbox_closed_at ?? null,
-    inbox_adopted_at: child.inbox_adopted_at ?? null,
-    inbox_stash_ride: child.inbox_stash_ride ?? null,
+    ...putAwayRowFields(child),
     ...processRowFields(child),
     // The child's own rest verdict, carried like every other stamp above (the
     // is_deferred/is_pinned twins over it are hardcoded because a child never
