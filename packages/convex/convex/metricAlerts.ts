@@ -140,7 +140,7 @@ async function startFix(ctx: MutationCtx, watch: Doc<"metric_watches">, source: 
     `Read it with \`cast metrics show ${watch.short_id}\` and the issue with \`cast events show ${group.short_id}\`${task?.short_id ? `; the problem task is ${task.short_id}` : ""}.`,
     "Find what moved it (recent deploys and changes in this project), reproduce the cause with a failing test where it is code, fix it, and show the test passing.",
   ].join("\n");
-  const { conversationId, shortId } = await spawnSessionCore(ctx, by, { projectPath: path, gitRoot: path, prompt, title: `Fix ${watch.short_id} ${watch.name}`.slice(0, 80) });
+  const { conversationId, shortId } = await spawnSessionCore(ctx, by, { projectPath: path, gitRoot: path, prompt, title: `Fix ${watch.name}`.slice(0, 80) });
   const now = Date.now();
   await makePermanent(ctx, conversationId, "task");
   await ctx.db.patch(group._id, { fix_conversation_id: conversationId, fix_started_at: now, updated_at: now });
