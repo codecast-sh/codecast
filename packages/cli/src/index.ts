@@ -20826,6 +20826,7 @@ plan
     const runtime = getAgentRuntime();
     const startTime = Date.now();
 
+    let planTitle = "";
     const scheduleResume = (reason: string) => {
       if (!reschedule) return;
       const resumePrompt = `Run this command to continue autopilot orchestration: cast plan autopilot ${planId} --max-runtime 2h`;
@@ -20835,7 +20836,7 @@ plan
         "--in", "5m",
         "--mode", "apply",
         "--project", getRealCwd(),
-        "--title", `autopilot-resume:${planId}`,
+        "--title", `Resume autopilot: ${planTitle || "a plan"}`,
         "--max-runtime", "15m",
       ];
       const castBin = process.argv[1];
@@ -20876,6 +20877,7 @@ plan
     const runCycle = async () => {
       const plan = await cliPost("/cli/plans/get", { short_id: planId });
       if (!plan) { console.error("Plan not found"); return false; }
+      planTitle = inlineForeignText(plan.title);
 
       const allTasks = plan.tasks || [];
       const done = allTasks.filter((t: any) => t.status === "done").length;

@@ -71,7 +71,7 @@ cast plan autopilot pl-xxxx --max-runtime 2h      # stop after this long
 cast plan autopilot pl-xxxx --no-reschedule       # don't arm a resume trigger on exit
 ```
 
-When autopilot exits with work left, it arms a trigger (`autopilot-resume:<plan>`) that runs it again in 5 minutes. Pass `--no-reschedule` to turn that off.
+When autopilot exits with work left, it arms a trigger ("Resume autopilot: <plan title>") that runs it again in 5 minutes. Pass `--no-reschedule` to turn that off.
 
 ### 5. Monitor while it runs
 
