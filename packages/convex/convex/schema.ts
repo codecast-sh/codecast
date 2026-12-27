@@ -2276,7 +2276,8 @@ export default defineSchema({
   // searchMirror.ts). search_content_v2 above scans its whole posting list per
   // term across every message ever written, so common tokens exceed the query
   // budget; this table holds only the trailing window, making the scan small
-  // by construction. Rows are written solely by the searchMirror cron walker.
+  // by construction. Rows are created solely by the searchMirror cron walker;
+  // a rewrite or delete of the message updates or drops its row.
   message_search_recent: defineTable({
     message_id: v.id("messages"),
     conversation_id: v.id("conversations"),
