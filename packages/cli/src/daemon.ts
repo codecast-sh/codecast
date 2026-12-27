@@ -817,7 +817,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
   const run = (async (): Promise<string | null> => {
     const owner = await svc.getConversationOwner(conversationId).catch(() => null);
     if (owner && owner !== deviceId()) return null;
-    const { folderCantTravel, localFolderFor, peerTransferReporter, syncFolderFromPeer } = await import("./folderSync.js");
+    const { directLink, folderCantTravel, localFolderFor, peerTransferReporter, remakeOwnTempFolder, syncFolderFromPeer } = await import("./folderSync.js");
     const dest = localFolderFor(recorded, home);
     const reporter = () => {
       const startedAt = Date.now();
@@ -828,6 +828,8 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
       folderFetchFailures.clear(key);
       return dest;
     }
+    const remade = await remakeOwnTempFolder(recorded, () => svc.getProjectInfo(conversationId), log);
+    if (remade) return remade;
     const refused = await folderCantTravel(recorded, home);
     if (refused) {
       folderFetchFailures.fail(key, refused);
@@ -840,10 +842,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
       cancelled: progress.cancelled,
       request: (opts) => svc.requestFolderExport(conversationId, deviceId(), recorded, opts),
       outcomes: (ids) => svc.folderExportOutcomes(ids),
-      direct: async () => {
-        const self = selfTailnet(await localTailnetAsync());
-        return self ? { self: { ip: self.ip, name: self.name } } : null;
-      },
+      direct: directLink,
       onAttempt: (a) => {
         if (!a.device_id) return;
         svc.recordPeerLink({ from_device_id: a.device_id, to_device_id: deviceId(), mode: a.mode, ok: a.ok, reason: a.reason, bytes: a.bytes })
