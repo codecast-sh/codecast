@@ -1,5 +1,6 @@
 "use client";
 
+import { untilSig } from "@codecast/shared/contracts/decisionUntil";
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -24,7 +25,7 @@ import { modernButton } from "../ui/modernLook";
 // stack page's controls (`editable`).
 export function StackChecklist({ stack, editable = false, keys = false }: { stack: DecisionStackItem; editable?: boolean; keys?: boolean }) {
   const s = useTrackedStore([
-    (st) => stack.decision_ids.map((id) => `${id}:${st.sessionDecisions[id]?.status ?? "?"}:${st.sessionDecisions[id]?.answer_unconfirmed ?? ""}`).join("|"),
+    (st) => stack.decision_ids.map((id) => `${id}:${st.sessionDecisions[id]?.status ?? "?"}:${st.sessionDecisions[id]?.answer_unconfirmed ?? ""}:${untilSig(st.sessionDecisions[id]?.until)}`).join("|"),
   ]);
   const members = useMemo(
     () => stack.decision_ids.map((id) => s.sessionDecisions[id]).filter(Boolean) as SessionDecisionItem[],
