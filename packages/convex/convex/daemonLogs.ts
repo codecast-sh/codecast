@@ -9,7 +9,7 @@ import { getSystemConfig } from "./systemConfig";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { isStaff } from "./lib/staff";
 import { noticeDownAdminDaemons } from "./teamHosts";
-import { KEPT_LOG_ACCOUNTS_KEY, keptLogAccounts } from "./lib/recordsKept";
+import { KEPT_LOG_ACCOUNTS_KEY, keptLogAccounts, setKeptList } from "./lib/recordsKept";
 import { rowOptedOut, userOptedOut } from "./lib/telemetryOptOut";
 
 const MAX_LOGS_PER_BATCH = 100;
@@ -644,6 +644,7 @@ async function advanceLogPrune(ctx: MutationCtx, batchArg?: number, seedCursor?:
   const kept = new Map((state.kept ?? []).map((k) => [String(k.user_id), k]));
   let deleted = 0;
   let scanned = 0;
+  let stayed = 0;
   let cursor = state.cursor;
   let caughtUp = false;
   // One page unless kept rows were stepped over: then further pages, up to
@@ -669,6 +670,7 @@ async function advanceLogPrune(ctx: MutationCtx, batchArg?: number, seedCursor?:
       if (accounts.has(String(log.user_id))) {
         const from = Math.min(kept.get(String(log.user_id))?.from ?? log.timestamp, log.timestamp);
         kept.set(String(log.user_id), { user_id: log.user_id, from });
+        stayed++;
       } else if (deleted >= batch) {
         caughtUp = false;
         break;
@@ -680,6 +682,7 @@ async function advanceLogPrune(ctx: MutationCtx, batchArg?: number, seedCursor?:
     }
   } while (!caughtUp && deleted < batch && scanned < KEPT_SCAN);
 
+  if (stayed) console.log(`kept logs: ${stayed} expired line(s) stayed in this pass, ${deleted} other(s) deleted`);
   const released = await sweepReleased(ctx, kept, accounts, cutoff, batch);
   const same = kept.size === (state.kept?.length ?? 0) && (state.kept ?? []).every((k) => kept.get(String(k.user_id))?.from === k.from);
   if (cursor !== state.cursor || !same) {
@@ -714,10 +717,7 @@ export const setKeptLogAccounts = internalMutation({
   handler: async (ctx, args) => {
     const accounts = [...new Set(args.accounts)];
     for (const id of accounts) if (!(await ctx.db.get(id))) throw new Error("One of the accounts does not exist; nothing was changed");
-    const value = { value: JSON.stringify(accounts), updated_at: Date.now() };
-    const row = await ctx.db.query("system_config").withIndex("by_key", (q) => q.eq("key", KEPT_LOG_ACCOUNTS_KEY)).unique();
-    if (row) await ctx.db.patch(row._id, value);
-    else await ctx.db.insert("system_config", { key: KEPT_LOG_ACCOUNTS_KEY, ...value });
+    await setKeptList(ctx, KEPT_LOG_ACCOUNTS_KEY, accounts);
     return { accounts: accounts.length };
   },
 });
