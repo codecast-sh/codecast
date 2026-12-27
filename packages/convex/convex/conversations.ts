@@ -101,8 +101,10 @@ import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
-import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
+import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
+import { listingRule, makeMemoGet, spellAbsentAsNull, type InboxEnrichSkip } from "./lib/inboxRowParts";
+export { makeMemoGet, type InboxEnrichSkip };
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
@@ -8552,40 +8554,6 @@ function stripInboxLiveness(row: any, fastFieldsToo = false): void {
   if (fastFieldsToo) for (const f of INBOX_FAST_FIELDS) row[f] = null;
 }
 
-// Enrich one conversation into the inbox session row, including the AskUserQuestion
-// scrape, idle/grace classification, and plan/task/workflow context. `clusterCutoff`
-// of 0 disables the stale-cluster hide (the crawl passes 0 — completeness wins).
-// Debug-only cost knobs for the temporary timing harness (debugTmp.ts): each
-// flag skips one class of per-row reads so their cost can be measured from
-// outside (Date.now() is frozen inside a query). Production callers pass only adopted.
-export type InboxEnrichSkip = {
-  children?: boolean;
-  /** The adopted workers past a full children page: only a read that draws
-   *  owned children on a card (the web's own inbox, its crawl) needs them. */
-  adopted?: boolean;
-  auq?: boolean;
-  refs?: boolean;
-  /** Whether a child may be shown to this viewer at all (the scan's listed):
-   *  the team board's, whose rows' children carry a sharing level of their own. */
-  listed?: (child: any) => Promise<boolean>;
-};
-
-// A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,
-// and two rows asking for the same plan, task, workflow run or user must share
-// one read — every duplicate counts against the system-operation budget.
-export function makeMemoGet(ctx: any): MemoGet {
-  const cache = new Map<string, Promise<any>>();
-  return withCtx((id: any) => {
-    const key = id.toString();
-    let hit = cache.get(key);
-    if (!hit) {
-      hit = Promise.resolve(ctx.db.get(id)).catch(() => null);
-      cache.set(key, hit);
-    }
-    return hit;
-  }, ctx);
-}
-
 // The viewer-relative half of an inbox row: what this row means to the person
 // reading it, on top of enrichInboxSessionRow's viewer-free half. EVERY feeder
 // of the client's `sessions` cache (the base list, byIds, the completeness
@@ -8645,6 +8613,9 @@ function toolBlockerRowField(conv: { tool_blocker?: { tool: string; at: number }
   return openToolBlocker(conv) ? conv.tool_blocker! : null;
 }
 
+// Enrich one conversation into the inbox session row, including the AskUserQuestion
+// scrape, idle/grace classification, and plan/task/workflow context. `clusterCutoff`
+// of 0 disables the stale-cluster hide (the crawl passes 0 — completeness wins).
 async function enrichInboxSessionRow(
   ctx: any,
   conv: any,
@@ -9130,15 +9101,6 @@ async function inboxOwnerRowFields(ctx: any, conv: any): Promise<Record<string, 
     wait_up_person: conv.wait_up_person?.toString() ?? null,
     needs_input_notified_key: conv.needs_input_notified_key ?? null,
   };
-}
-
-// An inbox row spells every absent optional as null, the spelling the
-// sync-log cargo planner writes for an unset column (web lib/syncLogCargo
-// planSessions). A key one feeder omits and another nulls replaces the whole
-// row on every push of the other, so both row builders end here.
-function spellAbsentAsNull<T extends Record<string, any>>(row: T): T {
-  for (const k of Object.keys(row)) if (row[k] === undefined) (row as any)[k] = null;
-  return row;
 }
 
 // Build a subagent child row (lighter — children carry no AUQ/plan context).
@@ -9740,8 +9702,7 @@ export async function scanInboxConversations(
   // skipped here; they were already gathered by the by_user scans above (which
   // also cover the caller's PRIVATE sessions, correctly visible to themselves).
   const teamFilter = opts.teamScope ? await createTeamFeedFilter(ctx, opts.teamScope) : null;
-  const listed = async (c: any): Promise<boolean> =>
-    !teamFilter || c.user_id.toString() === userId.toString() || teamFilter.isVisible(c) || !!(await ownerRowFor(c));
+  const listed = listingRule(teamFilter, userId, ownerRowFor);
   if (teamFilter) {
     // The caller's own triage of teammates' rows (inbox_hides): a stash or
     // dismiss on a row they neither run nor own cannot live on the row, so it
