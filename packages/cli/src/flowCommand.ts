@@ -27,7 +27,7 @@ import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, libraryForWrite, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
-import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
+import { boundOpenTask, branchSessions, callingSubject, changeTaskDescription, changeTitleOf, pendingStart, spawnerArgs, taskChange, writersOf } from "./flowRunSubject.js";
 import { checkFlowStart, runLiveVia, workspaceTree } from "./flowStartChecks.js";
 import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
@@ -482,7 +482,11 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         if (freed) console.error(dim(`  ${freed}`));
       }
       if (!task) {
-        const made = await cast(["task", "create", changeTitle, "-d", `A change run through the ${found.label} flow (${found.slug}).`, "--found-during", "none"], top);
+        // Commits the change carries from the checkout ship under this task too, so their writers are named with it.
+        const carried = writersOf(preview?.unpushed ?? pass?.unpushed ?? []);
+        const writers = branch ? await branchSessions(top, branch).catch(() => [])
+          : [...new Set([...(preview ? [preview.session] : pass?.groups.flatMap((g) => g.session?.id ?? []) ?? []), ...carried])];
+        const made = await cast(["task", "create", changeTitle, "-d", changeTaskDescription(found, writers, !!branch), "--found-during", "none"], top);
         task = (made.out + made.err).match(/\bct-\d+\b/)?.[0];
         if (!task) { console.error(`Could not make the task for this change: ${(made.err || made.out).trim()}`); process.exit(1); }
         // Kept until a run starts on it: whatever stops this start from here on leaves it for the retry.
