@@ -24,16 +24,20 @@ test("passed: still answerable, with the sentence, and the session only once it 
   expect(text(card({ ...late.until, told: { to: "asker", at: now } }))).toContain("The session that asked has been told to update the card.");
 });
 
+test("a moved time shows even without the sentence, so nobody's window shrinks unseen", () => {
+  expect(text(card({ at: now + HOUR, moved_from: now + 5 * HOUR }))).toMatch(/^Answer by .* Moved from /);
+});
+
 test("nothing without a time, without a sentence before it passes, or once settled", () => {
   for (const d of [card(null), card({ at: now + HOUR }), card({ at: now - HOUR, then }, "answered"), card({ at: now - HOUR, then }, "withdrawn")]) {
     expect(text(d)).toBe("");
-    expect(renderToStaticMarkup(<CardUntilFact decision={d} now={now} />)).toBe("");
+    expect(renderToStaticMarkup(<CardUntilFact decision={d} />)).toBe("");
   }
 });
 
 test("a queue row carries the time from the card, and says it short", () => {
   const [item] = decisionQueueItems({ d1: card({ at: now + 5 * HOUR, then }) }, {});
-  expect(renderToStaticMarkup(<CardUntilFact decision={item} now={now} />)).toContain("Answer in 5 h");
+  expect(renderToStaticMarkup(<CardUntilFact decision={item} />)).toContain("Answer in 5 h");
 });
 
 test("moving the time, or telling the session, repaints a list row", () => {

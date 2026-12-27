@@ -5,7 +5,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
 import { isExpiredTemporary, teamReadLevel } from "../privacy";
 import { roleGrants } from "./orgAccess";
-import { isTeamAdmin } from "../privacy";
+import { isTeamAdmin, teamVisibleConvTeam } from "../privacy";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
 import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
@@ -68,6 +68,17 @@ export async function everyMemberMayRead(ctx: Ctx, row: DecisionRow, workspace: 
   if (conversation && !isExpiredTemporary(conversation) && `team:${conversation.team_id}` === workspace && (await teamReadLevel(ctx as any, conversation)) === "content") return true;
   const task: Doc<"tasks"> | null = row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
   return !!task && task.workspace === workspace;
+}
+
+/** Whether the card's whole routed team may read its words, so a task filed in that team may quote them: its session is
+ *  visible to that team, or it is a line decision on a task of that team's. The same clauses as userMayRead. */
+export async function teamMayRead(ctx: Ctx, row: DecisionRow): Promise<boolean> {
+  if (!row.team_id || isPriorityCard(row)) return false;
+  const team = String(row.team_id);
+  const conversation: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
+  if (String(teamVisibleConvTeam(conversation) ?? "") === team) return true;
+  const task: Doc<"tasks"> | null = row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
+  return task?.workspace === `team:${team}`;
 }
 
 /** The published pages the asking session filed on the decision: its report and any option's page. */
