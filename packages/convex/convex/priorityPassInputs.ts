@@ -9,9 +9,8 @@
 import { v } from "convex/values";
 import { internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { canAccessPullRequest } from "./lib/access";
+import { canAccessPullRequest, prStatusFor, readsPullRequestsOf } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
-import { prStatusFor, readsPullRequestsOf } from "./lib/prStatusReaders";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { callSegments, passReadsCall } from "./priorityCallReads";
 import { isStandingSession } from "./lib/orgOwnership";

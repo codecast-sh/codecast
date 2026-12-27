@@ -8,8 +8,7 @@ import { createTeamFeedFilter, isExpiredTemporary } from "./privacy";
 import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessTask } from "./lib/access";
-import { prStatusFor } from "./lib/prStatusReaders";
+import { canAccessTask, prStatusFor } from "./lib/access";
 import { featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 
 export const record = internalMutation({

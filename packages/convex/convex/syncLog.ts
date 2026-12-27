@@ -19,7 +19,7 @@ import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
 import { accountNamesOf, livePoolMasks, namesPooledCopy, pooledNamesIn, readsSessionAccount, SESSION_ACCOUNT_FIELDS, sessionAccountNames, sessionErrorFor, type PoolMasks } from "./lib/poolLogins";
 import type { Id } from "./_generated/dataModel";
-import { prStatusCargo } from "./lib/prStatusReaders";
+import { prStatusCargo } from "./lib/access";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
 export type SyncScopeKey = string; // "user:<id>" | "team:<id>"

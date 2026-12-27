@@ -593,7 +593,6 @@ import type * as lib_prGuidePrompt from "../lib/prGuidePrompt.js";
 import type * as lib_prPartValidators from "../lib/prPartValidators.js";
 import type * as lib_prParts from "../lib/prParts.js";
 import type * as lib_prSessions from "../lib/prSessions.js";
-import type * as lib_prStatusReaders from "../lib/prStatusReaders.js";
 import type * as lib_prWakePrompt from "../lib/prWakePrompt.js";
 import type * as lib_predictionTargets from "../lib/predictionTargets.js";
 import type * as lib_predictionValidators from "../lib/predictionValidators.js";
@@ -1834,7 +1833,6 @@ declare const fullApi: ApiFromModules<{
   "lib/prPartValidators": typeof lib_prPartValidators;
   "lib/prParts": typeof lib_prParts;
   "lib/prSessions": typeof lib_prSessions;
-  "lib/prStatusReaders": typeof lib_prStatusReaders;
   "lib/prWakePrompt": typeof lib_prWakePrompt;
   "lib/predictionTargets": typeof lib_predictionTargets;
   "lib/predictionValidators": typeof lib_predictionValidators;

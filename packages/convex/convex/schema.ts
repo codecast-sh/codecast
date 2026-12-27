@@ -1634,7 +1634,7 @@ export default defineSchema({
       title: v.optional(v.string()),
       state: v.string(),
       at: v.number(),
-      // The pull request's team, which decides who reads it (lib/prStatusReaders).
+      // The pull request's team, which decides who reads it (lib/access).
       team_id: v.optional(v.id("teams")),
     })),
     // Harness /loop state, folded from the message stream at ingest (see
