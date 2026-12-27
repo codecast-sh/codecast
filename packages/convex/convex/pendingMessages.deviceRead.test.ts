@@ -7,6 +7,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { collectDeliverableForOwner, pendingBacklogPage, pendingForDevice } from "./pendingMessages";
 import { UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { makeQueueWaitDb } from "./lib/queueWait";
 
 const modules = {
   "./_generated/api.ts": () => import("./_generated/api"),
@@ -378,6 +379,32 @@ test("a moved message goes first in an unowned session whose reports fill the un
     return row;
   });
   expect(await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop")).map(r => r._id))).toEqual([prompt]);
+});
+
+// On 2026-12-23 five sessions moved off a dead Mac kept their messages stamped for it. The account had more than 50
+// older rows stuck elsewhere, so the new machine was never offered them, and the inbox read "Queue stuck" for days.
+test("a session moved to another device takes its waiting messages along, past the account's backlog", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { session, pending, held } = await t.run(async (ctx) => {
+    const stuck = await conversation(ctx, user, "other-host");
+    for (let i = 0; i < 60; i++) await queue(ctx, user, stuck, "stuck", "other-host");
+    const session = await conversation(ctx, user, "old-mac");
+    const pending = await queue(ctx, user, session, "report", "old-mac");
+    const held = await queue(ctx, user, session, "for later", "old-mac");
+    await ctx.db.patch(held, { status: "held" });
+    return { session, pending, held };
+  });
+  const offered = (device: string) => t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, device)).map(r => r._id));
+  const move = (owner_device_id: string | undefined) => t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(session, { owner_device_id }));
+  const target = (id: any) => t.run(async (ctx: any) => (await ctx.db.get(id)).target_device_id);
+
+  await move("laptop");
+  expect(await offered("laptop")).toEqual([pending]);
+  expect(await offered("old-mac")).toEqual([]);
+  expect(await target(held)).toBe("laptop");
+  await move(undefined);
+  expect(await target(pending)).toBe(UNOWNED_TARGET_DEVICE);
 });
 
 test("a moved message goes first when it was queued for a device the session has left", async () => {
