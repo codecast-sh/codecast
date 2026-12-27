@@ -53,6 +53,8 @@ function world(opts: {
   rehearsalBlockers?: string[];
   rehearsalMissing?: string[];
   cancelAfterPolls?: number;
+  /** The person presses Move now: from this poll on the batch waits no longer. */
+  moveNowAfterPolls?: number;
   deviceOnline?: boolean;
   prepareHostError?: Error;
 }) {
@@ -75,7 +77,7 @@ function world(opts: {
     facts: async (id) => {
       calls.push(["facts", id]);
       polls++;
-      return { status: "waiting_idle", batch_cancelled: opts.cancelAfterPolls !== undefined && polls >= opts.cancelAfterPolls, owner_device_id: "laptop", owner_online: true, agent_status: statuses.length ? statuses.shift()! : null, fenced: true };
+      return { status: "waiting_idle", batch_cancelled: opts.cancelAfterPolls !== undefined && polls >= opts.cancelAfterPolls, ...(opts.moveNowAfterPolls !== undefined && polls >= opts.moveNowAfterPolls ? { wait_for_idle_ms: 0, interrupt_on_timeout: true } : {}), owner_device_id: "laptop", owner_online: true, agent_status: statuses.length ? statuses.shift()! : null, fenced: true };
     },
     report: async (id, patch) => { calls.push(["report", id, patch.status, patch.stage]); },
     enqueueQuiesce: async (id, mode) => {
@@ -186,7 +188,8 @@ describe("migrateRow — a session to the cloud", () => {
     const out = await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(out.outcome).toBe("done");
     const waits = w.calls.filter((c) => c[0] === "report" && c[2] === "waiting_idle" && c[3] !== "rehearsing the move");
-    expect(waits).toHaveLength(3);
+    // Said once per change, not once per poll.
+    expect(waits).toHaveLength(2);
     expect(String(waits[0][3])).toContain("waiting for the current turn to finish (working");
     expect(w.calls.filter((c) => c[0] === "facts")).toHaveLength(3);
     expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "idle"]);
@@ -200,8 +203,35 @@ describe("migrateRow — a session to the cloud", () => {
     expect(out.outcome).toBe("done");
     expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "force"]);
     expect(w.calls.find((c) => c[0] === "confirm")?.[3]).toContain("interrupted");
-    // Bounded: only as many polls as the window allows (5s cadence into 12s).
-    expect(w.calls.filter((c) => c[0] === "facts").length).toBeLessThanOrEqual(3);
+    // Bounded: only as many polls as the window allows (2s cadence into 12s).
+    expect(w.calls.filter((c) => c[0] === "facts").length).toBeLessThanOrEqual(6);
+  });
+
+  test("Move now ends the wait at the next poll, on a move that would otherwise never interrupt too", async () => {
+    for (const interrupt_on_timeout of [true, false]) {
+      const w = world({ batch: { interrupt_on_timeout }, statuses: Array(50).fill("working"), moveNowAfterPolls: 2 });
+      const started = w.clock();
+      expect((await migrateRow(w.io, w.batch, row(), new SharedTreeLedger())).outcome).toBe("done");
+      expect(w.calls.filter((c) => c[0] === "facts")).toHaveLength(2);
+      expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "force"]);
+      expect(w.clock() - started).toBeLessThan(10_000);
+    }
+  });
+
+  test("Cancel is honoured while a turn that raced the stop is waited out", async () => {
+    const w = world({ statuses: ["idle"], quiesceResults: Array(5).fill({ quiesced: false, reason: "status-working" }), cancelAfterPolls: 1 });
+    expect((await migrateRow(w.io, w.batch, row(), new SharedTreeLedger())).outcome).toBe("cancelled");
+    expect(w.calls.filter((c) => c[0] === "quiesce")).toHaveLength(1);
+  });
+
+  test("a move home readies the host while the turn finishes, and says which part it copies", async () => {
+    const begin = { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, to_device_id: "laptop", to_label: "MacBook", agent_status: "working" }) };
+    const w = world({ begin, statuses: ["working", "idle"] });
+    const pull = w.io.transferToLocal;
+    w.io.transferToLocal = async (f, o) => { await o?.say?.("copying the conversation"); return pull(f, o); };
+    expect((await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger())).outcome).toBe("done");
+    expect(w.kinds().indexOf("prepareHost")).toBeLessThan(w.kinds().indexOf("facts"));
+    expect(w.calls.filter((c) => c[0] === "report" && c[2] === "transferring").map((c) => c[3])).toEqual(["finding its folder here", "copying the conversation"]);
   });
 
   test("a resource offload timeout leaves the live turn and its files untouched", async () => {

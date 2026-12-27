@@ -6913,6 +6913,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   requestMoveRehearsals: (args: { request_id: string; source_device_id: string; selections: Array<{ conversation_id: string; session_id: string; destination_id: string }> }) => Promise<any>;
   cancelResourceOffload: (batchId: string) => Promise<any>;
   retryMigrationBatch: (batchId: string) => Promise<any>;
+  moveMigrationNow: (batchId: string) => Promise<any>;
   setSessionBackground: (deviceId: string, sessionId: string, background: boolean) => Promise<any>;
   requestIdlePark: (deviceId: string) => Promise<any>;
   hibernateSession: (requestId: string, convId: string, sessionId: string, ownerDeviceId: string) => Promise<any>;
@@ -12696,6 +12697,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const batch = this.migrationBatches?.find(b => b.batch_id === batchId);
     if (batch) cancelResourceBatch(batch, requested_at);
     return { requested_at };
+  }),
+
+  // Move now: the move stops waiting for the turn to end (sessionMigrations.moveNow).
+  moveMigrationNow: asyncAction(function (this: Draft, batchId: string) {
+    const batch = this.migrationBatches?.find(b => b.batch_id === batchId);
+    if (batch) { batch.wait_for_idle_ms = 0; batch.interrupt_on_timeout = true; }
   }),
 
   // A failed or cancelled move, queued again: the rows read queued at once, the

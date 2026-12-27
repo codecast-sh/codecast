@@ -3756,6 +3756,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   cancelResourceOffload: async (ctx, _userId, [batch_id], result) => {
     return ctx.runMutation!(api.sessionMigrations.cancelBatch, { batch_id, requested_at: result.requested_at });
   },
+  moveMigrationNow: async (ctx, _userId, [batch_id]: [string]) => {
+    return ctx.runMutation!(api.sessionMigrations.moveNow, { batch_id });
+  },
   retryMigrationBatch: async (ctx, _userId, [batch_id]: [string]) => {
     return ctx.runMutation!(api.sessionMigrations.retryFailed, { batch_id });
   },

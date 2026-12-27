@@ -18,13 +18,15 @@
  *    prompt is not producing and its answer could never arrive through the
  *    fence, so it is moved at once; the prompt re-asks on the destination.
  *  - The wait is bounded by the batch's wait_for_idle_ms; past it the turn is
- *    interrupted (quiesce mode "force"), and the row says so.
+ *    interrupted (quiesce mode "force"), and the row says so. The person can
+ *    end the wait early (Move now zeroes it on the batch), so both facts are
+ *    read again on every poll.
  *  - Sessions sharing one working tree push the tree once per host.
  */
 
 import { mapLimit } from "@codecast/shared/async";
 import { MID_TURN_AGENT_STATUSES } from "@codecast/shared/contracts";
-import type { MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
+import { RESUME_STILL_QUEUED, type MoveRehearsal } from "@codecast/shared/contracts/moveRehearsal";
 import { hostUnreachable } from "../hosts/providers/ec2Start.js";
 
 export type RowDirection = "to_cloud" | "to_local";
@@ -83,6 +85,9 @@ export type BeginResult =
 export type SessionFacts = {
   status: string;
   batch_cancelled: boolean;
+  /** The batch's wait as it stands now: Move now shortens it while the runner waits. Absent from an older server. */
+  wait_for_idle_ms?: number;
+  interrupt_on_timeout?: boolean;
   owner_device_id: string | null;
   owner_online: boolean;
   agent_status: string | null;
@@ -106,6 +111,9 @@ export type TransferResult = {
   /** The extra paths a move to the cloud brought, or why one did not cross. */
   brought?: Array<{ local: string; remote: string; kind: "repo" | "folder"; error?: string }>;
 };
+
+/** Tells the person which part of a transfer runs now. */
+export type Say = (stage: string) => Promise<void>;
 
 export interface RunnerIo {
   now(): number;
@@ -142,8 +150,8 @@ export interface RunnerIo {
   hostRoom(deviceId: string, facts: Extract<BeginResult, { ok: true }>): Promise<{ refuse?: string; small?: string }>;
   /** A dry run of the move on this machine (rehearse.ts), while the session still runs here. */
   rehearse(facts: Extract<BeginResult, { ok: true }>, bring: string[]): Promise<MoveRehearsal>;
-  transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[] }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
-  transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean }): Promise<TransferResult>;
+  transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[]; say?: Say }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
+  transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean; say?: Say }): Promise<TransferResult>;
   /** The reorientation notice for the moved agent, from what the transfer proved and what the rehearsal found. */
   notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, outsideOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
 }
@@ -153,11 +161,12 @@ export const WAIT_FOR_STATUSES: ReadonlySet<string> = new Set(
   [...MID_TURN_AGENT_STATUSES].filter((s) => s !== "permission_blocked"),
 );
 
-export const IDLE_POLL_MS = 5_000;
+export const IDLE_POLL_MS = 2_000;
 export const COMMAND_POLL_MS = 2_000;
 /** Longer than the queue's 5-minute command TTL: an unclaimed command is dead by then. */
 export const COMMAND_TIMEOUT_MS = 6 * 60_000;
-export const RESUME_CONFIRM_TIMEOUT_MS = 3 * 60_000;
+/** As long as the resume command can still be picked up, so the row says "starting" while that is true. */
+export const RESUME_CONFIRM_TIMEOUT_MS = COMMAND_TIMEOUT_MS;
 export const DEVICE_ONLINE_TIMEOUT_MS = 150_000;
 
 const short = (s: string | null | undefined) => (s ? s.slice(0, 8) : "?");
@@ -172,14 +181,18 @@ export function describeRow(row: RunnerRow): string {
 // server's reaper (STALE_MIGRATION_MS) never mistakes a slow copy for a dead runner.
 export const TRANSFER_REPORT_MS = 60_000;
 
-export async function whileReporting<T>(io: Pick<RunnerIo, "report" | "now">, id: string, stage: string, work: () => Promise<T>, everyMs = TRANSFER_REPORT_MS): Promise<T> {
+export async function whileReporting<T>(io: Pick<RunnerIo, "report" | "now">, id: string, stage: string, work: (say: Say) => Promise<T>, everyMs = TRANSFER_REPORT_MS): Promise<T> {
   const started = io.now();
-  await io.report(id, { status: "transferring", stage });
+  const say: Say = async (next) => {
+    stage = next;
+    await io.report(id, { status: "transferring", stage });
+  };
+  await say(stage);
   const beat = setInterval(() => {
     void io.report(id, { status: "transferring", stage: `${stage} (${minutes(io.now() - started)} so far)` }).catch(() => {});
   }, everyMs);
   try {
-    return await work();
+    return await work(say);
   } finally {
     clearInterval(beat);
   }
@@ -290,7 +303,7 @@ export async function migrateRow(
         await io.confirm(id, false, { error: detail });
         return { migration_id: id, outcome: "failed", detail };
       }
-      await io.confirm(id, true, { stage: st ? stage : `moved to ${dest}; its resume is queued there until that machine picks it up` });
+      await io.confirm(id, true, { stage: st ? stage : `moved to ${dest}; ${RESUME_STILL_QUEUED}` });
     } else {
       if (batch.interrupt_on_timeout === false) {
         const detail = "The session moved, but no destination resume was queued. Open it on the destination before retrying.";
@@ -303,17 +316,12 @@ export async function migrateRow(
   };
   try {
     // ── 1. wait for the turn to end (fenced, so nothing new starts) ─────────
-    const deadline = io.now() + Math.max(0, batch.wait_for_idle_ms);
+    const waitStarted = io.now();
+    let deadline = waitStarted + Math.max(0, batch.wait_for_idle_ms);
+    let mayInterrupt = batch.interrupt_on_timeout !== false;
     let status = facts.agent_status;
-    let forced = false;
-    for (;;) {
-      const busy = WAIT_FOR_STATUSES.has(status ?? "");
-      if (!busy) break;
-      if (io.now() >= deadline) {
-        if (batch.interrupt_on_timeout === false) return fail("The session is still busy; it was left running on its original machine. Retry when the turn finishes.");
-        forced = true; break;
-      }
-      await io.report(id, { status: "waiting_idle", stage: `waiting for the current turn to finish (${status}; up to ${minutes(deadline - io.now())} more)` });
+    // One poll of the wait: the turn's status, and what the person changed meanwhile (Cancel, Move now).
+    const poll = async (): Promise<RowOutcome | null> => {
       await io.sleep(IDLE_POLL_MS);
       const f = await io.facts(id);
       if (!f) return fail("the migration row disappeared");
@@ -323,6 +331,29 @@ export async function migrateRow(
         return { migration_id: id, outcome: "cancelled" };
       }
       status = f.agent_status;
+      if (f.wait_for_idle_ms !== undefined) deadline = waitStarted + Math.max(0, f.wait_for_idle_ms);
+      if (f.interrupt_on_timeout !== undefined) mayInterrupt = f.interrupt_on_timeout;
+      return null;
+    };
+    // Waking and reaching the cloud host the session leaves takes seconds to
+    // minutes: do it while the turn finishes. A failure surfaces at the step that needs it.
+    if (facts.direction === "to_local" && facts.owner_device_id && WAIT_FOR_STATUSES.has(status ?? "")) {
+      void io.prepareHost(facts.owner_device_id).catch(() => {});
+    }
+    let said: string | undefined;
+    let forced = false;
+    for (;;) {
+      const busy = WAIT_FOR_STATUSES.has(status ?? "");
+      if (!busy) break;
+      if (io.now() >= deadline) {
+        if (!mayInterrupt) return fail("The session is still busy; it was left running on its original machine. Retry when the turn finishes.");
+        forced = true; break;
+      }
+      const stage = `waiting for the current turn to finish (${status}; up to ${minutes(deadline - io.now())} more)`;
+      if (stage !== said) await io.report(id, { status: "waiting_idle", stage });
+      said = stage;
+      const ended = await poll();
+      if (ended) return ended;
     }
     if (forced) io.log(`${tag}: still ${status} after the idle window — interrupting the turn`);
     else if (status === "permission_blocked") io.log(`${tag}: stopped at a permission prompt — moving now; the prompt re-asks on the destination`);
@@ -406,12 +437,13 @@ export async function migrateRow(
       if (parsed.quiesced === false) {
         // A turn began between our check and the stop. Keep waiting inside
         // the same window; past it, force.
-        if (io.now() >= deadline || attempt >= 60) {
-          if (batch.interrupt_on_timeout === false) return fail("The session started another turn; it was left running on its original machine.");
+        if (io.now() >= deadline || attempt >= 150) {
+          if (!mayInterrupt) return fail("The session started another turn; it was left running on its original machine.");
           mode = "force"; forced = true; continue;
         }
         await io.report(id, { status: "waiting_idle", stage: `a turn started (${parsed.reason ?? "busy"}); waiting for it to finish` });
-        await io.sleep(IDLE_POLL_MS);
+        const ended = await poll();
+        if (ended) return ended;
         continue;
       }
       break;
@@ -434,8 +466,8 @@ export async function migrateRow(
         owner = ledger.claim(key);
       }
       try {
-        const t = await whileReporting(io, id, owner ? "pushing worktree + transcript" : "pushing transcript (worktree already there)",
-          () => io.transferToCloud(facts, { skipTree: !owner, pushedHead, bring: row.bring_paths ?? [] }));
+        const t = await whileReporting(io, id, owner ? "copying the files and conversation" : "copying the conversation",
+          (say) => io.transferToCloud(facts, { skipTree: !owner, pushedHead, bring: row.bring_paths ?? [], say }));
         transfer = t;
         if (owner) ledger.settle(key, t.pushedHead);
       } catch (err) {
@@ -443,7 +475,7 @@ export async function migrateRow(
         throw err;
       }
     } else {
-      transfer = await whileReporting(io, id, "pulling worktree + transcript from the cloud host", () => io.transferToLocal(facts, { leaveFiles: !!batch.leave_files }));
+      transfer = await whileReporting(io, id, "finding its folder here", (say) => io.transferToLocal(facts, { leaveFiles: !!batch.leave_files, say }));
     }
     if (small) {
       transfer = { ...transfer, verification: `${transfer.verification}. This host is too small for the repo's real work: ${small}. Expect its whole-program typecheck (cast check) and dev server (cast dev) to run out of memory here; run them through a worker on a bigger machine (cast spawn --subagent) or ask for the host to be resized (cast hosts resize)` };
