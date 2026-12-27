@@ -972,14 +972,14 @@ const SESSION_INTENT_LABEL: Record<string, string> = { inform: 'FYI', done: 'Don
 // A machine's message as a small row (web's QuietRow): who it is from and when,
 // a summary of what was sent, and a labelled control. A tap opens the whole
 // thing under it.
-function QuietRow({ icon, accent, head, gist, opens, timestamp, testID, children }: { icon: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; opens: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
+function QuietRow({ icon, accent, head, gist, opens, timestamp, testID, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; opens: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
   const Theme = useTheme();
   const [open, setOpen] = useState(false);
   return (
     <RNView testID={testID} style={styles.quietRow}>
       <Pressable onPress={() => setOpen(!open)} style={styles.quietRowPress} accessibilityRole="button" accessibilityState={{ expanded: open }}>
         <RNView style={styles.quietRowHead}>
-          <Feather name={icon} size={12} color={Theme.textDim} />
+          {icon && <Feather name={icon} size={12} color={Theme.textDim} />}
           <RNView style={{ flexShrink: 1, minWidth: 0 }}>{head}</RNView>
           {timestamp != null && timestamp > 0 && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
         </RNView>
@@ -1118,7 +1118,7 @@ function ScheduledTaskBlock({ content: rawContent, timestamp, messageId, convers
     : frame?.change?.line ?? frame?.focus;
   const written = useMessageGist(prompt, about || frame?.role ? undefined : messageId, conversationId);
   return (
-    <QuietRow icon="zap" accent={Theme.orange} timestamp={timestamp} opens="prompt" gist={about ?? written}
+    <QuietRow icon={frame?.trigger ? undefined : 'zap'} accent={Theme.orange} timestamp={timestamp} opens="prompt" gist={about ?? written}
       head={<RNText style={styles.quietRowName} numberOfLines={1}>{frame?.trigger ? <EntityPill shortId={frame.trigger} fallback={title} /> : title}</RNText>}>
       {frame?.role && (
         <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]} numberOfLines={1}>
