@@ -1538,13 +1538,9 @@ describe("resumePinFor", () => {
     expect(resumePinFor({ cc_account: "tok", cc_account_auto: true }, keychainOnly, now)).toBeUndefined();
     // On the token fleet: an automatic keychain pin moves onto the token.
     expect(resumePinFor({ cc_account: "ashot", cc_account_auto: true }, tokFleet, now)).toBe("tok");
-    // A person's --account pin to an account saved here never moves, and remotes never pin.
-    const saved = { ...tokFleet, cc_accounts: { ...tokFleet.cc_accounts, launch_profile: undefined } };
-    expect(resumePinFor({ cc_account: "tok" }, saved, now)).toBe("tok");
-    expect(resumePinFor({ cc_account: "tok", cc_account_auto: true }, { ...saved, is_remote: true }, now)).toBe("tok");
-    // A name not saved here can run nowhere on it: the session resumes as an unpinned one does.
-    expect(resumePinFor({ cc_account: "tok" }, tokened, now)).toBe("ashot");
-    expect(resumePinFor({ cc_account: "tok" }, { ...tokened, is_remote: true }, now)).toBeUndefined();
+    // A person's --account pin never moves, and remotes never pin.
+    expect(resumePinFor({ cc_account: "tok" }, tokened, now)).toBe("tok");
+    expect(resumePinFor({ cc_account: "tok", cc_account_auto: true }, { ...tokened, is_remote: true }, now)).toBe("tok");
   });
 });
 

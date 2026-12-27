@@ -27,6 +27,7 @@ import {
   getAccountsHeartbeatPayload,
   switchFleetTo,
   startAccountProblem,
+  assertOwnTokenName,
 } from "./ccAccounts.js";
 import { launchedOnCurrentFleet, paneOnCurrentFleet } from "./ccLiveGate.js";
 import { hostArgv } from "./claudeSdk/client.js";
@@ -34,6 +35,7 @@ import { fleetStoreStamp } from "./accountCopyResume.js";
 import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
+import { resumePinFor } from "../../convex/convex/ccAccountsShared";
 
 // The fleet store (see "Fleet store" in ccAccounts.ts) against a sandboxed
 // $HOME with the file-backed store, so nothing touches the real keychain.
@@ -397,6 +399,51 @@ describe("fleet store (sandboxed $HOME)", () => {
           expect(said).toEqual([`cc_account "${name}" is not saved on this machine — launching on "pool-b"`]);
           expect(asked(name)).toContain(`no saved account named "${name}" on this machine`);
         }
+      });
+
+      describe("judged by the server from what the machine reports", () => {
+        /** A restart end to end: the machine's report, the pin the server answers, the launch on it. */
+        const restart = (pin: string, is_remote: boolean) => {
+          process.env.CODECAST_REMOTE_DEVICE = is_remote ? "1" : "0";
+          invalidateAccountsCache();
+          const report = getAccountsHeartbeatPayload()!;
+          const kept = resumePinFor({ cc_account: pin }, { is_remote, cc_accounts: report as any }, now);
+          return { listed: report.profiles.some((p) => p.name === pin), kept, launch: launchAccountPrefix(kept, undefined, { now }) };
+        };
+
+        for (const is_remote of [true, false]) {
+          const where = is_remote ? "a cloud host" : "a laptop";
+          it(`keeps a person's account that has a token and no profile, on ${where}`, async () => {
+            await putFleetOn("pool-b", now);
+            writeAccountToken("mine", TOKEN);
+            const { listed, kept, launch } = restart("mine", is_remote);
+            expect(listed).toBe(false);
+            expect(kept).toBe("mine");
+            expect(launch.account).toBe("mine");
+            expect(launch.prefix).toContain("cc-token-mine.env");
+          });
+
+          it(`drops a pooled copy that was taken back and runs on the store, on ${where}`, async () => {
+            await putFleetOn("pool-b", now);
+            await removePoolProfile("pool-a", now);
+            const { listed, kept, launch } = restart("pool-a", is_remote);
+            expect({ listed, kept }).toEqual({ listed: false, kept: undefined });
+            expect(launch.account).toBe(FLEET_GATE_ACCOUNT);
+          });
+
+          it(`leaves a person's name that is not saved here as it is, on the machine's own login, on ${where}`, async () => {
+            await putFleetOn("pool-b", now);
+            const { kept, launch } = restart("elsewhere", is_remote);
+            expect(kept).toBe("elsewhere");
+            expect(launch).toEqual({ prefix: SUBSCRIPTION_KEY_UNSET, account: undefined });
+          });
+        }
+      });
+
+      it("refuses a person's own token under a pooled copy's name, unless a profile has that name", () => {
+        expect(() => assertOwnTokenName("pool-mine")).toThrow('Names starting with "pool-" are kept for accounts shared with you');
+        expect(() => assertOwnTokenName("pool-a")).not.toThrow();
+        expect(() => assertOwnTokenName("mine")).not.toThrow();
       });
 
       it("restarts like a session that names none once the last copy was taken back", async () => {

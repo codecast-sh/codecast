@@ -35,7 +35,7 @@ import { normalizeEmail } from "./lib/sessionAccount";
 import { lineHostsRefuse } from "./ccSwitchAhead";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
-import { isCiReservation } from "@codecast/shared/contracts";
+import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
 import { poolMasks } from "./lib/poolLogins";
 
@@ -52,7 +52,7 @@ export const SEALER_STALE_MS = 3 * 24 * 60 * 60 * 1000;
  *  suffixes it when the name is already taken there. */
 export function poolProfileName(email: string): string {
   const local = normalizeEmail(email).split("@")[0].replace(/[^a-z0-9._-]/g, "") || "account";
-  return `pool-${local}`.slice(0, 41);
+  return `${POOL_PROFILE_PREFIX}${local}`.slice(0, 41);
 }
 
 /** The pool label that opens a share to the team's line hosts. */
