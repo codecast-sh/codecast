@@ -271,7 +271,7 @@ import {
   type HangMarker,
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
-import { claudeMissingError } from "./stableClaudeBinary.js";
+import { agentMissingError, claudeMissingError } from "./stableClaudeBinary.js";
 import { deadStartedPaneShell, EXITED_AGENT_SHELLS, paneLaunchLine, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
@@ -7216,8 +7216,9 @@ function commandLogContext(args: string | undefined): string {
 
 /** Why this machine cannot start or resume the agent (its CLI is not installed), also put on the session's banner. */
 async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined, sessionId?: string): Promise<string | undefined> {
-  const error = agentType === "claude" ? await claudeMissingError() : agentType === "codex" && codexAppServerInstance?.binaryMissing
-    ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
+  const error = agentType === "claude" ? await claudeMissingError()
+    : agentType !== "codex" ? await agentMissingError(localAgentClient(agentType))
+    : codexAppServerInstance?.binaryMissing ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
   if (!error) return undefined;
   log(`[REMOTE] ${command} refused: ${error}`);
   if (conversationId) await showStartRefusal(conversationId, error, { sessionId });
@@ -9095,7 +9096,7 @@ async function executeRemoteCommand(
         const normalizedResumeAgent = fromConvexAgentType(parsed.agent_type);
         const resumeAgentType: AgentClientId | undefined =
           normalizedResumeAgent === "claude" ? undefined : normalizedResumeAgent;
-        if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId, sessionId))) break;
+        if (resumeAgentType !== "codex" && (error = await refuseMissingAgent(resumeAgentType ?? "claude", "resume_session", conversationId, sessionId))) break;
         // Skip if a resume is already in flight for this session. An in-place
         // agent switch must not join that promise: it is the OLD agent, and
         // adopting it would silently no-op the switch.
@@ -27866,8 +27867,7 @@ async function startFreshSessionForDelivery(
   const agentType = declaredAgentType;
   // A missing CLI would leave a bare shell in the pane, and the message would
   // be typed into it as commands.
-  if (agentType !== "claude" && !whichBin(launchBinary(agentType, { warn: log }), agentSpawnPath())) {
-    logDelivery(`Refusing fresh ${agentType} session for conv=${conversationId.slice(0, 12)} — ${agentType} is not installed on this machine`);
+  if (agentType !== "claude" && await refuseMissingAgent(agentType, "fresh delivery", conversationId)) {
     throw new BlankStartHoldError(agentType, `${agentType} is not installed on this machine`);
   }
 

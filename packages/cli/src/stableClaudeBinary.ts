@@ -64,14 +64,14 @@ export function resolveClaudeInstall(
   return null;
 }
 
-/** Whether `claude` resolves in the person's interactive login shell, the
+/** Whether an agent's CLI resolves in the person's interactive login shell, the
  *  one a tmux pane launches it from: nvm, volta, mise, asdf and the
  *  `alias claude=~/.claude/local/claude` install resolve only there. True or
  *  false when the shell answered, null when it could not (no shell, a hang,
  *  noisy rc files), which callers take as "do not refuse". */
-export async function claudeInLoginShell(shell = process.env.SHELL || "/bin/zsh", pathEnv = agentSpawnPath(), timeoutMs = 8_000): Promise<boolean | null> {
+export async function binaryInLoginShell(binary = "claude", shell = process.env.SHELL || "/bin/zsh", pathEnv = agentSpawnPath(), timeoutMs = 8_000): Promise<boolean | null> {
   try {
-    const { stdout } = await execFileAsync(shell, ["-lic", "command -v claude >/dev/null 2>&1 && echo __cc_found__ || echo __cc_missing__"], {
+    const { stdout } = await execFileAsync(shell, ["-lic", `command -v ${binary} >/dev/null 2>&1 && echo __cc_found__ || echo __cc_missing__`], {
       encoding: "utf-8", timeout: timeoutMs, env: { ...process.env, PATH: pathEnv },
     });
     return stdout.includes("__cc_found__") ? true : stdout.includes("__cc_missing__") ? false : null;
@@ -87,11 +87,26 @@ export async function claudeInLoginShell(shell = process.env.SHELL || "/bin/zsh"
  *  `claude` that exits at once, and the session sat at "Starting on <machine>". */
 export async function claudeMissingError(
   resolve: () => string | null = () => resolveClaudeInstall(CLAUDE_INSTALL_CANDIDATES, (name) => whichBin(name, agentSpawnPath())),
-  inShell: () => Promise<boolean | null> = () => claudeInLoginShell(),
+  inShell: () => Promise<boolean | null> = () => binaryInLoginShell(),
   host: string = os.hostname(),
 ): Promise<string | null> {
   if (resolve() || (await inShell()) !== false) return null;
   return `Claude Code is not installed on ${host}. Install it there (curl -fsSL https://claude.ai/install.sh | bash), run claude once to sign in, then send your message again.`;
+}
+
+/** The same answer for the other agents launched by their bare binary name in
+ *  a pane (agy, grok, cursor-agent, opencode, pi, muse). Without it a machine
+ *  lacking the CLI ran `env: agy: No such file or directory`, the start read as
+ *  a success, and every later delivery tried to resume a session that never
+ *  existed (jx7c1d9, 2026-12-27). */
+export async function agentMissingError(
+  agent: { binary: string; displayName: string },
+  resolve: () => string | null = () => whichBin(agent.binary, agentSpawnPath()),
+  inShell: () => Promise<boolean | null> = () => binaryInLoginShell(agent.binary),
+  host: string = os.hostname(),
+): Promise<string | null> {
+  if (resolve() || (await inShell()) !== false) return null;
+  return `${agent.displayName} (${agent.binary}) is not installed on ${host}. Install it there and sign in, then restart this session.`;
 }
 
 /**

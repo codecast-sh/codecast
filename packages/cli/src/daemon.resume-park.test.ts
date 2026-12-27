@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
 import { clearPromptHolds, clearResumeFailures, noteResumeFailure, setPendingRedrive, resumeParkRemainingMs, RESUME_PARK_AFTER, RESUME_PARK_MAX_MS } from "./pendingPromptHold";
 import { cannotStart, SdkStartError } from "./claudeSdk/startFailure";
-import { sessionCommandOutcome } from "@codecast/shared/contracts";
+import { localAgentClient, sessionCommandOutcome } from "@codecast/shared/contracts";
 import { cutDaemon } from "./test-helpers/cutDaemon";
 import { ForeignWriterHoldError } from "./foreignSessionWriter";
 import { hibernationConcurrencyForTests as daemon } from "./daemon.js";
@@ -281,6 +281,22 @@ test("a missing agent is told on a parked session, never on one that still runs"
   };
   expect(await refuse(false)).toEqual([["conv", "Claude Code is not installed.", { force: true }]]);
   expect(await refuse(true)).toEqual([]);
+});
+
+// Antigravity was started on a Mac without `agy`: the start read as a success and nothing said why it never ran (jx7c1d9, 2026-12-27).
+test("every agent launched by name is refused on a machine without its CLI, and told", async () => {
+  for (const agent of ["antigravity", "grok", "cursor", "opencode", "pi", "muse"] as const) {
+    const shown: unknown[][] = [];
+    const cut = await cutDaemon(["refuseMissingAgent", "showStartRefusal"], {
+      log: () => {}, logConvexFailure: () => {}, codexAppServerInstance: null, localAgentClient,
+      agentMissingError: async (a: { binary: string }) => `${a.binary} is not installed.`,
+      deviceId: () => "this-machine", agentRunsHere: async () => false,
+      syncServiceRef: { getConversationOwner: async () => "this-machine", setSessionError: async (...args: unknown[]) => { shown.push(args); } },
+    });
+    const told = `${localAgentClient(agent).binary} is not installed.`;
+    expect(await cut.refuseMissingAgent(agent, "start_session", "conv")).toBe(told);
+    expect(shown).toEqual([["conv", told, { force: true }]]);
+  }
 });
 
 describe("a resume refused because its folder is not here", () => {

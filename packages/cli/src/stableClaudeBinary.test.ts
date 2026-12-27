@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { CLAUDE_VERSIONED_BINARY_RE, claudeInLoginShell, claudeMissingError, resolveClaudeInstall, stableClaudeBinary } from "./stableClaudeBinary.js";
+import { CLAUDE_VERSIONED_BINARY_RE, agentMissingError, binaryInLoginShell, claudeMissingError, resolveClaudeInstall, stableClaudeBinary } from "./stableClaudeBinary.js";
 
 function rig() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "stable-claude-"));
@@ -109,7 +109,22 @@ describe("claudeMissingError", () => {
   });
 });
 
-describe("claudeInLoginShell", () => {
+describe("agentMissingError", () => {
+  const agy = { binary: "agy", displayName: "Antigravity" };
+
+  test("names the agent, its binary and the machine when neither the PATH nor the login shell finds it", async () => {
+    const msg = await agentMissingError(agy, () => null, async () => false, "MacBook-Pro-2");
+    expect(msg).toContain("Antigravity (agy) is not installed on MacBook-Pro-2");
+  });
+
+  test("null when the PATH or the login shell finds it, or the shell gives no answer", async () => {
+    expect(await agentMissingError(agy, () => "/x/agy", async () => false, "h")).toBeNull();
+    expect(await agentMissingError(agy, () => null, async () => true, "h")).toBeNull();
+    expect(await agentMissingError(agy, () => null, async () => null, "h")).toBeNull();
+  });
+});
+
+describe("binaryInLoginShell", () => {
   test("finds a claude that only a login shell alias defines", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "cc-shell-"));
     const bin = path.join(home, ".claude/local/claude");
@@ -120,9 +135,9 @@ describe("claudeInLoginShell", () => {
     const prev = process.env.HOME;
     process.env.HOME = home;
     try {
-      expect(await claudeInLoginShell("/bin/bash", "/usr/bin:/bin")).toBe(true);
+      expect(await binaryInLoginShell("claude", "/bin/bash", "/usr/bin:/bin")).toBe(true);
       fs.writeFileSync(path.join(home, ".bashrc"), "");
-      expect(await claudeInLoginShell("/bin/bash", "/usr/bin:/bin")).toBe(false);
+      expect(await binaryInLoginShell("claude", "/bin/bash", "/usr/bin:/bin")).toBe(false);
     } finally {
       process.env.HOME = prev;
       fs.rmSync(home, { recursive: true, force: true });
