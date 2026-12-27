@@ -312,6 +312,7 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
   const now = Date.now();
   await ctx.db.patch(row._id, {
     phase: "permanent",
+    delete_requested: undefined,
     permanent_at: now,
     permanent_reason: reason,
     expired_at: undefined,
@@ -398,7 +399,7 @@ export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary
   const row = await temporaryRowOf(ctx, conv._id);
   if (!row || row.phase === "deleting") return false;
   if (row.phase !== "expired" || !(newestTimestamp > (conv.temporary_expired_at as number))) return true;
-  await ctx.db.patch(row._id, { phase: "active", expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined });
+  await ctx.db.patch(row._id, { phase: "active", delete_requested: undefined, expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined });
   await restoreHidden(ctx, row);
   return true;
 }

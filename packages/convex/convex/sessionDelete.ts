@@ -8,7 +8,7 @@ import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { cancelNextLooks } from "./prioritySessions";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversationRows";
 import { dropPrioritySession } from "./lib/prioritySessionCount";
-import { KEPT_WORKSPACES_KEY, keptWorkspaces, setKeptList, workspaceKeyParts } from "./lib/recordsKept";
+import { KEPT_WORKSPACES_KEY, keptWorkspaces, noteRequestedSessionDelete, setKeptList, workspaceKeyParts } from "./lib/recordsKept";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
@@ -174,8 +174,13 @@ export const deleteTemporaryNow = mutation({
   handler: async (ctx, args) => {
     const { row } = await ownTemporaryRow(ctx, args.conversation_id);
     if (row.phase === "permanent") return { status: "permanent" as const, reason: row.permanent_reason };
-    if (row.phase === "expired" || row.phase === "deleting") return { status: "expired" as const, delete_at: row.delete_at };
+    if (row.phase === "expired" || row.phase === "deleting") {
+      // It expired by itself before the press: the day it has stays, and from now on it goes by the person's request.
+      if (!row.delete_requested) await ctx.db.patch(row._id, { delete_requested: true });
+      return { status: "expired" as const, delete_at: row.delete_at };
+    }
     const outcome = await expireTemporary(ctx, row, Date.now(), { force: true });
+    if (outcome === "expired") await ctx.db.patch(row._id, { delete_requested: true });
     const after = await ctx.db.get(row._id) as Doc<"temporary_sessions"> | null;
     return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason };
   },
@@ -287,6 +292,11 @@ export const temporaryTombstones = query({
   },
 });
 
+/** Whether a session's scheduled delete has to wait: never when its person asked for the delete, always when the setting
+ *  cannot be read, and else when its records are being kept. */
+const deleteWaits = async (ctx: { db: any }, kept: Set<string> | null, row: Doc<"temporary_sessions">) =>
+  !row.delete_requested && (!kept || (await sessionKept(ctx, kept, row)));
+
 /** Whether a session's records are being kept: by the team it ran in, private or not, or else by its own person. This decides
  *  what stays stored, never who may read it. A conversation row already gone leaves only its person to ask by. */
 async function sessionKept(ctx: { db: any }, kept: Set<string>, row: Doc<"temporary_sessions">): Promise<boolean> {
@@ -328,15 +338,14 @@ export const sweepTemporary = internalMutation({
       .paginate({ cursor: args.cursor ?? null, numItems: SWEEP_PAGE });
     const counts = { expired: 0, permanent: 0, busy: 0, purging: 0 };
     // Expiring a session deletes nothing, so it goes on whatever is being kept.
-    const kept = phase === "active" ? new Set<string>() : await keptWorkspaces(ctx, "the temporary session sweep");
-    if (!kept) return counts;
+    const kept = phase === "active" ? new Set<string>() : await keptWorkspaces(ctx, "the temporary session sweep, a person's own requests aside,");
     for (const row of page.page) {
       if (phase === "active") {
         const outcome = await expireTemporary(ctx, row, now);
         if (outcome === "expired") counts.expired++;
         else if (outcome === "permanent") counts.permanent++;
         else if (outcome === "busy") counts.busy++;
-      } else if ((row.purge_lease_until ?? 0) <= Date.now() && !(await sessionKept(ctx, kept, row))) {
+      } else if ((row.purge_lease_until ?? 0) <= Date.now() && !(await deleteWaits(ctx, kept, row))) {
         // A row whose purge chain is still running (or waits on a busy agent) holds a lease: not scheduled twice.
         await ctx.db.patch(row._id, { purge_lease_until: Date.now() + PURGE_LEASE_MS });
         await ctx.scheduler.runAfter(0, internal.sessionDelete.purgeTemporary, { row_id: row._id });
@@ -360,9 +369,11 @@ export const purgeTemporary = internalMutation({
     if (!row || (row.phase !== "expired" && row.phase !== "deleting")) return { status: "skipped" as const };
     if (row.phase === "expired" && (row.delete_at ?? 0) > Date.now()) return { status: "skipped" as const };
     // Asked at every pass, so a chain that was running when the setting changed stops too. The sweep starts it again later.
-    const kept = await keptWorkspaces(ctx, "the delete of a temporary session");
-    if (!kept || (await sessionKept(ctx, kept, row))) return { status: "kept" as const };
+    const kept = await keptWorkspaces(ctx, "the delete of a temporary session, a person's own request aside,");
+    if (await deleteWaits(ctx, kept, row)) return { status: "kept" as const };
+    const requested = !!row.delete_requested && (!kept || (await sessionKept(ctx, kept, row))) && !!(await ctx.db.get(row.conversation_id));
     const status = await deleteTemporarySessionRows(ctx, row, { left: TEMPORARY_PURGE_BUDGET });
+    if (requested && !(await ctx.db.get(row.conversation_id))) noteRequestedSessionDelete(!!kept);
     if (status === "more") {
       await ctx.db.patch(row._id, { purge_lease_until: Date.now() + PURGE_LEASE_MS });
       await ctx.scheduler.runAfter(0, internal.sessionDelete.purgeTemporary, args);
