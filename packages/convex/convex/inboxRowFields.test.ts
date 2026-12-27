@@ -43,7 +43,8 @@ async function seed() {
     }
     for (const u of [ada, bo, coOwner, outsider]) await ctx.db.insert("api_tokens", { user_id: u, token_hash: await hashToken(`tok-${u}`), name: "cli", created_at: now, last_used_at: now } as any);
     for (const id of [summary, full]) await ctx.db.insert("session_owners", { conversation_id: id, user_id: coOwner, added_by: ada, added_at: now } as any);
-    await session("expired child", { parent_conversation_id: full, is_subagent: true, temporary_expired_at: now });
+    const linkChild = await session("link child", { is_private: true, team_visibility: "private", share_token: "tok-link", parent_conversation_id: full, is_subagent: true });
+    const expiredChild = await session("expired child", { parent_conversation_id: full, is_subagent: true, temporary_expired_at: now });
     // Sessions Co runs, one per list that holds a person's own, each linked to sessions Ada never shared.
     const own: Record<string, any> = {};
     for (const [list, extra] of Object.entries({
@@ -53,7 +54,8 @@ async function seed() {
       await session("private linked child", { is_private: true, team_visibility: "private", parent_conversation_id: own[list], is_subagent: true });
       await session("private linked handoff", { is_private: true, team_visibility: "private", parent_conversation_id: own[list], parent_message_uuid: "plan-handoff" });
     }
-    const ids = { summary, summaryChild, full, fullChild, mixedChild, privateChild, sharedHandoff, privateHandoff, privateSource, sharedTarget };
+    await ctx.db.insert("messages", { conversation_id: full, message_uuid: "m-full", role: "assistant", content: "on it", timestamp: now } as any);
+    const ids = { summary, summaryChild, full, fullChild, mixedChild, privateChild, sharedHandoff, privateHandoff, privateSource, sharedTarget, linkChild };
     // The sync log's rows as a write leaves them: the owner's scope, each owner's, and the team's for a reader who asks for it.
     for (const id of Object.values(ids)) {
       const doc = (await ctx.db.get(id))!;
@@ -62,7 +64,7 @@ async function seed() {
         await appendSyncAction(ctx.db, null, scope, "conversations", String(id), "upsert", { cargo: { patch: { settle_ask: doc.settle_ask, last_comment_excerpt: doc.last_comment_excerpt } }, access: async () => access });
       }
     }
-    return { ada, bo, coOwner, outsider, team, ids, own };
+    return { ada, bo, coOwner, outsider, team, ids, own, expiredChild };
   });
   return { t, ...s };
 }
@@ -170,4 +172,35 @@ test("what the runner and a co-owner read, through every read above", async () =
   const theirs = await as(s, s.coOwner);
   expect(readsWith(theirs, "words of summary")).toEqual(expect.arrayContaining(["by ids", "cli list", `log user:${s.coOwner}`]));
   expect(readsWith(theirs, "words of mixed child")).toEqual([]);
+});
+
+// Two rules decide what sits under a session. Its own page lists what the
+// reader can open, or what has a link of its own (lib/access
+// childrenForReader); the inbox lists show what they run, own or have shared
+// with a team of theirs, a summary included (listingRule).
+test("a session's page and the inbox lists side by side", async () => {
+  const s = await seed();
+  const { full, fullChild, mixedChild, sharedHandoff, privateChild, privateHandoff, linkChild } = s.ids;
+  const nested = { fullChild, mixedChild, sharedHandoff, privateChild, privateHandoff, linkChild, expiredChild: s.expiredChild };
+  const names = (has: (id: string) => boolean) => Object.entries(nested).filter(([, id]) => has(String(id))).map(([name]) => name).sort();
+  const shown = async (who: Seeded["ada"] | null) => {
+    const reader: Reader = who ? s.t.withIdentity({ subject: who }) : s.t;
+    const all = await readAll(s, reader, who ?? undefined);
+    const page: any = await reader.query(api.conversations.getConversationWithMeta, { conversation_id: String(full) });
+    const messages: any = await reader.query(api.conversations.getConversationMessages, { conversation_id: full }).catch(() => null);
+    const onPage = (r: any) => names((id) => !!r?.child_conversations?.some((c: any) => String(c._id) === id));
+    const inList = (name: string) => names((id) => !!rowOf(all[name], id) || String(rowOf(all[name], full)?.implementation_session?._id) === id);
+    return {
+      page: onPage(page), messages: messages?.child_conversations?.length ? onPage(messages) : null,
+      board: BOARDS.map(inList), inbox: ["inbox, liveness true", "inbox, liveness false"].map(inList),
+    };
+  };
+  const twice = (list: string[]) => [list, list];
+  const open = ["fullChild", "linkChild", "sharedHandoff"];
+  const listed = ["fullChild", "mixedChild", "sharedHandoff"];
+  expect(await shown(s.bo)).toEqual({ page: open, messages: open, board: twice(listed), inbox: twice([]) });
+  expect(await shown(s.coOwner)).toEqual({ page: open, messages: open, board: twice(listed), inbox: twice(listed) });
+  const every = Object.keys(nested).filter((n) => n !== "expiredChild").sort();
+  expect(await shown(s.ada)).toEqual({ page: every, messages: every, board: twice(every), inbox: twice(every) });
+  for (const who of [s.outsider, null]) expect(await shown(who)).toEqual({ page: [], messages: null, board: twice([]), inbox: twice([]) });
 });
