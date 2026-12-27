@@ -5737,7 +5737,9 @@ export default defineSchema({
     .index("by_user_status_created", ["user_id", "status", "created_at"])
     .index("by_user_status_resolved", ["user_id", "status", "resolved_at"])
     // A team's Decisions page and its Flows' decisions: one team's rows, never the deployment's.
-    .index("by_team_status_created", ["team_id", "status", "created_at"]),
+    .index("by_team_status_created", ["team_id", "status", "created_at"])
+    // The Answered view read back a page at a time, newest answer first (decisionTeamList.listAnsweredPage).
+    .index("by_team_status_resolved", ["team_id", "status", "resolved_at"]),
 
   // Derived page-to-decision references. Readability always comes from the live decision.
   decision_page_references: defineTable({ page_id: v.id("artifacts"), decision_id: v.id("session_decisions") })
@@ -7930,6 +7932,19 @@ export default defineSchema({
     created_at: v.number(),
     updated_at: v.number(),
   }).index("by_artifact", ["artifact_id", "query_id"]),
+
+  // One row per answered decision: its question, answer, options and context in one searchable field, kept in step
+  // with the decision by lib/decisionSearch.ts. An index, never access: a hit is read back as its decision and
+  // answers to userMayRead (decisionTeamList.searchAnswered).
+  decision_search: defineTable({
+    decision_id: v.id("session_decisions"),
+    user_id: v.id("users"),
+    team_id: v.optional(v.id("teams")),
+    resolved_at: v.number(),
+    text: v.string(),
+  })
+    .index("by_decision", ["decision_id"])
+    .searchIndex("search_text", { searchField: "text", filterFields: ["team_id", "user_id"] }),
 
   // One small row per conversation for counting sessions over a window
   // (lib/sessionStarts.ts keeps it in step with every conversation write).
