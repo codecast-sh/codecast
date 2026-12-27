@@ -34,7 +34,7 @@ cast plan create "Title" -g "goal" --steps -  # "Step :: done means" per line; a
 
 ## Referencing objects
 
-Every codecast object has a short ID. In a message, comment, doc or prompt it renders as a live reference: title, state and a link. In a title (session, task, trigger, plan) it is noise: people read titles alone, so name the work in words, with no ID.
+Every codecast object has a short ID. Written anywhere (a message, comment, doc or prompt), it renders as a live reference: title, state and a link.
 
 - Session `jx7c6zk`: `cast feed`, `cast search`, `cast context`
 - Message `jx7c6zk:412` (a stretch `jx7c6zk:412-418`): the line numbers `cast read` prints; never a bare `L412`
@@ -49,6 +49,6 @@ Every codecast object has a short ID. In a message, comment, doc or prompt it re
 - Metric `mw-12`: `cast metrics ls`
 - Replay `rp-311@1:23`: `cast replay ls`
 
-Write the bare ID by default (`Filed under ct-4102.`); it renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
+Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one. Keep IDs out of titles: people read them alone, so name the work in words.
 <!-- cast @VERSION@ -->
 <!-- /codecast-references -->
