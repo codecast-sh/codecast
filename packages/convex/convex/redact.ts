@@ -37,7 +37,7 @@ function isCodeReference(separator: string, rhs: string, after: string): boolean
 
 // The key a decision's readers open its closed page with (lib/artifactGates READER_HOLDER), wherever a thread quotes it.
 // It ends by itself; here it goes from what is kept, since a thread can be public.
-const READER_KEY = /\bm=reader-\w+-\d+-\d+\.[0-9a-f]{24}/g;
+const READER_KEY = /\bm=reader-\w+(?:-\d+)+\.[0-9a-f]{24}/g;
 
 export function redactSecrets(content: string): string {
   let result = content.replace(READER_KEY, `m=${MARKER}`);

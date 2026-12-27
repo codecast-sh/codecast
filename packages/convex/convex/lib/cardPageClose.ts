@@ -21,8 +21,8 @@ type Ctx = { db: any; scheduler?: any };
 type Card = Doc<"session_decisions">;
 type Artifact = Doc<"artifacts">;
 
-/** Decisions read to find who else a page was filed for, over all the pages of one post, so posting stays small. */
-const CARDS_READ = 60;
+/** Decisions read to find who else a page was filed for, shared out over the pages of one post, so posting stays small. */
+const CARDS_READ = 100;
 /** A page its own session made less than this ago was made for the decision: no message of its own. */
 const JUST_MADE_MS = 3_600_000;
 
@@ -36,6 +36,9 @@ async function closePage(ctx: Ctx, card: Card, page: Artifact, room: { cards: nu
   await patchPageAccess(ctx, page, { ...patch, card_gate: [...others.slice(-19), card._id] });
   return true;
 }
+
+/** Enough of a question to know it by: a message over the size a session takes would undo the posting. */
+const clip = (question: string) => (question.length > 200 ? `${question.slice(0, 200)}…` : question);
 
 const pageLinks = (slugs: string[]) => slugs.map((slug) => artifactUrl(slug)).join(", ");
 
@@ -57,7 +60,6 @@ export async function takeCardPages(ctx: Ctx, cardId: Id<"session_decisions">, b
   if (!added.length) return open;
   const card: Card = await ctx.db.get(cardId);
   const now = Date.now();
-  const room = { cards: CARDS_READ };
   const closed: Array<{ slug: string; told: boolean }> = [];
   const failed: string[] = [];
   for (const slug of added) {
@@ -66,9 +68,11 @@ export async function takeCardPages(ctx: Ctx, cardId: Id<"session_decisions">, b
     if (!page || !cardFilesPage(card, page) || page.opened_on_purpose) continue;
     let done = false;
     try {
-      done = await close(ctx, card, page, room);
+      done = await close(ctx, card, page, { cards: Math.ceil(CARDS_READ / added.length) });
     } catch (err) {
       console.error("closing a decision's page failed", err);
+      // Closed, with only its held copies left to end by themselves.
+      done = !!(await read())?.card_gate;
     }
     if (!done) failed.push(slug);
     else closed.push({ slug, told: page.session_conversation_id !== card.conversation_id || now - page.created_at >= JUST_MADE_MS });
@@ -78,7 +82,7 @@ export async function takeCardPages(ctx: Ctx, cardId: Id<"session_decisions">, b
   const asker: Doc<"conversations"> | null = say.length || failed.length ? await ctx.db.get(card.conversation_id) : null;
   // A session a person stopped is not started again for this; its answer still says which pages were closed.
   if (asker && !asker.inbox_killed_at) {
-    const body = [`About ${card.short_id ?? "your decision"} ("${card.question}").`, say.length ? closedText(say) : "", failed.length ? openText(failed) : ""].filter(Boolean).join(" ");
+    const body = [`About ${card.short_id ?? "your decision"} ("${clip(card.question)}").`, say.length ? closedText(say) : "", failed.length ? openText(failed) : ""].filter(Boolean).join(" ");
     await enqueuePendingMessage(ctx, asker, card.user_id, {
       content: formatSessionMessage("unknown", body, { name: SYSTEM_SENDER, intent: "inform" }),
       client_id: `decision-pages:${cardId}:${now}`,

@@ -1228,6 +1228,8 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   }
   // A card's readers were sent by the page's author: their key passes the walls below too.
   const readerKey = isReaderKey(mToken);
+  // It opens the page as it is now: an earlier version may have been another decision's.
+  if (readerKey && (q.has("v") || q.has("diff") || tail.startsWith("_v/"))) return json({ error: "Locked" }, 403);
   let kToken = "";
   if (artifact.password_hash && !readerKey) {
     kToken = await kTokenFor(artifact.password_hash, slug);
@@ -1282,7 +1284,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
         // has not been answered by a newer version yet.
         agent: extras.agent,
         gated: { team: memberGated, password: !!artifact.password_hash, email: !!artifact.email_gate },
-        versions: extras.versions,
+        versions: readerKey ? [] : extras.versions,
       }),
       {
         status: 200,

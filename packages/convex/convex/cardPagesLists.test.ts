@@ -58,12 +58,22 @@ describe("a file published by one card after another", () => {
     expect((await w.publish(await w.session("team"), { access: undefined })).slug).toBe(open.slug);
   });
 
-  test("a plain publish from another session leaves the closed page closed, and gives that session no claim on it", async () => {
+  test("a plain publish from another session leaves the closed page as it was and gets a page of its own, closed too", async () => {
     const w = await world();
     const first = await w.card("team");
     const other = await w.session("personal");
-    expect(await w.publish(other, { content: NEXT, access: undefined })).toMatchObject({ slug: first.slug, card_only: true });
-    expect((await w.publish(other, { content: NEXT })).slug).not.toBe(first.slug);
+    const own = await w.publish(other, { content: NEXT, access: undefined });
+    expect(own).toMatchObject({ card_only: true, version: 1 });
+    expect(own.slug).not.toBe(first.slug);
+    expect(await text(w, w.mate, first.slug)).not.toContain("second card");
+    expect([await text(w, w.mate, own.slug), (await w.serve(own.slug)).status]).toEqual([null, 403]);
+    // Its next version, its decision and its card's publish all stay with that page, for that decision's people.
+    expect((await w.publish(other, { content: `${NEXT}2`, access: undefined })).slug).toBe(own.slug);
+    await w.ask(other, { report_slug: own.slug });
+    expect((await w.publish(other, { content: `${NEXT}3` })).slug).toBe(own.slug);
+    expect([await text(w, w.mate, own.slug), (await w.page(own.slug)).card_gate.length]).toEqual([null, 1]);
+    // By hand, with no session, the file's closed page is the one there is.
+    expect((await w.post("/cli/artifacts/publish", { title: "t", content: `${BODY}4`, source_path: "/w/page.html" })).body.card_only).toBe(true);
   });
 });
 

@@ -47,7 +47,7 @@ import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { CARD_GATE_MESSAGE, editLinkOpens, gateFailure, isExpired, isGated, isMemberGated, isReaderKey, mTokenHolder, READER_KEY_READS, teamGateMessage } from "./lib/artifactGates";
-import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, audienceChange } from "./lib/cardPages";
+import { closedAtPath, type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, audienceChange } from "./lib/cardPages";
 import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow, pageStanding } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
@@ -824,7 +824,8 @@ export const upsertFromPublish = internalMutation({
       slug = newSlug();
     }
     const ownerKey = args.owner_key ?? newSecret();
-    const accessPatch = { ...(args.access ? buildAccessPatch(args.access) : {}), ...gatePatch(null, args.access?.team_gate), ...(args.access?.card_only ? { card_gate: [] } : {}) };
+    const closed = args.access?.card_only ?? (!args.force_new && !!args.session_conversation_id && !!args.source_path && (await closedAtPath(ctx, args.user_id, args.source_path)));
+    const accessPatch = { ...(args.access ? buildAccessPatch(args.access) : {}), ...gatePatch(null, args.access?.team_gate), ...(closed ? { card_gate: [] } : {}) };
 
     const id = await ctx.db.insert("artifacts", {
       slug,

@@ -2156,7 +2156,7 @@ export const answer = mutation({
 // mutation it queued behind writes and re-ran on every write to the rows it
 // read (a category's agreement history), and `cast decide show` hung for minutes.
 export const showForCli = query({
-  args: { api_token: v.string(), decision_id: v.string() },
+  args: { api_token: v.string(), decision_id: v.string(), at: v.optional(v.number()) }, // at: the time, for the readers' key
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
@@ -2172,7 +2172,7 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped, args.at) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 
