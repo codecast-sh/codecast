@@ -18,7 +18,7 @@ type Result = { dryRun: boolean; status: string; scanned: number; stale: number;
 export const run = internalMutation({
   args: {
     dryRun: v.optional(v.boolean()),
-    status: v.optional(v.union(v.literal("pending"), v.literal("held"), v.literal("injected"), v.literal("failed"))),
+    status: v.optional(v.union(...DELIVERABLE_LATER.map((status) => v.literal(status)))),
     cursor: v.optional(v.string()),
     numItems: v.optional(v.number()),
     since: v.optional(v.number()),

@@ -35,7 +35,7 @@ const WAITING_STATUSES = ["pending", "injected"] as const;
 const QUEUE_SCAN = 50;
 
 /** The statuses a row can still go to a machine from, now or after a retry or release. */
-export const DELIVERABLE_LATER = ["pending", "held", "injected", "failed"] as const;
+export const DELIVERABLE_LATER = ["pending", "held", "injected", "failed", "undeliverable"] as const;
 /** pendingMessageWrites.UNOWNED_TARGET_DEVICE, spelled out: importing it here would put that module behind every entry (entryClosure.test.ts). */
 const UNOWNED_TARGET = "none";
 /** The machine a conversation's messages are stamped for. */
