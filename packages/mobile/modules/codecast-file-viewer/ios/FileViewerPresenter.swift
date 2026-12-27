@@ -43,6 +43,7 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
     private(set) var unwanted = false
     /// Nobody waits for it any more either: it takes itself down when it arrives.
     private(set) var givenUp = false
+    private var leaving = false
     /// The person closed it, or it went some other way without us asking.
     var onDisappear: (() -> Void)?
 
@@ -91,7 +92,7 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
     func giveUp() {
         givenUp = true
         hide()
-        leave(tries: 0)
+        leave()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -103,19 +104,32 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if unwanted || cover != nil { raiseCover() }
-        if givenUp { leave(tries: 0) }
+        if givenUp { leave() }
+    }
+
+    /// Quick Look adds views of its own while it comes up.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let cover, cover.superview === view, view.subviews.last !== cover { raiseCover() }
     }
 
     /// UIKit can drop a dismiss, so it is asked again until the viewer is gone.
-    private func leave(tries: Int) {
-        guard let below = presentingViewController, tries < 20 else { return }
-        below.dismiss(animated: false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.leave(tries: tries + 1) }
+    private func leave() {
+        guard !leaving, presentingViewController != nil else { return }
+        leaving = true
+        presentingViewController?.dismiss(animated: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.leaving = false
+            self?.leave()
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { onDisappear?() }
+        guard isBeingDismissed || presentingViewController == nil else { return }
+        // Nobody else takes the cover off one that was given up on, and it lies over the whole app.
+        if givenUp { removeCover() }
+        onDisappear?()
     }
 
     @objc private func appResigned() { addCover() }
