@@ -19,6 +19,7 @@ import type { SyncService } from "./syncService.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { strictStub } from "./test-helpers/strictStub.js";
+import { classifyTmuxLiveState, extractTmuxLiveRegion } from "./tmuxPaneState.js";
 
 const pane = (name: string) => fs.readFileSync(new URL(`./__fixtures__/claude-panes/${name}.txt`, import.meta.url), "utf8");
 const REFUSED = pane("resume-other-account");
@@ -138,7 +139,7 @@ describe("the resume loop", () => {
       tmuxExec: async () => ({ stdout: REFUSED }), selectHighlightedOption: async () => true,
       isAccountCopyDialog,
       answerAccountCopyDialog: async (_pane: string, l: AccountCopyLaunch) => { asked.push(l.enabled); return l.enabled && asked.length < 2; },
-      isClaudeBypassWarning: () => false, parseInteractivePrompt: () => ({ options: [] }),
+      isClaudeBypassWarning: () => false, classifyTmuxLiveState, extractTmuxLiveRegion, parseInteractivePrompt: () => ({ options: [] }),
       InputBlockedError: class extends Error {}, isCodexUpdateDialog: () => false, isMachineDeliveredMessage: () => false,
       isClaudeIdleResumeDialog: () => false, isDeliveryVerdict: () => true, parsePollMessage: () => null, isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, logDelivery: () => {},
       ...over,

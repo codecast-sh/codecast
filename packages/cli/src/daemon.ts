@@ -24979,6 +24979,7 @@ const STARTED_PANE_FATAL_ERRORS = [
   "command not found",
   "No such file or directory",
   "ENOENT",
+  "Claude Code didn't start because this", // its trust question was answered No
 ];
 const TRUST_PROMPT_RE = /trust this folder|safety check|Is this a project/i;
 
@@ -27092,7 +27093,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             return false;
           }
-          if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) { await acceptTrustPrompt(tmuxSession); continue; }
+          // The folder question is answered here as on a new start: its "❯ No, exit" reads as a prompt below (ct-119546).
+          if (!parsePollMessage(content) && (isClaudeBypassWarning(paneContent, true)
+            || (agentType === "claude" && classifyTmuxLiveState(extractTmuxLiveRegion(paneContent)) === "trust"))) { await acceptTrustPrompt(tmuxSession); continue; }
           if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent, { enabled: readConfig()?.claude_account_copy_auto === true,
             sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix }, (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
           if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) throw new InputBlockedError("terminal is waiting for a human answer");
@@ -27172,7 +27175,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
         const warningPatterns = /⚠|recorded with model|weekly limit|Update available|Press enter to continue/;
         // Escape is Cancel on an open dialog, and a card answer is here to answer it.
         const answersOpenDialog = !!parsePollMessage(content) && !!parseInteractivePrompt(preInjectPane, true);
-        if (warningPatterns.test(preInjectPane) && !answersOpenDialog) {
+        // The trust dialog has a ⚠ row of its own when the folder declares hooks, and Escape there is "No, exit".
+        const trustOpen = classifyTmuxLiveState(extractTmuxLiveRegion(preInjectPane)) === "trust";
+        if (warningPatterns.test(preInjectPane) && !answersOpenDialog && !trustOpen) {
           if (!parsePollMessage(content)) await inputGuard(async () =>
             (await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-80"])).stdout)();
           logDelivery(`Clearing startup warnings for ${shortId} before injection`);
