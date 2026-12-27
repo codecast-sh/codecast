@@ -16421,9 +16421,10 @@ trigger
 
 trigger
   .command("show")
-  .description("One trigger in full: its prompt, schedule, where runs go, precheck, and its last run")
+  .description("One trigger in full: its prompt, schedule, where runs go, precheck, and its last run (its report's length and date; --report prints the report)")
   .argument("<id>", TRIGGER_ID_ARG)
-  .option("--json", "Machine-readable output (the trigger row)")
+  .option("--json", "Machine-readable output (the trigger row; the report's length and date as last_run_report, its text only with --report)")
+  .option("--report", "Print the last run's report itself, which can hold names and quoted words")
   .action(async (id, options) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -16432,8 +16433,9 @@ trigger
     }
     const siteUrl = config.convex_url.replace(".cloud", ".site");
     const t = await fetchTrigger(config, siteUrl, id);
+    const { showReportLines, showTriggerJson } = await import("./triggerShowReport.js");
     if (options.json) {
-      console.log(JSON.stringify(t, null, 2));
+      console.log(JSON.stringify(showTriggerJson(t, !!options.report), null, 2));
       return;
     }
     const shortId = t.short_id || t._id.slice(-8);
@@ -16452,7 +16454,7 @@ trigger
     if (t.last_run_at) {
       const conv = t.last_run_conversation_id ? `, cast read ${String(t.last_run_conversation_id).slice(0, 7)}` : "";
       console.log(`  ${fmt.muted("last run")}  ${formatMs(Date.now() - t.last_run_at)} ago${t.last_run_failed ? `, ${c.red}failed${c.reset}` : ""}${conv}`);
-      if (t.last_run_summary) console.log(`            ${t.last_run_summary}`);
+      for (const line of showReportLines(t, !!options.report)) console.log(line);
     }
     console.log(`  ${fmt.muted("prompt")}`);
     for (const line of String(t.prompt ?? "").split("\n")) console.log(`    ${line}`);
