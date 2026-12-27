@@ -342,6 +342,15 @@ function newProjectFor(s: { drafts: Record<string, any>; pendingMessages: Record
 function stubTitle(agentType: string, firstMessage?: string): string {
   return promptTitle(firstMessage) || (isHostedAgentType(agentType) ? "New conversation" : "New session");
 }
+
+/** A stub opened before anything was typed takes its name from the first
+ *  message as it is sent, on both of its rows. */
+function nameStubFromSend(draft: { sessions: Record<string, any>; conversations: Record<string, any> }, stubId: string, content: string): void {
+  if (isConvexId(stubId)) return;
+  for (const row of [draft.sessions[stubId], draft.conversations[stubId]]) {
+    if (row && row.title === stubTitle(row.agent_type)) row.title = stubTitle(row.agent_type, content);
+  }
+}
 import { defaultAgentType } from "../lib/defaultAgent";
 import { retryHostedStart } from "../lib/startHostedConversation";
 import type { SessionMapLayout, SessionMapView } from "../components/sessionMap/sessionMapModel";
@@ -8828,6 +8837,16 @@ const recentlyRequestedPendingMessages = new Map<string, number>();
 const PENDING_MESSAGE_REDRIVE_COALESCE_MS = 5_000;
 const resolvedSessionPreparations = new Map<string, Promise<void>>();
 
+// Sends another window of this app is carrying out, drawn here from its copy
+// (lib/composeHandoff). That window expands mentions and finishes uploads
+// before it dispatches, and the server keeps the first payload per client id,
+// so an automatic redrive from here could win with the wrong one. In memory
+// only: after a reload the journaled row is anyone's to send again.
+const sendsOwnedElsewhere = new Set<string>();
+export function noteSendOwnedElsewhere(clientId: string): void {
+  sendsOwnedElsewhere.add(clientId);
+}
+
 function notePendingMessageSendRequested(clientId?: string): void {
   if (!clientId) return;
   const now = Date.now();
@@ -8929,6 +8948,7 @@ export function redrivePendingMessagesFor(convexId: string, messages?: Message[]
     // on "[Request interrupted by user]", 2026-09-29).
     if (isInterruptControlMessage(message.content)) continue;
     const clientId = message._clientId || message._id;
+    if (sendsOwnedElsewhere.has(clientId)) continue;
     const requestedAt = recentlyRequestedPendingMessages.get(clientId);
     if (requestedAt && Date.now() - requestedAt < PENDING_MESSAGE_REDRIVE_COALESCE_MS) continue;
     const { content, imageIds, uploading } = pendingRowSendArgs(message);
@@ -12829,7 +12849,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       ...existing,
       _id: sessionId,
       session_id: sessionId,
-      title: stubTitle(opts.agent_type, opts.first_message),
+      title: promptTitle(opts.first_message) || existing?.title || stubTitle(opts.agent_type),
       updated_at: now,
       started_at: existing?.started_at ?? now,
       project_path: opts.project_path,
@@ -14098,6 +14118,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   addOptimisticMessage: sync(function (this: Draft, convId: string, content: string, images?: Array<OptimisticImage>, clientId?: string, at?: number) {
+    nameStubFromSend(this, convId, content);
     return appendOptimisticMessage(this, convId, content, images, clientId, at);
   }),
 
@@ -14564,7 +14585,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!isConvexId(realId)) return null;
     const pending = get().pendingMessages[realId] || [];
     for (const m of pending as any[]) {
-      if (m._isLocalQueue || m._isSettled || m.images?.some((image: any) => image.uploading)) continue;
+      if (m._isLocalQueue || m._isSettled || sendsOwnedElsewhere.has(m._clientId || m._id) || m.images?.some((image: any) => image.uploading)) continue;
       // Prefer the recorded dispatch bytes (see redrivePendingMessagesFor) —
       // a row that already sent once must replay identically to dedupe.
       const content = m._dispatchContent || m.content || "";

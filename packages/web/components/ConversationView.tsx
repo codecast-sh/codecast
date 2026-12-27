@@ -190,7 +190,8 @@ import { useConversationIdentityRow } from "../hooks/useLiveIdentityRow";
 import { SessionIdentityLine } from "./identity/SessionIdentityLine";
 import { buildMentionItems } from "../hooks/useMentionQuery";
 import { ECHO_SKEW_MS, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
-import { provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { firstMessageOnItsWay, provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { untitledSessionName } from "../lib/sessionCard";
 import { sessionStartupState, SESSION_STARTING_GRACE_MS } from "../lib/sessionLifecycle";
 import { messageRowKey, uniqueRowKeys } from "../lib/messageRowKey";
 import { messageAgentTypes, sameMessageAuthor } from "../lib/messageAuthors";
@@ -1098,14 +1099,17 @@ const ConversationViewInner = (
   // heartbeat churn never re-renders this.
   const rowLastUser = useInboxStore((s) => s.sessions[pendingConvId]?.last_user_message ?? null);
   const rowStartedAt = useInboxStore((s) => s.sessions[pendingConvId]?.started_at ?? null);
+  const rowHasPending = useInboxStore((s) => !!s.sessions[pendingConvId]?.has_pending);
+  const firstSendOnItsWay = firstMessageOnItsWay(conversation && { message_count: conversation.message_count, has_pending: rowHasPending });
   const provisionalUserRow = useMemo(
     () => provisionalLastUserRow(pendingConvId, conversation ? {
       last_user_message: rowLastUser,
       message_count: conversation.message_count,
       started_at: rowStartedAt,
+      has_pending: rowHasPending,
       fork_status: conversation.fork_status,
     } : null, messages.length),
-    [pendingConvId, rowLastUser, rowStartedAt, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
+    [pendingConvId, rowLastUser, rowStartedAt, rowHasPending, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
   );
   // Slack-style "New" divider anchor: "seen up to" advances only when you leave
   // a session, so it holds steady for the whole visit. Everything strictly after
@@ -3576,7 +3580,7 @@ const ConversationViewInner = (
   // "New Session".
   const title = isHostedAgentType(conversation?.agent_type)
     ? hostedTitle(conversation as any, null, () => firstUserPromptOf(messages)) || conversationTitle(null)
-    : cleanTitle(conversation?.title || "New Session");
+    : cleanTitle(conversation?.title || untitledSessionName({}, firstUserPromptOf(messages)) || "New Session");
   const truncatedTitle = title.length > 60 ? title.slice(0, 57) + "..." : title;
   const latestMessageTimestamp = useMemo(() => {
     for (let i = timeline.length - 1; i >= 0; i--) {
@@ -4461,7 +4465,7 @@ const ConversationViewInner = (
   // project chips above it, the launch pickers in its foot and the project's
   // recent sessions below; NewSessionView fills the two slots by portal.
   const newSessionPage = !!conversation && timeline.length === 0 && !(leadNode && !leadPinned) && effectiveIsOwner && showMessageInput
-    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !runLogEnded;
+    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !firstSendOnItsWay && !runLogEnded;
   const [newSessionFootSlot, setNewSessionFootSlot] = useState<HTMLElement | null>(null);
   const [newSessionBelowSlot, setNewSessionBelowSlot] = useState<HTMLElement | null>(null);
   // The new-session page's send gate: a request to a role, or Ship it (hooks/useNewSessionGate).
@@ -5348,7 +5352,7 @@ const ConversationViewInner = (
             {conversation && (
               summaryOnly ? (
                 <SummaryOnlyState conversation={conversation as any} />
-              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0) ? (
+              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0 || firstSendOnItsWay) ? (
                 <MessagesUnavailableState
                   messageCount={conversation.message_count ?? 0}
                   forkStatus={conversation.fork_status}
