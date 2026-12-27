@@ -28,7 +28,7 @@ import { internal, api } from "./_generated/api";
 import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
-import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
+import { CLI_CORS_HEADERS, registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
 import { joinRedactionFeed } from "./lib/redactionPages";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
@@ -740,12 +740,6 @@ http.route({
   path: "/cli/feed",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    };
-
     try {
       const body = await request.json();
       const { api_token, limit, offset, start_time, end_time, query, project_path, member_name, mine_only, live_only, state, label, all_teams, inbox_cards, show_all } = body;
@@ -753,7 +747,7 @@ http.route({
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
           status: 400,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
+          headers: { "Content-Type": "application/json", ...CLI_CORS_HEADERS },
         });
       }
 
@@ -787,19 +781,19 @@ http.route({
       if (result.error) {
         return new Response(JSON.stringify({ error: result.error }), {
           status: result.error === "Unauthorized" ? 401 : 400,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
+          headers: { "Content-Type": "application/json", ...CLI_CORS_HEADERS },
         });
       }
 
       return new Response(JSON.stringify(result), {
         status: 200,
-        headers: { "Content-Type": "application/json", ...corsHeaders },
+        headers: { "Content-Type": "application/json", ...CLI_CORS_HEADERS },
       });
     } catch (error) {
       console.error("Feed error:", error);
       return new Response(JSON.stringify({ error: "Internal error", details: error instanceof Error ? error.message : String(error) }), {
         status: 500,
-        headers: { "Content-Type": "application/json", ...corsHeaders },
+        headers: { "Content-Type": "application/json", ...CLI_CORS_HEADERS },
       });
     }
   }),
