@@ -527,10 +527,10 @@ function partitionToolResultsByExpected(
 }
 
 // The server copy says nothing of the mode the session ran in. `codecastRebuilt`
-// marks the file, on its first line, and each user line whose bypass is only a
-// stand-in, so a resume uses the mode on record and falls back to bypass
-// (lastPermissionMode, resumeCommand.ts). A cast that does not know the mark
-// reads the bypass alone.
+// marks the first line, which every rebuilt file has, and each user line whose
+// bypass is only a stand-in, so a resume uses the mode on record and falls back
+// to bypass (lastPermissionMode, resumeCommand.ts). A cast that does not know
+// the mark reads the bypass alone.
 export function generateClaudeCodeJsonl(
   data: ExportResult,
   options: GenerateClaudeCodeJsonlOptions = {}

@@ -93,13 +93,13 @@ const unknown: [string, () => Promise<Held>][] = [
   ["a failed read", async () => { throw new Error("offline"); }],
 ];
 
+const rebuilt = (messages: { role: string; content: string }[] = [{ role: "user", content: "hello" }]) => generateClaudeCodeJsonl({
+  conversation: { id: "c", title: "t", session_id: "s", agent_type: "claude_code", project_path: dir, model: null, message_count: 1, started_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
+  messages: messages.map((m) => ({ ...m, timestamp: "2026-01-01T00:00:00Z" })),
+} as unknown as ExportResult, { cwd: dir }).jsonl.trimEnd().split("\n");
+
 // A transcript rebuilt from the server copy says bypass only as a stand-in: what the session ran in is the server's to say.
 describe("a rebuilt transcript", () => {
-  const rebuilt = (messages: { role: string; content: string }[] = [{ role: "user", content: "hello" }]) => generateClaudeCodeJsonl({
-    conversation: { id: "c", title: "t", session_id: "s", agent_type: "claude_code", project_path: dir, model: null, message_count: 1, started_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
-    messages: messages.map((m) => ({ ...m, timestamp: "2026-01-01T00:00:00Z" })),
-  } as unknown as ExportResult, { cwd: dir }).jsonl.trimEnd().split("\n");
-
   test("of a session that ran in bypass resumes in bypass, whatever the machine is set to", async () => {
     const { cmd, asked } = await held(async () => ({ managed: false, permission_mode: "bypassPermissions" }), rebuilt());
     expect(inBypass(cmd)).toBe(true);
@@ -147,13 +147,26 @@ describe("a rebuilt transcript", () => {
   });
 });
 
-describe("a transcript codecast did not rebuild", () => {
-  test.each(unknown)("naming no mode, %s: the machine's setting decides", async (_name, check) => {
-    expect(inBypass((await held(check, [user()])).cmd)).toBe(false);
-    expect(inBypass((await held(check, [user()], bypasses)).cmd)).toBe(true);
+describe("a rebuilt transcript with another line in front", () => {
+  const front = (messages?: { role: string; content: string }[]) => [JSON.stringify({ type: "summary", summary: "t" }), ...rebuilt(messages)];
+  const cases: [string, { role: string; content: string }[] | undefined][] = [["with a user line", undefined], ["with none", [{ role: "assistant", content: "hello" }]]];
+  test.each(cases)("%s: it is still known as rebuilt", async (_name, messages) => {
+    expect(inBypass((await held(async () => null, front(messages))).cmd)).toBe(true);
+    const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "plan" }), front(messages), bypasses);
+    expect(cmd).toContain("--permission-mode plan");
+    expect(asked).toEqual(["conv1"]);
   });
-  test("naming no mode, with a record: the record decides", async () => {
-    expect(inBypass((await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [user()])).cmd)).toBe(true);
+});
+
+describe("a transcript codecast did not rebuild", () => {
+  test("naming no mode: the machine's setting decides, and the server is not asked", async () => {
+    for (const mode of ["bypassPermissions", "plan", "default"]) {
+      for (const [config, bypass] of [[asks, false], [bypasses, true], [null, true]] as const) {
+        const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: mode }), [user()], config);
+        expect(inBypass(cmd)).toBe(bypass);
+        expect(asked).toEqual([]);
+      }
+    }
   });
   test("naming a mode is believed without asking the server", async () => {
     const { cmd, asked } = await held(async () => ({ managed: true, permission_mode: "bypassPermissions" }), [user("plan")]);

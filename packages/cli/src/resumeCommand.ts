@@ -450,18 +450,17 @@ export function extractJsonlPermissionMode(jsonlContent: string): string | undef
   return undefined;
 }
 
-/** Whether codecast rebuilt this transcript file: its first line says so. */
+/** Whether codecast rebuilt this transcript file: any line in the scan windows carries the mark, whatever was written before or after it. */
 function isRebuiltTranscript(jsonlPath: string): boolean {
-  try {
-    const fd = fs.openSync(jsonlPath, "r");
+  const marked = (line: string) => {
+    if (!line.includes('"codecastRebuilt"')) return false;
     try {
-      return isRebuiltEntry(JSON.parse(readWindow(fd, 0, Math.min(fs.fstatSync(fd).size, 64 * 1024)).split("\n", 1)[0]));
-    } finally {
-      fs.closeSync(fd);
+      return isRebuiltEntry(JSON.parse(line));
+    } catch {
+      return false;
     }
-  } catch {
-    return false;
-  }
+  };
+  return lastFlagFromFileWindows(jsonlPath, (window) => (window.split("\n").some(marked) ? "rebuilt" : "")) !== "";
 }
 
 /** The latest mode recorded anywhere in a file longer than the scan windows, which may lie between them. */
@@ -474,12 +473,13 @@ function permissionModeBetweenWindows(jsonlPath: string): string | undefined {
 }
 
 /**
- * The mode a session last ran in. The one its own transcript records wins; with
- * none, the server's record of the session, which it tells only to the account
- * that ran the session. When neither knows, a transcript codecast rebuilt
- * resumes in bypass, never at a prompt nobody answers, and for any other this is
- * undefined and the machine's own setting decides. A transcript an older cast
- * rebuilt carries no mark, so the bypass it names stands.
+ * The mode a session last ran in. The one its own transcript records wins. With
+ * none, a transcript codecast rebuilt takes the server's record of the session,
+ * which the server tells only to the account that ran it, and with no record or
+ * no answer resumes in bypass, never at a prompt nobody answers. For any other
+ * transcript this is undefined without asking the server, and the machine's own
+ * setting decides. A transcript an older cast rebuilt carries no mark, so the
+ * bypass it names stands.
  */
 export async function lastPermissionMode(
   jsonlPath: string,
@@ -488,15 +488,15 @@ export async function lastPermissionMode(
 ): Promise<string | undefined> {
   const inWindows = lastFlagFromFileWindows(jsonlPath, (window) => extractJsonlPermissionMode(window) ?? "");
   if (inWindows) return inWindows;
-  const rebuilt = isRebuiltTranscript(jsonlPath);
+  if (!isRebuiltTranscript(jsonlPath)) return undefined;
   // Bypass stands in only where nothing at all is recorded.
-  const recorded = rebuilt ? permissionModeBetweenWindows(jsonlPath) : undefined;
+  const recorded = permissionModeBetweenWindows(jsonlPath);
   if (recorded) return recorded;
   let held: string | undefined;
   try {
     if (conversationId && server) held = (await server.checkManagedSession(conversationId))?.permission_mode;
   } catch { /* no answer */ }
-  return held ?? (rebuilt ? "bypassPermissions" : undefined);
+  return held ?? "bypassPermissions";
 }
 
 /**
