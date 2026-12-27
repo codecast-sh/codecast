@@ -151,7 +151,7 @@ export function failureSaid(stderr: string): string | undefined {
 
 const NO_HOST = "no other machine is registered to take it (`cast run hosts` lists none)";
 const NONE_FREE = "no registered host a typecheck can go to is known to be free for any work (`cast run hosts` says why)";
-const NONE_SUITED = "no registered host takes a typecheck by itself: each is a Mac or has no address (`cast run hosts` lists them)";
+const NONE_SUITED = "no registered host takes a typecheck by itself: each is a Mac or has no address (`cast remote hosts` lists them)";
 
 /** Why none of these registered hosts was offered: one cast picks by itself is left out only while it is reserved, or while nobody can say whether it is. */
 export async function noneOffered(hosts: CloudHost[]): Promise<string> {
