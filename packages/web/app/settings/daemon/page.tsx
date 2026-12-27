@@ -12,6 +12,7 @@ import { SettingsCallout, SettingsRow, SettingsSection } from "../../../componen
 import { DeviceSettingsFrame } from "../../../components/settings/DeviceSettingsFrame";
 import { useDeviceSettingsPanel } from "../../../components/settings/useDeviceSettingsPanel";
 import { relativeSeen, type Device } from "../../../components/DeviceBadge";
+import { useT } from "../../../hooks/useI18n";
 import { useDaemonHealth } from "../../../hooks/useDaemonHealth";
 import { describeDaemonHealth } from "../../../lib/daemonHealthCopy";
 import { behindRelease, newestRelease, useLatestCliRelease } from "../../../lib/latestCliRelease";
@@ -128,17 +129,18 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
   );
 }
 
-/** How many change runs the machine checks at once. The machine's own setting, read here. */
+/** How many change runs the machine checks at once. The machine's own setting, shown here only: a machine setting sent from the web is on or off. */
 function ChangeRunsSection({ d }: { d: Device }) {
+  const t = useT();
   const n = d.settings?.change_checks_per_machine;
   if (n === undefined) return null;
   return (
-    <SettingsSection title="Change runs" icon={ListOrdered} description="A change run typechecks, tests and reviews its change on one machine. Set how many do so at once with cast config change_checks.per_machine on that machine.">
+    <SettingsSection title={t("Change runs")} icon={ListOrdered} description={t("A change run typechecks, tests and reviews its change on one machine.")}>
       <SettingsRow
-        label="Checked at once"
-        description={n === 0 ? "None. A run sent here is refused as it starts, with the machines that take one." : "Further runs wait in line, and each run's page shows its place."}
+        label={t("Checked at once")}
+        description={n === 0 ? t("A run sent here is refused as it starts, with the machines that take one.") : t("Further runs wait in line, and each run's page shows its place.")}
       >
-        <StatePill tone={n === 0 ? "muted" : "info"}>{n === 0 ? "None" : String(n)}</StatePill>
+        <StatePill tone={n === 0 ? "muted" : "info"}>{n === 0 ? t("None") : String(n)}</StatePill>
       </SettingsRow>
     </SettingsSection>
   );

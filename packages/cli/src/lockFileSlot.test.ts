@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { acquireFileLock, acquireFileSlot, listFileSlots, SLOT_RANK, type SlotRank } from "./lockFile.js";
-import { processStartOf } from "./processStart.js";
+import { processStartOf, psStart } from "./processStart.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slots-"));
@@ -220,6 +220,14 @@ test("a place whose pid now belongs to another process is free, and one with no 
     await expect(acquireFileSlot(d, 1, { waitMs: 100, pollMs: 25 })).rejects.toThrow("are taken");
   }
   fs.rmSync(d, { recursive: true, force: true });
+});
+
+test("ps names one start for a process whatever the reader's time zone and language", () => {
+  const read = (TZ: string, LC_ALL: string) => Date.parse(`${psStart(process.pid, { ...process.env, TZ, LC_ALL })} UTC`);
+  const tokyo = read("Asia/Tokyo", "C");
+  // Linux's ps reckons the start from the uptime and may be a second off between two reads; the zones are 14 hours apart.
+  expect(Math.abs(tokyo - read("America/New_York", "de_DE.UTF-8"))).toBeLessThan(5_000);
+  expect(Math.abs(tokyo - (Date.now() - process.uptime() * 1000))).toBeLessThan(60_000);
 });
 
 test("a holder stamps when it started", async () => {
