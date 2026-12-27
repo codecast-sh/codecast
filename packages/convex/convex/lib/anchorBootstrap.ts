@@ -47,6 +47,12 @@ export const SAY_GUIDANCE =
 const LAST_MESSAGE_GUIDANCE =
   "Answer people here, in plain words, and say where each piece of work went. The person sees only your last message of each turn, so make it stand on its own: what you found, what you did and where it went, what you need from them, and any page, image or canvas they should see.";
 
+// Whose call it is to end what a person asked for. A lead once dropped a
+// feature on its own because one test kept failing; the task it read did not
+// say that a person had asked (ct-118709).
+const askedWorkGuidance = (parent: string): string =>
+  `What a person asked for stays theirs. How it is built and proved is yours to judge; ending it, or giving them something else instead, is theirs: bring them (or ${parent}) the evidence and your recommendation, and hold the work until they answer. Know who asked before you do either: read the session it was written in, or find it with \`cast search\`.`;
+
 const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
 // Every role's opening is who it is and its job (the Head of People's and the
@@ -61,6 +67,7 @@ function standingRoleWays(role: RoleBootstrap, cleanChat: boolean): string {
     `You wake on your routine, when a session under you finishes or is waiting, and when someone writes to you; a person can see and change those triggers on your page. Start every turn with \`cast brief\`: what changed, your sessions, and how the people who report to you are doing against their goals.`,
     roleLevelGuidance({ parent: role.parentName, startsOnItsOwn: role.startsOnItsOwn }),
     `The sessions that report to you stay out of the person's inbox; what they need reaches you as messages, and you answer what you can. What you cannot answer goes up to ${role.parentName}: ${up}`,
+    askedWorkGuidance(role.parentName),
     cleanChat ? SAY_GUIDANCE : LAST_MESSAGE_GUIDANCE,
     `A message from another session is a colleague's, not your person's; answer it with \`cast send <its id>\`.`,
     DECISION_DISCUSSION_GUIDANCE,
