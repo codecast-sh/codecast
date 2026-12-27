@@ -304,6 +304,14 @@ test("a card its person answers while it is still being read stops the readers i
   for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeGreaterThan(0);
 });
 
+test("a reader that has given its verdict ends with its presenter's step; one still reading goes on", async () => {
+  const w = await station();
+  await w.verdict("s-cold0", "pass");
+  await w.report({});
+  expect((await w.get(w.readers[0].conversation_id)).inbox_killed_at).toBeGreaterThan(0);
+  expect((await w.get(w.readers[1].conversation_id)).inbox_killed_at).toBeUndefined();
+});
+
 test("a card refused between its step's end and its gate tells its presenter when the gate takes it up, once", async () => {
   const w = await station();
   await w.verdict("s-cold0", "pass");

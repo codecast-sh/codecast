@@ -79,7 +79,8 @@ import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
-import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit, stopSparedReaders } from "./lib/cardReaders";
+import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
+import { stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";

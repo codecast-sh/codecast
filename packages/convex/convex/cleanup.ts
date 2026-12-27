@@ -306,7 +306,7 @@ export async function applyHideTransition(
   ctx: { db: any },
   doc: any,
   patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
-  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean; by?: StoppedBy },
+  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean; by?: StoppedBy; spare?: ReadonlySet<string> },
 ): Promise<{
   action: "reap" | "kill" | "none";
   canceledSchedules: number;
@@ -427,7 +427,7 @@ export async function applyHideTransition(
   // per-child transition call opts out to stay single-level.
   let cascaded = 0;
   if (opts?.cascade !== false && (patch.inbox_dismissed_at || patch.inbox_stashed_at)) {
-    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by });
+    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by, spare: opts?.spare });
   }
   return { action, canceledSchedules, canceledMessages, cascaded, teardownEnqueued };
 }
