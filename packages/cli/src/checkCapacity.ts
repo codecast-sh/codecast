@@ -408,6 +408,13 @@ const BEHIND_CHECK_MS = 5_000;
 const CAPACITY_TRY_MS = 15_000;
 /** The longest an ask waits in the queue before it exits 75 (ask again; it keeps its place for QUEUE_PLACE_MS). */
 export const QUEUE_WAIT_MS = 3 * 60_000;
+/**
+ * How much longer the ask first in line stays when CAST_QUEUE_STAY_FIRST is set (flow-check.sh does) and only running
+ * first passes keep it waiting. One that left to ask again lost its slot to an ask further back meanwhile: 146 of the
+ * 204 times a change's check asked again on one evening (ct-119430). The longest of 103 first passes then took 296 s.
+ */
+export const QUEUE_FIRST_EXTRA_MS = 6 * 60_000;
+export const STAY_FIRST_ENV = "CAST_QUEUE_STAY_FIRST";
 
 /** A capacity that also sets aside room for the ask first in line: its memory and its watcher slot. */
 function withHeadNeed(cap: Capacity, headNeed: number): Capacity {
@@ -608,7 +615,7 @@ export async function startWhenSlotFrees(
   target: CheckProject,
   root: string,
   opts: {
-    start: WatcherStarter; note: (line: string) => void; kill: (pid: number) => void; maxWatchers?: number; deadline: number; protect?: ReadonlySet<string>; queueWaitMs?: number; capacityTryMs?: number;
+    start: WatcherStarter; note: (line: string) => void; kill: (pid: number) => void; maxWatchers?: number; deadline: number; protect?: ReadonlySet<string>; queueWaitMs?: number; stayFirstMs?: number; capacityTryMs?: number;
     /** Whether what `start` started is up; by default, a live watcher in the state file. A bun run (checkBun.ts) can finish before an ask sees it live. */
     isUp?: () => boolean;
     /** The line noted on starting, in place of the watcher's. */
@@ -630,6 +637,7 @@ export async function startWhenSlotFrees(
   const capacity = (): Capacity => (opts.maxWatchers !== undefined ? { maxWatchers: opts.maxWatchers } : machineCapacity(root, project));
   // A queued ask answers within a few minutes, as 75 with a hint, rather than outlive the caller's own timeout.
   const queueDeadline = Math.min(opts.deadline, Date.now() + (opts.queueWaitMs ?? QUEUE_WAIT_MS));
+  const stayDeadline = Math.min(opts.deadline, queueDeadline + (opts.stayFirstMs ?? (process.env[STAY_FIRST_ENV] ? QUEUE_FIRST_EXTRA_MS : 0)));
   let cap: Capacity | null = null;
   fs.mkdirSync(queueDir(), { recursive: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -646,6 +654,8 @@ export async function startWhenSlotFrees(
   let bunShort = false;
   /** Cold builds this ask last waited for; 0 when a slot was free or it waits only on the first in line. */
   let coldRunning = 0;
+  /** Its place in line at its last look; 0 is the first. */
+  let ahead = -1;
   /** As the first in line: the machine could not hold this project even with every watcher stopped. */
   let short: MemoryFloor | null = null;
   const queuedSince = Date.now();
@@ -667,6 +677,7 @@ export async function startWhenSlotFrees(
   };
   const endPastDeadline = () => {
     if (Date.now() <= queueDeadline) return;
+    if (ahead === 0 && coldRunning && !short && Date.now() <= stayDeadline) return;
     const waited = Math.round((Date.now() - queuedSince) / 1000);
     if (short) throw new CheckFailure(`this machine could not check ${project}: after ${waited}s in the queue, ${floorWords(project, short)}`, "no-room");
     const why = lockedOut ? `other asks kept the lock it needs to start (${lockedOut})`
@@ -693,7 +704,7 @@ export async function startWhenSlotFrees(
           return false;
         }
         let queue = listQueue();
-        let ahead = queue.findIndex((t) => t.file === file);
+        ahead = queue.findIndex((t) => t.file === file);
         // A first pass starts only with a cold-build slot free; one behind the first in line also leaves the first's.
         // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing.
         const bunRoom = (): boolean => {
@@ -763,6 +774,7 @@ export async function startWhenSlotFrees(
             : bunShort
             ? `queued: the machine has less memory free than the ${project} bun check needs beside the runs in flight; starting when it does (cast queue lists them)`
             : coldRunning && ahead === 0
+            // flow-check.sh reads this one, and the one on starting, for the line on the run's page.
             ? `queued: ${cold}; starting when one does (cast queue lists them)`
             : coldRunning
             ? `queued: ${ahead} ask${ahead === 1 ? "" : "s"} ahead, ${cold} (cast queue lists them)`

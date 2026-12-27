@@ -903,7 +903,10 @@ are turned off, nothing is added or sent, and the stop gives that as the reason.
 flow-check asks again a minute after the last ask began, at once when that ask
 already waited longer in the queue, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
-rather than ending the run. A `cast check` something killed is asked again the same
+rather than ending the run. Its asks also let the program that stands first in this
+machine's queue stay past the 3 minutes while a first pass runs, up to 6 more, since one
+that leaves to ask again loses its slot to the next in line; the run's page says "First in line"
+meanwhile. A `cast check` something killed is asked again the same
 way (a watcher that died, a missing tool or an exit it does not know gets one more
 ask only). In codecast's own change flow it waits up to 3 hours
 (`direct_typecheck`), and says so on its station while it does (`cast flow
