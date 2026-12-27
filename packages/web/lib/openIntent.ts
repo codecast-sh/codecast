@@ -31,10 +31,12 @@
 // already consumed and is swallowed, so nothing moves in the current view.
 
 import { useInboxStore } from "../store/inboxStore";
-import { bridge, isDesktop, isDetachedTabWindow } from "./desktop";
+import { borrowsTabShell, bridge, isDesktop, isDetachedTabWindow } from "./desktop";
 import { routeElsewhere } from "./desktopApps";
 import { appPathOf } from "./browserPane";
 import { pathLabel, conversationTabPath, inboxTabSessionId } from "./pathLabel";
+import { settingsSectionForPath } from "./settingsSections";
+import { routerNavigate } from "./tabRoutes";
 import { interceptSettingsNav, isNonTabRoute, shouldUseTabRouting, tabNavigate } from "../src/compat/tabRouting";
 
 // The stage (lib/stage.ts) is web only: it carries the pane UI and, through it,
@@ -226,8 +228,14 @@ export function navigateHere(path: string): void {
  * a stage too narrow to split then did nothing at all.
  */
 function goHere(path: string): void {
-  if (interceptSettingsNav(path)) return;
-  if (shouldUseTabRouting(path)) tabNavigate(path, "push");
+  const settings = interceptSettingsNav(path);
+  if (settings) {
+    // The query a settings link carried, for the panel that reads it (as the Link shim does).
+    if (settings.carryUrl) routerNavigate(settings.carryUrl, "replace", window.history.state);
+    return;
+  }
+  // A detached window has no tab of its own; tabNavigate moves its router instead.
+  if (shouldUseTabRouting(path) || (borrowsTabShell() && !isNonTabRoute(path))) tabNavigate(path, "push");
   else window.location.assign(path);
 }
 
@@ -306,8 +314,9 @@ function onCaptureClick(e: MouseEvent): void {
  *  Two kinds of link end up here:
  *
  *  - A raw `<a href="/…">` with no handler of its own (a session's name on a
- *    chat message was one). It opens in the tab when the shell can hold the
- *    page; a page outside the shell stays the browser's to load.
+ *    chat message was one). A page the shell can show opens in the app, in
+ *    whichever window owns it, and a settings section opens its modal; a page
+ *    outside the shell stays the browser's to load.
  *  - A link redrawn away before its handler ran. React handles a click in two
  *    listeners on its root, capture then bubble, and a store write in the first
  *    redraws the page before the second. A click on a link in an unfocused pane
@@ -324,7 +333,7 @@ function onUnhandledLinkClick(e: MouseEvent): void {
   const path = a && !a.isContentEditable ? anchorAppPath(a) : null;
   if (!path) return; // no link, or the browser's to keep (external, _blank…)
   const redrawn = (e.target as Node | null)?.isConnected === false;
-  if (!redrawn && !shouldUseTabRouting(path)) return;
+  if (!redrawn && isNonTabRoute(path) && !settingsSectionForPath(path)) return;
   e.preventDefault();
   navigateHere(path);
 }

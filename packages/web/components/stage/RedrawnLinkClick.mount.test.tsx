@@ -38,6 +38,7 @@ mock.module("../RoutePane", () => ({
       <a href={OUT} data-out>out</a>
       {/* No handler of its own: what a session's name on a chat message was. */}
       <a href={TO} data-raw>raw</a>
+      <a href="/settings/accounts" data-settings>settings</a>
       <a href="/pricing" data-public>public</a>
       <a href={TO} target="_blank" data-blank>blank</a>
     </div>
@@ -60,10 +61,16 @@ function Stage() {
 
 let page: Awaited<ReturnType<typeof mount>> | null = null;
 let uninstall = () => {};
-afterEach(async () => { uninstall(); await page?.unmount(); page = null; });
+afterEach(async () => {
+  uninstall();
+  await page?.unmount();
+  page = null;
+  delete (window as any).__CODECAST_ELECTRON__;
+  useInboxStore.setState({ settingsModalSection: null } as any);
+});
 
 /** Click `sel` in the unfocused left pane; React's capture-pass update lands before its bubble pass. */
-async function clickUnfocused(sel: string, init: MouseEventInit = {}) {
+async function clickUnfocused(sel: string, init: MouseEventInit = {}, shell?: Record<string, unknown>) {
   window.history.replaceState(null, "", "/docs");
   useInboxStore.setState({ tabs: [{ id: "t1", title: "Tasks", path: "/tasks", createdAt: 0 }], activeTabId: "t1", stagePick: null } as any);
   state().stageInsertLeaf("root", "right", "/docs");
@@ -71,6 +78,7 @@ async function clickUnfocused(sel: string, init: MouseEventInit = {}) {
   stageFocus(right.id);
   page = await mount(<Stage />, "/docs");
   uninstall = installOpenIntent();
+  if (shell) (window as any).__CODECAST_ELECTRON__ = shell;
   const link = page.container.querySelector(`[data-stage-leaf="${left.id}"] ${sel}`) as HTMLAnchorElement;
   const flush = () => flushSync(() => {});
   document.addEventListener("click", flush, { capture: true, once: true });
@@ -130,4 +138,36 @@ test("a raw link to a page outside the shell, or to a new window, stays the brow
   await page?.unmount();
   uninstall();
   expect((await clickUnfocused("[data-blank]")).handled).toBe(false);
+});
+
+test("a raw link to a settings section opens the settings modal in place", async () => {
+  redraws = false;
+  expect((await clickUnfocused("[data-settings]")).handled).toBe(true);
+  expect(state().settingsModalSection).toBe("accounts");
+  // The address the clicked pane already had; the settings path is never visited.
+  expect(window.location.pathname).toBe("/tasks");
+  expect(leaves().map((l) => l.path)).toEqual(["/tasks", "/docs"]);
+});
+
+test("a raw link in a detached window moves that window's router, and no tab", async () => {
+  redraws = false;
+  let arrived = 0;
+  const onPop = () => { arrived++; };
+  window.addEventListener("popstate", onPop);
+  const { handled } = await clickUnfocused("[data-raw]", {}, { isTabWindow: true });
+  window.removeEventListener("popstate", onPop);
+  expect(handled).toBe(true);
+  expect(window.location.pathname).toBe(TO);
+  expect(arrived).toBe(1);
+  expect(tab().path).not.toBe(TO);
+});
+
+test("a raw link in a detached window goes to the window that owns the page", async () => {
+  redraws = false;
+  const sent: string[] = [];
+  const routeNavigate = (path: string) => { sent.push(path); return Promise.resolve(true); };
+  const { handled } = await clickUnfocused("[data-raw]", {}, { isTabWindow: true, routeNavigate });
+  expect(handled).toBe(true);
+  expect(sent).toEqual([TO]);
+  expect(window.location.pathname).toBe("/docs");
 });
