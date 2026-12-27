@@ -415,6 +415,19 @@ test("a session moved to another device takes its waiting messages along, past t
   expect(await target(givenUp)).toBe(UNOWNED_TARGET_DEVICE);
 });
 
+test("a session moved with a long queue takes every message along", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const session = await t.run(async (ctx) => {
+    const session = await conversation(ctx, user, "old-mac");
+    for (let i = 0; i < 230; i++) await queue(ctx, user, session, "report", "old-mac");
+    return session;
+  });
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(session, { owner_device_id: "laptop" }));
+  const targets = await t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).map((r: any) => r.target_device_id));
+  expect(targets.filter((d: string) => d === "laptop")).toHaveLength(230);
+});
+
 // A fresh role restart carries the old seat's queue to a new session (orgRoles carrySeat).
 test("a message carried to another session goes out from that session's device, past the account's backlog", async () => {
   const t = convexTest(schema, modules);

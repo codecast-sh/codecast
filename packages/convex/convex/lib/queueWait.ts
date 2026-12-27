@@ -40,8 +40,6 @@ export const DELIVERABLE_LATER = ["pending", "held", "injected", "failed", "unde
 const UNOWNED_TARGET = "none";
 /** The machine a conversation's messages are stamped for. */
 export const targetDeviceOf = (conv: { owner_device_id?: string | null }): string => conv.owner_device_id || UNOWNED_TARGET;
-/** Rows restamped per status when a session changes machine. */
-const RESTAMP_SCAN = 200;
 
 /** The server keeps every machine from this session's queue (canDeliverPendingMessage's own refusals). */
 const serverHolds = (conv: any): boolean =>
@@ -93,11 +91,12 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
   // own by that stamp (lib/deliverableRead.ts). A session that changes machine
   // takes its waiting messages along: left on the old stamp, they are found
   // only among the account's 50 oldest, so behind any backlog the new machine
-  // never sees them (five sessions moved off a dead Mac, 2026-12-23).
+  // never sees them (five sessions moved off a dead Mac, 2026-12-23). Every row
+  // is read, as rehomeUndeliveredMessages does: a cut would strand the rest.
   const restampQueue = async (id: Id<"conversations">, owner: string | undefined) => {
     const target = targetDeviceOf({ owner_device_id: owner });
     for (const status of DELIVERABLE_LATER) {
-      const rows: any[] = await rawDb.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).take(RESTAMP_SCAN);
+      const rows: any[] = await rawDb.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).collect();
       for (const waiting of rows) if (waiting.target_device_id !== target) await db.patch(waiting._id, { target_device_id: target });
     }
   };
