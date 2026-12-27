@@ -6,7 +6,6 @@ import { useDerivedSize } from "../../hooks/useDerivedSize";
 import { useHeaderPlacement } from "../../hooks/useDrawnInSplit";
 import { EdgeResizeHandle, useEdgeResize } from "../../hooks/useEdgeResize";
 import { useT } from "../../hooks/useI18n";
-import { useOverviewEnabled } from "../../hooks/useOverviewEnabled";
 import { useOverviewFirstLook } from "../../hooks/useOverviewFirstLook";
 import { useSessionNarrative } from "../../hooks/useSessionNarrative";
 import { useSessionWaiting } from "../../hooks/useSessionWaiting";
@@ -63,7 +62,7 @@ function Contents({ conversationId, onJump }: { conversationId: string; onJump: 
   );
 }
 
-function Rail({ conversationId, onJumpToMessage, onWidth }: { conversationId: string; onJumpToMessage: (messageId: string, at?: number) => void; onWidth: (w: number) => void }) {
+export const OverviewDock = memo(function OverviewDock({ conversationId, onJumpToMessage, onWidth }: { conversationId: string; onJumpToMessage: (messageId: string, at?: number) => void; onWidth: (w: number) => void }) {
   const t = useT();
   const open = useInboxStore((s) => resolveOverviewOpen(s.clientState.ui));
   const commentsOpen = useInboxStore(selectCommentRailOpen);
@@ -123,10 +122,4 @@ function Rail({ conversationId, onJumpToMessage, onWidth }: { conversationId: st
       </aside>}
     </>
   );
-}
-
-export const OverviewDock = memo(function OverviewDock(props: { conversationId: string; onJumpToMessage: (messageId: string, at?: number) => void; onWidth: (w: number) => void }) {
-  if (!useOverviewEnabled(props.conversationId)) return null;
-  // Not keyed by session: an open overview keeps its room in the conversation across a switch.
-  return <Rail {...props} />;
 });

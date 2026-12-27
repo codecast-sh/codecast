@@ -76,6 +76,7 @@ import { deriveHostedRunningPhrase, deriveRunningPhrase, shouldShowIdleGap, work
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { quoteSelectionIntoReply } from "../lib/quoteSelection";
 import { enterReviewNearCenter } from "../lib/reviewNav";
+import { OverviewEdge } from "./overview/OverviewEdge";
 import { SelectionQuoteToolbar } from "./SelectionQuoteToolbar";
 import { ReviewComposerContext } from "./reviewContext";
 import { ReviewScrollIndicators } from "./ReviewNavigation";
@@ -263,7 +264,6 @@ const STICKY_FORCE = (() => {
 })();
 const api = _typedApi as any;
 
-const OverviewDock = lazyNamed(() => import("./overview/OverviewDock"), "OverviewDock");
 const CommentDock = lazyNamed(() => import("./comments/CommentDock"), "CommentDock");
 const ConversationTerminalSplit = lazyNamed(() => import("./terminal/ConversationTerminal"), "ConversationTerminalSplit");
 const SessionHuddleButton = lazyNamed(() => import("./calls/OccupancyChip"), "SessionHuddleButton");
@@ -5886,9 +5886,7 @@ const ConversationViewInner = (
       </CursorPopover>
       <SelectionQuoteToolbar conversationId={conversation?._id ?? ""} />
       {conversation && hostsOverview && (
-        <Suspense fallback={null}>
-          <OverviewDock conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} onWidth={setOverviewW} />
-        </Suspense>
+        <OverviewEdge conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} onWidth={setOverviewW} />
       )}
       {conversation && hostsCommentRail && (
         <Suspense fallback={null}>
