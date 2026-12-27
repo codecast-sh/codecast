@@ -362,6 +362,9 @@ export const moveToRemote = mutation({
       : online.find((d: any) => d.is_remote && !isReservedDevice(d)) ??
         [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedDevice(d));
     if (!dest) throw new Error("No destination device (provision one: cast browser hosts provision)");
+    // Before the move is queued: the source would copy its files over and stop before the end refused it.
+    const records = conv.owner_device_id !== dest.device_id ? recordsRefusal(dest) : null;
+    if (records) throw new Error(records);
     requireClaudeProfileOn(conv, dest);
     // Early refusal, before a command is queued: the move would land in the
     // destination's main checkout of this repo, which a shared session may hold.

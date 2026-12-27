@@ -159,6 +159,8 @@ export async function spawnSessionCore(
     queueable?: boolean;
     // The machine a live run this session is a station of already runs on: found by the server (liveRunMachineOf).
     stationOfRunOn?: string;
+    // An automatic spawn inside a mutation that does other work: a refusal marks only this row (enqueueStartSession).
+    refusalAsSessionError?: boolean;
     // Merge this isolated worker's changes into its parent's checkout when it
     // finishes done.
     mergeBackOnDone?: boolean;
@@ -294,7 +296,7 @@ export async function spawnSessionCore(
     });
     return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault, stationOfRunOn: opts.stationOfRunOn });
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault, stationOfRunOn: opts.stationOfRunOn, refusalAsSessionError: opts.refusalAsSessionError });
 
   return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }

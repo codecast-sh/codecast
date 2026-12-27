@@ -73,11 +73,12 @@ export interface QueuedStart {
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
-export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean; stationOfRunOn?: string } = {}): Promise<void> {
+export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean; stationOfRunOn?: string; refusalAsSessionError?: boolean } = {}): Promise<void> {
   await enqueueStartSession(ctx, runnerUserId, {
     queueable: opts.queueable,
     targetIsDefault: opts.targetIsDefault,
     ...(opts.stationOfRunOn ? { stationOfRunOn: opts.stationOfRunOn } : {}),
+    ...(opts.refusalAsSessionError ? { refusalAsSessionError: true } : {}),
     conversationId,
     agentType: start.agentType,
     projectPath: start.projectPath,
@@ -303,7 +304,8 @@ export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "
     await ctx.db.patch(doc._id, { subagent_slot: undefined, subagent_queued_start: undefined });
     // A row queued before this code knew how to start it has nothing to run;
     // it still takes the slot it was given, and its owner sees it idle.
-    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable });
+    // Started while another session's slot is settled: a refusal costs only this row.
+    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable, refusalAsSessionError: true });
   }
   return started;
 }

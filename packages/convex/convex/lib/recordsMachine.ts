@@ -30,13 +30,15 @@ export async function refuseNewWorkOn(ctx: Ctx, userId: Id<"users">, deviceId: s
 }
 
 /**
- * Whether a trigger made on a machine reserved for its records (created_device_id, where its daemon fires it) is
- * refused there: it goes on when the session it belongs to, by its own row, lives on that machine, and is refused
- * otherwise. A trigger made elsewhere is not this rule's to judge.
+ * Why a trigger made on a machine reserved for its records (created_device_id, where its daemon fires it) does not
+ * fire, or null. One that runs into its session (originating_conversation_id) only sends that session a message, which
+ * the server delivers wherever the session lives: no new work. One that starts a new session goes on only when the
+ * session it belongs to (created_by_conversation_id), by its own row, lives on that machine.
  */
-export async function triggerRefusedOnRecords(ctx: Ctx, task: { user_id: Id<"users">; created_device_id?: string; originating_conversation_id?: Id<"conversations">; created_by_conversation_id?: Id<"conversations"> }): Promise<boolean> {
-  if (!task.created_device_id || !(await recordsRefusalOn(ctx, task.user_id, task.created_device_id))) return false;
-  const sessionId = task.originating_conversation_id ?? task.created_by_conversation_id;
-  const session = sessionId ? await ctx.db.get(sessionId) : null;
-  return session?.owner_device_id !== task.created_device_id;
+export async function triggerRefusalOnRecords(ctx: Ctx, task: { user_id: Id<"users">; created_device_id?: string; originating_conversation_id?: Id<"conversations">; created_by_conversation_id?: Id<"conversations"> }): Promise<string | null> {
+  if (task.originating_conversation_id || !task.created_device_id) return null;
+  const refusal = await recordsRefusalOn(ctx, task.user_id, task.created_device_id);
+  if (!refusal) return null;
+  const session = task.created_by_conversation_id ? await ctx.db.get(task.created_by_conversation_id) : null;
+  return session?.owner_device_id === task.created_device_id ? null : `Not started: ${refusal}`;
 }

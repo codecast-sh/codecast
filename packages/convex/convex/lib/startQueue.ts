@@ -16,7 +16,7 @@ import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
-import { refuseNewWorkOn } from "./recordsMachine";
+import { recordsRefusalOn, refuseNewWorkOn } from "./recordsMachine";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -400,6 +400,9 @@ export async function enqueueStartSession(
     // Set by the server alone (spawn.ts), never from a caller's word: the machine a live run this session is a
     // station of already runs on. A station there goes on on a machine reserved for its records.
     stationOfRunOn?: string;
+    // An automatic start inside a mutation that does other work too: a machine reserved for its records costs only this
+    // row, marked with session_error as the queue's draw does, rather than taking the whole mutation back.
+    refusalAsSessionError?: boolean;
   } & StartQueueOpts,
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
@@ -451,7 +454,19 @@ export async function enqueueStartSession(
     }
   }
 
-  const joined = await joinIfQueueable(ctx, userId, conv, { ...opts, projectPath, gitRoot });
+  // Refused as thrown, or as this row's session_error for an automatic start (refusalAsSessionError).
+  const refused = async (device: string | null | undefined): Promise<boolean> => {
+    const refusal = await recordsRefusalOn(ctx, userId, device);
+    if (!refusal) return false;
+    if (!opts.refusalAsSessionError || !conv) throw new Error(refusal);
+    await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
+    return true;
+  };
+  // A start that names the machine is refused before it joins the queue; a default may queue, and the queue picks another.
+  if (opts.targetDeviceId && !opts.targetIsDefault && opts.targetDeviceId !== conv?.owner_device_id && opts.targetDeviceId !== opts.stationOfRunOn && await refused(opts.targetDeviceId)) return null;
+  // A default that is such a machine is left out of a start that queues, so the queue routes it as usual.
+  const defaultRefused = opts.targetIsDefault && opts.queueable && !!(await recordsRefusalOn(ctx, userId, opts.targetDeviceId));
+  const joined = await joinIfQueueable(ctx, userId, conv, { ...opts, projectPath, gitRoot, ...(defaultRefused ? { targetDeviceId: null, targetIsDefault: false } : {}) });
   if (joined !== undefined) return joined;
 
   const target = await resolveOwnerDevice(ctx, userId, {
@@ -465,7 +480,7 @@ export async function enqueueStartSession(
   // Nothing new starts on a machine reserved for its records (lib/recordsMachine): a session that already lives there
   // restarts, and so does a station of a run already going on there. Thrown, so the mutation takes back the row it
   // made for the start.
-  if (target && target !== conv?.owner_device_id && target !== opts.stationOfRunOn) await refuseNewWorkOn(ctx, userId, target);
+  if (target && target !== conv?.owner_device_id && target !== opts.stationOfRunOn && await refused(target)) return null;
 
   // A start that lands in a folder of the cloud host's OWN roots (the
   // predicate calls it native, so nothing parks it) works in the checkout as

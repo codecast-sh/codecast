@@ -9,6 +9,7 @@ import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { drainStartQueue, enqueueStartSession, startQueuedOn } from "./lib/startQueue";
+import { drainFleet } from "./subagentFleet";
 import { unplacedRunMachine } from "./workflow_runs";
 import { queueTrialRun } from "./lineTrial";
 import { lineHeld, slotRuns } from "./lib/linePlacement";
@@ -26,12 +27,12 @@ async function setup() {
     const now = Date.now();
     const user = await ctx.db.insert("users", { name: "U" });
     await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now });
-    for (const [device_id, reserved_for] of [["rec", RECORDS], ["lap", undefined], ["ci", "ci: a pool"], ["line", "build line"], ["box", RECORDS]] as const) {
+    for (const [device_id, reserved_for] of [["rec", RECORDS], ["lap", undefined], ["ci", "ci: a pool"], ["line", "build line"], ["box", RECORDS], ["box2", undefined]] as const) {
       await ctx.db.insert("devices", {
         user_id: user, device_id, label: device_id, platform: "linux", last_seen: now, local_project_roots: [PATH],
         ...(reserved_for ? { reserved_for } : {}),
         // A cloud host: wakes on use, so sessions are parked on it.
-        ...(device_id === "box" ? { is_remote: true } : {}),
+        ...(device_id === "box" || device_id === "box2" ? { is_remote: true } : {}),
         // A checkout of the repository a run is placed in (lib/runDevicePlace).
         ...(device_id === "rec" || device_id === "lap" ? { cli_version: "1.1.768", git_plane: [{ root: PATH, origin: ORIGIN, origin_ok: true }] } : {}),
       });
@@ -360,14 +361,14 @@ describe("a trigger fired on a records machine", () => {
     expect(await claim(t, spawned)).toMatchObject({ status: "running" });
   });
 
-  test("of a session that lives elsewhere, or of none, is not handed out", async () => {
+  test("starting a session for one that lives elsewhere, or for none, does not fire", async () => {
     const { t, user, livingOn } = await setup();
     const elsewhere = await livingOn("lap");
-    const theirs = await trigger(t, user, { originating_conversation_id: elsewhere });
+    const theirs = await trigger(t, user, { created_by_conversation_id: elsewhere });
     const nobodys = await trigger(t, user, {});
-    expect(await due(t)).toEqual([]);
     expect(await claim(t, theirs)).toBeNull();
     expect(await claim(t, nobodys)).toBeNull();
+    expect(await due(t)).toEqual([]);
   });
 
   test("on another reservation fires as before", async () => {
@@ -426,5 +427,124 @@ describe("the lead of a reserved machine", () => {
     expect((await rec(t)).lead_session_id).toBeUndefined();
     await t.run((ctx) => enqueueStartSession(ctx, user, { conversationId: lead, agentType: "claude" }));
     expect((await starts()).at(-1)).toBe("rec");
+  });
+});
+
+describe("review points", () => {
+  const queueOn = (t: any, user: any) => t.run(async (ctx: any) => {
+    const team = await ctx.db.insert("teams", { name: "T", created_at: 1, features: { work_queue: true } } as any);
+    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1 } as any);
+  });
+  const commands = (t: any, kind: string) => t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === kind));
+
+  test("a move to a records machine is refused before it is queued: no command, no divider, owner unchanged", async () => {
+    const { t, livingOn } = await setup();
+    const id = await livingOn("lap");
+    const before = await t.run((ctx: any) => ctx.db.query("messages").collect());
+    await expect(t.mutation(api.devices.moveToRemote, { api_token: TOKEN, conversation_id: String(id), to_device_id: "rec" })).rejects.toThrow(/reserved for its records/);
+    expect(await commands(t, "move_to_device")).toEqual([]);
+    expect((await t.run((ctx: any) => ctx.db.query("messages").collect())).length).toBe(before.length);
+    expect((await t.run((ctx: any) => ctx.db.get(id))).owner_device_id).toBe("lap");
+  });
+
+  test("work queue on: a start naming a records machine is refused before it joins, and no row stays behind", async () => {
+    const { t, user, create, rows } = await setup();
+    await queueOn(t, user);
+    await expect(create({ target_device_id: "rec" })).rejects.toThrow(/reserved for its records/);
+    expect(await rows()).toEqual([]);
+  });
+
+  test("work queue off: a default that is a records machine is refused", async () => {
+    const { t, user, livingOn } = await setup();
+    const id = await livingOn("lap");
+    await t.run((ctx: any) => ctx.db.patch(id, { owner_device_id: undefined }));
+    await expect(t.run((ctx: any) => enqueueStartSession(ctx, user, { conversationId: id, agentType: "claude", targetDeviceId: "rec", targetIsDefault: true }))).rejects.toThrow(/reserved for its records/);
+  });
+
+  test("work queue on: a default that is a records machine queues and starts elsewhere", async () => {
+    const { t, user, livingOn } = await setup();
+    await queueOn(t, user);
+    const id = await livingOn("lap");
+    await t.run((ctx: any) => ctx.db.patch(id, { owner_device_id: undefined }));
+    await t.run(async (ctx: any) => { await enqueueStartSession(ctx, user, { conversationId: id, agentType: "claude", targetDeviceId: "rec", targetIsDefault: true, queueable: true }); });
+    const row = await t.run((ctx: any) => ctx.db.get(id));
+    const sent = (await commands(t, "start_session")).map((c: any) => c.target_device_id);
+    expect(row.session_error).toBeUndefined();
+    expect(sent.at(-1)).not.toBe("rec");
+    expect(sent.length).toBe(2);
+  });
+
+  test("a trigger that runs into its session fires, wherever that session lives now", async () => {
+    const { t, user, livingOn } = await setup();
+    const elsewhere = await livingOn("lap");
+    const task = await t.run((ctx: any) => ctx.db.insert("agent_tasks", { user_id: user, title: "a check", prompt: "look", schedule_type: "once", mode: "apply", status: "scheduled", retry_count: 0, run_count: 0, created_at: 1, run_at: 1, created_device_id: "rec", originating_conversation_id: elsewhere } as any));
+    expect(await t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: task, daemon_id: "d1" })).toMatchObject({ status: "running" });
+  });
+
+  test("a --spawn trigger refused there says why once, where cast trigger show reads it, and is then not handed out", async () => {
+    const { t, user, livingOn } = await setup();
+    const elsewhere = await livingOn("lap");
+    const task = await t.run((ctx: any) => ctx.db.insert("agent_tasks", { user_id: user, title: "a check", prompt: "look", schedule_type: "once", mode: "apply", status: "scheduled", retry_count: 0, run_count: 0, created_at: 1, run_at: 1, created_device_id: "rec", created_by_conversation_id: elsewhere } as any));
+    expect((await t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map((x: any) => String(x._id))).toEqual([String(task)]);
+    expect(await t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: task, daemon_id: "d1" })).toBeNull();
+    expect((await t.run((ctx: any) => ctx.db.get(task))).last_run_summary).toMatch(/^Not started: .*reserved for its records/);
+    expect(await t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).toEqual([]);
+  });
+
+  test("a fleet worker started while another session's slot settles is refused on its own row, and the rest of the mutation stands", async () => {
+    const { t, user, livingOn } = await setup();
+    const waiting = await livingOn("lap");
+    const other = await livingOn("lap");
+    await t.run((ctx: any) => ctx.db.patch(waiting, { owner_device_id: undefined, subagent_slot: "queued", subagent_slot_at: 1, subagent_caps: {}, subagent_slot_device: "rec", subagent_queued_start: { agentType: "claude", projectPath: PATH, targetDeviceId: "rec", createdAt: 1 } }));
+    await t.run(async (ctx: any) => {
+      await ctx.db.patch(other, { title: "settled" });
+      await drainFleet(ctx, user);
+    });
+    const [w, o] = await t.run(async (ctx: any) => [await ctx.db.get(waiting), await ctx.db.get(other)]);
+    expect(w.session_error).toMatch(/reserved for its records/);
+    expect(o.title).toBe("settled");
+    expect((await commands(t, "start_session")).map((c: any) => c.target_device_id)).not.toContain("rec");
+  });
+
+  test("placing a session that is not pending on a records cloud host is refused too", async () => {
+    const { t, livingOn } = await setup();
+    const id = await livingOn("lap");
+    await expect(t.mutation(api.cloud.placeConversation, { api_token: TOKEN, conversation_id: id, device_id: "box", project_path: PATH, start: true } as any)).rejects.toThrow(/reserved for its records/);
+  });
+
+  test("a fork of a session that lives there, run on another cloud host, starts", async () => {
+    const { authed, livingOn, rows } = await setup();
+    const id = await livingOn("rec");
+    await authed.mutation(api.conversations.forkFromMessage, { conversation_id: String(id), cloud_device_id: "box2" } as any);
+    expect((await rows()).length).toBe(2);
+  });
+});
+
+describe("more refused paths", () => {
+  test("a person's Run here to a records machine is refused", async () => {
+    const { t, user, livingOn } = await setup();
+    const id = await livingOn("lap");
+    const { performRunHere } = await import("./sessionMigrations");
+    await expect(t.run((ctx: any) => performRunHere(ctx, user, { conversation_id: String(id), device_id: "rec" }))).rejects.toThrow(/reserved for its records/);
+  });
+
+  test("a move back from a cloud host that never began cannot go on without its source", async () => {
+    const { t, user, livingOn, reserve } = await setup();
+    const id = await livingOn("box");
+    await reserve("rec", null);
+    const batch = await t.run((ctx: any) => performCreateBatch(ctx, user, { conversation_ids: [String(id)], to_device_id: "rec" }));
+    await reserve("rec");
+    const row: any = batch.rows[0];
+    const { performResumeWithoutSource } = await import("./sessionMigrationResume");
+    expect(await t.run((ctx: any) => performResumeWithoutSource(ctx, user, { migration_id: row.migration_id, reason: "source gone" }))).toMatchObject({ ok: false, reason: "row is queued" });
+    expect((await t.run((ctx: any) => ctx.db.get(id))).owner_device_id).toBe("box");
+  });
+
+  test("a worker of a session that lives on a records machine, sent there by its starter's machine, is refused", async () => {
+    const { t, rows, livingOn } = await setup();
+    const there = await livingOn("rec");
+    const before = (await rows()).length;
+    await expect(t.mutation(api.spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "claude_code", project_path: PATH, git_root: PATH, spawner_session: String(there), spawn_device_id: "rec" } as any)).rejects.toThrow(/reserved for its records/);
+    expect((await rows()).length).toBe(before);
   });
 });

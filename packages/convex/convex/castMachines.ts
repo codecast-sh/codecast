@@ -76,6 +76,7 @@ async function startPiOn(ctx: { db: any }, userId: Id<"users">, conversationId: 
   await ctx.db.patch(conversationId, { project_path: CAST_MACHINE_HOME });
   await enqueueStartSession(ctx, userId, {
     conversationId, agentType: "pi", projectPath: CAST_MACHINE_HOME, targetDeviceId: deviceId, callerUserId: userId, createdAt: Date.now(),
+    refusalAsSessionError: true,
   });
 }
 

@@ -110,7 +110,7 @@ export const placeConversation = mutation({
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
     // A row still waiting for its first placement has never run: new work on the host.
-    if (conv.cloud_placement === "pending") await refuseNewWorkOn(ctx, userId, args.device_id);
+    if (conv.cloud_placement === "pending" || conv.owner_device_id !== args.device_id) await refuseNewWorkOn(ctx, userId, args.device_id);
     const priorOwner: string | undefined = conv.owner_device_id;
     const mode: CloudWorkspaceMode | undefined = args.cloud_workspace
       ?? (conv.cloud_workspace as CloudWorkspaceMode | undefined)

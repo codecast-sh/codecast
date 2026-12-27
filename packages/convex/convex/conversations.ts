@@ -6327,7 +6327,7 @@ export const forkFromMessage = mutation({
       gitRoot: original.git_root,
       ownerDeviceId: original.owner_device_id ?? null,
     });
-    // A fork is a new session, wherever its original lives: none on a machine reserved for its records.
+    // A fork is a new session: refused when it would itself run on a machine reserved for its records.
     await refuseNewWorkOn(ctx, userId, ownerTarget);
     const forkProjectPath = args.cloud_project_path ?? original.project_path;
     // Fast path applies when the fork's history is the parent's transcript

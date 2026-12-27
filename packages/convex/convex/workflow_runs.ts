@@ -842,11 +842,6 @@ export async function createRunCore(
   return { run_id: runId, primary_conversation_id: primaryConvId };
 }
 
-// A run started from outside any session (a product's own planner calling
-// `cast workflow run --detach`) runs as the lead of its cause's project, the
-// way the sweep's runs do (orgLine.startLineRun): its gates climb that role's
-// ladder to the person who answers for the project (line-profile.md LP6).
-// Without it the card asks nobody.
 /**
  * Where a run nobody placed starts, as far as the server can tell with installed CLIs: the asking machine
  * (run_on_device, a detached run), else the machine of the session the caller named as its starter. A spawner the
@@ -856,6 +851,11 @@ export function unplacedRunMachine(args: { run_on_device?: string; spawner_sessi
   return args.run_on_device ?? (args.spawner_session ? spawner?.owner_device_id : undefined);
 }
 
+// A run started from outside any session (a product's own planner calling
+// `cast workflow run --detach`) runs as the lead of its cause's project, the
+// way the sweep's runs do (orgLine.startLineRun): its gates climb that role's
+// ladder to the person who answers for the project (line-profile.md LP6).
+// Without it the card asks nobody.
 export async function projectLeadSession(ctx: Ctx, task: any): Promise<any | null> {
   const lead = await projectLeadRole(ctx, task);
   const anchor = lead?.anchor_id ? await ctx.db.get(lead.anchor_id) : null;
