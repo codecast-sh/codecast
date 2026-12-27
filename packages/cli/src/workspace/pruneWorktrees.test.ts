@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { execFileSync } from "../proc.js";
 import { branchForRemovedTree } from "../workflow/runWorktree.js";
 import { pruneWorktrees } from "./acquireLeftovers.js";
+import { nestedKeepReason } from "./nestedTrees.js";
 
-// A git that fails its first `fails` prunes with `message` and is the real one otherwise, so the moment another prune removes .git/worktrees is
+// A git that fails its first `fails` runs of `git worktree <command>` with `message` and is the real one otherwise, so the moment another prune removes .git/worktrees is
 // hit every time. land/prune.test.ts prunes for real, several at once.
 let dir: string;
 const realPath = process.env.PATH;
@@ -23,12 +24,12 @@ function makeRepo(): string {
   return repo;
 }
 
-function fakeGit(fails: number, message: string): () => number {
+function fakeGit(fails: number, message: string, command = "prune"): () => number {
   const calls = path.join(dir, "calls");
   fs.writeFileSync(calls, "");
   fs.writeFileSync(path.join(dir, "message"), message);
   fs.writeFileSync(path.join(dir, "git"), `#!/bin/sh
-case "$*" in *"worktree prune"*)
+case "$*" in *"worktree ${command}"*)
   echo x >> "${calls}"
   if [ "$(wc -l < "${calls}")" -le ${fails} ]; then cat "${dir}/message" >&2; exit 128; fi;;
 esac
@@ -54,6 +55,18 @@ test("a removed worktree's branch is freed for it to come back, though another p
   expect(await branchForRemovedTree(repo, "codecast/run")).toBe("free");
   expect(calls()).toBe(2);
 });
+
+// Both as git 2.39 and 2.49 said them under a real race.
+for (const message of ["fatal: Invalid path '/r/app/.git/worktrees/agent1': No such file or directory\n", "fatal: failed to read .git/worktrees/agent1/commondir: No such file or directory\n"]) {
+  test(`a worktree is not kept because another prune dropped an entry while git listed them (${message.slice(7, 21)})`, async () => {
+    const repo = makeRepo();
+    const tree = path.join(dir, "tree");
+    git(repo, "worktree", "add", "-q", "--detach", tree);
+    const calls = fakeGit(1, message, "list");
+    expect(await nestedKeepReason(tree, repo)).toBeNull();
+    expect(calls()).toBe(2);
+  });
+}
 
 test("any other failure is reported at once, and one that never clears is reported in the end", async () => {
   const other = fakeGit(9, "fatal: not a git repository\n");
