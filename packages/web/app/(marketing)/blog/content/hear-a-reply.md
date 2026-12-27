@@ -1,4 +1,4 @@
-Codecast can now read an agent's reply to you, on the web, in the desktop app and on the iPhone. You press a speaker on the reply and it starts talking. It is off until you turn it on.
+Codecast can now read an agent's reply to you, on the web, in the desktop app and on the iPhone. You choose Read aloud on the reply and it starts talking. It is off until you turn it on.
 
 ## Turning it on
 
@@ -19,7 +19,7 @@ Agent replies are full of things nobody wants to hear, so the text is cleaned up
 - Code blocks are skipped.
 - A table is read as its column names, for example "Table with columns Endpoint, Failed and Recovered".
 - A link is read as its text.
-- Commit hashes, long ids and API keys are left out.
+- Commit hashes, long ids and API keys are left out when Codecast recognizes them. It goes by what they look like, so a password or an unusual key written in a sentence can still be read.
 - Inline code of up to 30 characters is read. Anything longer is left out, so a sentence built around a long file path can sound cut short.
 
 It reads the reply only. Tool calls and their output are never read.
@@ -34,11 +34,11 @@ It reads a reply when you ask for it. New replies are not read out as they arriv
 
 ## Where the text goes
 
-The voice comes from OpenAI. When you press the speaker, our server takes the stored reply, removes the parts above and sends the rest to OpenAI, which returns the audio. We do not keep the audio. Nothing is sent for replies you do not play.
+The voice comes from OpenAI. When you play a reply, our server takes the stored text, removes the parts above and sends the rest to OpenAI, which returns the audio. A password or key it did not recognize goes with it, so do not play a reply that has one in it. We do not keep the audio. Nothing is sent for replies you do not play.
 
 End-to-end encrypted replies are never sent, and neither are replies from a team whose data we may not share with OpenAI. On the web and in the desktop app, a voice that runs on your own computer reads those instead, if the browser has one. On the phone, Codecast tells you it can't read them.
 
-There is a daily limit for each person, which works out at roughly 200 ordinary replies.
+There is a daily limit for each person, which works out at roughly 200 ordinary replies. After that, on the web and in the desktop app, your computer's own voice takes over if the browser has one.
 
 ---
 

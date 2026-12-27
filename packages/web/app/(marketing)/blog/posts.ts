@@ -26,7 +26,7 @@ export const ALL_POSTS: BlogPost[] = [
   {
     slug: "hear-a-reply",
     title: "Have an agent's reply read aloud",
-    dek: "Press the speaker on a reply and Codecast reads it to you, on the web, in the desktop app and on the iPhone. It skips code, hashes and keys, stops when you dictate or join a huddle, and is off until you turn it on.",
+    dek: "Choose Read aloud on a reply and Codecast reads it to you, on the web, in the desktop app and on the iPhone. It skips code blocks, stops when you dictate or join a huddle, and is off until you turn it on.",
     author: "the codecast team",
     date: "2026-12-27",
     readingMinutes: 3,
