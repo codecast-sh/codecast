@@ -1,6 +1,6 @@
 // A session's pull request line, for each person who can open the session: the pull request's team reads it, on every
 // answer that carries it.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -131,10 +131,67 @@ describe("a session's pull request line", () => {
     const run = (args: any) => w.t.mutation((internal as any).prStatusTeamBackfill.run, args);
     expect(await run({})).toMatchObject({ dryRun: true, filled: 1, done: true });
     expect((await read(w, w.cy)).pr_status).toBeNull();
-    expect(await run({ dryRun: false })).toMatchObject({ filled: 1, already: 0 });
+    await expect(run({ dryRun: false })).rejects.toThrow("names max");
+    expect(await run({ dryRun: false, max: 1 })).toMatchObject({ filled: 1, already: 0, done: true });
     expect((await read(w, w.cy)).pr_status).toEqual(shown);
     expect((await read(w, w.bo)).pr_status).toBeNull();
-    expect(await run({ dryRun: false })).toMatchObject({ filled: 0, already: 1 });
+    expect(await run({ dryRun: false, max: 1 })).toMatchObject({ filled: 0, already: 1 });
+  });
+
+  test("the backfill stops at the count it was given, and its undo takes back only what it filled in", async () => {
+    const w = await world({ withTeam: false });
+    const run = (args: any) => w.t.mutation((internal as any).prStatusTeamBackfill.run, args);
+    const stored = (id: Id<"conversations">) => w.t.run(async (ctx) => (await ctx.db.get(id))!.pr_status!);
+    const before = await stored(w.conv);
+    const more = await w.t.run(async (ctx) => {
+      const { _id, _creationTime, short_id, pr_status, ...conv } = (await ctx.db.get(w.conv))! as any;
+      const { _id: _p, _creationTime: _c, ...pull } = (await ctx.db.get(w.pr))! as any;
+      const ids: Id<"conversations">[] = [];
+      for (const n of [8, 9]) {
+        const id = await ctx.db.insert("conversations", { ...conv, session_id: `s${n}`, share_token: `link-${n}` });
+        const pr = await ctx.db.insert("pull_requests", { ...pull, number: n, github_pr_id: n, linked_session_ids: [id], shepherd_conversation_id: id });
+        // 8 was written before the change went live and has no team; 9 was written after it, team and all.
+        await ctx.db.patch(id, { pr_status: { ...pr_status, pr_id: pr, number: n, ...(n === 9 ? { at: pr_status.at + 1_000, team_id: w.prTeam } : {}) } });
+        ids.push(id);
+      }
+      return ids;
+    });
+    const live = before.at + 500;
+    expect(await run({})).toMatchObject({ filled: 2, already: 1 });
+    // One more than the approved count: the second stays as it was, and no page follows.
+    expect(await run({ dryRun: false, auto: true, max: 1 })).toMatchObject({ filled: 1, stopped: true, done: false });
+    expect(await run({ dryRun: false, max: 1 })).toMatchObject({ filled: 1, stopped: false, done: true });
+    expect([await stored(w.conv), await stored(more[0]!)].map((s) => s.team_id)).toEqual([w.prTeam, w.prTeam]);
+    const kept = await stored(more[1]!);
+
+    expect(await run({ undoBefore: live })).toMatchObject({ dryRun: true, cleared: 2, already: 1 });
+    expect((await stored(w.conv)).team_id).toBe(w.prTeam);
+    expect(await run({ undoBefore: live, dryRun: false, max: 2 })).toMatchObject({ cleared: 2, already: 1, done: true });
+    expect(await stored(w.conv)).toEqual(before);
+    expect(await stored(more[0]!)).not.toHaveProperty("team_id");
+    expect(await stored(more[1]!)).toEqual(kept);
+  });
+
+  test("the count holds across the pages it schedules itself", async () => {
+    jest.useFakeTimers();
+    try {
+      const w = await world({ withTeam: false });
+      await w.t.run(async (ctx) => {
+        const { _id, _creationTime, short_id, pr_status, ...conv } = (await ctx.db.get(w.conv))! as any;
+        const { _id: _p, _creationTime: _c, ...pull } = (await ctx.db.get(w.pr))! as any;
+        for (const n of [8, 9, 10]) {
+          const id = await ctx.db.insert("conversations", { ...conv, session_id: `s${n}`, share_token: `link-${n}` });
+          const pr = await ctx.db.insert("pull_requests", { ...pull, number: n, github_pr_id: n, linked_session_ids: [id], shepherd_conversation_id: id });
+          await ctx.db.patch(id, { pr_status: { ...pr_status, pr_id: pr, number: n } });
+        }
+      });
+      await w.t.mutation((internal as any).prStatusTeamBackfill.run, { dryRun: false, auto: true, numItems: 1, max: 3 });
+      await w.t.finishAllScheduledFunctions(() => jest.runAllTimers());
+      const filled = await w.t.run(async (ctx) => (await ctx.db.query("conversations").collect()).filter((c) => c.pr_status?.team_id).length);
+      expect(filled).toBe(3);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("the stored team never rides along, and nobody signed out reads it", async () => {
