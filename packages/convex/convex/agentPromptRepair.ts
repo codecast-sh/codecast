@@ -2,7 +2,6 @@ import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import { formatSessionMessage } from "./pendingMessages";
-import { updateMirroredMessage } from "./searchMirror";
 import { navPromptPatch } from "./userMessagesFilter";
 
 const reviewedTuples = new Set([
@@ -113,12 +112,14 @@ export const repair = internalMutation({
         .replace('">', `" source-message="${source._id}">`);
       if (message.content === content) continue;
       if (message.content !== entry.expected_content) throw new Error("Agent prompt changed since the repair was prepared");
-      patches.push({ message, content, nav: navPromptPatch(message, { content }) });
+      patches.push({ id: message._id, content, nav: navPromptPatch(message, { content }) });
     }
     if (args.dry_run !== false) return { dry_run: true, changed: patches.length };
     for (const patch of patches) {
-      await ctx.db.patch(patch.message._id, { content: patch.content, ...patch.nav });
-      await updateMirroredMessage(ctx, patch.message, { content: patch.content });
+      await ctx.db.patch(patch.id, { content: patch.content, ...patch.nav });
+      const mirror = await ctx.db.query("message_search_recent")
+        .withIndex("by_message_id", q => q.eq("message_id", patch.id)).first();
+      if (mirror) await ctx.db.patch(mirror._id, { content: patch.content.slice(0, 32_000) });
     }
     if (patches.length) await forgetNarrative(ctx, child._id);
     if (patches.length) await ctx.db.patch(child._id, { transcript_revision: (child.transcript_revision ?? 0) + 1 });

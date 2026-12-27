@@ -1,6 +1,6 @@
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
 
@@ -20,8 +20,7 @@ import { clipText } from "./lib/wellFormed";
 // is the backfill; afterwards it is the tail sync. Each step also deletes
 // mirror rows that have aged out of the window. A second, fresh walk copies
 // new messages within seconds; the main walk trails by SWEEP_LAG_MS and
-// re-copies what a fresh message grew by since. Any other rewrite of a stored
-// message reaches its row in the same transaction (updateMirroredMessage).
+// re-copies whatever post-insert patches (messages.ts) changed since.
 //
 // Cutover is data-driven: fetchMessageSearchPool (conversations.ts) serves
 // from the mirror only while the cursor is fresher than LIVE_SLACK; if this
@@ -34,10 +33,6 @@ import { clipText } from "./lib/wellFormed";
 // list size at current fleet write rates (~tens of thousands of msgs/day).
 export const MIRROR_WINDOW_MS = 30 * 86_400_000;
 const SWEEP_LAG_MS = 10 * 60_000;
-// A message younger than this still has its settle walk ahead of it, so text it
-// only grew by can wait for that one copy. The minute short of SWEEP_LAG_MS is
-// for a rewrite that commits after a settle walk has already read its row.
-const SETTLE_AHEAD_MS = SWEEP_LAG_MS - 60_000;
 // The fresh walk trails "now" by a few seconds so a transaction that took its
 // _creationTime just before the walk but committed just after is not skipped
 // (the settle walk would still catch it, ten minutes later).
@@ -60,8 +55,8 @@ const MAX_BATCH_CONTENT_CHARS = 2_000_000;
 // the cursor never advances and the cron hot-loops the same batch every 15s
 // (found during the 2026-07-13 outage postmortem). Worst case with these
 // caps: the plan query reads 1200 + 300 messages + ≤600 conversations; the
-// apply mutation does 600×3 upsert ops (dedup, the message as it stands now,
-// write) + ~400 GC ≈ 2200, still margin.
+// apply mutation does 600×3 upsert ops (dedup, message existence check on an
+// insert, write) + ~400 GC ≈ 2200, still margin.
 const MAX_UPSERTS_PER_RUN = 600;
 const MAX_BATCH_ROWS = 1200;
 const GC_BATCH = 200;
@@ -96,33 +91,6 @@ export type MirrorPlan = {
   caught_up: boolean;
 };
 
-// The mirror's rules in one place: what a message's row holds, or null when the
-// message has no text to search and so has no row. The owner stamps come from
-// the conversation and are added by the walk.
-type MirrorSource = Pick<
-  Doc<"messages">,
-  "_id" | "_creationTime" | "conversation_id" | "role" | "content" | "timestamp" | "tool_calls" | "tool_results"
->;
-function mirrorFieldsOf(msg: MirrorSource): Omit<MirrorDoc, "user_id" | "team_id"> | null {
-  if (!msg.content?.trim()) return null;
-  return {
-    message_id: msg._id,
-    conversation_id: msg.conversation_id,
-    role: msg.role,
-    content: clipText(msg.content, MAX_CONTENT_CHARS),
-    timestamp: msg.timestamp,
-    tool_calls_count: msg.tool_calls?.length,
-    tool_results_count: msg.tool_results?.length,
-    source_created_at: msg._creationTime,
-  };
-}
-
-const mirrorRowOf = (db: Pick<MirrorDb, "query">, messageId: Id<"messages">) =>
-  db
-    .query("message_search_recent")
-    .withIndex("by_message_id", (q) => q.eq("message_id", messageId))
-    .first();
-
 const sameMirrorRow = (existing: Record<string, unknown>, doc: Record<string, unknown>) =>
   Object.keys(doc).every((k) => existing[k] === doc[k]);
 
@@ -146,13 +114,13 @@ async function walkMessages(
   let cursor = from;
   for (const msg of rows) {
     cursor = msg._creationTime;
-    const fields = mirrorFieldsOf(msg);
-    if (!fields) continue;
-    if (budget.content - fields.content.length < 0 || budget.copied >= MAX_UPSERTS_PER_RUN) {
+    const content = msg.content?.trim() ? clipText(msg.content, MAX_CONTENT_CHARS) : null;
+    if (!content) continue;
+    if (budget.content - content.length < 0 || budget.copied >= MAX_UPSERTS_PER_RUN) {
       budget.broke = true;
       return { cursor: msg._creationTime - 0.0001, scanned: rows.length };
     }
-    budget.content -= fields.content.length;
+    budget.content -= content.length;
     budget.copied++;
     const convKey = msg.conversation_id.toString();
     let scope = convScope.get(convKey);
@@ -161,7 +129,18 @@ async function walkMessages(
       scope = { user_id: conv?.user_id, team_id: conv?.team_id };
       convScope.set(convKey, scope);
     }
-    out.push({ ...fields, user_id: scope.user_id, team_id: scope.team_id });
+    out.push({
+      message_id: msg._id,
+      conversation_id: msg.conversation_id,
+      role: msg.role,
+      content,
+      timestamp: msg.timestamp,
+      tool_calls_count: msg.tool_calls?.length,
+      tool_results_count: msg.tool_results?.length,
+      source_created_at: msg._creationTime,
+      user_id: scope.user_id,
+      team_id: scope.team_id,
+    });
   }
   // Drained below the limit = nothing else exists before the ceiling, so the
   // ceiling IS the watermark. Without this, a quiet fleet leaves the cursor
@@ -236,19 +215,19 @@ export async function applyMirrorPlan(ctx: { db: MirrorDb }, plan: MirrorPlan) {
 
   let written = 0;
   for (const doc of plan.docs) {
-    const existing = await mirrorRowOf(ctx.db, doc.message_id);
-    if (existing && sameMirrorRow(existing, doc)) continue;
-    // The plan was read in an earlier transaction, so its message may have been
-    // deleted or rewritten since. Writing the planned text would bring back
-    // words the session no longer has until the window GC, since no walk visits
-    // the message again. What gets written is the message as it stands now;
-    // a row the plan agrees with needs no such read.
-    const msg = await ctx.db.get(doc.message_id);
-    const fields = msg && mirrorFieldsOf(msg);
-    if (!fields) continue;
-    const current: MirrorDoc = { ...fields, user_id: doc.user_id, team_id: doc.team_id };
-    if (!existing) await ctx.db.insert("message_search_recent", current);
-    else if (!sameMirrorRow(existing, current)) await ctx.db.patch(existing._id, current);
+    const existing = await ctx.db
+      .query("message_search_recent")
+      .withIndex("by_message_id", (q) => q.eq("message_id", doc.message_id))
+      .first();
+    if (!existing) {
+      // The plan was read in an earlier transaction, so its message may have
+      // been deleted since, and dropMirroredMessage removed its row. Writing
+      // it back would keep deleted text searchable until the window GC, since
+      // no walk visits a deleted message again. A row that still exists was
+      // not dropped (the drop deletes it), so only inserts need this read.
+      if (!(await ctx.db.get(doc.message_id))) continue;
+      await ctx.db.insert("message_search_recent", doc);
+    } else if (!sameMirrorRow(existing, doc)) await ctx.db.patch(existing._id, doc);
     else continue;
     written++;
   }
@@ -315,37 +294,13 @@ export async function performMirrorAdvance(
 // that no longer exists (an API error banner removed after its retry).
 export async function dropMirroredMessage(
   ctx: { db: Pick<MirrorDb, "query" | "delete"> },
-  messageId: Id<"messages">,
+  messageId: import("./_generated/dataModel").Id<"messages">,
 ) {
-  const row = await mirrorRowOf(ctx.db, messageId);
+  const row = await ctx.db
+    .query("message_search_recent")
+    .withIndex("by_message_id", (q) => q.eq("message_id", messageId))
+    .first();
   if (row) await ctx.db.delete(row._id);
-}
-
-// A message rewritten in place takes its row in the mirror with it. Every patch
-// of a stored message's text, role or tool calls and results calls this, with
-// the row as it was before the patch. It never creates a row: that is the
-// walk's job.
-//
-// messages is the hottest write path, so the common cases cost nothing here:
-// - nothing the mirror holds changed: no read, no write.
-// - a fresh message that only grew (streamed text, tool calls arriving): no
-//   read, no write. Its row holds a true prefix, and the settle walk copies the
-//   whole text once.
-// Anything else costs one index read, and one write when the row exists.
-export async function updateMirroredMessage(
-  ctx: { db: Pick<MirrorDb, "query" | "patch" | "delete"> },
-  before: MirrorSource,
-  patch: Partial<MirrorSource>,
-) {
-  const was = mirrorFieldsOf(before);
-  const is = mirrorFieldsOf({ ...before, ...patch });
-  if (is ? was && sameMirrorRow(was, is) : !was) return;
-  const onlyGrew = !!is && is.content.startsWith(was?.content ?? "");
-  if (onlyGrew && before._creationTime > Date.now() - SETTLE_AHEAD_MS) return;
-  const row = await mirrorRowOf(ctx.db, before._id);
-  if (!row) return;
-  if (!is) await ctx.db.delete(row._id);
-  else if (!sameMirrorRow(row, is)) await ctx.db.patch(row._id, is);
 }
 
 export const planAdvance = internalQuery({
