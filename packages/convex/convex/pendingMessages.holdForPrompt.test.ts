@@ -105,7 +105,7 @@ describe("paste verification and the status ack", () => {
     expect(typeof f.row().paste_verified_at).toBe("number");
   });
 
-  test("an observed working status leaves a pre-paste mark alone and acks a verified paste", async () => {
+  test("an observed working status never acks injected messages without a transcript echo", async () => {
     const unverified = setup();
     await (updateAgentStatus as any)._handler(unverified.ctx, { conversation_id: CONVERSATION, agent_status: "working", client_ts: 200 });
     expect(unverified.row().status).toBe("injected");
@@ -113,8 +113,8 @@ describe("paste verification and the status ack", () => {
 
     const verified = setup({ paste_verified_at: 150 });
     await (updateAgentStatus as any)._handler(verified.ctx, { conversation_id: CONVERSATION, agent_status: "working", client_ts: 200 });
-    expect(verified.row().status).toBe("delivered");
-    expect(typeof verified.row().delivered_at).toBe("number");
-    expect(verified.db._tables.conversations[0].has_pending_messages).toBe(false);
+    expect(verified.row().status).toBe("injected");
+    expect(verified.row().delivered_at).toBeUndefined();
+    expect(verified.db._tables.conversations[0].has_pending_messages).toBe(true);
   });
 });

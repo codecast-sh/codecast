@@ -105,7 +105,7 @@ test("unrelated panes and pasted bytes never infer a turn end", async () => {
 test("guarded Escape observes only a successful send or signal", async () => {
   const start = source.indexOf('      case "escape": {');
   const body = source.slice(start, source.indexOf('      case "rewind":', start));
-  const sent: string[] = [], observed: unknown[] = [];
+  const sent: string[] = [], observed: unknown[] = [], tmuxCalls: string[][] = [];
   let pane: string | null = "ct-claude-test:0.0", fail = false;
   let cloudEscape: "sent" | null = null;
   const clock = 1_800_000_000_000;
@@ -119,7 +119,7 @@ test("guarded Escape observes only a successful send or signal", async () => {
     resolveSessionCommandPane: async () => ({ tmuxTarget: pane, proc: { pid: 42 } }),
     lastHookStatus: new Map([["sid", { status: "working" }]]), captureTmuxLiveState: async () => ({ state: "busy" }),
     glyphlessPromptPattern: () => null, decideEscape, turnLooksActive,
-    tmuxExec: async () => { if (fail) throw Error("send failed"); sent.push("escape"); },
+    tmuxExec: async (args: string[]) => { if (fail) throw Error("send failed"); tmuxCalls.push(args); sent.push("escape"); },
     process: { kill: () => { if (fail) throw Error("signal failed"); sent.push("ctrl-c"); } },
     observeSessionInput: (_id: string, intent: unknown) => observed.push(intent),
   };
@@ -128,6 +128,9 @@ test("guarded Escape observes only a successful send or signal", async () => {
   expect(observed).toEqual([]);
   await run();
   expect(observed).toEqual([{ kind: "escape" }]);
+  // Single Escape only: a second Escape aborts a queued message Claude Code
+  // immediately dequeues on the first Escape.
+  expect(tmuxCalls).toEqual([["send-keys", "-t", "ct-claude-test:0.0", "Escape"]]);
   fail = true;
   await expect(run()).rejects.toThrow("send failed");
   expect(observed).toHaveLength(1);

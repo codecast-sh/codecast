@@ -24,7 +24,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt } from "./pendingPromptHold.js";
 import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
@@ -6552,7 +6552,9 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
       if (onSdk()) { await claudeSdkBackend!.interrupt(conversationId); return; }
       const { tmuxTarget: pane } = await resolveSessionCommandPane(conversationId, sessionId, agent);
       if (pane) {
-        await tmuxExec(["send-keys", "-t", pane, "Escape", "Escape"]);
+        // Single Escape interrupts the running turn without cancelling a
+        // queued message Claude Code immediately dequeues on the first Escape.
+        await tmuxExec(["send-keys", "-t", pane, "Escape"]);
         observeSessionInput(sessionId, { kind: "escape" });
       }
     },
@@ -8327,10 +8329,14 @@ async function executeRemoteCommand(
           break;
         }
         if (tmuxTarget) {
-          await tmuxExec(["send-keys", "-t", tmuxTarget, "Escape", "Escape"]);
+          // Single Escape interrupts the running turn. Sending a second Escape
+          // immediately aborts any queued message Claude Code dequeued on the
+          // first Escape (dropping it before a user turn is written) and opens
+          // the Rewind dialog when the pane is idle.
+          await tmuxExec(["send-keys", "-t", tmuxTarget, "Escape"]);
           observeSessionInput(sessionId, { kind: "escape" });
           result = "escape_sent";
-          log(`[REMOTE] Sent double Escape to session ${sessionId.slice(0, 8)} via tmux ${tmuxTarget} (pane=${paneState ?? "unread"} hook=${hookStatus ?? "unknown"})`);
+          log(`[REMOTE] Sent Escape to session ${sessionId.slice(0, 8)} via tmux ${tmuxTarget} (pane=${paneState ?? "unread"} hook=${hookStatus ?? "unknown"})`);
         } else {
           // A SIGINT reaching claude at its prompt EXITS the process (observed
           // 2026-08-28: pid 41092 died on an escape sent to an idle session), so
@@ -18836,6 +18842,8 @@ export async function awaitTmuxComposerPayload(
 
 type TmuxInjectionOptions = {
   readTranscript?: () => Promise<string>; delivery?: TmuxDeliveryIdentity; journal?: TmuxDeliveryJournal; echoes?: DeliveryEchoLedger; gateBudgetMs?: number; receiptSettleMs?: number;
+  /** Server timestamp of the person's explicit Resend on an unconfirmed message. */
+  userRetriedAt?: number;
   /** Probe for an agent getting no CPU; tests stand in for a starved one. */
   agentStarved?: (target: string) => Promise<boolean>;
 };
@@ -19020,6 +19028,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     }
     // Not waited for: the pane is locked here, and a slow server would hold the next message to it.
     if (kept) void tellContextKept(syncServiceRef && ownLines(syncServiceRef), opts?.delivery?.conversationId, kept, log);
+    // A poll answer presses menu keys and lands as a tool result, never as a
+    // user line to echo: settle it explicitly (matching the SDK path).
+    if (opts?.delivery && syncServiceRef) void syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure);
     log(`Injected poll response via tmux to ${target}`);
     return;
   }
@@ -19037,7 +19048,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // no session stamp has no transcript to find, so it skips straight to the
   // receipt check below.
   const finished = receipt && syncServiceRef ? await pendingMessageFinished(syncServiceRef, receipt.messageId) : false;
-  if (receipt && !finished && receipt.phase !== "paste" && receiptSettled(receipt, opts?.receiptSettleMs)) {
+  const retriedAt = opts?.userRetriedAt ?? userRetriedAt(opts?.delivery?.messageId);
+  const userRetriedReceipt = !!receipt && retriedAt !== undefined && receipt.pasteAt < retriedAt;
+  if (receipt && !finished && receipt.phase !== "paste" && (receiptSettled(receipt, opts?.receiptSettleMs) || userRetriedReceipt)) {
     let transcript: string;
     try {
       if (opts?.readTranscript) transcript = await opts.readTranscript();
@@ -19059,6 +19072,13 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       if (syncServiceRef) await syncServiceRef.updateMessageStatus({ messageId: receipt.messageId, status: "delivered", deliveredAt: Date.now() });
       return;
     }
+  }
+  if (userRetriedReceipt && !finished) {
+    // The person explicitly retried an unconfirmed message and the transcript
+    // holds no echo for the prior paste: release the stale receipt so this
+    // resend writes cleanly even inside the settle window or while mid-turn.
+    receiptJournal!.release(opts!.delivery!.messageId);
+    echoes!.forget(opts!.delivery!.messageId);
   }
   const delivery = opts?.delivery ? await prepareTmuxDelivery(
     target, opts.delivery, tmuxExec,
@@ -34567,7 +34587,10 @@ async function main(): Promise<void> {
         // Exception: compaction recovery bypass allows re-delivery of messages dropped during CC compaction.
         const isCompactionRecovery = compactionRedeliveryBypass.delete(msg._id);
         const lastInjected = injectedMessageTs.get(msg._id);
-        if (lastInjected && (Date.now() - lastInjected.ts) < injectionDedupWindowMs(lastInjected) && !isCompactionRecovery) {
+        const retriedAt = typeof msg.user_retried_at === "number" ? msg.user_retried_at : undefined;
+        const isUserRetry = retriedAt !== undefined && (!lastInjected || retriedAt > lastInjected.ts);
+        if (isUserRetry) injectedMessageTs.delete(msg._id);
+        if (lastInjected && !isUserRetry && (Date.now() - lastInjected.ts) < injectionDedupWindowMs(lastInjected) && !isCompactionRecovery) {
           logDelivery(`DEDUP: msg=${msg._id.slice(0, 8)} injected ${Math.round((Date.now() - lastInjected.ts) / 1000)}s ago${lastInjected.confirmed ? "" : " (unconfirmed)"}, updating status only`);
           try {
             await syncService.updateMessageStatus({ messageId: msg._id, status: "injected", ...(lastInjected.pasted ? { pasteVerified: true } : {}) });

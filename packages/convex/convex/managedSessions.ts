@@ -761,29 +761,16 @@ export const markMessageDelivered = mutation({
   },
 });
 
-/** Whether a reported agent status is proof that the injected messages
- * reached the agent. A processing state observed by a hook or read off the
- * pane is: the agent is working, so what was pasted got consumed. The
- * daemon's own post-injection "thinking" is not — it is the injection
- * assuming its own success. Taking it as proof made the ack circular: a paste
- * whose Enter never registered was reported "thinking", the row went terminal
- * "delivered", and the two-minute healer that re-pends stale "injected" rows
- * had nothing left to revive — the message sat in the composer for good
- * (2026-09-03). */
-// Which "injected" rows an observed working status may terminalize: only a
-// paste the daemon saw land. Exported for tests.
-export function ackableInjectedRow(row: { paste_verified_at?: number }): boolean {
-  return typeof row.paste_verified_at === "number";
-}
-
-export function activeStatusAcksInjected(agentStatus: string, presumed: boolean | undefined): boolean {
-  if (presumed === true) return false;
-  return (
-    agentStatus === "working" ||
-    agentStatus === "thinking" ||
-    agentStatus === "compacting" ||
-    agentStatus === "permission_blocked"
-  );
+/** Whether a reported agent status proves a specific injected message reached
+ * the agent. It never does: an observed working/thinking status can belong to
+ * an already-running turn (a mid-turn send queued in the agent's type-ahead
+ * box) or to a later message's turn after an earlier queued send was dropped.
+ * Terminalizing `injected` rows on status hid lost messages from the healer
+ * forever (2026-12-24). Real delivery is settled only by the transcript echo
+ * (`messages.settleEchoedPending`) or explicit non-echoing acks (control/panel
+ * commands, app-server, cloud agents). */
+export function activeStatusAcksInjected(_agentStatus: string, _presumed: boolean | undefined): boolean {
+  return false;
 }
 
 export const updateAgentStatus = mutation({
@@ -1010,34 +997,12 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
     await scheduleLiveActivityRefresh(ctx, session.user_id, { urgent: true });
   }
 
-  // An observed processing state proves the message reached the session — ack injected messages.
-  // Only rows whose paste the daemon has VERIFIED (paste_verified_at): the
-  // pre-paste "injected" mark is set before the guard even runs, and a working
-  // report from an unrelated turn acked one such row while its paste was being
-  // refused (the message never landed, 2026-09-08).
-  if (activeStatusAcksInjected(args.agent_status, args.presumed)) {
-    const injected = (await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_status", (q: any) =>
-        q.eq("conversation_id", args.conversation_id).eq("status", "injected")
-      )
-      .collect()).filter((msg: any) => ackableInjectedRow(msg));
-    const now = Date.now();
-    for (const msg of injected) {
-      await ctx.db.patch(msg._id, { status: "delivered" as const, delivered_at: now });
-    }
-    if (injected.length > 0) {
-      const remainingPending = await ctx.db
-        .query("pending_messages")
-        .withIndex("by_conversation_status", (q: any) =>
-          q.eq("conversation_id", args.conversation_id).eq("status", "pending")
-        )
-        .first();
-      if (!remainingPending) {
-        await ctx.db.patch(args.conversation_id, { has_pending_messages: false });
-      }
-    }
-  }
+  // Do NOT terminalize "injected" pending_messages from agent_status here:
+  // a working/thinking heartbeat proves only that SOME turn is running (such
+  // as the turn that was already running during a mid-turn send, or a later
+  // send's turn after an earlier send was dropped). Pending rows settle only
+  // on their transcript echo (messages.settleEchoedPending) or an explicit
+  // non-echoing delivery ack.
   return { applied: true };
 }
 
