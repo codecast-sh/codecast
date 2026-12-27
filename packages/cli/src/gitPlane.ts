@@ -39,7 +39,8 @@ import { promisify } from "node:util";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { githubRepo } from "./cloud/gitOrigin.js";
 import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
-import { fetchHold, refreshOwnReservation, RESERVATION_READ_LIMIT_MS, SPARING_FETCH } from "./workspace/ownReservation.js";
+import { fetchHold, noteHoldSeen, refreshOwnReservation, RESERVATION_READ_LIMIT_MS, SPARING_FETCH } from "./workspace/ownReservation.js";
+import { planPrune } from "./workspace/goneNames.js";
 import {
   deviceKeyEnv,
   gitEnvFor,
@@ -287,11 +288,14 @@ export function nameClashes(stderr: string): string[] | null {
  * device-key failure means the machine simply hasn't been granted access yet,
  * which is the web card's job, not an error loop's.
  */
-async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, now: number, hold: "held" | "unknown" | null): Promise<void> {
+async function fetchOrigin(root: string, commonDir: string, st: OriginState, deps: GitPlaneDeps, now: number, hold: "held" | "unknown" | null): Promise<void> {
   const began = Date.now();
-  const args = ["origin", "--quiet", ...(hold ? SPARING_FETCH.args : ["--prune"])];
+  // After a hold, the names origin dropped meanwhile are saved before the first prune (workspace/goneNames.ts).
+  const plan = hold ? null : await planPrune(root, commonDir, { log: deps.log, env: st.device ? deviceKeyEnv() : gitEnvFor(root) });
+  const sparing = !plan?.prune;
+  const args = ["origin", "--quiet", ...(sparing ? SPARING_FETCH.args : ["--prune"])];
   const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, args, {
-    env: hold ? { ...(env ?? process.env), ...SPARING_FETCH.env } : env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs, ...(hold ? { config: SPARING_FETCH.config } : {}),
+    env: sparing ? { ...(env ?? process.env), ...SPARING_FETCH.env } : env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs, ...(sparing ? { config: SPARING_FETCH.config } : {}),
   });
   let res = await fetch(st.device ? deviceKeyEnv() : gitEnvFor(root));
   let denied = false;
@@ -310,8 +314,10 @@ async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, no
       }
     }
   }
+  // Whether it succeeded or not: git prunes before it downloads.
+  if (plan?.prune) await plan.after();
   // A held machine keeps vanished names, and a new branch beside one is left for later: every other ref came.
-  const clashes = hold && !res.ok ? nameClashes(res.stderr) : null;
+  const clashes = sparing && !res.ok ? nameClashes(res.stderr) : null;
   if (clashes) {
     // Git from 2.51 on names no branch for the first clash: then one line for the repository, without asking origin.
     for (const [key, what] of clashes.map((n) => [n, n ? `origin/${n}` : "a new branch on origin"]).filter(([n]) => !clashesSaid.has(`${root}\0${n}`))) {
@@ -374,13 +380,14 @@ async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): P
   const at = st;
   // A machine kept for its records fetches nothing: no error, and fetched_at stays at the last real fetch.
   const hold = fetchHold(repo.root, common);
+  if (hold === "records" || hold === "held") noteHoldSeen(hold, dir);
   if (hold === "records") {
     state.fetched_at = at.fetchedAt;
     if (at.ok) state.fetch_ok = true;
     return measure(repo, state);
   }
   if (!at.running && now - (at.fetchedAt ?? 0) >= FETCH_INTERVAL_MS && now >= (at.retryAt ?? 0)) {
-    const run = fetchOrigin(repo.root, at, deps, now, hold)
+    const run = fetchOrigin(repo.root, dir, at, deps, now, hold)
       .catch((e) => { at.ok = false; at.error = String((e as Error)?.message ?? e).slice(0, 200); })
       .finally(() => { at.running = undefined; });
     at.running = { sweep: now, waited: waitAtMost(run, deps.fetchWaitMs ?? FETCH_WAIT_MS) };
