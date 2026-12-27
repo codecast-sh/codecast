@@ -194,10 +194,46 @@ describe("once the time passes", () => {
   test("a message that never arrived (the asker's machine is off) passes the card on after its window", async () => {
     const w = await world({ until: past(), role: true });
     await w.sweep();
-    await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(m._id, { created_at: Date.now() - 3 * HOUR }); });
+    await w.t.run(async (ctx: any) => { const c = await ctx.db.get(w.cardId); await ctx.db.patch(w.cardId, { until: { ...c.until, sent: { ...c.until.sent, at: Date.now() - 3 * HOUR } } }); });
     expect((await w.sweep()).passed).toEqual(["sd-1"]);
     expect((await w.card()).until.told.to).toBe("role");
     expect(await w.sent()).toHaveLength(1);
+  });
+
+  test("an asker that heard and then ended was told: nobody else is, and the card says so", async () => {
+    const w = await world({ until: past(), holder: true, role: true });
+    await w.sweep();
+    await w.arrive();
+    await w.t.run((ctx: any) => ctx.db.patch(w.asker, { inbox_killed_at: Date.now() }));
+    await w.sweep();
+    expect(await w.sent()).toHaveLength(1);
+    expect((await w.card()).until.told.to).toBe("asker");
+  });
+
+  test("two sessions on the task: only the first one picked hears, whichever is active later", async () => {
+    const w = await world({ until: past(), asker: DEAD, holder: true });
+    await w.sweep();
+    await w.arrive();
+    await w.t.run(async (ctx: any) => {
+      const { _id, _creationTime, ...first } = await ctx.db.get(w.holder);
+      const second = await ctx.db.insert("conversations", { ...first, session_id: "s-hold2", short_id: "jx7hol2", updated_at: Date.now() + HOUR });
+      const task = await ctx.db.get(w.task);
+      await ctx.db.patch(w.task, { conversation_ids: [second, ...(task.conversation_ids ?? [])] });
+    });
+    await w.sweep();
+    expect(await w.sent()).toHaveLength(1);
+    expect((await w.card()).until.told.to).toBe("holder");
+  });
+
+  test("a send being tried again keeps its window; one whose session ended first passes on", async () => {
+    const w = await world({ until: past(), role: true });
+    await w.sweep();
+    await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(m._id, { status: "failed" }); });
+    expect((await w.sweep()).passed).toEqual(["sd-1"]);
+    expect((await w.card()).until.told).toBeUndefined();
+    await w.t.run((ctx: any) => ctx.db.patch(w.asker, { inbox_killed_at: Date.now() }));
+    await w.sweep();
+    expect((await w.card()).until.told.to).toBe("role");
   });
 
   test("no session left: the role that answers for the flow gets a task, once", async () => {
