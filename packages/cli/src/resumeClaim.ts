@@ -18,9 +18,46 @@ export type ResumeClaim = {
   mayStart(): Promise<boolean>;
 };
 
+const renamed = new Map<string, string[]>();
+const sessionMaps: SessionMap<unknown>[] = [];
+
+/** Every id this session has run under since the daemon started, the given one included. */
+export function sessionIdsOf(sessionId: string | null | undefined): string[] {
+  return sessionId ? renamed.get(sessionId) ?? [sessionId] : [];
+}
+
+/** One entry per session, whichever of its ids asks. Two entries for one session is how it gets two agents. */
+export class SessionMap<V> extends Map<string, V> {
+  constructor() { super(); sessionMaps.push(this as SessionMap<unknown>); }
+  override get(id: string): V | undefined { return super.get(sessionIdsOf(id)[0] ?? id); }
+  override has(id: string): boolean { return super.has(sessionIdsOf(id)[0] ?? id); }
+  override set(id: string, value: V): this { return super.set(sessionIdsOf(id)[0] ?? id, value); }
+  override delete(id: string): boolean { return super.delete(sessionIdsOf(id)[0] ?? id); }
+}
+
+/**
+ * A session goes on under a new id (a forked one's first resume, a rebuilt
+ * transcript): a stop, a resume or a repair naming either id is one of both.
+ * With an entry under each, the new id's stays, and the old one's resume finds
+ * it there and waits for it.
+ */
+export function noteSessionRenamed(from: string, to: string): void {
+  if (sessionIdsOf(from).includes(to)) return;
+  const entries = sessionMaps.map((map) => {
+    const value = map.has(to) ? map.get(to) : map.get(from);
+    const had = map.has(to) || map.has(from);
+    map.delete(from);
+    map.delete(to);
+    return { map, value, had };
+  });
+  const ids = [...sessionIdsOf(from), ...sessionIdsOf(to)];
+  for (const id of ids) renamed.set(id, ids);
+  for (const { map, value, had } of entries) if (had) map.set(to, value);
+}
+
 /** The resume running for each session, and when its guard's clock last started. */
-export const resumeInFlight = new Map<string, Promise<boolean>>();
-export const resumeInFlightStarted = new Map<string, number>();
+export const resumeInFlight = new SessionMap<Promise<boolean>>();
+export const resumeInFlightStarted = new SessionMap<number>();
 
 /** The largest window resumeReadinessPollMs can return. */
 export const MAX_RESUME_READINESS_POLL_MS = 120_000;
@@ -59,19 +96,6 @@ export function noteResumeStopped(sessionId: string | null | undefined): void {
   for (const id of sessionIdsOf(sessionId)) stopsOf.set(id, (stopsOf.get(id) ?? 0) + 1);
 }
 
-const renamed = new Map<string, Set<string>>();
-
-/** A session goes on under a new id (a forked one's first resume, a rebuilt transcript): a stop naming either id is a stop of both. */
-export function noteSessionRenamed(from: string, to: string): void {
-  const ids = new Set([...sessionIdsOf(from), ...sessionIdsOf(to)]);
-  for (const id of ids) renamed.set(id, ids);
-}
-
-/** Every id this session has run under since the daemon started, the given one included. */
-export function sessionIdsOf(sessionId: string | null | undefined): string[] {
-  return sessionId ? [...(renamed.get(sessionId) ?? [sessionId])] : [];
-}
-
 /** Whether the session was stopped since this call. Taken when work begins that would start its agent. */
 export function stopWatch(sessionId: string): () => boolean {
   const before = stopsOf.get(sessionId);
@@ -80,10 +104,8 @@ export function stopWatch(sessionId: string): () => boolean {
 
 /** A sweep's end: a resume in flight is not joined, and launches nothing. A sweep counts itself first too, or a resume waiting on the one it kills wakes uncounted. */
 export function dropResumeInFlight(sessionId: string): void {
-  for (const id of sessionIdsOf(sessionId)) {
-    resumeInFlight.delete(id);
-    resumeInFlightStarted.delete(id);
-  }
+  resumeInFlight.delete(sessionId);
+  resumeInFlightStarted.delete(sessionId);
   noteResumeStopped(sessionId);
 }
 
@@ -113,7 +135,7 @@ export function resumeClaim(
 export function noteResumeCancelled(sessionId: string): void {
   cancelledAt.set(sessionId, ++cancelEpoch);
 }
-const cancelledAt = new Map<string, number>();
+const cancelledAt = new SessionMap<number>();
 let cancelEpoch = 0;
 
 /**

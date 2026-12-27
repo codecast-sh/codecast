@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { hibernationConcurrencyForTests as h, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair } from "./daemon.js";
-import { lookThenClaim, noteResumeStopped, noteSessionRenamed, resumeClaim, stopWatch } from "./resumeClaim.js";
+import { lookThenClaim, noteResumeStopped, noteSessionRenamed, resumeClaim, SessionMap, stopWatch } from "./resumeClaim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
 const defer = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
@@ -105,6 +105,25 @@ test("a stop naming any id a session has run under stops work begun under any ot
   const again = stopWatch(third);
   noteResumeStopped(first);
   expect([late(), again(), bystander()]).toEqual([true, true, false]);
+});
+
+test("a session has one entry whichever of its ids asks, and a rename keeps it", () => {
+  const map = new SessionMap<string>();
+  const [first, second, third, other] = ["first", "second", "third", "other"].map((n) => `${n}-${crypto.randomUUID()}`);
+  map.set(first, "running");
+  map.set(other, "its own");
+  noteSessionRenamed(first, second);
+  noteSessionRenamed(second, third);
+  expect([first, second, third].map((id) => map.get(id))).toEqual(["running", "running", "running"]);
+  map.set(third, "later");
+  expect([map.get(first), map.size]).toEqual(["later", 2]);
+  map.delete(second);
+  expect([map.has(first), map.has(third), map.get(other)]).toEqual([false, false, "its own"]);
+  // Both ids in use when they turn out to be one session: the new id's entry stays.
+  const [from, to] = [crypto.randomUUID(), crypto.randomUUID()];
+  map.set(from, "old").set(to, "new");
+  noteSessionRenamed(from, to);
+  expect([map.get(from), map.get(to), map.size]).toEqual(["new", "new", 2]);
 });
 
 test("a cancelled transcript transfer is neither repaired nor rebuilt; any other failure is", async () => {
