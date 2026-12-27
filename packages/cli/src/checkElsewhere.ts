@@ -22,6 +22,7 @@
 
 import { policyRefusal } from "./config/managedPolicy.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
+import type { CloudHost } from "./browser/cloudHost.js";
 import type { HostRoom } from "./run/cli.js";
 import { CheckFailure, hasRealErrors, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
@@ -94,8 +95,8 @@ export interface ElsewhereDeps {
   refusal: () => string | null;
   /** Aborted once the answer no longer matters: nothing more is asked or added, and a run on a host is cancelled. */
   signal?: AbortSignal;
-  /** Whether this machine has a registered host at all, looked at or not. */
-  registered?: () => Promise<boolean>;
+  /** Why no host was offered at all (noneOffered). */
+  noneOffered?: () => Promise<string>;
   /** Add one of this person's own hosts for checks, none of `have` (hosts/adopt.ts adoptForCheck). */
   adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string; noOther?: true }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
@@ -149,7 +150,14 @@ export function failureSaid(stderr: string): string | undefined {
 }
 
 const NO_HOST = "no other machine is registered to take it (`cast run hosts` lists none)";
-const NONE_FREE = "no registered host is known to be free for any work (`cast run hosts` says why)";
+const NONE_FREE = "no registered host a typecheck can go to is known to be free for any work (`cast run hosts` says why)";
+const NONE_SUITED = "no registered host takes a typecheck by itself: each is a Mac or has no address (`cast run hosts` lists them)";
+
+/** Why none of these registered hosts was offered: one cast picks by itself is left out only while it is reserved, or while nobody can say whether it is. */
+export async function noneOffered(hosts: CloudHost[]): Promise<string> {
+  const { pickedUnnamed } = await import("./browser/cloudHost.js");
+  return hosts.some(pickedUnnamed) ? NONE_FREE : hosts.length ? NONE_SUITED : NO_HOST;
+}
 
 export async function checkElsewhere(projects: string[], needGb: number, deps: ElsewhereDeps, budgetS = ELSEWHERE_BUDGET_S): Promise<ElsewhereResult> {
   const began = Date.now();
@@ -208,8 +216,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     const { adopted, why, noOther } = await deps.adopt([...looked]);
     if (noOther) allSeen = true;
     if (!adopted && tried.length && why) deps.note(`every host is full, and no other was added: ${why}`);
-    // None was looked at: a registered one is reserved, or nobody could say whether it is.
-    if (!adopted && !tried.length) none = `${(await deps.registered?.()) ? NONE_FREE : NO_HOST}${why ? `, and none was added: ${why}` : ""}`;
+    if (!adopted && !tried.length) none = `${(await deps.noneOffered?.()) ?? NO_HOST}${why ? `, and none was added: ${why}` : ""}`;
     if (!adopted || looked.has(adopted.id)) break;
     added.add(adopted.id);
   }
@@ -290,7 +297,7 @@ export const realDeps = (root: string, note: (line: string) => void, signal?: Ab
     if (process.env.CAST_RUN_LOCAL_HOST) return hosts;
     return [...hosts, ...(await checkHostRoom()).filter((c) => !hosts.some((h) => h.id === c.id))];
   },
-  registered: async () => (await import("./browser/cloudHost.js")).readHosts().length > 0,
+  noneOffered: async () => noneOffered((await import("./browser/cloudHost.js")).readHosts()),
   adopt: async (have) => {
     if (process.env.CAST_RUN_LOCAL_HOST) return { why: "CAST_RUN_LOCAL_HOST stands in for every host" };
     const r = await (await import("./hosts/adopt.js")).adoptForCheck(note, { have, signal });

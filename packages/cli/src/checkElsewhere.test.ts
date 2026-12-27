@@ -12,9 +12,10 @@ import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, wr
 import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, hostWords, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, hostWords, HERE_BUDGET_MS, JOB_NEED_GB, noneOffered, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
+import type { CloudHost } from "./browser/cloudHost.js";
 import type { HostRoom } from "./run/cli.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
 import { evalCondition } from "./workflow/condition.js";
@@ -22,6 +23,8 @@ import { outputSummary } from "./workflow/runFailure.js";
 
 const GB = 2 ** 30;
 const info = (over: Partial<HostInfoWire> = {}): HostInfoWire => ({ host: "h", cpus: 4, memAvailGb: 12, memTotalGb: 16, diskFreeGb: 80, load1: 0.5, active: 0, queued: 0, slots: 2, ...over });
+
+const registered = (id: string, over: Partial<CloudHost> = {}): CloudHost => ({ id, provider: "aws", region: "us-east-1", user: "ubuntu", keyPath: "/k", address: "192.0.2.1", ...over });
 
 /** Fake machines: each host's room, and the exit its `cast check` gives. Records every run asked for. */
 function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { secondsPerRun?: number; said?: string } = {}) {
@@ -245,9 +248,20 @@ describe("no machine has room: cast check names every machine tried", () => {
 
   test("with hosts registered but none known to be free, it says that, not that none is registered", async () => {
     const { deps } = machines([], {});
-    const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], { ...deps, registered: async () => true, adopt: async () => ({ why: "your machines could not be listed" }) }, () => null);
-    expect(r!.words).toContain("no registered host is known to be free for any work (`cast run hosts` says why), and none was added: your machines could not be listed");
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], { ...deps, noneOffered: () => noneOffered([registered("i-1")]), adopt: async () => ({ why: "your machines could not be listed" }) }, () => null);
+    expect(r!.words).toContain("no registered host a typecheck can go to is known to be free for any work (`cast run hosts` says why), and none was added: your machines could not be listed");
     expect(r!.words).not.toContain("no other machine is registered");
+  });
+
+  test("a host cast never picks by itself is not the one it calls reserved or unknown", async () => {
+    const mac = registered("mac-1", { provider: "scaleway-mac", platform: "darwin" });
+    const alone = await noneOffered([mac]);
+    expect(alone).toContain("no registered host takes a typecheck by itself: each is a Mac or has no address");
+    expect(alone).not.toContain("free");
+    expect(await noneOffered([registered("i-new", { address: "" })])).toBe(alone);
+    // A free Mac beside a reserved Linux host: the sentence is about the one a typecheck can go to.
+    expect(await noneOffered([mac, registered("i-1", { reservedFor: "Backup of the holds" })])).toContain("no registered host a typecheck can go to is known to be free");
+    expect(await noneOffered([])).toContain("no other machine is registered");
   });
 
   test("with no other machine registered, it says so rather than naming none", async () => {

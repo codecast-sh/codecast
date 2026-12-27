@@ -1,8 +1,7 @@
 import type { Command } from "commander";
 import { commandGroup } from "../commandGroupLookup.js";
-import { defaultHostOf, dialsWithoutWakingNow, ensureUp, hostReservations, hostsOpenToRuns, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { defaultHostOf, dialsWithoutWakingNow, ensureUp, hostReservations, hostsOpenToRuns, pickedUnnamed, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { currentCheckHosts, readCheckHosts } from "../hosts/adopt.js";
-import { isMacHost } from "../hosts/providers/registry.js";
 import { remoteRepoPath } from "../remote/session-move.js";
 import { resolveSeedRoots } from "../cloud/prepare.js";
 import { createWipSnapshotStrict, CLOUD_SEED_EXCLUDES } from "../wipSnapshot.js";
@@ -173,8 +172,8 @@ const dialable = async (hosts: CloudHost[]) => {
   return hosts.filter((_, i) => ok[i]);
 };
 
-/** The hosts cast picks among on its own: Linux (the default a cloud session gets; a Mac host is used when named), known to be reserved for no job. */
-const pickable = (open: CloudHost[]) => open.filter((h) => h.address && !isMacHost(h));
+/** The hosts cast picks among on its own, of those known to be reserved for no job. */
+const pickable = (open: CloudHost[]) => open.filter(pickedUnnamed);
 
 export type HostRoom = { id: string; info?: HostInfoWire; error?: string; stopped?: boolean };
 
