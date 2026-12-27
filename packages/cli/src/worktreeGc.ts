@@ -52,6 +52,7 @@ import { execFileAsync } from "./proc.js";
 import { fetchRemote, waitAtMost } from "./gitFetch.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
+import { agentFilesOnlyIn } from "./workspace/agentFiles.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
 import { treeGitDir } from "./land/hold.js";
 import { runSide, type Skipped, type SnapshotResult } from "./cloud/syncSide.js";
@@ -113,8 +114,8 @@ export type WorktreeProbe = {
    * null = not seeded, or the seed ref is gone / git failed (today's rules apply).
    */
   hostOnlyWork?: boolean | null;
-  /** The files behind that work which no snapshot carries, so they are only here. */
-  onlyHere?: string[];
+  /** The files behind that work which no snapshot carries, so they are only here. null = an agent's files could not be read. */
+  onlyHere?: string[] | null;
 };
 
 /** Why a worktree must be kept, or null when it may go. Pure over git output. */
@@ -125,6 +126,7 @@ export function keepReason(probe: WorktreeProbe): string | null {
     if (!only.length) return "changes since the laptop seed";
     return `files that are only here: ${only.slice(0, 3).join(", ")}${only.length > 3 ? ` and ${only.length - 3} more` : ""}`;
   }
+  if (probe.onlyHere === null) return "cannot tell whether an agent's files are only here";
   if (probe.dirty) return "uncommitted changes";
   // Why: a squash or rebase merge rewrites the commits, so the branch still
   // counts as ahead while its content is already on the base (ct-49542).
@@ -229,7 +231,11 @@ export async function probeWorktree(
     aheadOfOrigin = null;
   }
   if (!opts.startPoint || !opts.seedBase) return { dirty, aheadOfOrigin, contentInBase };
-  return { dirty, aheadOfOrigin, contentInBase, ...(await hostOnlyWorkSince(worktreePath, opts.startPoint, opts.seedBase)) };
+  const work = await hostOnlyWorkSince(worktreePath, opts.startPoint, opts.seedBase);
+  // Read apart from the rest: git may ignore an agent's file, so a worktree that looks clean says nothing about it.
+  const agents = await agentFilesHere(worktreePath);
+  if (agents?.length) return { dirty, aheadOfOrigin, contentInBase, hostOnlyWork: true, onlyHere: [...(work.onlyHere ?? []), ...agents] };
+  return { dirty, aheadOfOrigin, contentInBase, ...(agents || work.hostOnlyWork ? work : { hostOnlyWork: null, onlyHere: null }) };
 }
 
 /** What a snapshot leaves out that is no work: folders the host rebuilds, what the project excludes, and what a process leaves behind without content of its own. */
@@ -239,8 +245,8 @@ const holdsNothing = (s: Skipped) => s.reason === "rebuilt" || s.reason === "nev
  * Has the host made anything since the seed? A commit past the seed base is
  * work; otherwise the worktree is read whole (cloud/syncSide.ts, gitignored and
  * credential files included) and compared with the seed ref's tree. What that
- * read leaves out (a recording, a live database, a repository inside) is work
- * too. A file the start brought, in the seed or copied beside it, is none while
+ * read leaves out (a recording, a live database, a repository inside, an
+ * agent's instructions or skill) is work too. A file the start brought, in the seed or copied beside it, is none while
  * it is as it came. null when the ref is gone or git fails: the caller falls
  * through to the dirty/ahead rules, which keep the worktree.
  */
@@ -273,6 +279,18 @@ async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedB
     return { hostOnlyWork: !differ.every((f) => left.has(f) || asCopied(f)) };
   } catch {
     return { hostOnlyWork: null };
+  }
+}
+
+/** The agent files that are only in this worktree; null when they cannot be read. */
+async function agentFilesHere(worktreePath: string): Promise<string[] | null> {
+  const owner = worktreeOwner(worktreePath);
+  if (!owner) return [];
+  try {
+    const tracked = new Set((await git(worktreePath, ["ls-files", "-z"])).split("\0"));
+    return await agentFilesOnlyIn(owner.repoRoot, owner.name, worktreePath, tracked);
+  } catch {
+    return null;
   }
 }
 
