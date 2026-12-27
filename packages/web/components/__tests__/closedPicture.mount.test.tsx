@@ -1,7 +1,7 @@
 import type { Root } from "react-dom/client";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act } from "react";
-import { ConvexProvider } from "convex/react";
+import { ConvexProvider, ConvexProviderWithAuth } from "convex/react";
 import { JSDOM } from "jsdom";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { replaceGlobals } from "../../test-helpers/globals";
@@ -137,7 +137,7 @@ test("in a canvas the picture is filled in, or its box, and leaves on release", 
   const [mine, open] = [address(next++), "https://convex.codecast.sh/api/storage/1"];
   box.insertAdjacentHTML("beforeend", `<div id="c"><img src="${mine}"><img src="${open}"></div>`);
   const canvas = box.querySelector("#c")!;
-  const release = hydrateClosedPictures(canvas, "https://server.test", jwt);
+  const release = hydrateClosedPictures(canvas, { server: "https://server.test", jwt, pending: false });
   await scrollTo();
   const srcs = () => [...canvas.querySelectorAll("img")].map((i) => i.getAttribute("src"));
   expect(srcs()[0]).toStartWith("blob:");
@@ -145,17 +145,70 @@ test("in a canvas the picture is filled in, or its box, and leaves on release", 
   release();
 
   canvas.innerHTML = `<img src="${mine}">`;
-  hydrateClosedPictures(canvas, "https://server.test", null);
+  hydrateClosedPictures(canvas, { server: "https://server.test", jwt: null, pending: false });
   expect(canvas.textContent).toContain("This picture is only for people in its workspace");
   expect(canvas.querySelector("a")!.getAttribute("href")).toBe("/login?return_to=" + encodeURIComponent("/conversation/abc?share=1"));
 
   answer = { status: 502 };
   canvas.innerHTML = `<p><img alt="chart" src="${address(next++)}"></p>`;
-  hydrateClosedPictures(canvas, "https://server.test", jwt);
+  hydrateClosedPictures(canvas, { server: "https://server.test", jwt, pending: false });
   await scrollTo();
   expect(canvas.textContent).toContain("could not be loaded");
   answer = { status: 200, body: "png" };
   await act(async () => { canvas.querySelector("button")!.click(); await new Promise((r) => setTimeout(r, 5)); });
   expect(canvas.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
   expect(canvas.textContent).toBe("");
+});
+
+test("while a sign-in that ran out is renewed nobody is told the picture is not for them", async () => {
+  const { ShadowCanvas } = await import("../HtmlSnippet");
+  const { default: PicturePage } = await import("../../app/i/[token]/page");
+  const { MemoryRouter, Route, Routes } = await import("react-router");
+  // Convex's own auth provider, with a socket that answers when the test says so.
+  let confirm: (ok: boolean) => void = () => {};
+  const socket = { url: "https://server.test", setAuth: (_: unknown, onChange: (ok: boolean) => void) => { confirm = onChange; }, clearAuth() {} } as any;
+  const fetchAccessToken = async () => jwt;
+  let provider = { isLoading: true, isAuthenticated: false };
+  const useAuth = () => ({ ...provider, fetchAccessToken });
+  const [inMessage, inCanvas, onPage] = [address(next++), address(next++), address(next++)];
+  const show = () => act(async () => {
+    root!.render(
+      <ConvexProviderWithAuth client={socket} useAuth={useAuth}><MemoryRouter initialEntries={[new URL(onPage).pathname]}>
+        <PictureImg src={inMessage} /><ShadowCanvas html={`<img src="${inCanvas}">`} />
+        <Routes><Route path="/i/:token" element={<PicturePage />} /></Routes>
+      </MemoryRouter></ConvexProviderWithAuth>,
+    );
+  });
+  const canvas = () => [...box.querySelectorAll("*")].find((el) => el.shadowRoot)!.shadowRoot!;
+  const boxes = () => box.querySelectorAll("[data-closed-picture]").length + canvas().querySelectorAll("[data-closed-picture]").length;
+
+  jwt = null; // not read from storage yet
+  await show();
+  expect(boxes()).toBe(0);
+
+  answer = { status: 401 }; // read, and run out
+  signIn("ada", 1);
+  provider = { isLoading: false, isAuthenticated: true };
+  await show();
+  await scrollTo();
+  expect(asked.length).toBe(3);
+  expect(boxes()).toBe(0);
+
+  answer = { status: 200, body: "png" }; // renewed
+  signIn("ada", 2);
+  await show();
+  await scrollTo();
+  expect(boxes()).toBe(0);
+  expect([...box.querySelectorAll("img")].map((i) => i.getAttribute("src")!.slice(0, 5))).toEqual(["blob:", "blob:"]);
+  await act(async () => confirm(true));
+  await scrollTo();
+  expect(canvas().querySelector("img")!.getAttribute("src")).toStartWith("blob:");
+
+  // It could not be renewed: now they are signed out, and can sign in.
+  jwt = null;
+  provider = { isLoading: false, isAuthenticated: false };
+  await show();
+  expect(boxes()).toBe(3);
+  expect(box.querySelectorAll("[data-closed-picture] a").length).toBe(2);
+  expect(canvas().querySelector("[data-closed-picture] a")).not.toBeNull();
 });
