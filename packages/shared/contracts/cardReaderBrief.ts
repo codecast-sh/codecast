@@ -251,6 +251,9 @@ export interface CardToRead {
   check_reply?: string;
 }
 
+/** Whether a page is closed, said beside its address: a closed one's carries a key (convex lib/cardPages readerPages). One card can hold both kinds. */
+const standing = (url: string | undefined): string => (/[?&]m=/.test(url ?? "") ? " (closed to everyone outside this card's team)" : " (not closed to people outside this card's team)");
+
 /** One reader's whole prompt: the card, the last round when there was one, the angle's brief, the addendum, the verdict command. */
 export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: string | null): string {
   const fields = formFieldLines(card);
@@ -258,9 +261,9 @@ export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: stri
     `# The card`,
     ``,
     `Card ${card.handle}, version ${card.version}: "${card.question}"`,
-    card.report_url ? `Its page: ${card.pages?.report_url ?? card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
-    ...(card.pages?.options ?? []).map((o) => `The page of the answer "${o.label}": ${o.url}`),
-    ...(card.pages ? [`The page is closed to everyone outside this card's team. The address above opens it for you, whatever address the card shows. Everything after its "?" is a key: never write that part into your findings or send it to anyone.`] : []),
+    card.report_url ? `Its page: ${card.pages?.report_url ?? card.report_url}${card.pages ? standing(card.pages.report_url) : ""}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
+    ...(card.pages?.options ?? []).map((o) => `The page of the answer "${o.label}": ${o.url}${standing(o.url)}`),
+    ...(card.pages ? [`The address above of a closed page opens it for you, whatever address the card shows. Everything after its "?" is a key: never write that part into your findings or send it to anyone.`] : []),
     ...(fields.length ? [`The person answers it by filling in this form. Nothing is filled in for them, and it can be sent only once every field has an answer:`, ...fields] : []),
     // The cold reader sees only what the person will; where the card came from is the record reader's to open.
     ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
