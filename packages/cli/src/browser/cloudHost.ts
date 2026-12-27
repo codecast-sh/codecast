@@ -75,6 +75,8 @@ export interface CloudHost {
   /** The job this host's daemon is kept for (devices.reserved_for), as last read
    *  from the server by hostReservations. Automatic host picks skip it. */
   reservedFor?: string;
+  /** Set when `cast hosts create` or `add --provision` registers the host, cleared once `cast hosts provision` finishes with its daemon running. Until then no automatic pick uses or wakes it, even after its device id is learned. */
+  setupUnfinished?: boolean;
   /** When the server last said whether this host is reserved. */
   reservationReadAt?: number;
   /** When the server first answered with no device row for this host: nobody has reserved it, which is not the same as never having asked. */
@@ -150,14 +152,17 @@ export function resolveCloudHost(hostArg?: string): CloudHost {
   return defaultHostOf(hosts);
 }
 
+/** Whether a session or run that names no host may go to this one: not kept for one job, and its setup finished. */
+export const takesUnnamedWork = (h: CloudHost): boolean => !h.reservedFor && !h.setupUnfinished;
+
 /** The default among hosts automatic placement may use: a Linux EC2 host, else the first. */
 export function defaultHostOf(hosts: CloudHost[]): CloudHost {
-  const open = hosts.filter((h) => !h.reservedFor);
+  const open = hosts.filter(takesUnnamedWork);
   const pick = open.find((h) => isEc2Host(h) && h.platform !== "darwin") ?? open[0];
   if (pick) return pick;
   throw new Error(
     hosts.length
-      ? `every registered cloud host is reserved for one job (${hosts.map((h) => `${h.id}: ${h.reservedFor}`).join(", ")}); name one to use it anyway`
+      ? `every registered cloud host is reserved for one job or not set up yet (${hosts.map((h) => `${h.id}: ${h.reservedFor ?? "setup not finished"}`).join(", ")}); name one to use it anyway`
       : "no cloud host is registered — cast hosts add <instance-id> --key <pem>, then cast hosts provision",
   );
 }
@@ -218,22 +223,22 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
 
 /**
  * The registered hosts a session may be placed on when none is named: those not known to be reserved for one job
- * (devices.reserved_for). A host set up a minute ago has no device row yet and is still one of them. A host named by
+ * (devices.reserved_for), with their setup finished. A host set up a minute ago has no device row yet and is still one of them. A host named by
  * hand skips this.
  */
 export async function openCloudHosts(): Promise<CloudHost[]> {
-  return (await hostReservations()).map((r) => r.host).filter((h) => !h.reservedFor);
+  return (await hostReservations()).map((r) => r.host).filter(takesUnnamedWork);
 }
 
 /** Whether cast ever picks this host for a run that names none: Linux, the default a cloud session gets, with an address. A Mac host is used when named. */
 export const pickedUnnamed = (h: CloudHost): boolean => !!h.address && !isMacHost(h);
 
 /**
- * The registered hosts cast may send a run to on its own: those the server says are not reserved. Nobody watches where
+ * The registered hosts cast may send a run to on its own: those the server says are not reserved, with their setup finished. Nobody watches where
  * such a run goes, so a host whose reservation cannot be told takes none.
  */
 export async function hostsOpenToRuns(rows?: () => Promise<ReservationRow[]>): Promise<CloudHost[]> {
-  return (await hostReservations(rows)).filter((r) => r.told && !r.host.reservedFor).map((r) => r.host);
+  return (await hostReservations(rows)).filter((r) => r.told && takesUnnamedWork(r.host)).map((r) => r.host);
 }
 
 /**
