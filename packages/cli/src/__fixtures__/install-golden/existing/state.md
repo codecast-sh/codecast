@@ -46,9 +46,9 @@ Pin a short state on this session saying where the work stands. The human reads 
 
 **End every turn by declaring who acts next** with `--status`. It files the session in their inbox: ask what is left of the work they asked for, and whose move it is.
 
-- `blocked`: something is left that only a person can move (a choice, an answer, access, a step by hand) and no decision card or other session already asks for. Files under **Needs You**, even while other work goes on.
+- `blocked`: something is left that only a person can move (a choice, an answer, access, a step by hand). Files under **Needs You**, even while other work goes on.
 - `done`: nothing they asked for is left. Offers and problems you noticed leave it done.
-- `dormant`: something is left and will wake you (a trigger you armed, a background task, another session's reply, a queued decision, a blocker on the task you hold). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
+- `dormant`: something is left and will wake you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 
 `done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down: declare again each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
