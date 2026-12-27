@@ -22,11 +22,13 @@ let taken = 0;
 /** A name nothing has yet, so one session's files kept twice never replace each other. */
 const keptName = (file: string) => `${path.basename(file)}.${new Date().toISOString().replace(/[:.]/g, "-")}.${process.pid}.${++taken}`;
 
-/** Delete the record `file`, or move it aside under `kind` while it is held. One that cannot be moved stays where it is. */
+/** Delete the record `file`, or move it aside under `kind` while it is held. An empty one says nothing and is deleted; one that cannot be moved stays where it is. */
 export function dropRecordFile(file: string, kind: string): void {
   if (mayDelete(file)) return fs.rmSync(file, { recursive: true, force: true });
   try {
-    if (!fs.existsSync(file)) return;
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (!st) return;
+    if (st.isFile() && !st.size) return fs.rmSync(file, { force: true });
     fs.mkdirSync(keptDir(kind), { recursive: true, mode: 0o700 });
     fs.renameSync(file, path.join(keptDir(kind), keptName(file)));
   } catch { /* stays where it is */ }

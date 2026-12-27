@@ -12,6 +12,7 @@ import { planArchive, type PlannedTree } from "../worktreeArchivePlan.js";
 import { keptStore, listKept, restoreArchived } from "../worktreeArchive.js";
 import { noteHeldTrees } from "./heldRecord.js";
 import { describeRoom, freeRoom, keptRoom } from "./heldRoom.js";
+import { keptDir } from "./recordHold.js";
 import { KEPT_PREFIX, letGo } from "./trash.js";
 import { readTreePolicy, treePolicyFile, type TreePolicy } from "./treePolicy.js";
 
@@ -125,5 +126,6 @@ export function registerArchiveCommands(ws: Command, repoRootHere: () => string)
       }
       save({ ...p, hold: { host: o.host ? null : p.hold.host, paths: p.hold.paths.filter((h) => !gone.has(h.path)) } });
       console.log(describePolicy(policyOrExit()));
+      if (o.host && fs.existsSync(keptDir())) console.log(`what was set aside meanwhile stays in ${keptDir()}, and nothing deletes it later`);
     });
 }

@@ -1,3 +1,4 @@
+import { dropRecordFile } from "../workspace/recordHold.js";
 import { spawn, spawnSync, whichBin, type ChildProcess } from "../proc.js";
 import { existsSync, writeFileSync, unlinkSync, openSync, readFileSync, readdirSync, statSync, mkdirSync, copyFileSync, renameSync, rmSync } from "fs";
 import { dirname } from "path";
@@ -291,6 +292,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   spawn(opts: SpawnOpts): AgentHandle {
     const log = logPath(opts.sessionName);
+    dropRecordFile(log, "logs");
     const logFd = openSync(log, "w");
 
     const child = spawn("claude", [
@@ -353,6 +355,7 @@ export class CodexRuntime implements AgentRuntime {
 
   spawn(opts: SpawnOpts): AgentHandle {
     const log = logPath(opts.sessionName);
+    dropRecordFile(log, "logs");
     const logFd = openSync(log, "w");
 
     const child = spawn("codex", [

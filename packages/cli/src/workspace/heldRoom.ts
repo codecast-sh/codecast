@@ -22,12 +22,12 @@ const named = (dir: string, wanted: (name: string) => boolean): string[] => {
 };
 
 const PLACES: Array<{ what: string; paths: () => string[] }> = [
-  { what: "logs", paths: () => named(codecastDir(), (n) => /\.log(?:\.|$)/.test(n)) },
+  { what: "logs", paths: () => [codecastDir(), codecastPath("computer")].flatMap((d) => named(d, (n) => /\.log(?:\.|$)/.test(n))).concat(codecastPath("workflow-runs"), codecastPath("line-deploys")) },
   { what: "cast run", paths: () => [codecastPath("run"), runsDir()] },
   { what: "session files", paths: () => [codecastPath("agent-status"), codecastPath("session-registry"), codecastPath("claude-sdk")] },
   { what: "set aside", paths: () => [keptDir()] },
   { what: "browser folders", paths: () => [codecastPath("browser", "engine", "sessions"), ...named(os.tmpdir(), (n) => n.startsWith("agent-browser-profile-"))] },
-  { what: "pictures", paths: () => [path.join(os.tmpdir(), "codecast-computer")] },
+  { what: "pictures", paths: () => [path.join(os.tmpdir(), "codecast-computer"), codecastPath("tmp")] },
   { what: "CI homes and test values", paths: () => named(os.tmpdir(), (n) => n.startsWith("castci-home-") || n.startsWith("cast-cases-")) },
 ];
 

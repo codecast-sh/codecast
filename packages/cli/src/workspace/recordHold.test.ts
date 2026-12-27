@@ -14,10 +14,16 @@ import { cleanupDeadHost } from "../claudeSdk/client.js";
 import { sdkHostPaths } from "../claudeSdk/paths.js";
 import { SCREENSHOT_TTL_MS, sweepScreenshots } from "../computer/screenshotFile.js";
 import { indexHookClaims, sweepStatusLineStamps } from "../daemon.js";
+import { trimLog } from "../imsg/service.js";
+import { savePlacementTimings, placementTimingsDir } from "../cloud/placementProgress.js";
+import { pruneStale, staleDir } from "../land/levelConflicts.js";
 import { rotateLog } from "../logRotation.js";
 import { dropRecord, listRecords, pruneRecords, recordFile, saveRecord, type RunRecord } from "../run/records.js";
 import { appendStatusSpool, listStatusSpools, SPOOL_MAX_BYTES, SPOOL_TTL_MS, statusSpoolPath, sweepStatusSpools } from "../statusSpool.js";
 import { STATUSLINE_STAMP_DIR } from "../statuslineHook.js";
+import { agentTempDir, sweepTempDir, TEMP_TTL_MS } from "../tempFiles.js";
+import { startRunPane } from "../workflow/runResume.js";
+import { shadowDir, pruneHostMoments } from "../momentsHost.js";
 import { describeRoom, keptRoom, LOW_ROOM_BYTES, reportHeldRoom } from "./heldRoom.js";
 import { dropRecordFile, dropRecordFileAsync, keptDir, mayDelete, numberLog } from "./recordHold.js";
 import { treePolicyFile } from "./treePolicy.js";
@@ -72,6 +78,27 @@ describe.each(HELD)("%s", (_name, list) => {
     await dropRecordFileAsync(put("s1.json", "two"), "agent-status");
     expect(fs.existsSync(path.join(dir, "s1.json"))).toBe(false);
     expect(aside("agent-status").map((n) => fs.readFileSync(path.join(keptDir("agent-status"), n), "utf-8")).sort()).toEqual(["one", "two"]);
+  });
+
+  test("the Messages service's log, a run's last launch log and `cast browser` pictures are kept", async () => {
+    const log = put("messages-service.log", "x".repeat(1024 * 1024 + 1));
+    trimLog(log);
+    expect([fs.existsSync(log), fs.statSync(`${log}.1`).size]).toEqual([false, 1024 * 1024 + 1]);
+
+    const launch = path.join(state.dir, "workflow-runs", "r1.launch.log");
+    fs.mkdirSync(path.dirname(launch));
+    fs.writeFileSync(launch, "exit 1");
+    const seen: boolean[] = [];
+    await startRunPane(async () => { seen.push(fs.existsSync(launch)); }, { session: "s", cwd: dir, cast: ["cast"], runId: "r1", path: "/bin" });
+    // The new start finds none, or it would read the last one's exit as its own.
+    expect(seen).toEqual([false]);
+    expect(aside("logs").map((n) => fs.readFileSync(path.join(keptDir("logs"), n), "utf-8"))).toEqual(["exit 1"]);
+
+    const shot = path.join(agentTempDir("shots"), "old.png");
+    fs.writeFileSync(shot, "x");
+    old(shot, 2 * TEMP_TTL_MS);
+    expect(sweepTempDir(path.dirname(shot))).toBe(0);
+    expect(fs.existsSync(shot)).toBe(true);
   });
 
   test("a status spool past its time or its size is kept whole", async () => {
@@ -136,6 +163,10 @@ describe.each(FREE)("%s", (_name, list) => {
     expect(fs.readdirSync(dir)).toEqual(["daemon.log.1"]);
     expect(fs.readFileSync(`${log}.1`, "utf-8")).toBe("newest");
 
+    const service = put("messages-service.log", "x".repeat(1024 * 1024 + 1));
+    trimLog(service);
+    expect(fs.statSync(service).size).toBe(0);
+    fs.rmSync(service);
     dropRecordFile(put("s1.json"), "agent-status");
     await dropRecordFileAsync(put("s2.json"), "agent-status");
     await expect(dropRecordFileAsync(path.join(dir, "s2.json"), "agent-status")).rejects.toThrow("ENOENT");
@@ -154,12 +185,31 @@ describe.each(FREE)("%s", (_name, list) => {
   });
 });
 
+test.each([[true, HELD[0]![1]], [false, null]] as const)("clean-ups by age or number, held: %s", (held, list) => {
+  setList(list);
+  const moment = path.join(shadowDir(), "source", "m1.json");
+  const conflict = path.join(staleDir(dir), "a.txt");
+  for (const f of [moment, conflict]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, "x"); old(f, 400 * DAY); }
+  pruneHostMoments(Date.now());
+  pruneStale(dir);
+  for (let i = 0; i < 52; i++) savePlacementTimings(`c${i}`, { steps: [], started_at: 0, at: 0 } as never);
+  expect([moment, conflict].map((f) => fs.existsSync(f))).toEqual([held, held]);
+  expect(fs.readdirSync(placementTimingsDir())).toHaveLength(held ? 52 : 50);
+});
+
 test("a held path covers its own records and leaves the rest of the machine as it was", () => {
   setList(JSON.stringify({ hold: { paths: [path.join(dir, "kept")] } }));
   const [kept, free] = [put("kept/a.json"), put("free/a.json")];
   for (const f of [kept, free]) dropRecordFile(f, "agent-status");
   expect([kept, free].map((f) => fs.existsSync(f))).toEqual([false, false]);
   expect(aside("agent-status")).toHaveLength(1);
+});
+
+test("an empty file is no record: it goes, and nothing is set aside for it", () => {
+  setList(HELD[0]![1]);
+  const f = put("start.log", "");
+  dropRecordFile(f, "logs");
+  expect([fs.existsSync(f), aside("logs")]).toEqual([false, []]);
 });
 
 test("a record that cannot be set aside stays where it is", () => {

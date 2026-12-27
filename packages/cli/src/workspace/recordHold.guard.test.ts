@@ -12,12 +12,17 @@ import { codeLines } from "../test-helpers/sourceRegion.js";
 
 const SRC = path.resolve(import.meta.dir, "..");
 
-const DELETES = /\b(?:rmSync|rmdirSync|unlinkSync|ftruncateSync|truncateSync|rmTree)\(|\bpromises\.(?:rm|rmdir|unlink|truncate)\(|\brm -r?f\b|"rm", "-rf"|update-ref.*-d\b/;
+const DELETES = /\b(?:rmSync|rmdirSync|unlinkSync|ftruncateSync|truncateSync|rmTree)\(|\bpromises\.(?:rm|rmdir|unlink|truncate)\(|\bfsp\.(?:rm|rmdir|unlink|truncate)\(|\brm -r?f\b|"rm", "-rf"|update-ref.*-d\b/;
 /** The question itself, on the line. */
 const ASKS = /\bmayDelete\(|\bdropRecordFile(?:Async)?\(|!keep\b|!held\(\)/;
 
-/** Folders and files whose every deletion counts. */
-const AREAS = ["logRotation.ts", "supervision.ts", "statusSpool.ts", "envCases.ts", "daemon.ts", "run", "claudeSdk", "computer", "ciRun", "browser/engineReap.ts"];
+/** Folders and files whose every deletion counts. A log opened with "w" is one too, and its file is here for it. */
+const AREAS = ["logRotation.ts", "supervision.ts", "statusSpool.ts", "envCases.ts", "daemon.ts", "run", "claudeSdk", "computer", "ciRun", "browser/engineReap.ts",
+  "imsg/service.ts", "tempFiles.ts", "tmux.ts", "lineDeployRunner.ts", "workflow/runResume.ts", "taskContextHook.ts", "workspace/dev.ts", "agents/runtime.ts", "browser/instance.ts", "sim/record.ts",
+  "agentReviewsHost.ts", "momentsHost.ts", "land/levelConflicts.ts", "cloud/placementProgress.ts", "checkBun.ts"];
+
+/** A clean-up by age, size or number names one of these on the deletion's line or the two above it. */
+const BY_AGE = /mtimeMs|KEEP|TTL|RETENTION|LIMIT|\bslice\(/;
 
 /** `file` → [text on the line, how many such lines, why]. */
 const LISTED: Record<string, Array<[string, number, string]>> = {
@@ -123,34 +128,114 @@ const LISTED: Record<string, Array<[string, number, string]>> = {
     ["rm -rf \"$__k\"", 1, "a job's key, as it ends"],
     ["rmSync(scratch", 2, "a run's own scratch folder at its end"],
   ],
+  "tempFiles.ts": [["fs.rmSync(file, { force: true, recursive: true });", 1, "sweepTempDir asks before it starts"]],
+  "tmux.ts": [
+    ["ocketPath, { force: true })", 4, "a socket"],
+    ["plan.plistPath", 1, "a job file launchd has read"],
+  ],
+  "workflow/runResume.ts": [["process.pid) fs.unlinkSync(file)", 2, "a pid file"]],
+  "workspace/dev.ts": [["devStateDir(checkout), `${name}.json`", 1, "which dev server runs"]],
+  "imsg/service.ts": [["messagesServiceStatePath()", 1, "which service runs"]],
+  "agents/runtime.ts": [
+    ["if (existsSync(path)) rmSync(path)", 1, "a file the caller names"],
+    ["recursive, force: recursive", 1, "a folder the caller names"],
+    ["promptFile", 1, "text on its way into an agent"],
+  ],
+  "browser/instance.ts": [
+    ["statePath()", 1, "which browser runs"],
+    ["path.join(userDataDir, name)", 1, "a browser's own lock"],
+  ],
+  "sim/record.ts": [
+    ["statePath(udid)", 2, "which recording runs"],
+    ["fs.rmSync(tmp", 1, "a copy that did not finish"],
+  ],
+  "momentsHost.ts": [["fs.rmSync(file", 1, "pruneHostMoments asks before it starts"]],
+  "land/levelConflicts.ts": [
+    ["statSync(f).mtimeMs < cutoff", 1, "pruneStale asks before it starts"],
+    ["if (walk(dir))", 1, "pruneStale asks before it starts"],
+    ["mergeDir(gitDir)", 2, "merge files of a checkout that is level again"],
+    ["level-conflicts.json", 1, "merge files of a checkout that is level again"],
+    ["fs.rmSync(out", 1, "a merge file being made"],
+    ["fs.rmSync(tmp", 1, "a folder this call made"],
+  ],
+  "cloud/placementProgress.ts": [["fs.rmSync(path.join(dir, old.f)", 1, "savePlacementTimings asks on the way"]],
+  "checkBun.ts": [["RESULT_KEEP_MS) fs.rmSync(old", 1, "writeBunResult asks on the way"]],
   "browser/engineReap.ts": [
     ["sock|pid|port|lock", 1, "what the browser's helper needed to run"],
     ["        fs.rmSync(dir, { recursive: true, force: true });", 1, "copies already asked about as they were listed"],
   ],
 };
 
-const isSource = (f: string) => f.endsWith(".ts") && !/\.test(?:util)?\.ts$/.test(f) && !/(?:^|\/)(?:testing|fixtures|__fixtures__)\//.test(f);
+/** The same, for clean-ups by age, size or number anywhere else in the CLI. */
+const LISTED_BY_AGE: typeof LISTED = {
+  "browser/cloudHost.ts": [["LOCK_STALE_MS", 1, "a lock"]],
+  "climb/base.ts": [["path.dirname(index)", 1, "a folder this call made"]],
+  "cloud/hostTools.ts": [
+    ['rm -rf "$tmp"', 2, "a download"],
+    ['rm -rf "$HOME/.local/node-', 1, "an installed tool, replaced"],
+  ],
+  "cloud/syncRequests.ts": [["fs.rmSync(tmp", 1, "a folder this call made"]],
+  "codexThreadHome.ts": [["STALE_PART_MS", 1, "a copy that did not finish"]],
+  "deviceTokenHeal.ts": [["fs.rmSync(lock", 1, "a lock"]],
+  "hosts/providers/namespaceProvision.ts": [["RUN_LIMIT_FILES", 1, "a setting"]],
+  "imsg/run.ts": [["KEEP_MS", 1, "an empty file per sent message, no content"]],
+  "land/attribute.ts": [["CACHE_KEEP_MS", 1, "a cache, made again on a miss"]],
+  "lineTry.ts": [["promptFile", 1, "text on its way into an agent"]],
+  "lockFile.ts": [["ticket", 1, "a place in a lock's queue"]],
+  "secrets/inject.ts": [["LEGACY_TEMP_MS", 1, "credentials"]],
+  "sessionTransfer.ts": [["STALE_STAGING_MS", 1, "a copy that did not finish"]],
+  "sim/provision.ts": [["cast-xcode", 1, "a download"]],
+  "spawnParents.ts": [["KEEP_MS", 1, "who started a session, no content"]],
+  "stableContext.ts": [["maxAge", 1, "a cache, made again on a miss"]],
+  "treeSnapshot.ts": [["STALE_INDEX_LOCK_MS", 1, "a lock"]],
+  "workflow/mergeScratch.ts": [["fs.rmSync(claim", 1, "a claim"]],
+  "workspace/portReservations.ts": [["fs.rmSync(claim", 1, "a claim"]],
+};
+
+const isSource = (f: string) => f.endsWith(".ts") && !/\.test(?:util|kit)?\.ts$/.test(f) && !/(?:^|\/)(?:testing|fixtures|__fixtures__)\//.test(f);
 const files = AREAS.flatMap((a) => a.endsWith(".ts") ? [a] : (fs.readdirSync(path.join(SRC, a), { recursive: true }) as string[]).filter(isSource).map((f) => `${a}/${f}`)).sort();
 const deletions = (file: string) => codeLines(fs.readFileSync(path.join(SRC, file), "utf-8")).filter(({ line }) => DELETES.test(line) && !ASKS.test(line));
 
-test("every deletion among the records asks, or is listed with why", () => {
+function expectListed(found: Array<[string, Array<{ line: string; n: number }>]>, listed: typeof LISTED): void {
   const unlisted: string[] = [];
   const counts = new Map<string, number>();
-  for (const file of files) {
-    for (const { line, n } of deletions(file)) {
-      const row = LISTED[file]?.find(([text]) => line.includes(text));
+  for (const [file, lines] of found) {
+    for (const { line, n } of lines) {
+      const row = listed[file]?.find(([text]) => line.includes(text));
       if (row) counts.set(`${file}: ${row[0]}`, (counts.get(`${file}: ${row[0]}`) ?? 0) + 1);
       else unlisted.push(`${file}:${n}: ${line.trim()}`);
     }
   }
   expect(unlisted).toEqual([]);
   // A second line like a listed one is a new deletion, and a row with none left is stale.
-  const wrong = Object.entries(LISTED).flatMap(([file, rows]) => rows.map(([text, want]) => ({ row: `${file}: ${text}`, want, found: counts.get(`${file}: ${text}`) ?? 0 }))).filter((r) => r.want !== r.found);
+  const wrong = Object.entries(listed).flatMap(([file, rows]) => rows.map(([text, want]) => ({ row: `${file}: ${text}`, want, found: counts.get(`${file}: ${text}`) ?? 0 }))).filter((r) => r.want !== r.found);
   expect(wrong).toEqual([]);
+}
+
+test("every deletion among the records asks, or is listed with why", () => {
+  expectListed(files.map((f) => [f, deletions(f)]), LISTED);
+});
+
+test("a clean-up by age, size or number anywhere else asks, or is listed with why", () => {
+  const rest = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((f) => isSource(f) && !/^(?:bench|test-helpers)\//.test(f) && !files.includes(f)).sort();
+  expectListed(rest.map((file) => {
+    const lines = codeLines(fs.readFileSync(path.join(SRC, file), "utf-8"));
+    return [file, lines.filter(({ line }, i) => DELETES.test(line) && !ASKS.test(line) && lines.slice(Math.max(0, i - 2), i + 1).some((l) => BY_AGE.test(l.line)))];
+  }), LISTED_BY_AGE);
+});
+
+test("a log that is started over is set aside first", () => {
+  const over = /\b(?:openSync|writeFileSync)\((?:log|logPath|logFile|LOG_FILE)\b.*"w"/;
+  for (const file of files) {
+    const lines = codeLines(fs.readFileSync(path.join(SRC, file), "utf-8"));
+    lines.forEach(({ line, n }, i) => {
+      if (over.test(line) && !lines.slice(Math.max(0, i - 3), i).some((l) => /\bdropRecordFile\(|renameSync\(log\b/.test(l.line))) throw new Error(`${file}:${n} starts a log over without setting the last one aside`);
+    });
+  }
 });
 
 test("the clean-ups that ask once still ask before their first deletion", () => {
-  for (const [file, fn] of [["daemon.ts", "sweepStatusLineStamps"], ["run/records.ts", "pruneRecords"], ["computer/screenshotFile.ts", "sweepScreenshots"], ["ciRun/executor.ts", "sweepStaleHomes"], ["ciRun/executor.ts", "reapWhenGone"]] as const) {
+  for (const [file, fn] of [["daemon.ts", "sweepStatusLineStamps"], ["run/records.ts", "pruneRecords"], ["computer/screenshotFile.ts", "sweepScreenshots"], ["tempFiles.ts", "sweepTempDir"], ["momentsHost.ts", "pruneHostMoments"], ["land/levelConflicts.ts", "pruneStale"], ["cloud/placementProgress.ts", "savePlacementTimings"], ["checkBun.ts", "writeBunResult"], ["ciRun/executor.ts", "sweepStaleHomes"], ["ciRun/executor.ts", "reapWhenGone"]] as const) {
     const src = fs.readFileSync(path.join(SRC, file), "utf-8");
     const from = src.indexOf(`function ${fn}(`);
     const body = src.slice(from, src.indexOf("\n}\n", from));

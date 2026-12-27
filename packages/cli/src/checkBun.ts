@@ -25,6 +25,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { mayDelete } from "./workspace/recordHold.js";
 import { spawn, spawnSync } from "./proc.js";
 import { memoryDeath, oomKillCount } from "./repoNeed.js";
 import { CheckFailure, deathKind, isMemoryDeath } from "./checkOutcome.js";
@@ -215,6 +216,7 @@ function writeBunResult(dir: string, result: BunRunResult, now = Date.now()): vo
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(result));
   fs.renameSync(tmp, file);
+  if (!mayDelete(path.dirname(file))) return;
   for (const name of fs.readdirSync(path.dirname(file))) {
     const old = path.join(path.dirname(file), name);
     try {
