@@ -7916,6 +7916,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::before,
 .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::after { content: none; }
 .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-quiet-row-toggle] { order: 70; }
+/* The time and the control sit at the right edge, with or without a summary between. */
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-cc-row-meta] { margin-left: auto; }
 .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] {
   flex: 1 1 0;
   white-space: normal;
@@ -7925,7 +7927,6 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 /* In a narrow pane (the base rule is beside the other container queries at the top). */
 @container (max-width: 640px) {
   .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
-  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-cc-row-meta] { margin-left: auto; }
   .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] { order: 80; flex: 1 0 100%; }
 }
 

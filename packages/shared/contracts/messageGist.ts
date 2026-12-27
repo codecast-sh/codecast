@@ -1,7 +1,8 @@
 // What a message from another session (or a trigger's prompt) reads as before
 // it is opened. The server writes it with the cheap model
 // (convex/messageGists.ts); until that answer arrives, and wherever it cannot,
-// the row shows the message's own first sentence.
+// the row shows the message's own words: all of a short one, the first
+// sentence of a long one.
 import { plainAgentLine } from "./plainText";
 import { parseScheduledTask } from "./roleCard";
 import { withoutStashedRunNote } from "./triggerLifecycle";
@@ -24,9 +25,10 @@ export function gistSource(content: string): string {
   return (own.match(/^<([a-z]+-message)\b[^>]*>([\s\S]*?)(?:<\/\1>\s*)?$/)?.[2] ?? own).trim();
 }
 
-/** The message's first sentence as plain text, cut to the row. */
+/** The message in its own words, as plain text: whole when it fits the row, else its first sentence. */
 export function gistFallback(body: string): string {
   const plain = plainAgentLine(body);
+  if (plain.length <= GIST_CHARS) return plain;
   const sentence = plain.match(/^.{12,}?[.!?:](?=\s|$)/)?.[0] ?? plain;
   const line = sentence.replace(/:$/, "");
   if (line.length <= GIST_CHARS) return line;
@@ -34,7 +36,7 @@ export function gistFallback(body: string): string {
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), GIST_CHARS - 20)).trimEnd()}…`;
 }
 
-/** Whether a body says more than the row can: a short one is its own summary. */
+/** Whether a body says more than the row can: a short one is shown whole. */
 export function needsGist(body: string): boolean {
   return plainAgentLine(body).length > GIST_CHARS;
 }

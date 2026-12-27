@@ -517,7 +517,7 @@ describe("Modern blocks a person reads", () => {
     const closed = draw(<SessionMessageBlock from="unknown" name="iOS perf" body={body} timestamp={1} />, "modern").querySelector('[data-cc-row="message"]')!;
     expect(closed.querySelector("[data-cc-row-icon]")!.getAttribute("aria-label")).toBe("Message from");
     expect(text(closed.querySelector("[data-cc-row-object]"))).toBe("iOS perf");
-    expect(text(closed.querySelector("[data-cc-row-text]"))).toBe("Parser cost is under 2ms.");
+    expect(text(closed.querySelector("[data-cc-row-text]"))).toBe("Parser cost is under 2ms. The rest is layout.");
     expect(closed.querySelector("[data-cc-prose]")).toBeNull();
     const row = draw(<SessionMessageBlock from="unknown" name="iOS perf" body={body} timestamp={1} defaultOpen />, "modern").querySelector('[data-cc-row="message"]')!;
     expect(row.querySelector("[data-cc-prose]")!.closest("[class*='modern:bg-']")).not.toBeNull();
