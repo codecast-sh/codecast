@@ -20,7 +20,6 @@
  *     nothing to duplicate. Other filesystems fall back to a plain copy.
  */
 
-import { execSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { WorkspaceManifest } from "./types.js";
@@ -120,15 +119,9 @@ function copyFileCloning(src: string, dest: string, mode: number): void {
 }
 
 /**
- * Recursive directory copy. Falls back to `cp -r` if the source is large or
- * contains symlinks that fs.cpSync can't handle.
+ * Recursive directory copy, links kept as links.
  */
 function copyDirRecursive(src: string, dest: string, mode = 0): void {
-  if (typeof fs.cpSync !== "function") {
-    // Older Node — shell out.
-    execSync(`cp -R ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
-    return;
-  }
   const opts = { recursive: true, dereference: false, mode };
   try {
     fs.cpSync(src, dest, opts);

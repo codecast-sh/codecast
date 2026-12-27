@@ -38,6 +38,7 @@ import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
 import { addHeld, blobHere, heldBackShell, heldElsewhere, heldIndexShell, heldOnTheWay, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
+import { sshSocketPath } from "./sshSocket.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
 import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
@@ -99,7 +100,7 @@ export const sshIdentity = (host: Pick<RemoteHost, "keyPath" | "proxyCommand">):
   ...(host.proxyCommand ? ["-o", `ProxyCommand=${host.proxyCommand}`, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"] : []),
 ];
 export const sshDestination = (host: Pick<RemoteHost, "user" | "address">): string => `${host.user}@${host.address}`;
-export const sshControlPath = (host: Pick<RemoteHost, "user" | "address">): string => path.join(os.tmpdir(), `cast-ssh-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+export const sshControlPath = (host: Pick<RemoteHost, "user" | "address">): string => sshSocketPath("ssh", host);
 export const shellWord = (a: string): string => (/^[\w@%+=:,./-]+$/.test(a) ? a : shq(a));
 export const sshShell = (argv: string[]): string => `ssh ${argv.map(shellWord).join(" ")}`;
 /** The ssh command line a person or a script runs to reach a host, quoted for a shell. */
@@ -281,18 +282,21 @@ export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath:
     return;
   }
   // Bundle every branch and tag; scp; clone on the remote.
-  const bundle = path.join(os.tmpdir(), `codecast-bundle-${Date.now()}.bundle`);
+  // It holds the whole repository, so both ends keep it in a folder only their own user can enter.
+  const localDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-bundle-"));
+  const bundle = path.join(localDir, `codecast-bundle-${Date.now()}.bundle`);
   git(localCwd, ["bundle", "create", bundle, ...SENT_REFS]);
-  const remoteBundle = `/tmp/${path.basename(bundle)}`;
+  const remoteDir = ssh(host, "mktemp -d").trim();
+  const remoteBundle = `${remoteDir}/${path.basename(bundle)}`;
   execFileSync("scp", [...sshBase(host), bundle, `${sshDestination(host)}:${remoteBundle}`], { stdio: "pipe" });
   // No repo-local identity: the host's ~/.gitconfig carries the mirrored
   // laptop identity or the global codecast placeholder (cloud/hostGit.ts,
   // run by pushSession before this), and a repo-local one would shadow it.
   ssh(host,
     `${cloneInto(remoteBundle, remotePath)} && ` +
-    `cd ${shq(remotePath)} && git config receive.denyCurrentBranch updateInstead && rm -f ${shq(remoteBundle)}`,
+    `cd ${shq(remotePath)} && git config receive.denyCurrentBranch updateInstead && rm -rf ${shq(remoteDir)}`,
   );
-  fs.rmSync(bundle, { force: true });
+  fs.rmSync(localDir, { recursive: true, force: true });
   repairRemoteOrigin(host, localCwd, remotePath);
 }
 

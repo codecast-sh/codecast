@@ -26,8 +26,9 @@ describe("installed hook scripts", () => {
     expect(script).toContain('<"$CC_DIR/hook-token"');
   });
 
-  test.each(POSTING_SCRIPTS)("%s sends it as a bearer header", (_name, script) => {
-    expect(script).toMatch(/-H "Authorization: Bearer /);
+  test.each(POSTING_SCRIPTS)("%s sends it as a bearer header from curl's config, not its arguments", (_name, script) => {
+    expect(script).toMatch(/^header = "Authorization: \$\w+"$/m);
+    expect(script).not.toMatch(/-H "Authorization/);
   });
 
   test.each(POSTING_SCRIPTS)("%s never puts the secret in a query parameter", (_name, script) => {

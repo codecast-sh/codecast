@@ -1,3 +1,4 @@
+import { curlHeaderLine } from "./hookIdentity.js";
 import { STATUSLINE_HOOK_SCRIPT } from "./codecastOwned.js";
 import { HOOK_STATE_DIR } from "./config/configDir.js";
 // Claude Code's statusLine command -> codecast daemon, for LIVE account usage,
@@ -291,11 +292,14 @@ if [ -n "$cc_cache" ] && { [ -n "$cc_render" ] || [ -n "$cc_post" ]; }; then
 fi
 
 [ -n "$cc_post" ] || exit 0
+# On descriptor 3, because a process's arguments are readable machine-wide.
+cc_bearer="Bearer $cc_token"
 printf '%s' "$payload" | curl -s -X POST \\
   "http://127.0.0.1:\${cc_port}${STATUSLINE_HOOK_PATH}?account=\${cc_account}" \\
   --connect-timeout 1 --max-time 2 \\
   -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer \${cc_token}" \\
-  --data-binary @- -o /dev/null 2>/dev/null || true
+  -K /dev/fd/3 --data-binary @- -o /dev/null 2>/dev/null 3<<CURL_SECRETS || true
+${curlHeaderLine("Authorization", "cc_bearer")}
+CURL_SECRETS
 exit 0
 `;

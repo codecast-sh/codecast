@@ -50,6 +50,13 @@ export function agentTempDir(kind: string): string {
   return dir;
 }
 
+/** Write a scratch file whose name stays the same, for this user alone, and return its path. */
+export function writeAgentTempFile(kind: string, name: string, body: string, mode = TEMP_FILE_MODE): string {
+  const file = path.join(agentTempDir(kind), name);
+  fs.writeFileSync(file, body, { mode });
+  return file;
+}
+
 /**
  * Delete scratch files older than the TTL, at most once per interval, and none on a held machine.
  *

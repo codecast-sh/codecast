@@ -83,7 +83,8 @@ import { TurnClaimLedger, TurnClaimRecovery, awaitingResume, claimTransition, ty
 import { daemonSupportedOnPlatform, WINDOWS_DAEMON_UNSUPPORTED_MESSAGE, wslDistroName } from "./windowsSupport.js";
 import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
-import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
+import { TEMP_FILE_MODE, agentTempDir } from "./tempFiles.js";
+import { claudeProjectsDirs, isClaudeTranscriptOf, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
 import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
@@ -27929,7 +27930,8 @@ function imageExtForContentType(contentType: string | null): string {
 }
 
 async function downloadImage(storageId: string, syncService: SyncService, conversationId?: string): Promise<string | null> {
-  const dir = "/tmp/codecast/images";
+  // The server and the web know a delivered image by `/codecast/images/<storageId>` in its path.
+  const dir = agentTempDir("codecast/images");
   // A prior materialization may have used any extension — reuse it if present.
   for (const ext of ["jpg", "png", "webp", "jpeg", "gif", "heic"]) {
     const cached = `${dir}/${storageId}.${ext}`;
@@ -27942,15 +27944,13 @@ async function downloadImage(storageId: string, syncService: SyncService, conver
     return null;
   }
 
-  fs.mkdirSync(dir, { recursive: true });
-
   const resp = await fetch(imageUrl);
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const bytes = Buffer.from(await resp.arrayBuffer());
   const { isHeicImage } = await import("./heicImage.js");
   const ext = isHeicImage(bytes) ? "heic" : imageExtForContentType(resp.headers.get("content-type"));
   const destPath = `${dir}/${storageId}.${ext}`;
-  fs.writeFileSync(destPath, bytes);
+  fs.writeFileSync(destPath, bytes, { mode: TEMP_FILE_MODE });
   return readableImage(destPath, `${dir}/${storageId}`);
 }
 
@@ -32996,14 +32996,14 @@ async function main(): Promise<void> {
   // Which transcript a hook event may schedule. The post carries the path it
   // was handed, and that path decides which file gets read and attributed to
   // this session — so it is believed only when it names this session's own
-  // transcript. Claude Code writes <sessionId>.jsonl, which is also how the
+  // transcript, inside a Claude projects folder of this machine. Claude Code writes <sessionId>.jsonl, which is also how the
   // daemon recovers a session id from a transcript, so no real hook is turned
   // away. Anything else falls back to what the session file index knows.
   function hookTranscriptFor(sessionId: string, data: HookStatusData): string | undefined {
     const supplied = data.transcript_path;
     if (supplied) {
-      if (path.basename(supplied) === `${sessionId}.jsonl`) return supplied;
-      log(`[HOOK] ignored transcript_path for ${shortId(sessionId)}: it does not name that session's transcript`);
+      if (isClaudeTranscriptOf(supplied, sessionId)) return supplied;
+      log(`[HOOK] ignored transcript_path for ${shortId(sessionId)}: it is not that session's transcript in a Claude projects folder`);
     }
     return claudeTranscriptFor(sessionId);
   }

@@ -3,6 +3,8 @@ import { exec } from "./proc.js";
 import { reportMemoryKill } from "./memoryScope.js";
 import { ownLines } from "./ownMessages.js";
 import { codecastPath } from "./codecastDir.js";
+import { writeAgentTempFile } from "./tempFiles.js";
+import { shellWord } from "@codecast/shared/contracts/checkouts";
 import { promisify } from "util";
 import * as fs from "fs";
 import * as crypto from "crypto";
@@ -223,8 +225,8 @@ export function buildRunScript(input: {
   const { agentType, agentBin, extraAgentArgs, promptFile, scriptFile, runSessionUuid } = input;
   const quotedArgs = extraAgentArgs.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
   const agentInvocation = agentType === "codex"
-    ? `${agentBin} "$(cat ${promptFile})" ${quotedArgs}`
-    : `${input.accountPrefix ?? ""}${agentBin} -p "$(cat ${promptFile})" ${quotedArgs}`;
+    ? `${agentBin} "$(cat ${shellWord(promptFile)})" ${quotedArgs}`
+    : `${input.accountPrefix ?? ""}${agentBin} -p "$(cat ${shellWord(promptFile)})" ${quotedArgs}`;
   return [
     "#!/bin/bash",
     "unset CLAUDECODE",
@@ -234,7 +236,7 @@ export function buildRunScript(input: {
     // (the agent's own session_id IS this UUID, assigned via --session-id above).
     ...(runSessionUuid ? [`export CODECAST_RUN_SESSION_UUID='${runSessionUuid}'`] : []),
     agentInvocation,
-    `rm -f ${promptFile} ${scriptFile}`,
+    `rm -f ${shellWord(promptFile)} ${shellWord(scriptFile)}`,
     "",
   ].join("\n");
 }
@@ -479,8 +481,7 @@ export class TaskScheduler {
     const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
     if (problem) return this.syncService.failTaskRun(task._id, this.daemonId, problem).then(() => false);
     // Write prompt to temp file to avoid shell quoting issues with newlines
-    const promptFile = `/tmp/codecast-task-${taskId}.txt`;
-    fs.writeFileSync(promptFile, prompt);
+    const promptFile = writeAgentTempFile("tasks", `codecast-task-${taskId}.txt`, prompt);
 
     let definition: AgentDefinitionSpec | undefined;
     if (task.agent_definition) {
@@ -489,9 +490,9 @@ export class TaskScheduler {
     }
     const { agentBin, extraAgentArgs, runSessionUuid } = buildRunLaunch(task, this.config, definition);
 
-    const scriptFile = `/tmp/codecast-task-${taskId}.sh`;
+    const scriptFile = promptFile.replace(/txt$/, "sh");
     const runAgent = agentType === "codex" ? "codex" : "claude";
-    const scriptBody = buildRunScript({
+    writeAgentTempFile("tasks", `codecast-task-${taskId}.sh`, buildRunScript({
       agentType: runAgent,
       agentBin,
       extraAgentArgs,
@@ -499,8 +500,7 @@ export class TaskScheduler {
       scriptFile,
       runSessionUuid,
       accountPrefix: runAgent === "claude" ? launchAccountPrefix(undefined, (msg) => this.log(msg, "warn")).prefix : undefined,
-    });
-    fs.writeFileSync(scriptFile, scriptBody, { mode: 0o755 });
+    }), 0o700);
 
     if (!hasTmux()) {
       this.log(`tmux not installed, cannot run task "${task.title}"`, "error");
@@ -530,7 +530,7 @@ export class TaskScheduler {
         tmuxSession,
         cwd,
         agentType: agentType === "codex" ? "codex" : "claude",
-        command: `bash ${scriptFile}`,
+        command: `bash ${shellWord(scriptFile)}`,
         // Fences this pane's hook posts to this run: a previous run's agent left
         // alive in the same pane name reports for nothing (ct-49532). A parked run
         // resumes a session another pane last ran: unnamed, its posts lose to that launch.

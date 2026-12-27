@@ -16,6 +16,8 @@ describe("downloadAttachedFile", () => {
     const p = await downloadAttachedFile(ref, url, undefined, root);
     expect(p).toBe(`${root}/kg2aaaaaaaaaaaa/notes.txt`);
     expect(fs.readFileSync(p!, "utf8")).toBe("bytes");
+    expect(fs.statSync(p!).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.dirname(p!)).mode & 0o777).toBe(0o700);
     const before = hits;
     expect(await downloadAttachedFile(ref, url, undefined, root)).toBe(p);
     expect(hits).toBe(before);

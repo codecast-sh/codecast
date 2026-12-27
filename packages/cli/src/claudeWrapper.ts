@@ -10,6 +10,7 @@ import type { Config } from "./config/types.js";
 import { readAuthConfig } from "./config/readAuthConfig.js";
 import { resolveClaudeInstall, stableClaudeBinary } from "./stableClaudeBinary.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { TEMP_FILE_MODE, agentTempDir } from "./tempFiles.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
 
 const CONFIG_DIR = defaultConfigDir();
@@ -36,12 +37,11 @@ function ensureInboxDir(): void {
   }
 }
 
-const LOG_FILE = "/tmp/codecast-claude.log";
 
 function log(message: string): void {
   const timestamp = new Date().toISOString();
   const line = `[codecast-claude ${timestamp}] ${message}\n`;
-  fs.appendFileSync(LOG_FILE, line);
+  fs.appendFileSync(path.join(agentTempDir("claude"), "codecast-claude.log"), line, { mode: TEMP_FILE_MODE });
 }
 
 function getTtyPath(): string | null {

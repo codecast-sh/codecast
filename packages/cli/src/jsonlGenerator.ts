@@ -526,6 +526,8 @@ function partitionToolResultsByExpected(
   return { matched, orphaned };
 }
 
+// Names no permission mode: a resume keeps the mode its transcript records, and
+// nobody chose one for a rebuilt history, so the machine's own setting decides.
 export function generateClaudeCodeJsonl(
   data: ExportResult,
   options: GenerateClaudeCodeJsonlOptions = {}
@@ -587,7 +589,7 @@ export function generateClaudeCodeJsonl(
           message: { role: "user", content: msg.content },
           uuid, timestamp: msg.timestamp,
           ...(msg.isMeta ? { isMeta: true } : {}),
-          thinkingMetadata: { maxThinkingTokens: 31999 }, todos: [], permissionMode: "bypassPermissions",
+          thinkingMetadata: { maxThinkingTokens: 31999 }, todos: [],
         }));
         parentUuid = uuid;
       }

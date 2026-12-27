@@ -16,14 +16,12 @@
  */
 
 import { execFileSync } from "node:child_process";
-import * as os from "node:os";
 import { homedir } from "node:os";
-import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCdpAlive } from "./cdp.js";
 import { freePort } from "./instance.js";
-import { sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
+import { sshControlPath, sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
 
 /** The profile the remote browser uses. Never a copy of ours. `$HOME`, not
  *  `~`: a tilde after `--user-data-dir=` is not expanded, so Chrome took it
@@ -88,7 +86,7 @@ export function detectRemoteOs(host: RemoteHost): RemoteOs {
  * multiplexed calls run over a socket that is already authenticated.
  */
 function sshArgs(host: RemoteHost): string[] {
-  const socket = path.join(os.tmpdir(), `cast-ssh-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+  const socket = sshControlPath(host);
   return [
     ...sshIdentity(host),
     "-o", "IdentitiesOnly=yes",
@@ -241,7 +239,7 @@ export async function startRemoteBrowser(
     const install =
       os === "darwin"
         ? "brew install --cask google-chrome"
-        : "wget -qO /tmp/c.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && sudo apt-get install -y /tmp/c.deb";
+        : "wget -qO ~/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && sudo apt-get install -y ~/chrome.deb";
     throw new Error(
       `Google Chrome is not installed on ${host.address}.\n` +
         `  Install it there first:  ssh ${host.user}@${host.address} '${install}'`,
@@ -279,7 +277,7 @@ export async function startRemoteBrowser(
     `--user-data-dir=${REMOTE_PROFILE} ${headlessFlag}${t.extraArgs}` +
     `--window-size=${size.width},${size.height} ` +
     `--no-first-run --no-default-browser-check --disable-sync ` +
-    `about:blank > /tmp/cast-browser.log 2>&1 < /dev/null &`;
+    `about:blank > ${REMOTE_PROFILE}.log 2>&1 < /dev/null &`;
   // Fire and forget, deliberately.
   //
   // ssh does not return until every descriptor on the session channel is
@@ -314,7 +312,7 @@ export async function startRemoteBrowser(
   } catch {
     /* ignore */
   }
-  const log = remoteExec(host, `tail -5 /tmp/cast-browser.log 2>/dev/null || true`).slice(0, 400);
+  const log = remoteExec(host, `tail -5 ${REMOTE_PROFILE}.log 2>/dev/null || true`).slice(0, 400);
   throw new Error(
     `the remote Chrome never answered on port ${remotePort}.` +
       (log ? `\n  Its log said:\n  ${log.split("\n").join("\n  ")}` : ""),

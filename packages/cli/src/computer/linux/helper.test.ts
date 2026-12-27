@@ -24,6 +24,24 @@ describe("the Linux helper", () => {
     expect(helperIsEmbedded("linux")).toBe(true);
   });
 
+  test.skipIf(!hasPython)("its socket is this user's alone as made, with no later step to wait for", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-linux-sock-"));
+    const run = spawnSync("python3", ["-B", "-c", `
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("helper", sys.argv[1]); h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+os.umask(0o022)
+os.chmod = lambda *a, **k: None
+def look(*a):
+    print(oct(os.stat(sys.argv[2]).st_mode & 0o777), oct(os.umask(0))); sys.stdout.flush(); os._exit(0)
+h.select.select = look
+s = h.Server.__new__(h.Server); s.socket_path = sys.argv[2]; s.claimed = s.authed = True; s.idle_since = None; s.started = 0
+s.serve()
+`, SCRIPT, path.join(dir, "s")], { encoding: "utf8" });
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(run.stderr).toBe("");
+    expect(run.stdout.trim()).toBe("0o600 0o22");
+  });
+
   test.skipIf(!hasPython)("refuses to run by hand", () => {
     const run = spawnSync("python3", [SCRIPT], { encoding: "utf8" });
     expect(run.status).toBe(13);

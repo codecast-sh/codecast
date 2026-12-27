@@ -1,7 +1,8 @@
 // Run: node --test packages/electron/installedApps/protocol.test.js
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync, statSync, mkdtempSync, rmSync } = require("node:fs");
+const fs = require("node:fs");
+const { readFileSync, statSync, mkdtempSync, rmSync } = fs;
 const { join } = require("node:path");
 const net = require("node:net");
 const os = require("node:os");
@@ -70,6 +71,8 @@ test("the shim socket: 0600, one JSON line per message, events pushed, errors an
   const path = join(dir, "apps.sock");
   const closed = [];
   let connection;
+  const chmod = fs.chmodSync;
+  fs.chmodSync = () => {}; // the socket is owner-only as made, with no later step to wait for
   const server = await protocol.serveSocket(path, {
     onMessage: async (conn, m) => {
       connection = conn;
@@ -77,7 +80,7 @@ test("the shim socket: 0600, one JSON line per message, events pushed, errors an
       return protocol.ok(m.msg.id, { app: m.app, version: m.frame.version });
     },
     onClose: (conn) => closed.push(conn),
-  });
+  }).finally(() => { fs.chmodSync = chmod; });
   try {
     assert.equal(statSync(path).mode & 0o777, 0o600);
     const socket = await connect(path);

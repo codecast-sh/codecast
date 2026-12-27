@@ -195,8 +195,9 @@ if [ -n "$NEED" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq $
 # everything else, with no browser of its own.
 ARCH=$(dpkg --print-architecture)
 if [ "$ARCH" = amd64 ] && ! command -v google-chrome >/dev/null 2>&1; then
-  wget -qO /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-  sudo apt-get install -y -qq /tmp/chrome.deb && rm /tmp/chrome.deb
+  dl=$(mktemp -d)
+  wget -qO "$dl/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  sudo apt-get install -y -qq "$dl/chrome.deb" && rm -rf "$dl"
 elif [ "$ARCH" != amd64 ]; then
   echo "no Chrome on $ARCH: this host has no browser of its own"
 fi
@@ -236,10 +237,11 @@ UNIT
 
 echo "[4/6] stream (mediamtx ${MEDIAMTX_VERSION}, loopback only)"
 if [ ! -x /usr/local/bin/mediamtx ] || ! /usr/local/bin/mediamtx --version 2>/dev/null | grep -q "${MEDIAMTX_VERSION}"; then
-  wget -qO /tmp/mediamtx.tar.gz "https://github.com/bluenviron/mediamtx/releases/download/${MEDIAMTX_VERSION}/mediamtx_${MEDIAMTX_VERSION}_linux_$(dpkg --print-architecture).tar.gz"
-  tar -xzf /tmp/mediamtx.tar.gz -C /tmp mediamtx
-  sudo install -m 755 /tmp/mediamtx /usr/local/bin/mediamtx
-  rm -f /tmp/mediamtx.tar.gz /tmp/mediamtx
+  dl=$(mktemp -d)
+  wget -qO "$dl/mediamtx.tar.gz" "https://github.com/bluenviron/mediamtx/releases/download/${MEDIAMTX_VERSION}/mediamtx_${MEDIAMTX_VERSION}_linux_$(dpkg --print-architecture).tar.gz"
+  tar -xzf "$dl/mediamtx.tar.gz" -C "$dl" mediamtx
+  sudo install -m 755 "$dl/mediamtx" /usr/local/bin/mediamtx
+  rm -rf "$dl"
 fi
 sudo tee /etc/mediamtx.yml >/dev/null <<'MTX'
 # The screen stream. Loopback only — reached through an SSH tunnel.

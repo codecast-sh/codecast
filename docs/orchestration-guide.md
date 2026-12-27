@@ -82,7 +82,7 @@ cast plan progress pl-xxxx       # ETA, breakdown by status
 cast plan wave pl-xxxx           # current + next wave
 ```
 
-Agent output is logged to `/tmp/codecast-agent-impl-ct-xxxx.log` (subprocess runtimes) or visible with `tmux attach -t impl-ct-xxxx` (tmux fallback).
+Agent output is logged to `~/.codecast/tmp/agents/codecast-agent-impl-ct-xxxx.log` (subprocess runtimes) or visible with `tmux attach -t impl-ct-xxxx` (tmux fallback).
 
 ### 6. Handle failures
 
@@ -109,7 +109,7 @@ cast plan drive pl-xxxx --scope packages/web    # focus the critic on a director
 
 Each round:
 1. Spawns a critic agent (Sonnet) over the scope, with a 5 minute cap
-2. The critic writes structured findings (severity, `file:line`, suggested fix) to its log, `/tmp/codecast-agent-critic-pl-xxxx-rN.log`
+2. The critic writes structured findings (severity, `file:line`, suggested fix) to its log, `~/.codecast/tmp/agents/codecast-agent-critic-pl-xxxx-rN.log`
 3. The round is recorded on the plan's drive state
 
 Drive does not turn findings into tasks or implement them. Read the critic's log, file fix tasks under the plan (`cast task create "…" --plan pl-xxxx`), and run autopilot again.
@@ -185,7 +185,7 @@ These track agent-level state within a task:
 
 The orchestration system auto-detects the best available agent runtime:
 
-1. **Claude Code** (preferred) -- spawns `claude -p --permission-mode bypassPermissions` as a background subprocess. Output logged to `/tmp/codecast-agent-<name>.log`. No tmux required.
+1. **Claude Code** (preferred) -- spawns `claude -p --permission-mode bypassPermissions` as a background subprocess. Output logged to `~/.codecast/tmp/agents/codecast-agent-<name>.log`. No tmux required.
 2. **Codex** -- spawns `codex exec` similarly. Used when `claude` isn't on PATH.
 3. **tmux fallback** -- spawns Claude Code in a tmux session and pastes the prompt in. Used when neither `claude` nor `codex` is on PATH. Allows `tmux attach` for live observation.
 
@@ -244,7 +244,7 @@ These power the wave batching in autopilot and the `cast plan wave` command.
 
 - Start with `--dry-run` on autopilot to preview what will happen
 - Use `--max 2` or `--max 3` initially to keep things manageable
-- Watch the first wave live (`tail -f /tmp/codecast-agent-impl-ct-xxxx.log`, or `tmux attach` on the fallback) to catch issues early
+- Watch the first wave live (`tail -f ~/.codecast/tmp/agents/codecast-agent-impl-ct-xxxx.log`, or `tmux attach` on the fallback) to catch issues early
 - If agents keep failing on a task, read their log and add context to the task description before retrying
 - Drive rounds are most useful after the bulk implementation is done -- they catch integration issues and polish gaps
 - The plan `status` command is your dashboard -- run it often

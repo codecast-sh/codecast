@@ -103,11 +103,11 @@ export function keepRecordText(file: string, text: string, kind: string, log: (l
   }
 }
 
-/** Open the log `file` empty for a new run. While it is held the last run's is set aside first, or added to when that fails. */
-export function startLogOver(file: string): number {
-  if (mayDelete(file)) return fs.openSync(file, "w");
+/** Open the log `file` empty for a new run. While it is held the last run's is set aside first, or added to when that fails. `mode` is for the new file. */
+export function startLogOver(file: string, mode = 0o666): number {
+  if (mayDelete(file)) return fs.openSync(file, "w", mode);
   dropRecordFile(file, "logs");
-  return fs.openSync(file, "a");
+  return fs.openSync(file, "a", mode);
 }
 
 /**

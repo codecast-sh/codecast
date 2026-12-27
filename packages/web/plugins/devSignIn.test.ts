@@ -2,18 +2,29 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, refusal } from "./devSignIn";
+import { DEV_SESSION_HEADER, devSessionFile } from "../../shared/contracts/devSession";
+import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, refusal as refusalFor, writeDevSession } from "./devSignIn";
 
 const PROD = "https://convex.codecast.sh";
-const ok = { method: "POST", peer: "127.0.0.1", headers: { host: "localhost:3207", "sec-fetch-site": "same-origin" } };
+const SECRET = "invented-secret";
+const own = { [DEV_SESSION_HEADER]: SECRET };
+const ok = { method: "POST", peer: "127.0.0.1", headers: { host: "localhost:3207", "sec-fetch-site": "same-origin", ...own } };
+const refusal = (req: Parameters<typeof refusalFor>[0], hosts: string[]) => refusalFor(req, hosts, SECRET);
 
 describe("refusal", () => {
   test("a same-origin page on this machine may take a session", () => {
     expect(refusal(ok, [])).toBeNull();
-    expect(refusal({ ...ok, headers: { host: "local.1.codecast.sh" } }, ["local.1.codecast.sh"])).toBeNull();
+    expect(refusal({ ...ok, headers: { host: "local.1.codecast.sh", ...own } }, ["local.1.codecast.sh"])).toBeNull();
   });
-  test("a local client with no browser fetch metadata may take one", () => {
-    expect(refusal({ ...ok, headers: { host: "127.0.0.1:3201" } }, [])).toBeNull();
+  test("a local client with this run's secret may take one, and one without it may not", () => {
+    expect(refusal({ ...ok, headers: { host: "127.0.0.1:3201", ...own } }, [])).toBeNull();
+    for (const given of [undefined, "", "invented-secres", "longer-than-the-secret"]) {
+      expect(refusal({ ...ok, headers: { ...ok.headers, [DEV_SESSION_HEADER]: given } }, [])).toContain("secret is missing");
+    }
+  });
+  test("a server that could not keep a secret gives no session", () => {
+    expect(refusalFor(ok, [], null)).toContain("secret is missing");
+    expect(refusalFor({ ...ok, headers: { ...ok.headers, [DEV_SESSION_HEADER]: "" } }, [], null)).toContain("secret is missing");
   });
   test("a cross-site page may not", () => {
     expect(refusal({ ...ok, headers: { ...ok.headers, "sec-fetch-site": "cross-site" } }, [])).toContain("cross-site");
@@ -65,6 +76,16 @@ describe("adminCheckout", () => {
   });
 });
 
+test("the secret lies in a file only its owner can read, also over an older one", () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, "dev-session"));
+  fs.writeFileSync(devSessionFile(dir, 3207), "old", { mode: 0o644 });
+  const file = writeDevSession(3207, SECRET, dir);
+  expect(file).toBe(devSessionFile(dir, 3207));
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({ pid: process.pid, secret: SECRET });
+});
+
 test("cliIdentity reads the user the CLI is signed in as", () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ user_id: "u1" }));
@@ -85,6 +106,7 @@ describe("devSessionHandler", () => {
   test("mints once for tabs that ask together", async () => {
     let mints = 0;
     const handler = devSessionHandler(() => PROD, () => [], {
+      secret: () => SECRET,
       identity: () => ({ userId: "u1", convexUrl: PROD }),
       checkout: () => "/repo",
       mint: async (root, userId) => {
@@ -101,6 +123,7 @@ describe("devSessionHandler", () => {
 
   test("never mints for a dev server pointed at another deployment", async () => {
     const handler = devSessionHandler(() => "http://127.0.0.1:3210", () => [], {
+      secret: () => SECRET,
       identity: () => ({ userId: "u1", convexUrl: PROD }),
       checkout: () => "/repo",
       mint: async () => { throw new Error("must not mint"); },
@@ -112,6 +135,7 @@ describe("devSessionHandler", () => {
 
   test("a machine without the admin key is told why", async () => {
     const handler = devSessionHandler(() => PROD, () => [], {
+      secret: () => SECRET,
       identity: () => ({ userId: "u1", convexUrl: PROD }),
       checkout: () => null,
       mint: async () => minted,
@@ -123,17 +147,21 @@ describe("devSessionHandler", () => {
     for (const [cause, mints] of [[REFUSED, 1], [undefined, 3]] as const) {
       let asked = 0;
       const handler = devSessionHandler(() => PROD, () => [], {
+        secret: () => SECRET,
         identity: () => ({ userId: "u1", convexUrl: PROD }),
         checkout: () => "/repo",
         mint: async () => { asked++; throw new Error("sign in on the page itself", { cause }); },
       });
       for (let i = 0; i < 3; i++) expect(await call(handler)).toEqual({ status: 503, body: { error: "minting failed: sign in on the page itself" } });
+      // The secret comes first: without it, nothing says what the mint answered.
+      expect((await call(handler, { ...ok, headers: { ...ok.headers, [DEV_SESSION_HEADER]: "" } })).status).toBe(403);
       expect(asked).toBe(mints);
     }
   });
 
   test("a refused request never reaches the mint", async () => {
     const handler = devSessionHandler(() => PROD, () => [], {
+      secret: () => SECRET,
       identity: () => { throw new Error("must not read identity"); },
       checkout: () => "/repo",
       mint: async () => minted,

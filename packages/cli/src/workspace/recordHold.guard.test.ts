@@ -183,7 +183,7 @@ const LISTED_BY_AGE: typeof LISTED = {
   "lockFile.ts": [["ticket", 1, "a place in a lock's queue"]],
   "secrets/inject.ts": [["LEGACY_TEMP_MS", 1, "credentials"]],
   "sessionTransfer.ts": [["STALE_STAGING_MS", 1, "a copy that did not finish"]],
-  "sim/provision.ts": [["cast-xcode", 1, "a download"]],
+  "sim/provision.ts": [['rm -rf "$dir"', 1, "a download"]],
   "spawnParents.ts": [["KEEP_MS", 1, "who started a session, no content"]],
   "stableContext.ts": [["maxAge", 1, "a cache, made again on a miss"]],
   "treeSnapshot.ts": [["STALE_INDEX_LOCK_MS", 1, "a lock"]],

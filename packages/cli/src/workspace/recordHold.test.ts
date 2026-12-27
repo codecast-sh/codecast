@@ -254,6 +254,18 @@ test("a held log that cannot be set aside is added to", () => {
   expect(fs.readFileSync(f, "utf-8")).toBe("one\ntwo\n");
 });
 
+test("a log started over with a mode is a new file of that mode, on a held machine and a free one", () => {
+  const mode = (f: string) => fs.statSync(f).mode & 0o777;
+  const free = path.join(dir, "free.log");
+  fs.closeSync(startLogOver(free, 0o600));
+  expect(mode(free)).toBe(0o600);
+  setList(HELD[0]![1]);
+  const held = put("held.log", "one\n");
+  fs.closeSync(startLogOver(held, 0o600));
+  expect([mode(held), fs.readFileSync(held, "utf-8")]).toEqual([0o600, ""]);
+  expect(aside("logs")).toHaveLength(1);
+});
+
 test("a held path covers its own records and leaves the rest of the machine as it was", () => {
   setList(JSON.stringify({ hold: { paths: [path.join(dir, "kept")] } }));
   const [kept, free] = [put("kept/a.json"), put("free/a.json")];

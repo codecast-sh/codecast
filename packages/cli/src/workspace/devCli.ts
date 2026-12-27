@@ -128,7 +128,7 @@ had no client (an open tab counts) for 2 hours awake; cast dev starts it again.`
       }
       if (o.json) console.log(JSON.stringify(results, null, 2));
       else if (results.some((r) => r.state === "started" || r.state === "running")) {
-        console.log(fmt.muted(`  open it with cast browser open <url> (signed out? cast browser sync <url>); show your human with cast preview <url>`));
+        console.log(fmt.muted(`  open it with cast browser open <url>, which signs it in; show your human with cast preview <url>`));
       }
       if (results.some((r) => r.state === "failed")) process.exit(1);
     });

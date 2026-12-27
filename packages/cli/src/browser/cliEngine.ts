@@ -74,6 +74,7 @@ import { tokenize } from "./batch.js";
 import { readStepPlan, stepLabel } from "../stepBatch.js";
 import { armVerbDeadline, deadlineSeconds, DEADLINE_ENV, DEFAULT_DEADLINE_S, setStage } from "./deadline.js";
 import { fitViewport, needsRefit, type PageSize, type ViewportEngine } from "./viewportFit.js";
+import { signInDevPage } from "./devSignIn.js";
 import { connectToTab, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
@@ -977,6 +978,8 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
   }
 
   if (verb === "open" || (verb === "tab" && args[0] === "new")) recordActiveBrowserPageOpened();
+  // Before the automatic screenshot, so the picture shows the page signed in.
+  if ((verb === "open" || verb === "goto") && !pane) await signInDevPage(o, args, (line) => console.log(fmt.muted(`  ${line}`)));
   // `tab new <url>`, `read <url>`, `pushstate`: loads the footer's landing audit never sees.
   auditExplicitLoads(verb, args, `engine:${o.session}`, owner, () => tabUrl(o));
 

@@ -1,7 +1,8 @@
 import { startLogOver } from "../workspace/recordHold.js";
 import { spawn, spawnSync, whichBin, type ChildProcess } from "../proc.js";
 import { existsSync, writeFileSync, unlinkSync, readFileSync, readdirSync, statSync, mkdirSync, copyFileSync, renameSync, rmSync } from "fs";
-import { dirname } from "path";
+import { dirname, join } from "path";
+import { TEMP_FILE_MODE, agentTempDir, writeAgentTempFile } from "../tempFiles.js";
 import { tmuxRun } from "../tmux.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { appendModelEffortFlags, formatPrintCommand } from "../launchCommand.js";
@@ -256,7 +257,7 @@ export class LocalSandbox implements Sandbox {
 const childProcesses = new Map<string, ChildProcess>();
 
 function logPath(sessionName: string): string {
-  return `/tmp/codecast-agent-${sessionName}.log`;
+  return join(agentTempDir("agents"), `codecast-agent-${sessionName}.log`);
 }
 
 function whichSync(cmd: string): boolean {
@@ -292,7 +293,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   spawn(opts: SpawnOpts): AgentHandle {
     const log = logPath(opts.sessionName);
-    const logFd = startLogOver(log);
+    const logFd = startLogOver(log, TEMP_FILE_MODE);
 
     const child = spawn("claude", [
       "-p", opts.prompt,
@@ -354,7 +355,7 @@ export class CodexRuntime implements AgentRuntime {
 
   spawn(opts: SpawnOpts): AgentHandle {
     const log = logPath(opts.sessionName);
-    const logFd = startLogOver(log);
+    const logFd = startLogOver(log, TEMP_FILE_MODE);
 
     const child = spawn("codex", [
       "exec", opts.prompt,
@@ -414,8 +415,7 @@ export class TmuxRuntime implements AgentRuntime {
   }
 
   spawn(opts: SpawnOpts): AgentHandle {
-    const promptFile = `/tmp/agent-prompt-${opts.sessionName}.md`;
-    writeFileSync(promptFile, opts.prompt);
+    const promptFile = writeAgentTempFile("agents", `agent-prompt-${opts.sessionName}.md`, opts.prompt);
 
     // The pane's command runs through sh, and a task's model is anyone's to
     // write: every argument is quoted.

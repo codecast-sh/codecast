@@ -44,7 +44,7 @@ export function curlCertLines(entry: CertEntry | null): string[] {
 }
 
 /** A value inside a curl config's double quotes, where curl reads \\, \" and the \n \r \t escapes. */
-const quoteForCurlConfig = (value: string) =>
+export const quoteForCurlConfig = (value: string) =>
   `"${value.replace(/[\\"\n\r\t]/g, (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t" })[c]!)}"`;
 
 /**

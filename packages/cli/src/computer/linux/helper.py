@@ -2400,8 +2400,12 @@ class Server:
             if not st.S_ISSOCK(os.lstat(self.socket_path).st_mode):
                 raise SystemExit("refusing to replace a non socket file at the computer socket path")
             os.unlink(self.socket_path)
-        listener.bind(self.socket_path)
-        os.chmod(self.socket_path, 0o600)
+        # Owner-only from the moment the socket exists.
+        before = os.umask(0o177)
+        try:
+            listener.bind(self.socket_path)
+        finally:
+            os.umask(before)
         listener.listen(8)
         buffers = {}
         while True:

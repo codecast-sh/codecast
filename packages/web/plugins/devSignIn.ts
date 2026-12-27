@@ -4,7 +4,8 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DEV_SESSION_PATH } from "../lib/devSessionPath";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { DEV_SESSION_HEADER, DEV_SESSION_PATH, devSessionFile, type DevSessionRecord } from "../../shared/contracts/devSession";
 
 /**
  * Dev servers sign themselves in (ct-101742). Every `cast dev` port is a fresh
@@ -16,13 +17,15 @@ import { DEV_SESSION_PATH } from "../lib/devSessionPath";
  * Serve only: answers POST /__cast/dev-session with a fresh session for the
  * user this machine's `cast` CLI is signed in as, minted with the admin key
  * through packages/convex/run.sh (verification:mintSession, recorded in the
- * access log like every staff run). lib/devSignIn installs it before the app
- * boots. A machine with neither the key nor a vault that holds it signs in by hand.
+ * access log like every staff run). lib/devSignIn installs it. A machine with neither the key nor a vault that holds it signs in by hand.
  *
  * The answer is a long-lived prod session, so it goes only to a same-origin
  * page on this machine: a loopback peer (`host: true` also listens on the
- * LAN), a Host this server serves (no DNS rebinding), and a browser request
- * from this origin (Sec-Fetch-Site; a cross-site page always sends it).
+ * LAN), a Host this server serves (no DNS rebinding), a browser request from
+ * this origin (Sec-Fetch-Site; a cross-site page always sends it), and one that
+ * carries this run's secret. A loopback port answers every account on the
+ * machine, so the secret is what says the request is this user's: it lies in a
+ * file only they can read, and `cast browser open` passes it to the page.
  */
 
 type Minted = { token: string; refreshToken: string; user: { _id: string; email?: string } };
@@ -36,6 +39,7 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export function refusal(
   req: { method?: string; headers: IncomingMessage["headers"]; peer?: string },
   servedHosts: readonly string[],
+  secret: string | null,
 ): string | null {
   if (req.method !== "POST") return "POST only";
   if (!req.peer || !LOOPBACK_PEERS.has(req.peer)) return "not from this machine";
@@ -43,7 +47,22 @@ export function refusal(
   if (!LOOPBACK_HOSTS.has(host) && !servedHosts.includes(host)) return `not a host this server serves: ${host || "none"}`;
   const site = req.headers["sec-fetch-site"];
   if (site !== undefined && site !== "same-origin") return `a ${site} page may not take a session`;
+  const given = Buffer.from(String(req.headers[DEV_SESSION_HEADER] ?? ""));
+  const wanted = Buffer.from(secret ?? "");
+  if (!wanted.length || given.length !== wanted.length || !timingSafeEqual(given, wanted)) return "this server's secret is missing: open the page with cast browser open <url>";
   return null;
+}
+
+const codecastDir = () => process.env.CODECAST_DIR || path.join(os.homedir(), ".codecast");
+
+/** Leave this run's secret where only this user's own programs can read it. */
+export function writeDevSession(port: number, secret: string, dir = codecastDir()): string {
+  const file = devSessionFile(dir, port);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  // A new file each time: a mode only applies to a file being created.
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, secret } satisfies DevSessionRecord), { mode: 0o600, flag: "wx" });
+  return file;
 }
 
 /** The deployment the web talks to, by lib/convexUrl's rule. */
@@ -52,7 +71,7 @@ export function webConvexUrl(raw: string | undefined): string {
 }
 
 /** Who the local `cast` CLI is signed in as (~/.codecast/config.json). */
-export function cliIdentity(configDir = process.env.CODECAST_DIR || path.join(os.homedir(), ".codecast")): Identity | null {
+export function cliIdentity(configDir = codecastDir()): Identity | null {
   try {
     const cfg = JSON.parse(fs.readFileSync(path.join(configDir, "config.json"), "utf-8"));
     if (typeof cfg.user_id !== "string" || !cfg.user_id) return null;
@@ -123,6 +142,7 @@ function mintWithRunSh(root: string, userId: string): Promise<Minted> {
 }
 
 export type DevSignInDeps = {
+  secret: () => string | null;
   identity: () => Identity | null;
   checkout: (convexUrl: string) => string | null;
   mint: (root: string, userId: string) => Promise<Minted>;
@@ -140,7 +160,7 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
       res.setHeader("Cache-Control", "no-store");
       res.end(JSON.stringify(body));
     };
-    const why = refusal({ method: req.method, headers: req.headers, peer: req.socket.remoteAddress }, servedHosts());
+    const why = refusal({ method: req.method, headers: req.headers, peer: req.socket.remoteAddress }, servedHosts(), deps.secret());
     if (why) return send(403, { error: why });
     const me = deps.identity();
     if (!me) return send(503, { error: "cast is not signed in on this machine (cast auth)" });
@@ -173,7 +193,21 @@ export function devSignInPlugin(): Plugin {
       hosts = Array.isArray(allowed) ? allowed.map((h) => h.toLowerCase()) : [];
     },
     configureServer(server) {
+      let secret: string | null = null;
+      const http = server.httpServer;
+      http?.once("listening", () => {
+        const at = http.address();
+        if (!at || typeof at !== "object") return;
+        const mine = randomBytes(32).toString("base64url");
+        const file = writeDevSession(at.port, mine);
+        secret = mine;
+        http.once("close", () => {
+          // Another server may have taken the port, and the file with it.
+          try { if ((JSON.parse(fs.readFileSync(file, "utf-8")) as DevSessionRecord).secret === mine) fs.rmSync(file); } catch { /* already gone */ }
+        });
+      });
       const handle = devSessionHandler(() => convexUrl, () => hosts, {
+        secret: () => secret,
         identity: () => cliIdentity(),
         checkout: (url) => adminCheckout(repo, url),
         mint: mintWithRunSh,

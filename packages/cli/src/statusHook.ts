@@ -10,7 +10,7 @@
 // showing "hasn't reached the agent" in the web UI.
 // python3 remains only for the AskUserQuestion sidecar (nested JSON dump).
 import { HOOK_FIELDS_READ, HOOK_STATE_DIR } from "./hookJson.js";
-import { HOOK_TOKEN_READ } from "./hookIdentity.js";
+import { HOOK_TOKEN_READ, curlHeaderLine } from "./hookIdentity.js";
 import { PERMISSION_HOOK_PATH, PERMISSION_HOOK_WAIT_MS, PERMISSION_LAUNCH_TOKEN_HEADER } from "./permissionHookWait.js";
 
 /** Hold a permission prompt for a web answer (permissionHookWait.ts). The
@@ -24,13 +24,19 @@ PORT=
 [ -f "$CC_DIR/hook-port" ] && IFS= read -r PORT <"$CC_DIR/hook-port" 2>/dev/null
 [ -n "$PORT" ] || return 1
 ${HOOK_TOKEN_READ}
+CC_BEARER="\${CODECAST_HOOK_TOKEN:+Bearer }\$CODECAST_HOOK_TOKEN"
 set -- -s -f -X POST "http://127.0.0.1:$PORT${PERMISSION_HOOK_PATH}" --connect-timeout 1 --max-time ${PERMISSION_HOOK_WAIT_MS / 1000 + 10}
 set -- "$@" -H "Content-Type: application/json" --data-binary @-
-[ -n "\$CODECAST_HOOK_TOKEN" ] && set -- "$@" -H "Authorization: Bearer \$CODECAST_HOOK_TOKEN"
 # The pane's launch token, as on a status post: the daemon fences a post that
-# lacks one, and a dropped prompt left the session reading as working.
-[ -n "\${CODECAST_LAUNCH_TOKEN:-}" ] && set -- "$@" -H "${PERMISSION_LAUNCH_TOKEN_HEADER}: \$CODECAST_LAUNCH_TOKEN"
-OUT=$(printf '%s' "$INPUT" | curl "$@" 2>/dev/null)
+# lacks one, and a dropped prompt left the session reading as working. An
+# empty one is a header curl leaves out.
+LT="\${CODECAST_LAUNCH_TOKEN:-}"
+# The secrets go in on descriptor 3: arguments are readable machine-wide.
+OUT=$(printf '%s' "$INPUT" | curl "$@" -K /dev/fd/3 2>/dev/null 3<<CURL_SECRETS
+${curlHeaderLine("Authorization", "CC_BEARER")}
+${curlHeaderLine(PERMISSION_LAUNCH_TOKEN_HEADER, "LT")}
+CURL_SECRETS
+)
 rc=$?
 [ $rc -eq 0 ] && [ -n "$OUT" ] && printf '%s\\n' "$OUT"
 # 7: nothing listening. 22: an HTTP error (no such route on an older daemon,
@@ -78,18 +84,22 @@ if [ -f "$HOOK_PORT_FILE" ]; then
     # Proves this post came from a hook this user installed. Without it the
     # daemon's route was writable by any local process and by a web page whose
     # browser still permits a plain loopback GET (hookIdentity.ts).
-    [ -n "\$CODECAST_HOOK_TOKEN" ] && set -- "$@" -H "Authorization: Bearer \$CODECAST_HOOK_TOKEN"
+    # It goes in on descriptor 3, because arguments are readable machine-wide.
+    CC_BEARER="\${CODECAST_HOOK_TOKEN:+Bearer }\$CODECAST_HOOK_TOKEN"
     set -- "$@" --data-urlencode "session_id=$SESSION_ID"
     set -- "$@" --data-urlencode "status=$STATUS"
     set -- "$@" --data-urlencode "ts=$ts"
     [ -n "\${PERM:-}" ] && set -- "$@" --data-urlencode "permission_mode=$PERM"
-    [ -n "\$LT" ] && set -- "$@" --data-urlencode "launch_token=\$LT"
     [ -n "\${MESSAGE:-}" ] && set -- "$@" --data-urlencode "message=$MESSAGE"
     [ -n "\${TRANSCRIPT_PATH:-}" ] && set -- "$@" --data-urlencode "transcript_path=$TRANSCRIPT_PATH"
     [ -n "\${SESSION_BOUNDARY:-}" ] && set -- "$@" --data-urlencode "session_boundary=$SESSION_BOUNDARY"
     [ -n "\${TURN_COMPLETED_AT:-}" ] && set -- "$@" --data-urlencode "turn_completed_at=$TURN_COMPLETED_AT"
     [ -n "\${DIALOG:-}" ] && set -- "$@" --data-urlencode "dialog=1"
-    curl "$@" >/dev/null 2>&1 && return 0
+    CC_LAUNCH="\${LT:+data-urlencode = \\"launch_token=$(json_esc "\$LT")\\"}"
+    curl "$@" -K /dev/fd/3 >/dev/null 2>&1 3<<CURL_SECRETS && return 0
+${curlHeaderLine("Authorization", "CC_BEARER")}
+\$CC_LAUNCH
+CURL_SECRETS
   fi
 fi
 

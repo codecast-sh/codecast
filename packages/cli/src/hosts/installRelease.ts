@@ -2,6 +2,7 @@ import { execFileSync } from "../proc.js";
 import { MANIFEST_SIGNED_SH, RELEASE_MANIFEST_SIGNING, manifestSignedByPinnedKey } from "../releaseTrust.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 import { sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
+import { quoteForCurlConfig } from "./providers/codecast.js";
 import { CLI_RELEASE_REPOSITORY } from "@codecast/shared/contracts/deploys";
 
 /**
@@ -63,9 +64,11 @@ export function latestReleaseVersion(): string | null {
  *  and sometimes a few further down. */
 const RELEASE_COMMIT_SEARCH = 10;
 
-function githubJson(url: string): any {
+export function githubJson(url: string): any {
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-  const out = execFileSync("curl", ["-fsSL", "--max-time", "30", "-H", "Accept: application/vnd.github+json", ...(token ? ["-H", `Authorization: Bearer ${token}`] : []), url], { encoding: "utf8", timeout: 40_000, stdio: ["ignore", "pipe", "ignore"] });
+  const out = execFileSync("curl", ["-fsSL", "--max-time", "30", "-H", "Accept: application/vnd.github+json", ...(token ? ["-K", "-"] : []), url], {
+    encoding: "utf8", timeout: 40_000, input: token ? `header = ${quoteForCurlConfig(`Authorization: Bearer ${token}`)}\n` : "", stdio: ["pipe", "pipe", "ignore"],
+  });
   return JSON.parse(String(out));
 }
 

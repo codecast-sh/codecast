@@ -94,6 +94,24 @@ export function claudeProjectsDirs(home: string = homeDir()): string[] {
   return claudeConfigDirs(home).map((d) => path.join(d, "projects"));
 }
 
+/**
+ * Whether `file` is `sessionId`'s own transcript: named for it, and really
+ * inside the projects dir of one of this machine's config dirs or provider
+ * profiles, with symlinks followed on both sides.
+ */
+export function isClaudeTranscriptOf(file: string, sessionId: string, home: string = homeDir()): boolean {
+  if (!path.isAbsolute(file) || path.basename(file) !== `${sessionId}.jsonl`) return false;
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return null; } };
+  // A transcript not written yet is judged by the folder it will be in.
+  const at = real(file) ?? real(path.dirname(file));
+  if (!at) return false;
+  const profiles = [...Object.keys(persistedDirs().dirs), ...profileDirs.keys()].filter((d) => path.isAbsolute(d)).map((d) => path.join(d, "projects"));
+  return [...claudeProjectsDirs(home), ...profiles].some((root) => {
+    const base = real(root);
+    return !!base && at.startsWith(base + path.sep);
+  });
+}
+
 /** The projects dir a Claude started from this process reads and writes: CLAUDE_CONFIG_DIR's, which it inherits, else the default's. */
 export function inheritedClaudeProjectsDir(home: string = homeDir()): string {
   const dir = process.env.CLAUDE_CONFIG_DIR?.trim();

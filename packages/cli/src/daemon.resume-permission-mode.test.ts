@@ -4,6 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { buildClaudeResumeCommand } from "./daemon.js";
 import { extractJsonlPermissionMode } from "./resumeCommand.js";
+import { generateClaudeCodeJsonl, type ExportResult } from "./jsonlGenerator.js";
 
 const dir = mkdtempSync(join(tmpdir(), "resume-permission-mode-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -62,5 +63,27 @@ describe("a resume keeps the mode the session ended in", () => {
     const cmd = await resumeCmd([user("bypassPermissions"), user("auto")], { config: { claude_args: "--permission-mode acceptEdits" } });
     expect(cmd).toContain("--permission-mode acceptEdits");
     expect(cmd).not.toContain("--permission-mode auto");
+  });
+});
+
+// A transcript rebuilt from the server copy records nobody's choice of mode, so the machine's setting decides.
+describe("a rebuilt transcript resumes in the mode this machine is set to", () => {
+  const rebuilt = () => generateClaudeCodeJsonl({
+    conversation: { id: "c", title: "t", session_id: "s", agent_type: "claude_code", project_path: dir, model: null, message_count: 1, started_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
+    messages: [{ role: "user", content: "hello", timestamp: "2026-01-01T00:00:00Z" }],
+  } as unknown as ExportResult, { cwd: dir }).jsonl.trimEnd().split("\n");
+
+  test("set to ask: it asks", async () => {
+    const cmd = await resumeCmd(rebuilt(), { config: { agent_permission_modes: { claude: "default" } } });
+    expect(cmd).not.toMatch(/(^|\s)--dangerously-skip-permissions/);
+    expect(cmd).not.toContain("--permission-mode bypassPermissions");
+  });
+  test.each([["set to bypass", { agent_permission_modes: { claude: "bypass" } }], ["not set", null]] as const)("%s: it stays in bypass", async (_name, config) => {
+    expect(await resumeCmd(rebuilt(), { config })).toMatch(/--dangerously-skip-permissions|--permission-mode bypassPermissions/);
+  });
+  test("claude_args that name a mode decide it", async () => {
+    const cmd = await resumeCmd(rebuilt(), { config: { claude_args: "--permission-mode acceptEdits" } });
+    expect(cmd).toContain("--permission-mode acceptEdits");
+    expect(cmd).not.toContain("--dangerously-skip-permissions");
   });
 });

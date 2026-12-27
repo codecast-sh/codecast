@@ -31,7 +31,8 @@ export function git(cwd: string, args: string[], opts: GitRunOptions & { buffer?
   return new Promise((resolve, reject) => {
     const child = execFile(
       "git",
-      args,
+      // A folder's own config can name a program for git to start as its file monitor.
+      ["-c", "core.fsmonitor=false", ...args],
       {
         cwd,
         timeout: opts.timeoutMs ?? GIT_TIMEOUT_MS,

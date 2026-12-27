@@ -14,14 +14,13 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as net from "node:net";
-import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
 import { HLS_PORT, NOVNC_PORT, RTSP_PORT, SCREEN_DISPLAY } from "./hostScreen.js";
 import { SHOT_TEMP_KIND } from "./shotFile.js";
 import { freePort } from "./instance.js";
+import { sshSocketPath } from "../remote/sshSocket.js";
 import { agentTempPath } from "../tempFiles.js";
 import { hostScreenUrl } from "@codecast/shared/contracts";
 
@@ -36,7 +35,7 @@ export const TUNNEL_IDLE_SECONDS = 600;
 
 /** The control socket for one kind of tunnel to one host, and the file naming its local ports. */
 export function tunnelSocket(host: RemoteHost, kind: string): string {
-  return path.join(os.tmpdir(), `cast-${kind}-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+  return sshSocketPath(kind, host);
 }
 
 /**

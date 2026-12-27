@@ -134,10 +134,9 @@ describe("the hook status sink", () => {
 describe("hook transcript resolution", () => {
   const fn = src.slice(src.indexOf("function hookTranscriptFor("));
 
-  test("it compares the basename against the session id", () => {
+  test("it asks whether the path is this session's transcript (claudeConfigDirs.transcript.test.ts)", () => {
     const guard = fn.slice(0, fn.indexOf("return claudeTranscriptFor"));
-    expect(guard).toContain("path.basename(supplied)");
-    expect(guard).toContain("${sessionId}.jsonl");
+    expect(guard).toContain("if (isClaudeTranscriptOf(supplied, sessionId)) return supplied;");
   });
 
   test("an unmatched path falls back to the session file index rather than being used", () => {

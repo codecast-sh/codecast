@@ -4,10 +4,11 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { sshSocketPath } from "./sshSocket";
 import { writeHosts, type CloudHost } from "../browser/cloudHost";
 
 const ADDRESS = "203.0.113.10";
-const SOCKET = path.join(os.tmpdir(), "cast-ssh-ubuntu-203.0.113.10");
+const SOCKET = "CONTROL_SOCKET"; // stands for the real path, which run() swaps out: it lies under each test's own CODECAST_DIR
 const aws: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k/aws.pem", address: ADDRESS, remoteBaseDir: "/home/ubuntu/work", homeDir: "/home/ubuntu" } as CloudHost;
 
 const SSH_BASE = [
@@ -58,7 +59,7 @@ esac
     const folder = ${JSON.stringify(folder)};
     ${body}
   `], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` }, timeout: 30_000 });
-  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf-8").trim().split("\n").filter(Boolean).map((l) => l.split("|")) : [];
+  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf-8").replaceAll(sshSocketPath("ssh", { user: "ubuntu", address: ADDRESS }), SOCKET).trim().split("\n").filter(Boolean).map((l) => l.split("|")) : [];
   return { calls, out: stdout.trim() ? JSON.parse(stdout) : undefined };
 }
 

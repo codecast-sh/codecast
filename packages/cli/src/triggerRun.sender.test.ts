@@ -9,6 +9,7 @@ import { createConversation } from "../../convex/convex/conversations";
 import { performSessionSend, retryMessage } from "../../convex/convex/pendingMessages";
 import * as spawnModule from "./delivery/spawnAgentTmux.js";
 import { SwapHeldError } from "./herdTake.js";
+import { agentTempDir } from "./tempFiles.js";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { registerSessionSendCommand } from "./sessionSendCommand.js";
 import { TaskScheduler } from "./taskScheduler.js";
@@ -81,7 +82,7 @@ async function firing(opts: { config?: Record<string, unknown>; create?: (n: num
     await scheduler.executeTask(task);
   } finally {
     pane.mockRestore();
-    for (const ext of ["txt", "sh"]) fs.rmSync(`/tmp/codecast-task-agent_tasks_sweep.${ext}`, { force: true });
+    for (const ext of ["txt", "sh"]) fs.rmSync(path.join(agentTempDir("tasks"), `codecast-task-agent_tasks_sweep.${ext}`), { force: true });
     scheduler.stop();
   }
   return { rows: () => db._tables.conversations.filter((c: any) => c._id !== LEAD), sent: db._tables.pending_messages, sendError, spawned, task: () => db._tables.agent_tasks[0], creates: () => creates, log };

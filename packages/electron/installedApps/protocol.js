@@ -129,11 +129,16 @@ function serveSocket(path, { onMessage, onClose }) {
 
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(path, () => {
-      fs.chmodSync(path, 0o600);
-      server.off("error", reject);
-      resolve(server);
-    });
+    // Owner-only from the moment the socket exists: the bind happens inside listen().
+    const before = process.umask(0o177);
+    try {
+      server.listen(path, () => {
+        server.off("error", reject);
+        resolve(server);
+      });
+    } finally {
+      process.umask(before);
+    }
   });
 }
 

@@ -78,6 +78,21 @@ export function methodRefusal(method: string, params: any): string | null {
   return null;
 }
 
+/**
+ * The refusal for a call that names files on this machine's disk, for a client
+ * on another machine, or null. Its own files are on its own disk: `cast browser
+ * upload` reads "Not allowed" as Chrome's own answer and builds the file in the
+ * page from the client's bytes (actions.ts uploadFiles).
+ */
+export function hostFileRefusal(method: string, params: any): string | null {
+  const names =
+    method === "DOM.setFileInputFiles" ? true
+    : method === "Page.handleFileChooser" ? params?.files !== undefined
+    : method === "Input.dispatchDragEvent" ? params?.data?.files !== undefined
+    : false;
+  return names ? `Not allowed: ${refusal(method, "a client on another machine names no file on this one")}` : null;
+}
+
 function refusal(method: string, why: string): string {
   return `the cast bridge refuses ${method}: ${why}`;
 }

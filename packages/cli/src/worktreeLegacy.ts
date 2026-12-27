@@ -199,7 +199,7 @@ function copySetupFiles(mainRoot: string, worktreePath: string): void {
       const destDir = path.dirname(dest);
       fs.mkdirSync(destDir, { recursive: true });
       if (fs.statSync(src).isDirectory()) {
-        execSync(`cp -r ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
+        fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
       } else {
         fs.copyFileSync(src, dest);
       }

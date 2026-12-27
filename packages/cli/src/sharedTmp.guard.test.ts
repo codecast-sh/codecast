@@ -1,0 +1,30 @@
+import { expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+// Every account on a machine shares /tmp, so a file this CLI writes at a fixed
+// name there can be read, or put there first, by another one. Scratch files go
+// through agentTempDir (tempFiles.ts) or a mkdtemp folder.
+const ALLOWED: Record<string, string> = {
+  "browser/hostScreen.ts": "where X keeps its display sockets",
+  "browser/cliEngine.ts": "a person's own output path, in help text",
+  "index.ts": "a person's own output path, in help text",
+  "doctorClients.ts": "a sample working directory inside a transcript, never written",
+  "localData.ts": "a list of system folders to recognise",
+  "sim/pool.ts": "simulator locks are one pool for the whole machine",
+  "workspace/backends/e2b.ts": "inside a sandbox with one user",
+};
+// A path that starts a string, or one a shell command writes, removes or reads.
+const literal = /["'`]\/tmp\/|(?:>|\b(?:cat|cd|cp|install|mkdir|mv|rm|tail|tar|tee|touch)\b[^"'`;|&]*|-\w*[oOC]) ?\/tmp\//;
+
+test("no source names a fixed path in the shared /tmp", () => {
+  const found = new Set<string>();
+  for (const file of fs.readdirSync(import.meta.dir, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".ts") || /\.test\.ts$|(^|\/)(test-helpers|fixtures|node_modules)\//.test(file)) continue;
+    const code = fs.readFileSync(path.join(import.meta.dir, file), "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l));
+    if (code.some((l) => literal.test(l))) found.add(file);
+  }
+  expect([...found].filter((f) => !ALLOWED[f])).toEqual([]);
+  // A reason whose file no longer needs it goes.
+  expect(Object.keys(ALLOWED).filter((f) => !found.has(f))).toEqual([]);
+});

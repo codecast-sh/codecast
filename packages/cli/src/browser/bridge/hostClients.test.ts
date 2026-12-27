@@ -136,6 +136,31 @@ describe("host-scoped bridge tokens", () => {
     expect(visibleSessions({ host: null }, ["s", "host:i-1:a"])).toEqual(["s", "host:i-1:a"]);
   });
 
+  test("a host client names no file on this machine; this machine's own client does", async () => {
+    const minted = newHostClient("i-1");
+    const { port } = await bridgeWithHosts({ "i-1": minted.record });
+    const ext = await new FakeExtension([{ ...FakeExtension.tab(1), owned: true }]).connect(port);
+    cleanups.push(() => ext.ws.close());
+    const ask = async (token: string, method: string, params: object) => {
+      const ws = await dial(port, `/devtools/browser/${token}?session=s1`);
+      cleanups.push(() => ws.close());
+      return new Promise<any>((resolve) => {
+        ws.on("message", (raw) => { const m = JSON.parse(String(raw)); if (m.id === 1) resolve(m); });
+        ws.send(JSON.stringify({ id: 1, sessionId: "none", method, params }));
+      });
+    };
+    for (const [method, params] of [
+      ["DOM.setFileInputFiles", { files: ["/tmp/a.txt"], backendNodeId: 1 }],
+      ["Input.dispatchDragEvent", { type: "drop", x: 1, y: 1, data: { items: [], files: ["/tmp/a.txt"], dragOperationsMask: 1 } }],
+      ["Page.handleFileChooser", { action: "accept", files: ["/tmp/a.txt"] }],
+    ] as const) {
+      // "Not allowed" is what makes the client build the file in the page from its own bytes (actions.ts uploadFiles).
+      expect((await ask(minted.token, method, params)).error.message).toMatch(/not allowed/i);
+      expect((await ask(TEST_TOKEN, method, params)).error.message).toContain("Session with given id not found");
+    }
+    expect((await ask(minted.token, "Input.dispatchDragEvent", { type: "drop", x: 1, y: 1, data: { items: [], dragOperationsMask: 1 } })).error.message).toContain("Session with given id not found");
+  });
+
   test("one link per host: a second live holder is refused and the first's token survives", () => {
     const home = isolateCodecastDir("cast-hostclients-holder-");
     cleanups.push(() => home.restore());
