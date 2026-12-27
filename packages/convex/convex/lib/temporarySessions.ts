@@ -153,7 +153,7 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
  *  the session is permanent again, hidden no more, and nothing more is removed. */
 async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise<void> {
   await ctx.db.patch(row._id, {
-    phase: "permanent", permanent_at: Date.now(), permanent_reason: row.rescue_reason, rescue_reason: undefined,
+    phase: "permanent", delete_requested: undefined, permanent_at: Date.now(), permanent_reason: row.rescue_reason, rescue_reason: undefined,
     expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined, scrub_scan: undefined,
   });
   await restoreHidden(ctx, row);
