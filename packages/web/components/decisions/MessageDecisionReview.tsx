@@ -5,11 +5,11 @@ import { useT } from "../../hooks/useI18n";
 import Link from "next/link";
 import { ArrowUpRight, Layers } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
-import { askedOfOthers, heldByViewer } from "../../lib/decisionQueue";
+import { heldByViewer } from "../../lib/decisionQueue";
 import { latestDecisionNamers, messageDecisionRefs } from "../../lib/messageDecisionRefs";
-import { DecisionReviewsContext } from "../../lib/conversationBlockContexts";
-import { DecisionCompactCard } from "./DecisionCompactCard";
-import { useDecisionDetail, useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
+import { DecisionReviewsContext, type DecisionReview } from "../../lib/conversationBlockContexts";
+import { InlineDecisionTabs } from "./InlineDecisionTabs";
+import { useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { Button } from "../ui/button";
 import { decisionQueueRow, decisionRowOf } from "../../lib/decisions/decisionRef";
 import { decisionSetHref } from "../../lib/decisions/decisionSet";
@@ -24,27 +24,29 @@ export function MessageDecisionReview({ content, conversationId, messageId }: { 
   return <OwnedRefs named={named} conversationId={conversationId} messageId={messageId} />;
 }
 
-// The decisions this message's review was opened on, or null while it is
-// closed. The conversation view keeps it; without one, the component does.
-function useOpenReview(messageId: string): [readonly string[] | null, (refs: readonly string[]) => void] {
+// This message's review: the decisions it was opened on and the one showing,
+// or null while it is closed. The conversation view keeps it; without one, the
+// component does.
+type SetReview = (review: DecisionReview | null) => void;
+function useOpenReview(messageId: string): [DecisionReview | null, SetReview] {
   const shared = useContext(DecisionReviewsContext);
-  const [local, setLocal] = useState<readonly string[] | null>(null);
-  if (shared) return [shared.open.get(messageId) ?? null, (refs) => shared.toggle(messageId, refs)];
-  return [local, (refs) => setLocal((was) => (was ? null : refs))];
+  const [local, setLocal] = useState<DecisionReview | null>(null);
+  if (shared) return [shared.open.get(messageId) ?? null, (review) => shared.set(messageId, review)];
+  return [local, setLocal];
 }
 
 function OwnedRefs({ named, conversationId, messageId }: { named: string[]; conversationId?: string; messageId: string }) {
-  const [opened, toggle] = useOpenReview(messageId);
+  const [opened, setReview] = useOpenReview(messageId);
   const owned = useInboxStore((s) => {
     const messages = conversationId ? s.messages[conversationId] : undefined;
     if (!messages) return named.join(",");
     const latest = latestDecisionNamers(messages);
     // An open review keeps its questions when the agent's next message names them again.
-    return named.filter((r) => opened?.includes(r) || (latest.get(r) ?? messageId) === messageId).join(",");
+    return named.filter((r) => opened?.refs.includes(r) || (latest.get(r) ?? messageId) === messageId).join(",");
   });
   const refs = useMemo(() => (owned ? owned.split(",") : []), [owned]);
   if (refs.length < REVIEW_MIN) return null;
-  return <Review refs={refs} opened={opened} toggle={toggle} />;
+  return <Review refs={refs} opened={opened} setReview={setReview} />;
 }
 
 function DetailFeed({ id }: { id: string }) {
@@ -52,14 +54,7 @@ function DetailFeed({ id }: { id: string }) {
   return null;
 }
 
-function InlineDecision({ id }: { id: string }) {
-  const decision = useInboxStore((s) => decisionRowOf(s, id));
-  const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
-  const detail = useDecisionDetail(decision?._id);
-  return decision ? <DecisionCompactCard decision={decision} askedOf={askedOfOthers(decision, detail, meId)} /> : null;
-}
-
-function Review({ refs, opened, toggle }: { refs: string[]; opened: readonly string[] | null; toggle: (refs: readonly string[]) => void }) {
+function Review({ refs, opened, setReview }: { refs: string[]; opened: DecisionReview | null; setReview: SetReview }) {
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const t = useT();
   // Re-render on the named rows' presence, status and who they wait on only.
@@ -80,7 +75,7 @@ function Review({ refs, opened, toggle }: { refs: string[]; opened: readonly str
   if (!opened && (known.length < REVIEW_MIN || open.length === 0)) return <>{feeders}</>;
   const answered = known.length - open.length;
   // A question settled while the review is open keeps its card, which shows the answer.
-  const shown = opened ? refs.filter((r) => opened.includes(r) || open.includes(r)) : [];
+  const shown = opened ? known.filter((r) => opened.refs.includes(r) || open.includes(r)) : [];
   const unsettled = refs.filter((_, i) => parts[i] === "-" || parts[i].includes(":pending:"));
   // The same decisions as a page of their own; once all are settled, all of them.
   const pageSet = unsettled.length > 0 ? unsettled : refs;
@@ -96,16 +91,12 @@ function Review({ refs, opened, toggle }: { refs: string[]; opened: readonly str
           <Link href={decisionSetHref(pageSet[0], pageSet)} className="inline-flex items-center gap-0.5 text-meta text-sol-text-dim no-underline hover:text-sol-text" data-message-decision-page>
             {t("Open as a page")}<ArrowUpRight className="h-3 w-3" />
           </Link>
-          <Button variant="yellow" size="xs" aria-expanded={!!opened} onClick={() => toggle(unsettled)}>
+          <Button variant="yellow" size="xs" aria-expanded={!!opened} onClick={() => setReview(opened ? null : { refs: unsettled, at: open[0] })}>
             {opened ? t("Collapse") : t("Go through them")}
           </Button>
         </span>
       </div>
-      {opened && (
-        <div className="not-prose mt-2 grid min-w-0 gap-2">
-          {shown.map((id) => <InlineDecision key={id} id={id} />)}
-        </div>
-      )}
+      {opened && <InlineDecisionTabs refs={shown} open={open} at={opened.at} onSelect={(at) => setReview({ ...opened, at })} />}
     </>
   );
 }
