@@ -24684,6 +24684,8 @@ export type ResumeOptions = {
    * credential read.
    */
   onProcessSpawned?: () => void;
+  /** The later resume of this session that took over because this one outlived the in-flight guard, while it runs. */
+  successor?: () => Promise<boolean> | undefined;
   /**
    * Runs a transcript transfer without the account-switch hold, keeping the
    * in-flight guard fresh while it runs; "superseded" when another resume
@@ -26135,6 +26137,10 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         releaseAccountResume?.();
         releaseAccountResume = undefined;
       },
+      successor: () => {
+        const current = resumeInFlight.get(sessionId);
+        return current === promise ? undefined : current;
+      },
       duringTransfer: async (run) => {
         const held = !!releaseAccountResume;
         releaseAccountResume?.();
@@ -26267,6 +26273,25 @@ export const hibernationConcurrencyForTests = {
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },
   setTransferTouchMs: (ms: number) => { resumeTransferTouchMs = ms; },
 };
+
+/**
+ * The last look for a live agent before a resume launches one. On a machine too
+ * loaded to get here inside RESUME_IN_FLIGHT_TIMEOUT_MS a later resume has taken
+ * over; this one waits for it and looks again, so it reuses that agent and its
+ * message still lands. Launching beside it put two agents on one conversation,
+ * in panes of different names (2026-12-26).
+ */
+export async function probeAfterSuccessor<T>(probe: () => Promise<T>, isLive: (found: T) => boolean, successor?: () => Promise<boolean> | undefined): Promise<T> {
+  let waited: Promise<boolean> | undefined;
+  for (;;) {
+    const before = successor?.();
+    const found = await probe();
+    const other = successor?.() ?? before;
+    if (isLive(found) || !other || other === waited) return found;
+    await other.catch(() => false);
+    waited = other;
+  }
+}
 
 export async function resumeOrRepair(
   sessionId: string,
@@ -26873,7 +26898,11 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // first with a live agent. The started-session probe is what prevents a force-resume of
   // an already-live started session from spawning a parallel cc-resume- tmux and splitting
   // delivery across two panes.
-  const live = await resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession);
+  const live = await probeAfterSuccessor(
+    () => resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession),
+    (l) => !!l.tmuxTarget || liveOutsideTmux(l),
+    opts?.successor,
+  );
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing

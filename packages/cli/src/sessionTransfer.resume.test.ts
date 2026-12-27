@@ -2,7 +2,7 @@ import "./test-helpers/isolatedTmuxServer.js";
 import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { hibernationConcurrencyForTests as h, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair } from "./daemon.js";
+import { hibernationConcurrencyForTests as h, probeAfterSuccessor, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair } from "./daemon.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
 const defer = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
@@ -56,6 +56,39 @@ test("a resume that another one replaced during its transfer stops there", async
   });
   expect(await resume(sessionId)).toBe(false);
   expect(outcome).toBe("superseded");
+});
+
+test("a resume that outlived the in-flight guard waits for the one that took over and reuses its agent", async () => {
+  const sessionId = `slow-${crypto.randomUUID()}`;
+  const finish = defer();
+  const launched: number[] = [], reused: number[] = [];
+  let calls = 0;
+  h.setResumeInner(async (_s, _c, _t, _cwd, _conv, _a, o) => {
+    const call = ++calls;
+    if (call === 1) await finish.promise;
+    if (await probeAfterSuccessor(async () => launched.length > 0, Boolean, o!.successor)) { reused.push(call); return true; }
+    finish.resolve();
+    await new Promise((r) => setTimeout(r, 30));
+    launched.push(call);
+    return true;
+  });
+  const first = resume(sessionId);
+  await waitFor(() => calls === 1, { timeoutMs: 1000 });
+  h.resumeInFlightStarted.set(sessionId, Date.now() - RESUME_IN_FLIGHT_TIMEOUT_MS - 1);
+  expect(await Promise.all([first, resume(sessionId)])).toEqual([true, true]);
+  expect(launched).toEqual([2]);
+  expect(reused).toEqual([1]);
+});
+
+test("a resume launches itself when the one that took over started nothing, and when none did", async () => {
+  let probes = 0;
+  const probe = async () => { probes++; return false; };
+  const failed = Promise.reject(new Error("no pane")) as Promise<boolean>;
+  failed.catch(() => {});
+  expect(await probeAfterSuccessor(probe, Boolean, () => failed)).toBe(false);
+  expect(probes).toBe(2);
+  expect(await probeAfterSuccessor(probe, Boolean, () => undefined)).toBe(false);
+  expect(probes).toBe(3);
 });
 
 test("a cancelled transcript transfer is neither repaired nor rebuilt; any other failure is", async () => {
