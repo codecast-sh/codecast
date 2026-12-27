@@ -59,6 +59,29 @@ describe("collectMigrationCandidates", () => {
     expect(held.conversations_task).toContain("moves with its parent");
   });
 
+  // Every live row is rewritten by its heartbeat every few seconds: a move that reads them all inside its mutation loses to them.
+  test("starting the move of one session reads no other session's heartbeat row", async () => {
+    const now = Date.now();
+    const conversations = Array.from({ length: 40 }, (_, i) => ({
+      _id: `conversations_${i}`, _creationTime: i, user_id: USER, session_id: `s${i}`, owner_device_id: "elsewhere", status: "active", agent_type: "claude_code", is_subagent: true,
+    }));
+    const managed_sessions = conversations.map((c, i) => ({ _id: `managed_sessions_${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: now - 1000 }));
+    const db = makeFakeDb({ conversations, managed_sessions, workflow_runs: [] }, { indexes: schemaIndexes(schema as any) });
+    const indexes: string[] = [];
+    const ctx = { db: { ...db, get: (id: any) => db.get(id), query: (table: any) => {
+      const q: any = db.query(table);
+      return table !== "managed_sessions" ? q : { withIndex: (name: string, fn: any) => { indexes.push(name); return q.withIndex(name, fn); } };
+    } } } as any;
+    const facts = await movabilityFacts(ctx, USER, [conversations[7]]);
+    expect(indexes).toEqual(["by_conversation_id"]);
+    expect(heldReason(conversations[7] as any, facts)).toBeNull();
+
+    // An agent that stopped beating is not live.
+    managed_sessions[7].last_heartbeat = now - 24 * 60 * 60_000;
+    const later = await movabilityFacts({ db: makeFakeDb({ conversations, managed_sessions, workflow_runs: [] }) } as any, USER, [conversations[7]]);
+    expect(heldReason(conversations[7] as any, later)).toContain("moves with its parent");
+  });
+
   // The runner watches a step through a local handle; a moved step reads as a dead station.
   // The runs are read by key from the steps' own conversations, never by scanning the account's live runs.
   test("a running workflow step stays, named by short id, by session id or by its run's conversation", async () => {

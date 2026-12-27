@@ -71,3 +71,9 @@ export function rehearsalPending(r: MoveRehearsal, bring: readonly string[] = []
 
 /** A rehearsal speaks for this long; after that the runner's own rehearsal before the move is the check. */
 export const REHEARSAL_TTL_MS = 15 * 60_000;
+
+/** How the stage of a landed move ends when the destination has not started the session yet: the runner writes it, the banner reads it. */
+export const RESUME_STILL_QUEUED = "its resume is queued there until that machine picks it up";
+
+/** How a move's stage starts while the runner waits for the session's turn, and only then: the banner counts down and offers Move now by it. */
+export const WAITING_FOR_TURN = "waiting for the current turn to finish";
