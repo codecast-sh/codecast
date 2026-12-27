@@ -149,6 +149,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
             </Pressable>
           ) : null}
         </View>
+        <UntilNote row={row} />
         <Text style={styles.fallback} numberOfLines={1} selectable>{fallbackLine(row.run)}</Text>
         {row.run.machine ? <Text style={[styles.fallback, { color: Theme.yellow }]}>on {row.run.machine}</Text> : null}
       </View>

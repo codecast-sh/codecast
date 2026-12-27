@@ -4,10 +4,11 @@ import { invalidUntil, untilTime, untilWords, type DecisionUntil, type UntilInpu
 
 const ZONES: Record<string, string> = {
   UTC: "UTC", GMT: "UTC", Z: "UTC",
-  ET: "America/New_York", EST: "America/New_York", EDT: "America/New_York",
-  CT: "America/Chicago", CST: "America/Chicago", CDT: "America/Chicago",
-  MT: "America/Denver", MST: "America/Denver", MDT: "America/Denver",
-  PT: "America/Los_Angeles", PST: "America/Los_Angeles", PDT: "America/Los_Angeles",
+  // ET follows the clocks; EST and EDT each name one offset (Etc names run the other way round), as Arizona's MST does all year.
+  ET: "America/New_York", EST: "Etc/GMT+5", EDT: "Etc/GMT+4",
+  CT: "America/Chicago", CST: "Etc/GMT+6", CDT: "Etc/GMT+5",
+  MT: "America/Denver", MST: "Etc/GMT+7", MDT: "Etc/GMT+6",
+  PT: "America/Los_Angeles", PST: "Etc/GMT+8", PDT: "Etc/GMT+7",
 };
 const HOW = 'Give a time with its zone ("2026-12-28 17:00 ET", "2026-12-28T17:00-05:00", "2026-12-28 17:00 Europe/London") or a span from now ("3h", "2d").';
 const MINUTES = { m: 1, h: 60, d: 1440 } as const;
