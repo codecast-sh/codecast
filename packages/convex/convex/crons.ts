@@ -736,4 +736,7 @@ crons.interval("reconcile linq line", { minutes: 10 }, internal.channels.linqInb
 // Clears of a page's held copies that a died run left waiting (pageClears.ts).
 crons.interval("resume page clears", { minutes: 1 }, internal.pageClears.sweep, {});
 
+// One comment with a dry run of the stuck card sweep, before that sweep is scheduled; nothing once it is there (cardRescue.ts).
+crons.interval("report the stuck card sweep once", { minutes: 5 }, internal.cardRescue.reportOnce, { task: "ct-117624" });
+
 export default crons;

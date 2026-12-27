@@ -3,6 +3,7 @@
 // question without an import cycle.
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
+import { isExpiredTemporary, teamReadLevel } from "../privacy";
 import { roleGrants } from "./orgAccess";
 import { isTeamAdmin } from "../privacy";
 import { isPriorityCard, priorityCardVisibleTo } from "./priorityCardAccess";
@@ -57,6 +58,16 @@ export async function userMayRead(ctx: Ctx, userId: Id<"users">, row: DecisionRo
     if (task && (await canAccessTask(ctx as any, userId, task))) return true;
   }
   return false;
+}
+
+/** Whether every member of the team `workspace` names may read a decision, by userMayRead's own rules: the asking
+ *  conversation is shared with that team in full, or the problem a run asks about is in its workspace. */
+export async function everyMemberMayRead(ctx: Ctx, row: DecisionRow, workspace: string): Promise<boolean> {
+  if (isPriorityCard(row)) return false;
+  const conversation: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
+  if (conversation && !isExpiredTemporary(conversation) && `team:${conversation.team_id}` === workspace && (await teamReadLevel(ctx as any, conversation)) === "content") return true;
+  const task: Doc<"tasks"> | null = row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
+  return !!task && task.workspace === workspace;
 }
 
 /** The published pages the asking session filed on the decision: its report and any option's page. */
