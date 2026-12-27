@@ -29,3 +29,41 @@ export CONVEX_SELF_HOSTED_URL="${CONVEX_SELF_HOSTED_URL:-https://convex.codecast
 CONVEX_WITH_KEY=()
 [ -z "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] && CONVEX_WITH_KEY=(cast vault run convex-admin-key --)
 true
+
+# deploy.sh's key has a vault entry of its own, so who may deploy is decided
+# apart from who may run functions (run.sh and ship-to-live/fetch.sh keep
+# convex-admin-key). Call it after sourcing; it does nothing when the shell
+# carries the key. Only an entry the vault says does not exist falls back to
+# convex-admin-key, and existence is looked up by name, never by reading the
+# value. A vault that refuses, waits for a person or cannot be reached returns
+# non-zero with its own message, and no other entry is tried.
+CONVEX_DEPLOY_ENTRY=convex-deploy-key
+use_convex_deploy_key() {
+    [ -n "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] && return 0
+    local listed found rc=0
+    listed="$(cast vault ls "$CONVEX_DEPLOY_ENTRY" --json)" || rc=$?
+    if [ "$rc" != 0 ]; then
+        echo "REFUSING to deploy: could not ask the vault whether $CONVEX_DEPLOY_ENTRY exists (above); no other key is tried." >&2
+        return "$rc"
+    fi
+    # ls matches part of a name and other fields too, so the exact name decides.
+    found="$(printf '%s' "$listed" | bun --no-env-file -e '
+        const rows = JSON.parse(await Bun.stdin.text());
+        if (!Array.isArray(rows)) throw new Error("not a list");
+        console.log(rows.some((r) => r.name === process.argv[1]) ? "yes" : "no");
+    ' "$CONVEX_DEPLOY_ENTRY" 2>/dev/null)" || found=""
+    case "$found" in
+        yes) CONVEX_WITH_KEY=(cast vault run "$CONVEX_DEPLOY_ENTRY" --) ;;
+        no) return 0 ;;
+        *)
+            echo "REFUSING to deploy: the vault's answer about $CONVEX_DEPLOY_ENTRY could not be read; no other key is tried." >&2
+            return 1
+            ;;
+    esac
+    # Asked for now, before the prod diff (which only warns) and the typecheck.
+    # An entry that fills another variable stops here too: the Convex CLI would
+    # go on with whatever key packages/convex/.env.local holds.
+    "${CONVEX_WITH_KEY[@]}" sh -c '[ -n "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] || { echo "the entry does not fill CONVEX_SELF_HOSTED_ADMIN_KEY" >&2; exit 1; }' || rc=$?
+    [ "$rc" = 0 ] || echo "REFUSING to deploy: the vault gave no key from $CONVEX_DEPLOY_ENTRY (above); no other key is tried." >&2
+    return "$rc"
+}

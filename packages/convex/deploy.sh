@@ -65,11 +65,13 @@ require_fresh
 # aside for the deploy and always restored, and the admin key comes from the
 # vault when the shell does not carry it (the macOS Interactive re-exec above
 # keeps no credentials, and this session's id survives it, so the vault's Ask
-# first gate still applies). scripts/convex-prod-env.sh, shared with run.sh.
+# first gate still applies). scripts/convex-prod-env.sh, shared with run.sh;
+# the vault entry is deploy.sh's own (use_convex_deploy_key).
 . "$ROOT/scripts/convex-prod-env.sh"
 hold_convex_env deployhold "$ROOT/.env.local" "$PWD/.env.local"
 OWN_CHANGES=""
 trap 'restore_convex_env; release_lock; [ -n "$OWN_CHANGES" ] && rm -f "$OWN_CHANGES"' EXIT
+use_convex_deploy_key
 
 # Read before the push, since the push ships what is on disk at that moment:
 # uncommitted edits to what the backend bundles (its functions, shared code,
