@@ -1366,8 +1366,10 @@ that checks a worktree of its own (`/implement`, orchestrate's hands) runs as
 list each slot's holders and waiters.
 
 A fan-out takes one place for its whole round: `machine_slot="change_checks"`
-on it holds the place from before its first branch starts until its last is
-done (`roundPlace.ts`). The wait has no limit, spends no
+on it holds the place from before its first branch starts until only session
+branches are left (`roundPlace.ts`): a review parked on a usage limit may wait
+for hours, and it goes on without a place. A round resumed with only its
+session left takes none. The wait has no limit, spends no
 station's time and never ends `no_slot`, so a round is never run short. The
 run holds nothing while its session fixes findings, while it lands, or at a
 person's answer. Waiters start in the order they came, with two exceptions:
