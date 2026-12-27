@@ -218,7 +218,7 @@ import { buildDisclaimShellPrefix } from "./disclaim.js";
 import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { runCastCommand } from "./runCastCommand.js";
-import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, stopWatch, type ResumeClaim } from "./resumeClaim.js";
+import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, sessionIdsOf, stopWatch, type ResumeClaim } from "./resumeClaim.js";
 export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair, resumeReadinessPollMs } from "./resumeClaim.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
@@ -20964,7 +20964,11 @@ async function stopOutsideTree(sessionId: string, procs: ResourceProcess[]): Pro
 async function stopLocalSessionBackends(conversationId: string, sessionId: string | undefined, fate: SessionFate): Promise<void> {
   noteResumeStopped(sessionId);
   await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true }).catch(() => {});
-  if (!sessionId) return;
+  // The stop may name the id from before or after a rename: what runs is under either.
+  for (const id of sessionIdsOf(sessionId)) await stopSessionBackends(id, fate);
+}
+
+async function stopSessionBackends(sessionId: string, fate: SessionFate): Promise<void> {
   // Same borrowed-pid hazard as killConversationBackends, and the same TWO unsafe
   // actions: reaping the resolved pid tree, and killing the tmux in
   // resumeSessionCache. Both can belong to the PARENT — the cache is keyed by
@@ -25161,6 +25165,7 @@ function remapConversationSession(
     conversationCacheRef[oldSessionId] = conversationId;
     conversationCacheRef[newSessionId] = conversationId;
   }
+  noteSessionRenamed(oldSessionId, newSessionId);
   resumeSessionCache.delete(oldSessionId);
   stopManagedSessionHeartbeat(oldSessionId);
   stopCodexPermissionPoller(oldSessionId);
@@ -27194,7 +27199,7 @@ export async function repairAndResumeSession(
   const existing = repairInFlight.get(sessionId);
   if (existing) return existing;
   // A stop voids the repair too: it neither rewrites a transcript that may be moving nor launches.
-  let stopped = stopWatch(sessionId);
+  const stopped = stopWatch(sessionId);
   const resume: typeof autoResumeSession = async (...args) => !stopped() && autoResumeSession(...args);
 
   const cooldownKey = conversationId || sessionId;
@@ -27299,8 +27304,6 @@ export async function repairAndResumeSession(
           const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, targetSessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, convId));
           setPosition(repairFilePath, fs.statSync(repairFilePath).size);
           rebindConversationSession(sessionId, targetSessionId, convId);
-          const stoppedOld = stopped, stoppedFresh = stopWatch(targetSessionId);
-          stopped = () => stoppedOld() || stoppedFresh(); // from here a stop names the fresh id
           if (titleCache[sessionId] && !titleCache[targetSessionId]) {
             titleCache[targetSessionId] = titleCache[sessionId];
             saveTitleCache(titleCache);

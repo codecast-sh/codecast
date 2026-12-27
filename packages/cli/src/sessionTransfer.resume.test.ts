@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { hibernationConcurrencyForTests as h, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair } from "./daemon.js";
-import { lookThenClaim, noteResumeStopped, resumeClaim } from "./resumeClaim.js";
+import { lookThenClaim, noteResumeStopped, noteSessionRenamed, resumeClaim, stopWatch } from "./resumeClaim.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
 const defer = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
@@ -92,6 +92,20 @@ for (const gone of ["moved to another machine", "stopped"] as const) {
     expect(inFlight.get(sessionId)).toBe(later);
   });
 }
+
+test("a stop naming any id a session has run under stops work begun under any other", () => {
+  const [first, second, third, other] = ["first", "second", "third", "other"].map((n) => `${n}-${crypto.randomUUID()}`);
+  const early = stopWatch(first);
+  noteSessionRenamed(first, second);
+  noteSessionRenamed(second, third);
+  expect(early()).toBe(false); // a rename is no stop
+  const late = stopWatch(third), bystander = stopWatch(other);
+  noteResumeStopped(third);
+  expect(early()).toBe(true);
+  const again = stopWatch(third);
+  noteResumeStopped(first);
+  expect([late(), again(), bystander()]).toEqual([true, true, false]);
+});
 
 test("a cancelled transcript transfer is neither repaired nor rebuilt; any other failure is", async () => {
   const sessionId = `transfer-${crypto.randomUUID()}`;

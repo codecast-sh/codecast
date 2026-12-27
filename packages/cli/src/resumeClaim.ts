@@ -56,7 +56,20 @@ const stopsOf = new Map<string, number>();
 
 /** A kill, a move away or a backend switch sweeps this session's agents: a resume from before it must not start one after it. */
 export function noteResumeStopped(sessionId: string | null | undefined): void {
-  if (sessionId) stopsOf.set(sessionId, (stopsOf.get(sessionId) ?? 0) + 1);
+  for (const id of sessionIdsOf(sessionId)) stopsOf.set(id, (stopsOf.get(id) ?? 0) + 1);
+}
+
+const renamed = new Map<string, Set<string>>();
+
+/** A session goes on under a new id (a forked one's first resume, a rebuilt transcript): a stop naming either id is a stop of both. */
+export function noteSessionRenamed(from: string, to: string): void {
+  const ids = new Set([...sessionIdsOf(from), ...sessionIdsOf(to)]);
+  for (const id of ids) renamed.set(id, ids);
+}
+
+/** Every id this session has run under since the daemon started, the given one included. */
+export function sessionIdsOf(sessionId: string | null | undefined): string[] {
+  return sessionId ? [...(renamed.get(sessionId) ?? [sessionId])] : [];
 }
 
 /** Whether the session was stopped since this call. Taken when work begins that would start its agent. */
@@ -67,8 +80,10 @@ export function stopWatch(sessionId: string): () => boolean {
 
 /** A sweep's end: a resume in flight is not joined, and launches nothing. A sweep counts itself first too, or a resume waiting on the one it kills wakes uncounted. */
 export function dropResumeInFlight(sessionId: string): void {
-  resumeInFlight.delete(sessionId);
-  resumeInFlightStarted.delete(sessionId);
+  for (const id of sessionIdsOf(sessionId)) {
+    resumeInFlight.delete(id);
+    resumeInFlightStarted.delete(id);
+  }
   noteResumeStopped(sessionId);
 }
 
