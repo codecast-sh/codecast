@@ -3,7 +3,7 @@ import { exec } from "./proc.js";
 import { reportMemoryKill } from "./memoryScope.js";
 import { ownLines } from "./ownMessages.js";
 import { codecastPath } from "./codecastDir.js";
-import { writeAgentTempFile } from "./tempFiles.js";
+import { clearStoppedRunFiles, removeRunFiles, runTmuxSession, writeRunFiles } from "./triggerRunFiles.js";
 import { shellWord } from "@codecast/shared/contracts/checkouts";
 import { promisify } from "util";
 import * as fs from "fs";
@@ -207,40 +207,6 @@ export function buildRunLaunch(
   return { agentBin, extraAgentArgs, runSessionUuid };
 }
 
-/** The run's launch script. A shell script so the shell inside tmux does all quoting and expansion, rather than the
- *  daemon's exec shell expanding $(cat ...) after the prompt's quotes and newlines were already read.
- *  A Claude run starts on the account every other codecast launch uses (`accountPrefix`, from launchAccountPrefix): the
- *  fleet store, which the daemon keeps on a live credential and moves on every account switch. A bare `claude` reads the
- *  machine's keychain login instead, which can sit signed out for hours: every tr-1245 run from 2026-10-03 19:39Z died
- *  on its first turn that way (ct-56748). */
-export function buildRunScript(input: {
-  agentType: "claude" | "codex";
-  agentBin: string;
-  extraAgentArgs: string[];
-  promptFile: string;
-  scriptFile: string;
-  runSessionUuid?: string;
-  accountPrefix?: string;
-}): string {
-  const { agentType, agentBin, extraAgentArgs, promptFile, scriptFile, runSessionUuid } = input;
-  const quotedArgs = extraAgentArgs.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
-  const agentInvocation = agentType === "codex"
-    ? `${agentBin} "$(cat ${shellWord(promptFile)})" ${quotedArgs}`
-    : `${input.accountPrefix ?? ""}${agentBin} -p "$(cat ${shellWord(promptFile)})" ${quotedArgs}`;
-  return [
-    "#!/bin/bash",
-    "unset CLAUDECODE",
-    "unset ANTHROPIC_API_KEY",
-    // Hand the run's session UUID to the agent so a self-report via
-    // `cast trigger complete` can link the run's conversation back to the task
-    // (the agent's own session_id IS this UUID, assigned via --session-id above).
-    ...(runSessionUuid ? [`export CODECAST_RUN_SESSION_UUID='${runSessionUuid}'`] : []),
-    agentInvocation,
-    `rm -f ${shellWord(promptFile)} ${shellWord(scriptFile)}`,
-    "",
-  ].join("\n");
-}
-
 export class TaskScheduler {
   private daemonId: string;
   private syncService: SyncService;
@@ -289,6 +255,7 @@ export class TaskScheduler {
     }
     this.adoptable = [];
     this.saveRuns();
+    this.clearRunFiles();
     const beginPolling = () => {
       if (this.stopped) return;
       this.poll();
@@ -475,14 +442,11 @@ export class TaskScheduler {
     const cwd = task.project_path || process.env.HOME || "/tmp";
     // The whole id: triggers made close together can share its end, and the second run would end the first one's window.
     const taskId = task._id.toString();
-    const tmuxSession = `ct-${agentType}-${taskId}`;
+    const tmuxSession = runTmuxSession(agentType, taskId);
 
     const parked = agentType === "codex" ? undefined : task.parked_run_session_uuid;
     const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
     if (problem) return this.syncService.failTaskRun(task._id, this.daemonId, problem).then(() => false);
-    // Write prompt to temp file to avoid shell quoting issues with newlines
-    const promptFile = writeAgentTempFile("tasks", `codecast-task-${taskId}.txt`, prompt);
-
     let definition: AgentDefinitionSpec | undefined;
     if (task.agent_definition) {
       definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
@@ -490,23 +454,21 @@ export class TaskScheduler {
     }
     const { agentBin, extraAgentArgs, runSessionUuid } = buildRunLaunch(task, this.config, definition);
 
-    const scriptFile = promptFile.replace(/txt$/, "sh");
-    const runAgent = agentType === "codex" ? "codex" : "claude";
-    writeAgentTempFile("tasks", `codecast-task-${taskId}.sh`, buildRunScript({
-      agentType: runAgent,
-      agentBin,
-      extraAgentArgs,
-      promptFile,
-      scriptFile,
-      runSessionUuid,
-      accountPrefix: runAgent === "claude" ? launchAccountPrefix(undefined, (msg) => this.log(msg, "warn")).prefix : undefined,
-    }), 0o700);
-
     if (!hasTmux()) {
       this.log(`tmux not installed, cannot run task "${task.title}"`, "error");
       await this.syncService.failTaskRun(task._id, this.daemonId, "tmux is not installed");
       return false;
     }
+
+    const runAgent = agentType === "codex" ? "codex" : "claude";
+    // Files, so neither the prompt's quotes nor its newlines pass through a command line.
+    const scriptFile = writeRunFiles(taskId, prompt, {
+      agentType: runAgent,
+      agentBin,
+      extraAgentArgs,
+      runSessionUuid,
+      accountPrefix: runAgent === "claude" ? launchAccountPrefix(undefined, (msg) => this.log(msg, "warn")).prefix : undefined,
+    });
 
     // Spawn through the shared delivery primitive: it re-validates the cwd and runs tmux via arg-array execFile with
     // `send-keys -l`, so nothing the task carries is ever shell-interpolated by the daemon. No `sessionId` is passed:
@@ -543,6 +505,7 @@ export class TaskScheduler {
       } },
     );
     if (!spawn.ok) {
+      removeRunFiles(taskId);
       markTriggerRun({ tmuxSession, runSessionUuid }, false);
       this.log(`Failed to spawn tmux for task "${task.title}": ${spawn.reason}`, "error");
       // Never a parked run's: its row still reads as at the limit, and the server would park it again, uncounted, for good.
@@ -787,7 +750,14 @@ export class TaskScheduler {
       this.running.delete(taskId);
       markTriggerRun(entry, false);
       this.saveRuns();
+      this.clearRunFiles();
     }
+  }
+
+  /** What runs that are over left behind: one that died before its script read its prompt, under this daemon or an earlier one. */
+  private clearRunFiles(): void {
+    void clearStoppedRunFiles((id) => this.running.has(id) || this.starting.has(id))
+      .catch((err) => this.log(`Could not clear run files: ${err instanceof Error ? err.message : String(err)}`, "warn"));
   }
 
   private buildPrompt(task: any): string {

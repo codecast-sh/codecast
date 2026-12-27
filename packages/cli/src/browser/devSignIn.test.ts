@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { devSessionFile } from "@codecast/shared/contracts/devSession";
-import { devSessionSecret, signInBudgetMs, signInPage } from "./devSignIn.js";
+import { devSessionSecret, signInBudgetMs, signInDevPage, signInPage } from "./devSignIn.js";
 import { typedUrl } from "./url.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dev-sign-in-"));
@@ -102,4 +102,20 @@ test("an address typed without a scheme is signed in on the origin the open goes
   expect(devSessionSecret(typedUrl("local.1.codecast.sh/inbox"), dir)).toBe("invented");
   // One rule: neither side spells out its own.
   for (const f of ["devSignIn.ts", "cliEngine.ts"]) expect(fs.readFileSync(path.join(import.meta.dir, f), "utf8")).not.toMatch(/: `https?:\/\/\$\{/);
+});
+
+test("a page that is open stays open when the connection to sign it in fails, and the line says both", async () => {
+  record(3207, process.pid);
+  const before = process.env.CODECAST_DIR;
+  process.env.CODECAST_DIR = dir;
+  const said: string[] = [];
+  const open = (connect: () => Promise<never>) => signInDevPage({ session: "s" } as never, ["http://localhost:3207/inbox"], (line) => said.push(line), connect);
+  try {
+    await open(async () => { throw new Error("connection refused"); });
+    await open(async () => ({ error: "this session has no tab" }) as never);
+  } finally {
+    if (before === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = before;
+  }
+  expect(said).toEqual(["connection refused", "this session has no tab"].map((why) => `the page is open, but signing in to it failed: ${why}`));
 });

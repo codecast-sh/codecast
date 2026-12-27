@@ -16,3 +16,6 @@ export function sshSocketPath(kind: string, host: { user: string; address: strin
   if (Buffer.byteLength(named) <= MAX_SOCKET_PATH) return named;
   return path.join(dir, createHash("sha256").update(`${kind}\0${host.user}\0${host.address}`).digest("hex").slice(0, 16));
 }
+
+/** The ssh option that names a control socket. ssh splits an option's value at a space, so a path with one is quoted. */
+export const sshSocketOption = (socket: string): string => `ControlPath=${/\s/.test(socket) ? `"${socket}"` : socket}`;

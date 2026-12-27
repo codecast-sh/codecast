@@ -28,6 +28,7 @@ const TTL_BY_KIND: Record<string, number> = {
   "codecast/images": 30 * TEMP_TTL_MS,
   "codecast/files": 30 * TEMP_TTL_MS,
   agents: 30 * TEMP_TTL_MS,
+  tasks: 30 * TEMP_TTL_MS,
   level: 30 * TEMP_TTL_MS,
   "history-priorities": 30 * TEMP_TTL_MS,
 };
@@ -64,9 +65,9 @@ export function agentTempDir(kind: string): string {
   return dir;
 }
 
-/** Write a scratch file whose name stays the same, for this user alone, and return its path. */
+/** Write a scratch file whose name stays the same, for this user alone, and return its path. Sweeps its folder first. */
 export function writeAgentTempFile(kind: string, name: string, body: string, mode = TEMP_FILE_MODE): string {
-  const file = path.join(agentTempDir(kind), name);
+  const file = path.join(sweptTempDir(kind), name);
   fs.writeFileSync(file, body, { mode });
   return file;
 }

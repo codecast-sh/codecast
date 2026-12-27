@@ -33,6 +33,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { sshControlPath, sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
+import { sshSocketOption } from "../remote/sshSocket.js";
 import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
@@ -458,10 +459,10 @@ export async function ensureUp(
   // round trip is evicted: `-O exit` ends a HEALTHY master too, and with it
   // every transfer riding it (the daemon's mirror push died with a silent
   // exit 255 each time a spawn woke the same host, 2026-09-29).
-  const masterRunning = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "check", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" }).status === 0;
+  const masterRunning = spawnSync("ssh", ["-o", sshSocketOption(socket), "-O", "check", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" }).status === 0;
   if (masterRunning) {
-    const answered = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-o", "ControlMaster=no", "-o", "BatchMode=yes", sshDestination({ ...host, address: dial }), "true"], { timeout: 10_000, stdio: "ignore" }).status === 0;
-    if (!answered) spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "exit", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" });
+    const answered = spawnSync("ssh", ["-o", sshSocketOption(socket), "-o", "ControlMaster=no", "-o", "BatchMode=yes", sshDestination({ ...host, address: dial }), "true"], { timeout: 10_000, stdio: "ignore" }).status === 0;
+    if (!answered) spawnSync("ssh", ["-o", sshSocketOption(socket), "-O", "exit", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" });
   }
   // A host's first boot from a machine image streams its disk in from the
   // snapshot: cloud-init finished at 140s on 2026-09-29, past the old 150s.
@@ -481,7 +482,7 @@ export async function ensureUp(
          // Keepalives on the MASTER: without them a dead link is never
          // noticed and the socket stays wedged for ControlPersist's lifetime.
          "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-         "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
+         "-o", "ControlMaster=auto", "-o", sshSocketOption(socket), "-o", "ControlPersist=120",
          sshDestination({ ...host, address: dial }), "true"],
         { timeout: 60_000, stdio: "ignore" },
       );
@@ -539,7 +540,7 @@ export async function ensureUp(
  */
 function learnHostTailnet(host: CloudHost, dial: string, socket: string): TailnetRecord | undefined {
   const r = spawnSync("ssh", [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-    "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
+    "-o", "ControlMaster=auto", "-o", sshSocketOption(socket), "-o", "ControlPersist=120",
     sshDestination({ ...host, address: dial }), HOST_TAILNET_COMMAND], { encoding: "utf-8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] });
   return r.status === 0 ? readHostTailnet(r.stdout) : host.tailnet;
 }
@@ -549,7 +550,7 @@ function authorizeKey(host: CloudHost, dial: string, socket: string, publicKey: 
   const line = publicKey.trim();
   const quoted = `'${line.replace(/'/g, `'\\''`)}'`;
   const r = spawnSync("ssh", [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-    "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
+    "-o", "ControlMaster=auto", "-o", sshSocketOption(socket), "-o", "ControlPersist=120",
     sshDestination({ ...host, address: dial }),
     `mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && (grep -qxF ${quoted} ~/.ssh/authorized_keys || echo ${quoted} >> ~/.ssh/authorized_keys)`],
     { timeout: 20_000, stdio: "ignore" });
@@ -596,7 +597,7 @@ export async function reachableRemoteHost(
   return (await deps.sshReachable(pub)) ? pub : null;
 }
 
-const muxCheckArgs = (host: RemoteHost): string[] => ["-o", `ControlPath=${sshControlPath(host)}`, "-O", "check", sshDestination(host)];
+const muxCheckArgs = (host: RemoteHost): string[] => ["-o", sshSocketOption(sshControlPath(host)), "-O", "check", sshDestination(host)];
 
 const MASTER_LOST_HOLD_OFF_MS = 90_000;
 const NSC_RUNNING_TTL_MS = 10_000;

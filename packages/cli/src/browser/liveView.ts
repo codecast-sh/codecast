@@ -20,7 +20,7 @@ import { sshDestination, sshIdentity, type RemoteHost } from "../remote/session-
 import { HLS_PORT, NOVNC_PORT, RTSP_PORT, SCREEN_DISPLAY } from "./hostScreen.js";
 import { SHOT_TEMP_KIND } from "./shotFile.js";
 import { freePort } from "./instance.js";
-import { sshSocketPath } from "../remote/sshSocket.js";
+import { sshSocketOption, sshSocketPath } from "../remote/sshSocket.js";
 import { agentTempPath } from "../tempFiles.js";
 import { hostScreenUrl } from "@codecast/shared/contracts";
 
@@ -71,7 +71,7 @@ export async function ensureHostTunnel(
      "-o", "ConnectTimeout=20", "-o", "BatchMode=yes",
      "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
      "-o", "ExitOnForwardFailure=yes",
-     "-o", "ControlMaster=yes", "-o", `ControlPath=${socket}`, "-o", `ControlPersist=${TUNNEL_IDLE_SECONDS}`,
+     "-o", "ControlMaster=yes", "-o", sshSocketOption(socket), "-o", `ControlPersist=${TUNNEL_IDLE_SECONDS}`,
      "-f", "-N",
      ...remotePorts.flatMap((p, i) => ["-L", `127.0.0.1:${localPorts[i]}:127.0.0.1:${p}`]),
      target],

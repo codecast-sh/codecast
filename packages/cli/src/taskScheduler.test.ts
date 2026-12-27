@@ -1,7 +1,8 @@
 import { describe, it, expect, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { TRIGGER_STARVE_MS, buildRunLaunch, buildRunScript, startableDue, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
+import { TRIGGER_STARVE_MS, buildRunLaunch, startableDue, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
+import { buildRunScript } from "./triggerRunFiles.js";
 import { deviceId } from "./remote/device.js";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
 
@@ -256,7 +257,8 @@ describe("spawned run launch flags", () => {
       promptFile: "/tmp/p.txt", scriptFile: "/tmp/s.sh", accountPrefix: prefix,
     });
     const line = script.split("\n").find((l) => l.includes(" -p "))!;
-    expect(line.startsWith(`${prefix}claude -p "$(cat /tmp/p.txt)"`)).toBe(true);
+    expect(line.startsWith(`${prefix}claude -p "$run_prompt"`)).toBe(true);
+    expect(script).toContain('run_prompt="$(cat /tmp/p.txt)"');
   });
 
   it("leaves a codex run's launch alone", () => {

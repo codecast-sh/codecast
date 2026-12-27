@@ -22,6 +22,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isCdpAlive } from "./cdp.js";
 import { freePort } from "./instance.js";
 import { sshControlPath, sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
+import { sshSocketOption } from "../remote/sshSocket.js";
 
 /** The profile the remote browser uses. Never a copy of ours. `$HOME`, not
  *  `~`: a tilde after `--user-data-dir=` is not expanded, so Chrome took it
@@ -98,7 +99,7 @@ function sshArgs(host: RemoteHost): string[] {
     "-o", "ServerAliveInterval=15",
     "-o", "ServerAliveCountMax=3",
     "-o", "ControlMaster=auto",
-    "-o", `ControlPath=${socket}`,
+    "-o", sshSocketOption(socket),
     "-o", "ControlPersist=60",
   ];
 }

@@ -38,7 +38,7 @@ import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
 import { addHeld, blobHere, heldBackShell, heldElsewhere, heldIndexShell, heldOnTheWay, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
-import { sshSocketPath } from "./sshSocket.js";
+import { sshSocketOption, sshSocketPath } from "./sshSocket.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
 import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
@@ -109,14 +109,11 @@ export const sshCommandTo = (host: Pick<RemoteHost, "user" | "address" | "keyPat
 const rsyncShell = (host: RemoteHost): string => sshShell(sshBase(host));
 
 export function sshBase(host: RemoteHost): string[] {
-  // Keepalives make a dead connection an ERROR instead of a forever-hang: on a
-  // lossy mobile network a post-push ssh sat for 12 minutes mid-connection
-  // (execFileSync has no timeout here — a transfer's legitimate duration is
-  // unbounded, so the connection's own liveness check is the right guard).
-  // The control socket reuses the authenticated connection ensureUp parked
-  // (same path formula), so each transfer command skips the handshake dice on
-  // networks where one handshake was measured at 36 seconds.
-  const socket = sshControlPath(host);
+  // Keepalives make a dead connection an ERROR instead of a forever-hang: on a lossy mobile network a post-push ssh sat
+  // for 12 minutes mid-connection (execFileSync has no timeout here — a transfer's legitimate duration is unbounded, so
+  // the connection's own liveness check is the right guard). The control socket reuses the authenticated connection
+  // ensureUp parked (same path formula), so each transfer command skips the handshake dice on networks where one
+  // handshake was measured at 36 seconds.
   return [
     ...sshIdentity(host),
     "-o", "StrictHostKeyChecking=accept-new",
@@ -124,7 +121,7 @@ export function sshBase(host: RemoteHost): string[] {
     "-o", "ServerAliveInterval=15",
     "-o", "ServerAliveCountMax=4",
     "-o", "ControlMaster=auto",
-    "-o", `ControlPath=${socket}`,
+    "-o", sshSocketOption(sshControlPath(host)),
     "-o", "ControlPersist=120",
   ];
 }
@@ -281,8 +278,7 @@ export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath:
     repairRemoteOrigin(host, localCwd, remotePath);
     return;
   }
-  // Bundle every branch and tag; scp; clone on the remote.
-  // It holds the whole repository, so both ends keep it in a folder only their own user can enter.
+  // Bundle every branch and tag; scp; clone on the remote. Both ends keep it in a folder only their own user can enter.
   const localDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-bundle-"));
   const bundle = path.join(localDir, `codecast-bundle-${Date.now()}.bundle`);
   git(localCwd, ["bundle", "create", bundle, ...SENT_REFS]);

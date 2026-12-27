@@ -74,7 +74,7 @@ export async function signInPage(conn: CdpClient, sessionId: string, origin: str
 }
 
 /** After an `open`: sign this session's tab in when it shows a dev server of this machine's user. */
-export async function signInDevPage(o: PageCtx, args: string[], say: (line: string) => void): Promise<void> {
+export async function signInDevPage(o: PageCtx, args: string[], say: (line: string) => void, connect = connectToTab): Promise<void> {
   const typed = args.find((a) => !a.startsWith("--"));
   if (!typed) return;
   const url = typedUrl(typed);
@@ -82,12 +82,18 @@ export async function signInDevPage(o: PageCtx, args: string[], say: (line: stri
   const budget = signInBudgetMs();
   if (!secret || !budget) return;
   setStage("signing in to the dev page");
-  const at = await connectToTab(o);
-  if ("error" in at) return;
+  // The page is open by now, so nothing here may fail the open.
+  const failed = (why: string) => say(`the page is open, but signing in to it failed: ${why}`);
   try {
-    const outcome = await signInPage(at.conn, at.sessionId, new URL(url).origin, secret, budget);
-    if (outcome) say(outcome);
-  } finally {
-    at.conn.close();
+    const at = await connect(o);
+    if ("error" in at) return failed(at.error);
+    try {
+      const outcome = await signInPage(at.conn, at.sessionId, new URL(url).origin, secret, budget);
+      if (outcome) say(outcome);
+    } finally {
+      at.conn.close();
+    }
+  } catch (err) {
+    failed(err instanceof Error ? err.message : String(err));
   }
 }

@@ -18,7 +18,7 @@ const ASKS = /\bmayDelete\(|\bdropRecordFile(?:Async)?\(|!keep\b|!held\(\)/;
 
 /** Folders and files whose every deletion counts. A log opened with "w" is one too, and its file is here for it. */
 const AREAS = ["logRotation.ts", "supervision.ts", "statusSpool.ts", "envCases.ts", "daemon.ts", "run", "claudeSdk", "computer", "ciRun", "browser/engineReap.ts",
-  "imsg/service.ts", "tempFiles.ts", "tmux.ts", "lineDeployRunner.ts", "workflow/runResume.ts", "taskContextHook.ts", "workspace/dev.ts", "agents/runtime.ts", "browser/instance.ts", "sim/record.ts",
+  "imsg/service.ts", "tempFiles.ts", "triggerRunFiles.ts", "tmux.ts", "lineDeployRunner.ts", "workflow/runResume.ts", "taskContextHook.ts", "workspace/dev.ts", "agents/runtime.ts", "browser/instance.ts", "sim/record.ts",
   "agentReviewsHost.ts", "momentsHost.ts", "land/levelConflicts.ts", "cloud/placementProgress.ts", "checkBun.ts"];
 
 /** A clean-up by age, size or number names one of these on the deletion's line or the two above it. */

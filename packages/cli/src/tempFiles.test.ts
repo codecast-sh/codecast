@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  agentTempDir, agentTempPath, reuseTempFile, secureTempFile, sweepTempDir, tempTtlMs,
+  agentTempDir, agentTempPath, reuseTempFile, secureTempFile, sweepTempDir, tempTtlMs, writeAgentTempFile,
   TEMP_FILE_MODE, TEMP_SWEEP_MARKER, TEMP_TTL_MS,
 } from "./tempFiles.js";
 
@@ -138,7 +138,7 @@ describe("how long each kind is kept", () => {
   const at = (days: number) => ({ now: Date.now() + days * DAY });
   const put = (file: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "x"); return file; };
 
-  test.each(["codecast/images", "codecast/files", "agents", "level", "history-priorities"])("%s: 30 days, with no age named", (kind) => {
+  test.each(["codecast/images", "codecast/files", "agents", "tasks", "level", "history-priorities"])("%s: 30 days, with no age named", (kind) => {
     const dir = agentTempDir(kind);
     const file = put(path.join(dir, "a"));
     expect(tempTtlMs(dir)).toBe(30 * DAY);
@@ -156,6 +156,19 @@ describe("how long each kind is kept", () => {
     put(path.join(files, "up1", "a"));
     expect(sweepTempDir(images, at(31))).toBe(1);
     expect(sweepTempDir(files, at(31))).toBe(1);
+  });
+
+  test("writing a file of a fixed name removes the old ones beside it", () => {
+    const old = writeAgentTempFile("tasks", "old.txt", "x");
+    fs.rmSync(path.join(path.dirname(old), TEMP_SWEEP_MARKER));
+    const real = Date.now;
+    Date.now = () => real() + 31 * DAY;
+    try {
+      expect(fs.existsSync(writeAgentTempFile("tasks", "new.txt", "y"))).toBe(true);
+    } finally {
+      Date.now = real;
+    }
+    expect(fs.existsSync(old)).toBe(false);
   });
 
   test("a folder is as old as the newest file in it", () => {
