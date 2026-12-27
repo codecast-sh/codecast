@@ -9,7 +9,7 @@ import { repoAddendum } from "../decideCheck";
 import { validateWorkflow } from "./parser";
 import { foldFlow } from "@codecast/shared/contracts/flowPool";
 import { flowNodeOf, edgesOf } from "./flowGraphIn";
-import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
+import { BUILTIN_WORKFLOW_TEMPLATES, LINE_TEMPLATE_FILES } from "./templates";
 
 const graphWith = (gate: string) => parseWorkflowSource(`digraph g {
   start [shape=Mdiamond] exit [shape=Msquare]
@@ -60,6 +60,18 @@ describe("the base presenter", () => {
     expect(PRESENTER_BASE).toContain("post nothing");
     expect(PRESENTER_BASE).toContain("Every decision has a page.");
     expect(PRESENTER_BASE).not.toContain("decision with no page");
+  });
+
+  test("no presenting text removes a checkout or a branch: the screenshot checkout stays and is named in the report", () => {
+    const removal = /ws destroy|worktree (remove|prune)|land prune|branch\s+(-[dD]\b|--delete)|--force|reset --hard|git (clean|stash)|\brm -/;
+    for (const text of ["cast ws destroy --force shots", "git branch -D shots", "git worktree remove shots"]) expect(text).toMatch(removal);
+    for (const text of [PRESENTER_BASE, LINE_TEMPLATE_FILES["line/card_write.md"], LINE_TEMPLATE_FILES["prototype/present.md"]]) expect(text).not.toMatch(removal);
+    for (const file of ["line/card_write.md", "prototype/present.md"]) {
+      const words = LINE_TEMPLATE_FILES[file].replace(/\s+/g, " ");
+      expect(words).toMatch(/leave (the|each) checkout and its branch as they are/);
+      expect(words).toMatch(/Name (it|each) in your report's plain line/);
+      expect(words).toContain("a local database with invented records");
+    }
   });
 
   test("a repository's addendum is read after the base and before the line's own words", () => {
