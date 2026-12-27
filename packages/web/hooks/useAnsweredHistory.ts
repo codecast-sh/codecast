@@ -3,55 +3,27 @@
 // time, newest first (convex decisionTeamList.listAnsweredPage), and found by
 // their words (searchAnswered). Both land in sessionDecisions stamped with the
 // workspace, so the feed paints them from the store like any other row. Each
-// older page answers for the range of answer times it read: a row the store
-// holds there that the page did not send (no longer readable, reopened) goes.
-// What they read is held for this window (lib/decisions/answeredHeld), so the
-// live team feed, which drops every other answer past its week, leaves it.
+// older page answers for the rows it sent and the range of answer times it
+// scanned (lib/decisions/answeredReads). What they read is held for this window
+// (lib/decisions/answeredHeld), so the live team feed, which drops every other
+// answer past its week, leaves it.
 // The walk and a search's hits are this window's: they reset with the
 // workspace and the words.
 import { useCallback, useRef, useState } from "react";
 import { useConvex } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { ANSWERED_WINDOW_MS } from "@codecast/shared/contracts/answeredWindow";
-import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useDebounce } from "./useDebounce";
-import { holdAnswersSince, holdOlderAnswers } from "../lib/decisions/answeredHeld";
 import { useWatchEffect } from "./useWatchEffect";
+import { type AnsweredPage, type AnsweredWalk, applyOlderPage, applySearchPage, olderPageArgs, startWalk, walkReachedBack } from "../lib/decisions/answeredReads";
 
 /** Answers one read brings, back in time or for a search. */
 const PAGE = 25;
 /** Fewest letters a search sends to the server; shorter words still match what the store holds. */
 const MIN_SEARCH = 2;
 
-const answeredAt = (d: SessionDecisionItem) => d.resolved_at ?? d.created_at;
+type Walk = AnsweredWalk & { loading: boolean; failed: boolean };
 
-type Page = { page: SessionDecisionItem[]; isDone: boolean; continueCursor: string; reached?: number | null };
-
-/** What an older page vouches for: the workspace's answered rows from just after the oldest answer it read up to where
- *  the last page stopped; the last page vouches for everything older. Every answer it reads is past the queue feed's day,
- *  so one the viewer was asked (in_queue) is this page's too (contracts/answeredWindow). */
-export function olderPageScope(workspace: string, upper: { at: number; inclusive: boolean }, res: Pick<Page, "isDone" | "reached">) {
-  const lower = res.isDone ? -Infinity : res.reached ?? upper.at;
-  return (r: SessionDecisionItem) => {
-    if (r.team_workspace !== workspace || r.status !== "answered") return false;
-    const at = answeredAt(r);
-    return at > lower && (at < upper.at || (upper.inclusive && at === upper.at));
-  };
-}
-
-const CLOCK_OVERLAP_MS = 60 * 60 * 1000;
-
-type Walk = { workspace: string; before: number; cursor: string | null; upper: { at: number; inclusive: boolean }; done: boolean; loading: boolean; failed: boolean };
-
-const freshWalk = (workspace: string): Walk => {
-  // Held for the whole walk, so every page continues the same read; the live week starts here. What ages out of the
-  // week from here on stays held for this window, so the live feed's moving edge leaves no answer neither reads.
-  // An hour inside the week: the live feed's edge is the server's clock, this one the browser's, and a clock running
-  // behind would leave the answers between the two in neither read. A card both reads bring is one row by its id.
-  const before = Date.now() - ANSWERED_WINDOW_MS + CLOCK_OVERLAP_MS;
-  holdAnswersSince(workspace, before);
-  return { workspace, before, cursor: null, upper: { at: before, inclusive: false }, done: false, loading: false, failed: false };
-};
+const freshWalk = (workspace: string): Walk => ({ ...startWalk(workspace, Date.now()), loading: false, failed: false });
 
 /** Walk the workspace's answers back from the live week to its first, a page each call. */
 export function useAnsweredHistory(workspace: string | null): {
@@ -73,13 +45,10 @@ export function useAnsweredHistory(workspace: string | null): {
     if (!w || w.loading || w.done) return;
     const loading = { ...w, loading: true, failed: false };
     put(loading);
-    convex.query(api.decisionTeamList.listAnsweredPage, { workspace: w.workspace, before: w.before, paginationOpts: { numItems: PAGE, cursor: w.cursor } })
-      .then((res: Page) => {
+    convex.query(api.decisionTeamList.listAnsweredPage, olderPageArgs(w, PAGE))
+      .then((res: AnsweredPage) => {
         if (current.current !== loading) return; // the workspace changed while it read
-        holdOlderAnswers(res.page.map((r) => String(r._id)));
-        useInboxStore.getState().syncTable("sessionDecisions", res.page, { isDelta: true, pruneAbsentScope: olderPageScope(w.workspace, w.upper, res) });
-        const upper = res.isDone || res.reached == null ? w.upper : { at: res.reached, inclusive: true };
-        put({ ...w, cursor: res.continueCursor, upper, done: res.isDone, loading: false });
+        put({ ...applyOlderPage(w, res), loading: false, failed: false });
       })
       .catch((err: unknown) => {
         console.error("[answeredHistory] an older page failed", err);
@@ -94,7 +63,7 @@ export function useAnsweredHistory(workspace: string | null): {
     done: workspace ? w?.done ?? false : true,
     loading: w?.loading ?? false,
     failed: w?.failed ?? false,
-    reachedBack: !w || w.done ? -Infinity : w.upper.at,
+    reachedBack: walkReachedBack(w),
   };
 }
 
@@ -125,11 +94,9 @@ export function useAnsweredSearch(workspace: string | null): {
     const loading = { ...s, loading: true, failed: false };
     put(loading);
     convex.query(api.decisionTeamList.searchAnswered, { workspace: ws, query: words, paginationOpts: { numItems: PAGE, cursor: s.cursor } })
-      .then((res: Page) => {
+      .then((res: AnsweredPage) => {
         if (current.current !== loading) return; // other words were typed while it read
-        holdOlderAnswers(res.page.map((r) => String(r._id)));
-        if (res.page.length) useInboxStore.getState().syncTable("sessionDecisions", res.page, { isDelta: true });
-        put({ ...s, ids: new Set([...s.ids, ...res.page.map((r) => String(r._id))]), cursor: res.continueCursor, done: res.isDone, loading: false, failed: false });
+        put({ ...s, ids: new Set([...s.ids, ...applySearchPage(res)]), cursor: res.continueCursor, done: res.isDone, loading: false, failed: false });
       })
       .catch((err: unknown) => {
         console.error("[answeredSearch] search failed", err);

@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import { QUEUE_SYNC, teamFeedAnswersFor } from "../../hooks/useSyncSessionDecisions";
-import { olderPageScope } from "../../hooks/useAnsweredHistory";
+import { olderPageScope } from "../../lib/decisions/answeredReads";
 import { _releaseOlderAnswers, holdAnswersSince, holdOlderAnswers } from "../../lib/decisions/answeredHeld";
 
 const s = () => useInboxStore.getState() as any;
@@ -30,7 +30,7 @@ const teamSync = { isDelta: true, pruneAbsentScope: (r: any) => teamFeedAnswersF
 describe("an older answer the viewer was asked", () => {
   it("stays through the queue feed's push, which sends answers for a day only", () => {
     const before = now - 7 * DAY;
-    s().syncTable("sessionDecisions", [old], { isDelta: true, pruneAbsentScope: olderPageScope(WS, { at: before, inclusive: false }, { isDone: true, reached: old.resolved_at }) });
+    s().syncTable("sessionDecisions", [old], { isDelta: true, pruneAbsentScope: olderPageScope(WS, before, { page: [old] as any, isDone: true, continueCursor: "" }) });
     expect(s().sessionDecisions[OLD]).toBeDefined();
     s().syncTable("sessionDecisions", [{ _id: OPEN, status: "pending", in_queue: true, created_at: now, question: "q", options: [] }], QUEUE_SYNC);
     expect(s().sessionDecisions[OLD]).toBeDefined();
@@ -38,7 +38,7 @@ describe("an older answer the viewer was asked", () => {
 
   it("goes when the older page that brought it stops sending it", () => {
     const before = now - 7 * DAY;
-    const scope = olderPageScope(WS, { at: before, inclusive: false }, { isDone: true, reached: null });
+    const scope = olderPageScope(WS, before, { page: [], isDone: true, continueCursor: "" });
     s().syncTable("sessionDecisions", [old], { isDelta: true, pruneAbsentScope: scope });
     s().syncTable("sessionDecisions", [], { isDelta: true, pruneAbsentScope: scope });
     expect(s().sessionDecisions[OLD]).toBeUndefined();

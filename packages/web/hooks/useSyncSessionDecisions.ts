@@ -8,7 +8,7 @@ import { useWatchEffect } from "./useWatchEffect";
 import { useLineSpaceKeys } from "./useLineSpace";
 import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
 import { isParkedDecision } from "@codecast/shared/contracts/decisionPark";
-import { ANSWERED_WINDOW_MS, pastQueueDay } from "@codecast/shared/contracts/answeredWindow";
+import { mayBePastWeek, pastQueueDay } from "@codecast/shared/contracts/answeredWindow";
 import { olderAnswerHeld } from "../lib/decisions/answeredHeld";
 
 const api = _api as any;
@@ -62,7 +62,7 @@ export function useSyncTeamLineDecisions(workspaces: ReadonlyArray<string>) {
  *  older page or a search, or answered since the Answered view's walk started, which that walk's edge covers. */
 export const teamFeedAnswersFor = (r: SessionDecisionItem, workspace: string | null, now: number) =>
   !!workspace && r.team_workspace === workspace && ((r.in_queue === false && !r.asker_ended) || pastQueueDay(r, now))
-  && !(r.status === "answered" && (r.resolved_at ?? r.created_at) < now - ANSWERED_WINDOW_MS && olderAnswerHeld(String(r._id), workspace, r.resolved_at ?? r.created_at));
+  && !(r.status === "answered" && mayBePastWeek(r, now) && olderAnswerHeld(String(r._id), workspace, r.resolved_at ?? r.created_at));
 
 /** Feeder: every decision of one workspace (a team's or the viewer's own) the viewer may read, the Decisions page's
  *  Team view; its open line decisions come from useSyncTeamLineDecisions beside it. The feed answers for the rows it
