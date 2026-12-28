@@ -2,7 +2,6 @@ import { mutation, query, internalMutation, type MutationCtx } from "./functions
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
 import { retireSpentPark, withoutWaitingParks } from "./lib/parkedRetirement";
-import { setConversationSessionId } from "./lib/accessKeys";
 import { noteWriteCause } from "./lifecycleEvents";
 import { releaseQueuedRows } from "./pendingMessageWrites";
 import { v } from "convex/values";
@@ -273,6 +272,12 @@ export const registerManagedSession = mutation({
   },
 });
 
+/**
+ * Link a registered session to the conversation that already carries its id. Never the other way round: the `cast claude`
+ * wrapper, the only caller, took whichever transcript changed next for its own, and this wrote its id over a stranger's,
+ * whose commands then acted as another session (ct-120169). The daemon alone gives a conversation another id
+ * (conversations.updateSessionId). Wrappers of older releases stay around and catch the refusal.
+ */
 export const updateSessionConversation = mutation({
   args: {
     session_id: v.string(),
@@ -300,6 +305,8 @@ export const updateSessionConversation = mutation({
 
     await requireConversationExecution(ctx, authUserId, args.conversation_id);
     if (session.conversation_id) await requireConversationExecution(ctx, authUserId, session.conversation_id);
+    const conversation = await ctx.db.get(args.conversation_id);
+    if (conversation?.session_id !== session.session_id) throw new Error("The conversation belongs to another session ID");
 
     // Remove old sessions linked to this conversation to prevent duplicates
     const oldSessions = await ctx.db
@@ -316,15 +323,14 @@ export const updateSessionConversation = mutation({
     await ctx.db.patch(session._id, {
       conversation_id: args.conversation_id,
     });
-
-    const conversation = await ctx.db.get(args.conversation_id);
-    // Through the helper, so a temporary session keeps the id it leaves for its tombstones.
-    if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== session.session_id) {
-      await setConversationSessionId(ctx, conversation, session.session_id);
-    }
   },
 });
 
+/**
+ * Rename a registered session that has no conversation yet. The new id is the wrapper's guess (see above), so one that
+ * is known already is refused, and so is any for a session with a conversation: a stranger that started a moment ago is
+ * not known here yet, and its id would go to that conversation.
+ */
 export const updateManagedSessionId = mutation({
   args: {
     old_session_id: v.string(),
@@ -350,7 +356,7 @@ export const updateManagedSessionId = mutation({
       throw new Error("Unauthorized");
     }
 
-    if (session.conversation_id) await requireConversationExecution(ctx, authUserId, session.conversation_id);
+    if (session.conversation_id) throw new Error("The session already has a conversation");
 
     const target = await ctx.db.query("managed_sessions")
       .withIndex("by_session_id", (q: any) => q.eq("session_id", args.new_session_id))
@@ -359,18 +365,11 @@ export const updateManagedSessionId = mutation({
     const conversationAtTarget = await ctx.db.query("conversations")
       .withIndex("by_session_id", (q: any) => q.eq("session_id", args.new_session_id))
       .first();
-    if (conversationAtTarget && conversationAtTarget._id !== session.conversation_id) throw new Error("Session ID already registered");
+    if (conversationAtTarget) throw new Error("Session ID already registered");
 
     await ctx.db.patch(session._id, {
       session_id: args.new_session_id,
     });
-
-    if (session.conversation_id) {
-      const conversation = await ctx.db.get(session.conversation_id);
-      if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== args.new_session_id) {
-        await setConversationSessionId(ctx, conversation, args.new_session_id);
-      }
-    }
 
     return { found: true, updated: true };
   },
