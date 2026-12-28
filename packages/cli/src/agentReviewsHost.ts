@@ -238,20 +238,29 @@ const envOf = (raw: unknown): Record<string, string> => Object.fromEntries(Objec
 /** The product refused this review: it is not run, now or later. */
 export class ReviewRefused extends Error {}
 
+/** The gateway answered, but with an error for this subject: a try is spent, so one subject it can never open does not come back on every pass. */
+export class SubjectFailed extends Error {}
+/** Answers that speak of the product and not of the subject: the review waits its turn again and spends no try. */
+const UNAVAILABLE = [429, 502, 503, 504];
+
 /**
  * The env of one review's session, asked for as it starts. A moment's text
  * waits in the queue between its extraction and its review, and what the
  * product let out then it may not let out now (someone asked to be deleted),
  * so a gateway that names a `session` address is asked for the subject here:
  * it answers {"env": …}, laid over its own, or {"refused": "why"}. No answer,
- * or any other, starts nothing.
+ * or any other, starts nothing; an error that does not say the product is
+ * unavailable (UNAVAILABLE) is the subject's own (SubjectFailed).
  */
 export async function openSession(gateway: GatewayInfo, subject: string): Promise<Record<string, string>> {
   if (!gateway.session) return gateway.env;
   const resp = await fetch(gateway.session, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subject }), signal: AbortSignal.timeout(60_000) });
   const answer = (await resp.json().catch(() => null)) as { env?: unknown; refused?: unknown; error?: unknown } | null;
   if (typeof answer?.refused === "string") throw new ReviewRefused(answer.refused);
-  if (!resp.ok || !answer?.env || typeof answer.env !== "object") throw new Error(`the judge's gateway opened no session (${resp.status}${typeof answer?.error === "string" ? `: ${answer.error}` : ""})`);
+  if (!resp.ok || !answer?.env || typeof answer.env !== "object") {
+    const why = `the judge's gateway opened no session (${resp.status}${typeof answer?.error === "string" ? `: ${answer.error}` : ""})`;
+    throw UNAVAILABLE.includes(resp.status) ? new Error(why) : new SubjectFailed(why);
+  }
   return { ...gateway.env, ...envOf(answer.env) };
 }
 
@@ -603,7 +612,7 @@ export async function tickReviews(deps: ReviewsTickDeps): Promise<{ handed: numb
         continue;
       }
       deps.log(`[REVIEWS] ${claim.review}: could not start: ${message}`);
-      await deps.post("/cli/reviews/done", { device_id: deps.deviceId, review: claim.review, ok: false, error: `could not start on ${deps.deviceId}: ${message}`.slice(0, 500), retry: true }).catch(() => {});
+      await deps.post("/cli/reviews/done", { device_id: deps.deviceId, review: claim.review, ok: false, error: `could not start on ${deps.deviceId}: ${message}`.slice(0, 500), ...(err instanceof SubjectFailed ? {} : { retry: true }) }).catch(() => {});
     }
   }
   return { handed, started, running: held.length + started };
