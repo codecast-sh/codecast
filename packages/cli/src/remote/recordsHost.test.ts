@@ -8,6 +8,7 @@ import { mirrorHomeToHost, runMirrorTick } from "../cloud/mirror/push";
 import { startStandaloneMirror } from "../cloud/mirror/runner";
 import { mirrorForPrepare, readyHostHome, type ReadyHostHomeOptions } from "../cloud/prepare";
 import { syncChoice } from "../hosts/syncChoice";
+import { collectAgentAuthBundle } from "./agentAuth";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { credentialPushScript, replaceFromStdin } from "./credentialPush";
 import { functionBlock } from "../test-helpers/sourceRegion";
@@ -190,6 +191,32 @@ describe("the login copies", () => {
     expect((await copyAgentAuthToRemoteAsync(host, bundle)).said).toBe("the agent logins in step");
     expect(fs.readdirSync(there).sort()).toEqual([".claude", ".codecast"]);
     expect(fs.readdirSync(path.join(there, ".codecast"))).toEqual(["provider-keys.json"]);
+  });
+
+  test("an opt-in login pushed before the machine was kept for its records is not renewed there", async () => {
+    const token = (access: string) => {
+      const f = path.join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify({ token: { access_token: access, refresh_token: "made-up" } }));
+    };
+    const push = (host: RemoteHost) => copyAgentAuthToRemote(host, collectAgentAuthBundle({ home: process.env.HOME!, env: {}, userId: "U", deviceId: "D", logins: host.logins, withClaudeEnv: false }).bundle);
+    const arrived = () => fs.readFileSync(path.join(there, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), "utf-8");
+    const said = (reserved_for?: string) => async () => [{ ...row("i-1", reserved_for), shared_team_ids: [] }];
+    writeHosts([entry("i-1", { logins: { off: [], also: ["antigravity"] } })]);
+    token("first");
+    const [free] = await hostReservations(said());
+    const inHand = toRemoteHost(free!.host);
+    expect(push(inHand).pushed).toBe(true);
+    const before = arrived();
+    expect(before).toContain("first");
+    token("second");
+    push(await withReservation(inHand, said("records, until further notice")));
+    expect(arrived()).toBe(before);
+    push(toRemoteHost((await hostReservations(said("records, until further notice")))[0]!.host));
+    expect(arrived()).toBe(before);
+    // Free again, it is renewed.
+    push(toRemoteHost((await hostReservations(said()))[0]!.host));
+    expect(arrived()).toContain("second");
   });
 
   test("no provider keys here, or a trust entry for a moved session: nothing is sent at all", async () => {
