@@ -15,8 +15,7 @@ const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({ ...convexReact, useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }) }));
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "http://localhost/" });
-const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator });
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true });
 
 const { createRoot } = await import("react-dom/client");
 const { useConvexSync } = await import(`${import.meta.dir}/../useConvexSync.ts?fresh-typing`);
@@ -78,4 +77,18 @@ test("never waits past its cap while typing goes on", async () => {
   expect(applied.map((a) => a.value)).toEqual([7]);
   expect(applied[0].at - start).toBeLessThan(1500 + 50 + 450);
   await act(async () => { root.unmount(); });
+});
+
+test("a pointer press gives navigation time before applying a bulk feed", async () => {
+  // Let the preceding typing test's quiet window expire.
+  await sleep(500);
+  dom.window.dispatchEvent(new dom.window.Event("pointerdown"));
+  try {
+    await act(async () => root.render(<Feed value={10} />));
+    await act(async () => { await sleep(120); });
+    expect(applied).toEqual([]);
+    await act(async () => root.render(<Feed value={11} />));
+    await act(async () => { await sleep(500); });
+    expect(applied.map(a => a.value)).toEqual([11]);
+  } finally { await act(async () => root.unmount()); }
 });

@@ -21,7 +21,7 @@ import { convId, ME, messages, now, ownersRead, PRIORITIES_SESSIONS_AT, ROLE_ID,
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "switch-with-rail" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-selection-pointer" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -155,7 +155,7 @@ console.error = (...args: unknown[]) => { if (String(args[0]).includes("not wrap
 let rendered = new Map<string, number>();
 let mounted = new Map<string, number>();
 let lastCurrent = new WeakSet<object>();
-const typeName = (t: any) => typeof t === "string" ? null : t?.displayName || t?.name || t?.type?.displayName || t?.type?.name || null;
+const typeName = (t: any): string | null => typeof t === "string" ? null : t?.displayName || t?.name || (t?.type ? typeName(t.type) : null) || (t?.render ? typeName(t.render) : null);
 // A lazy component's elementType is the lazy wrapper, which has no name; its
 // type is the component it resolved to.
 const fiberName = (f: any) => typeName(f.elementType) ?? typeName(f.type);
@@ -179,12 +179,18 @@ const fiberName = (f: any) => typeName(f.elementType) ?? typeName(f.type);
     // PERF_COMMITS=1 logs what each commit rendered, for finding a commit
     // nothing on screen asked for.
     if (before && process.env.PERF_HOOKS) {
-      const find = (f: any): any => { const st = [f]; while (st.length) { const x = st.pop(); if (fiberName(x) === process.env.PERF_HOOKS && x.alternate) return x; if (x.child) st.push(x.child); if (x.sibling) st.push(x.sibling); } return null; };
+      const find = (f: any): any => { const st = [f]; while (st.length) { const x = st.pop(); if (fiberName(x) === process.env.PERF_HOOKS && x.alternate && x.memoizedState) return x; if (x.child) st.push(x.child); if (x.sibling) st.push(x.sibling); } return null; };
       const f = find(fiberRoot.current);
       if (f && f.flags & 1) {
         const changed: string[] = [];
         let a = f.memoizedState, b = f.alternate.memoizedState, i = 0;
-        while (a && b) { if (a.queue && a.memoizedState !== b.memoizedState) changed.push(`#${i}=${String(JSON.stringify(a.memoizedState) ?? a.memoizedState).slice(0, 60)}`); a = a.next; b = b.next; i++; }
+        while (a && b) {
+          if (a.queue && a.memoizedState !== b.memoizedState) {
+            const value = a.memoizedState;
+            changed.push(`#${i}=${value === null || typeof value !== "object" ? String(value).slice(0, 60) : Array.isArray(value) ? `Array(${value.length})` : "object"}`);
+          }
+          a = a.next; b = b.next; i++;
+        }
         const propsChanged = f.memoizedProps !== f.alternate.memoizedProps;
         console.log("hooks:", process.env.PERF_HOOKS, propsChanged ? "props" : "", changed.join(" ") || "(context/parent)");
       }
@@ -357,6 +363,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   const storeKeys = new Set<string>();
   const unsub = useInboxStore.subscribe((next: any, prev: any) => {
     storeWrites++;
+    if (process.env.PERF_WRITES) console.log("perf store write", Object.keys(next).filter((k) => next[k] !== prev[k]), new Error().stack);
     for (const k in next) if (next[k] !== prev[k]) storeKeys.add(k);
   });
   // DOM changes under the host and inside every shadow root (the diff viewer
@@ -401,16 +408,29 @@ async function conversationModules() {
 // visited once, over 2,000 sessions; a run switches until the last answer is on
 // screen. Ages count from the fixtures' instant: on the wall clock a minute
 // passing between paints rewrites every "Nm ago" (21 records became 27 and 31).
-async function setupSwitch(): Promise<Bench> {
+async function setupSwitch(withRail = false): Promise<Bench> {
   const [{ InboxConversation }, { RelativeTimeNow }] = await Promise.all([conversationModules(), import("../lib/conversationFormat")]);
   await seedStore(2000);
   const [a, b] = [convId(1), convId(2)];
   for (const id of [a, b]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
   mount();
   let current = a;
+  const { SessionListPanel } = await import("../components/GlobalSessionPanel");
+  function SwitchSurface() {
+    const id = useInboxStore(s => s.currentSessionId)!;
+    return <RelativeTimeNow.Provider value={now}>
+      <SessionListPanel activeSessionId={id} onSessionSelect={useInboxStore.getState().setCurrentSession} />
+      <InboxConversation sessionId={id} isIdle autoFocusInput={false} />
+    </RelativeTimeNow.Provider>;
+  }
+  if (withRail) {
+    useInboxStore.getState().setCurrentSession(a);
+    await render(<SwitchSurface />);
+  }
   const show = async (id: string) => {
     current = id;
-    await render(<RelativeTimeNow.Provider value={now}><InboxConversation sessionId={id} isIdle autoFocusInput={false} /></RelativeTimeNow.Provider>);
+    if (withRail) await act(async () => { useInboxStore.getState().setCurrentSession(id); });
+    else await render(<RelativeTimeNow.Provider value={now}><InboxConversation sessionId={id} isIdle autoFocusInput={false} /></RelativeTimeNow.Provider>);
     await until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `conversation ${id} to paint`);
   };
   await show(a);
@@ -551,6 +571,23 @@ async function setupInboxHeartbeat(modern = false, owners = false): Promise<Benc
   return {
     run: () => measure(async () => {
       await beat();
+      await settle();
+    }),
+    reset: () => settle(),
+  };
+}
+
+// A route-owned rail has an explicit active session. The inbox's separate
+// remembered pointer can move without changing this rail's selected row.
+async function setupInboxSelectionPointer(): Promise<Bench> {
+  const { show } = await inboxPanel(true);
+  useInboxStore.getState().setCurrentSession(convId(11));
+  useInboxStore.getState().setCurrentSession(convId(12));
+  await show();
+  let n = 12;
+  return {
+    run: () => measure(async () => {
+      await act(async () => { n = n === 12 ? 11 : 12; useInboxStore.getState().setCurrentSession(convId(n)); });
       await settle();
     }),
     reset: () => settle(),
@@ -698,11 +735,13 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
+  "switch-with-rail": () => setupSwitch(true),
   append: setupAppend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),
   "inbox-heartbeat-modern": () => setupInboxHeartbeat(true),
+  "inbox-selection-pointer": setupInboxSelectionPointer,
   "inbox-load-owners": () => setupInboxLoad(false, true),
   "inbox-heartbeat-owners": () => setupInboxHeartbeat(false, true),
   "inbox-owners-push": setupInboxOwnersPush,

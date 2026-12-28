@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { pendingDecisionConvIds } from "../decisionQueue";
-import { sessionAsk } from "../../hooks/useDecisionQueue";
+import { sessionAsk, sessionAskRows } from "../../hooks/useDecisionQueue";
 import { assignDecisions, escalateDecisions, passDecisions } from "../decisions/decisionBulk";
 import { useInboxStore } from "../../store/inboxStore";
 
@@ -13,6 +13,21 @@ const row = (id: string, extra: Record<string, any> = {}) => ({
 });
 
 describe("a priority card is not its session's ask", () => {
+  test("session readers share a table scan and follow edits and moves", () => {
+    let reads = 0;
+    const a = row("a"), b = row("b", { conversation_id: "c2" });
+    const decisions = { get a() { reads++; return a; }, get b() { reads++; return b; } } as any;
+    for (let i = 0; i < 20; i++) {
+      expect(sessionAskRows(decisions, "c1")).toEqual([a]);
+      expect(sessionAskRows(decisions, "c2")).toEqual([b]);
+    }
+    expect(reads).toBe(2);
+    const card = row("card", { priority_card: { v: 1 } });
+    const updated = { a: { ...a, status: "answered", conversation_id: "c2" }, card } as any;
+    expect(sessionAskRows(updated, "c1")).toEqual([]);
+    expect(sessionAskRows(updated, "c2")).toEqual([updated.a]);
+  });
+
   test("it lifts no session; the session's own ask still does", () => {
     expect([...pendingDecisionConvIds({ a: row("a", { priority_card: { v: 1 } }) } as any, "me")]).toEqual([]);
     expect([...pendingDecisionConvIds({ b: row("b") } as any, "me")]).toEqual(["c1"]);
