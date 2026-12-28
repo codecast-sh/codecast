@@ -217,8 +217,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/callRecordingRuns.ts:teammateName", named(1)],
   ["lib/forkedFromDetails.ts:forkedFromDetails", named(1)],
   ["lib/accountSpread.ts:accountOf", account(2)], // counts the machines on each login, on the server only
-  ["lib/accountSpread.ts:keptAccounts", account(1)],
-  ["lib/limitMarks.ts:accountAtLimit", account(3)],
+  ["lib/accountSpread.ts:keptAccounts", account(1)], // the logins kept for a person's own computers, compared on the server only
+  ["lib/limitMarks.ts:accountAtLimit", account(3)], // finds which login a limit message is about, on the server only
   ["lib/limitMarks.ts:markLimits", account(4)], // matches a login to its share rows, which get the time its limit ends
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
   ["lib/spawnAccount.ts:accountSpawnProblem", account(4)],
