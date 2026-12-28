@@ -1917,9 +1917,10 @@ function detectDefaultBranch(cwd: string): string {
   return "main";
 }
 
-// A station's name, fixed at spawn: the node and what it works on, so the row
-// reads on its own ("Prove · ct-42") instead of a title drawn from the
-// unattended preamble every station's prompt opens with. A station that
+// A station's name, fixed at spawn: the node and what it works on in words, so
+// the row reads on its own ("Prove · Advisor matching") instead of a title
+// drawn from the unattended preamble every station's prompt opens with. The
+// task's id is on the session's binding, never in its name. A station that
 // presents a decision is the session a person talks the fix over with, and its
 // title shows wherever they meet it (the inbox's decision card, the decision's
 // chat, its page's bar): it carries the problem's short name, the way a person
@@ -1929,9 +1930,10 @@ export function stationTitle(node: Pick<WorkflowNode, "id" | "label">, context: 
   if (presents && name) return name;
   const problem = context["task_title"]?.replace(/\s+/g, " ").trim();
   if (presents && problem) return problem.length > 100 ? `${problem.slice(0, 99).trimEnd()}…` : problem;
-  const subject = context["task_id"] || context["plan_id"] || context["goal"];
+  const subject = name || problem || context["goal"]?.replace(/\s+/g, " ").trim();
   const label = node.label || node.id;
-  return subject ? `${label} · ${subject.slice(0, 80)}` : label;
+  if (!subject) return label;
+  return `${label} · ${subject.length > 80 ? `${subject.slice(0, 79).trimEnd()}…` : subject}`;
 }
 
 // The failure path for a bound task (the-line.md L4). A hand that handed off
