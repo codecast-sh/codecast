@@ -4,6 +4,7 @@ import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } fro
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
+import { resumeClaim } from "./resumeClaim.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
 import { FLEET_GATE_ACCOUNT, trackSwitchQueue, untrackSwitchQueue, waitingForRestart, type FleetState } from "./ccFleetState.js";
 import { paneOnCurrentFleet, type LiveClaudeSession } from "./ccLiveGate.js";
@@ -81,6 +82,7 @@ function harness() {
     accountLifecycleGate: gate, resumeInFlight, resumeInFlightStarted, resumeSessionCache,
     hibernationInFlight, expectedHibernationExits, lastResumeAt: new Map<string, number>(),
     RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000,
+    resumeClaim,
     swapHeld: (id: string) => state.swapping.has(id),
     backendSwitchHeld: () => false,
     claudeSdkBackend: null, resumedAs: (id: string) => id,
@@ -129,7 +131,14 @@ function harness() {
     sendHeartbeat: async () => {},
     trackSwitchQueue, untrackSwitchQueue,
     pushCredentialToRemoteHosts: async () => {}, maintainCcUsageSnapshots: async () => {},
-    maintainCodexUsageSnapshot: async () => {},
+    codexUsageRefreshInFlight: false,
+    switchCodexAccount: (name: string, request: { from: string }) => {
+      if (request.from !== "current@example.org") throw new Error("stale request");
+      events.push("codex:" + name);
+    },
+    settleCodexMain: async () => { events.push("settled"); },
+    pushAgentAuthToRemoteHosts: async () => { events.push("push"); },
+    maintainCodexUsageSnapshot: async () => { events.push("meters"); },
   };
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(`
     ${ownedSource}
@@ -148,6 +157,19 @@ function harness() {
   };
   return { ...runtime, switchContinues, gate, state, hooks, events, resumeInFlight, resumeInFlightStarted, resumeSessionCache, hibernationInFlight, expectedHibernationExits };
 }
+
+test("Codex switch settles the server, pushes the new login and leaves continuation to the next check", async () => {
+  const h = harness();
+  const request = { profile: "next", from: "current@example.org", to: "next@example.org" };
+  const stale = await h.switchAccount({ codex_switch: { ...request, from: "old@example.org" } });
+  expect(stale.error).toBe("stale request");
+  expect(h.events).toEqual([]);
+  const out = await h.switchAccount({ codex_switch: request, continue_blocked: false });
+  expect(out.error).toBeUndefined();
+  expect(JSON.parse(out.result!)).toEqual({ switched: "next" });
+  expect(h.events).toEqual(["codex:next", "settled", "push", "meters"]);
+  expect(h.state.account).toBe("old");
+});
 
 test("account switch proceeds once Claude has spawned, without waiting for the prompt", async () => {
   const h = harness(), ready = deferred();
@@ -365,6 +387,20 @@ for (const refusal of ["lifecycle", "owner", "reservation"] as const) {
     } finally { parked.resolve(); }
   });
 }
+
+test("a resume that waited on another asks again whether the session still belongs here", async () => {
+  const h = harness();
+  const answers: boolean[] = [];
+  h.hooks.launch = async (...args) => {
+    const claim = (args[6] as { claim: { mayStart(): Promise<boolean> } }).claim;
+    answers.push(await claim.mayStart());
+    h.state.owner = "other-live-device";
+    answers.push(await claim.mayStart());
+    return false;
+  };
+  await h.resume("moved", "", {}, undefined, "conv", "claude", { userInitiated: true });
+  expect(answers).toEqual([true, false]);
+});
 
 test("an initial refusal does not wait for credentials, while explicit user resume retains its bypass", async () => {
   const h = harness(), release = await h.gate.acquireSwitch();

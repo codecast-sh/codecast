@@ -4107,6 +4107,8 @@ program
     "renamed session. Works on any session you can see in the feed (your own,\n" +
     "or one shared with a team you're in). With one argument, renames the\n" +
     "CURRENT session.\n\n" +
+    "The title is read alone in a list: say what the work is, with no task or\n" +
+    "session ids in it.\n\n" +
     "Examples:\n" +
     "  cast rename jx7c6zk \"Decide: dedupe policy for cold sends\"\n" +
     "  cast rename \"Fix flaky auth test\"     # current session"
@@ -4846,6 +4848,55 @@ accountsCmd
 const codexAccountsCmd = accountsCmd
   .command("codex")
   .description("Codex (ChatGPT) account actions");
+
+codexAccountsCmd.command("add")
+  .description("Sign in to another ChatGPT account without changing the active login")
+  .option("--device-auth", "sign in using a device code")
+  .action(async (options: { deviceAuth?: boolean }) => {
+    const { isRemoteDevice } = await import("./remote/device.js");
+    if (isRemoteDevice()) throw new Error("Add accounts on the primary machine that supplies this login");
+    const { enrollCodexLogin } = await import("./codexAccounts.js");
+    const files = await import("node:fs");
+    const home = files.mkdtempSync((await import("node:os")).tmpdir() + "/codex-login-");
+    try {
+      const login = spawnSync("codex", ["login", ...(options.deviceAuth ? ["--device-auth"] : [])], {
+        stdio: "inherit", env: { ...process.env, CODEX_HOME: home },
+      });
+      if (login.status !== 0) throw new Error("Codex sign-in did not complete");
+      console.log("Saved Codex account", enrollCodexLogin(files.readFileSync(home + "/auth.json", "utf8")));
+    } finally {
+      files.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+codexAccountsCmd.command("list")
+  .description("List saved ChatGPT logins on this machine")
+  .action(async () => {
+    const { activeCodexProfileName, readProfileIndex } = await import("./codexAccounts.js");
+    const active = activeCodexProfileName();
+    for (const [name, meta] of Object.entries(readProfileIndex().profiles)) {
+      console.log(name === active ? "*" : " ", name, meta.email ?? "", meta.plan ?? "", meta.reserved_for ?? "");
+    }
+  });
+
+codexAccountsCmd.command("reserve <name>")
+  .description("Keep a saved Codex account out of automatic switching")
+  .option("--for <purpose>", "job that needs this account", "reserved")
+  .option("--clear", "return the account to rotation")
+  .action(async (name: string, options: { for: string; clear?: boolean }) => {
+    const { reserveCodexProfile } = await import("./codexAccounts.js");
+    reserveCodexProfile(name, options.clear ? undefined : options.for);
+    console.log(name, options.clear ? "returned to rotation" : "reserved");
+  });
+
+codexAccountsCmd.command("use <name>")
+  .description("Switch the machine login to a saved ChatGPT account")
+  .action(async (name: string) => {
+    const { switchCodexAccount } = await import("./codexAccounts.js");
+    const { isRemoteDevice } = await import("./remote/device.js");
+    if (isRemoteDevice()) throw new Error("Switch Codex on the primary machine that supplies this login");
+    console.log("Active Codex account", switchCodexAccount(name));
+  });
 
 function creditExpiryNote(at: number | null): string {
   if (!at) return "";
@@ -14424,11 +14475,14 @@ roleGroup
   .argument("<handle>", "@handle, or-N, or id")
   .argument("<message>", stdinText("What to say"))
   .option("--team <name|id>", "Team workspace")
+  .option("--human", "Count a message you wrote as yours when piping output")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, message: string, options: any) => {
     const role_id = await resolveRoleId(handle, options.team);
     const from_session = callingSession();
-    const result = await cliPost("/cli/role/wake", { role_id, message, from_session });
+    const { source } = workOriginStamp({ sessionId: from_session ?? null, human: options.human, stdoutIsTTY: !!process.stdout.isTTY });
+    const automated = !from_session && source === "agent";
+    const result = await cliPost("/cli/role/wake", { role_id, message, from_session, ...(automated ? { automated } : {}) });
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
     printSendResult(result, console.log, { target: result.short_id, label: `@${handle.replace(/^@/, "")} ${c.dim}(${result.short_id})${c.reset}`, fromSession: !!from_session });
   });
@@ -16019,7 +16073,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--channel <#name|id>", "The team channel a chat_message trigger watches (required with --on chat_message; cast chat channels lists them). Checked when saved")
   .option("--page <slug|url|path>", "The published page a page_state trigger watches (required with --on page_state; cast publish watch is the short form). Checked when saved")
   .option("--collection <names>", "With --page: only these state collections, comma-separated (default: every one you can read)")
-  .option("--title <title>", stdinText("Short title (defaults to first 60 chars of prompt)"))
+  .option("--title <title>", stdinText("Short title: what it does in plain words, no ids (defaults to first 60 chars of prompt)"))
   // Accepted so old snippets still parse; it captures nothing.
   .addOption(new Option("--context <mode>").hideHelp())
   .option("--safe", "Read-only: a spawned run gets write tools removed and state-changing commands blocked. A run that continues an existing session inherits that session's rules instead.")
@@ -17614,7 +17668,7 @@ const work = program
 work
   .command("create")
   .description("Create a new work item")
-  .argument("<title>", stdinText("Task title, or one title per line for a bulk decomposition"))
+  .argument("<title>", stdinText("Task title: the work in plain words, ids in the description. One title per line for a bulk decomposition"))
   .option("--team <name|id|personal>", "Workspace to file it in: a team, or personal (default: the session's team, else the directory's mapping)")
   .option("-d, --description <text>", stdinText("Description"))
   .option("-t, --type <type>", "Type: task, feature, bug, chore", choiceOption(["task", "feature", "bug", "chore"]), "task")

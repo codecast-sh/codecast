@@ -168,6 +168,18 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(read(".netrc")).toBe("newer");
   });
 
+  test("an older grant can switch accounts only on a host this sender manages", () => {
+    config("U");
+    const login = (account_id: string, last_refresh: string) =>
+      file("~/.codex/auth.json", JSON.stringify({ tokens: { account_id }, last_refresh }), Date.parse(last_refresh));
+    const recent = login("A", "2026-09-07T11:00:00Z");
+    const older = login("B", "2026-09-07T09:00:00Z");
+    expect(run({ files: [recent] }).outcome.files).toBe(1);
+    expect(run({ files: [login("A", "2026-09-07T09:00:00Z")] }).outcome.files).toBe(0);
+    expect(run({ files: [older] }).outcome.files).toBe(1);
+    expect(JSON.parse(read(".codex/auth.json")).tokens.account_id).toBe("B");
+  });
+
   test("a host ~/.codex/auth.json with a NEWER last_refresh is kept and reported; an older one is replaced", () => {
     config("U");
     // Pushed by this device earlier (the stamp says so), then refreshed on the host.
