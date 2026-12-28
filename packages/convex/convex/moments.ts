@@ -37,6 +37,7 @@ import { agentJudgeFields, judgeInputs } from "./momentsSchema";
 import { judgeRunRow, liveBodyKey, momentRefs, momentView, readKeptBody } from "./lib/momentBody";
 import { putChunk } from "./lib/replayChunks";
 import { deleteHeldObjects } from "./lib/replayWrites";
+import { letGo } from "./lib/momentText";
 import type { ModelCallResult } from "@codecast/shared/contracts/modelCall";
 import { linesSince, renderExpectations, type ExpectationsVersion } from "@codecast/shared/contracts/expectations";
 import {
@@ -333,11 +334,10 @@ export const markReady = internalMutation({
     const m = await ctx.db.get(args.moment_id);
     if (!m || m.status !== "extracting") {
       // The row is gone (an opted-out person's recording took it while the extraction uploaded), or another hand back settled the claim: a body no row names would never go.
-      if (m?.body_key !== args.body_key) await deleteHeldObjects(ctx, [args.body_key]);
+      if (m) await letGo(ctx, m._id, [args.body_key]);
+      else await deleteHeldObjects(ctx, [args.body_key]);
       return false;
     }
-    // Read again: nothing names the earlier body once this one stands, and a kept one never expires.
-    if (args.body_key && m.body_key !== args.body_key) await deleteHeldObjects(ctx, [m.body_key]);
     await ctx.db.patch(m._id, {
       status: "ready",
       who: args.who,
@@ -353,6 +353,8 @@ export const markReady = internalMutation({
       rejudge_lines: undefined,
       updated_at: Date.now(),
     });
+    // Read again: nothing names the earlier body once this one stands, and a kept one never expires.
+    if (args.body_key) await letGo(ctx, m._id, [m.body_key]);
     // The bucket's own rule deletes at 30 days: a shorter keep is ended here.
     if (args.body_key && args.body_expires_at && args.body_expires_at < args.extracted_at + MOMENT_LIMITS.retention_ms) {
       await ctx.scheduler.runAt(args.body_expires_at, internal.moments.endKeep, { moment_id: m._id, body_key: args.body_key });
@@ -361,12 +363,12 @@ export const markReady = internalMutation({
   },
 });
 
-/** A moment's stored text deleted; its row stays, with what was found on it. */
+/** A moment's stored text let go (lib/momentText.ts), and nothing reads it from here on; its row stays, with what was found on it. */
 export async function dropMomentText(ctx: any, momentId: Id<"moments">): Promise<void> {
   const moment: Doc<"moments"> | null = await ctx.db.get(momentId);
-  if (!moment?.body_key) return;
-  await ctx.db.patch(moment._id, { body_key: undefined, body_expires_at: undefined });
-  await deleteHeldObjects(ctx, [moment.body_key]);
+  if (!moment) return;
+  if (moment.body_key) await ctx.db.patch(moment._id, { body_key: undefined, body_expires_at: undefined });
+  await letGo(ctx, moment._id, [moment.body_key]);
 }
 
 /** A body's keep is over, reviewed or not, and whether or not its row still names it (prune unhooks an expired one first). A later reading's body has its own. */
@@ -374,7 +376,7 @@ export const endKeep = internalMutation({
   args: { moment_id: v.id("moments"), body_key: v.string() },
   handler: async (ctx, args) => {
     if ((await ctx.db.get(args.moment_id))?.body_key === args.body_key) await dropMomentText(ctx, args.moment_id);
-    else await deleteHeldObjects(ctx, [args.body_key]);
+    else await letGo(ctx, args.moment_id, [args.body_key]);
   },
 });
 
@@ -750,7 +752,7 @@ export const bodyForCli = action({
  * Daily: a 30-day body past its days is gone from R2 (the lifecycle rule on
  * moments-30d/), so its row stops pointing at it; a kept body has no expiry
  * and is never touched. A moment no extractor ever took, or one that failed,
- * is dropped after 30 days. Judge runs stay.
+ * is dropped after 30 days, unless its row names copies set aside. Judge runs stay.
  */
 export const prune = internalMutation({
   args: {},
@@ -766,6 +768,7 @@ export const prune = internalMutation({
     for (const status of ["waiting", "failed", "skipped"] as const) {
       const stale = await ctx.db.query("moments").withIndex("by_status_due", (q: any) => q.eq("status", status).lte("due_at", now - STALE_MS)).take(500);
       for (const m of stale) {
+        if (m.aside_keys?.length) continue;
         await ctx.db.delete(m._id);
         dropped++;
       }

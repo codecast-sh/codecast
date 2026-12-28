@@ -369,7 +369,7 @@ export function publishedFor<T extends { source?: string }>(files: readonly T[],
 /** Where moment bodies live: on the extractor's host (the default, nothing leaves it to storage) or in codecast. */
 export const MOMENT_STORAGES = ["host", "codecast"] as const;
 
-/** How long codecast keeps a source's bodies: 30 days (the default), for as long as the moment exists, or until its agent reviews are over (24 hours at most). */
+/** How long codecast keeps a source's bodies: 30 days (the default), for as long as the moment exists, or until its agent reviews are over (24 hours at most). The server refuses review while it deletes no stored text (convex lib/momentText.ts). */
 export const MOMENT_RETENTIONS = ["30d", "keep", "review"] as const;
 
 /**
