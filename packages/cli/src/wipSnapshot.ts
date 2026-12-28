@@ -46,6 +46,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { repoHeld } from "./fetchHold.js";
+import { gitCommonDir } from "./gitFetch.js";
+import { fetchWipRef, pushKeepingOlder, type WipPush } from "./wipKeep.js";
 import { runWipPush } from "./wipPush.js";
 import { remoteReaders } from "./remoteReaders.js";
 import { blobHere, heldBetween, heldSpecs, treeWithHeldOf } from "./snapshotFiles.js";
@@ -299,6 +302,9 @@ async function isPartialClone(cwd: string): Promise<boolean> {
  * out of the remote's GC. An older push still running cannot undo a newer one:
  * the remote refuses an update whose ref moved after the push read it.
  *
+ * In a held repository the older snapshots are no such waste: there the push
+ * keeps what it would drop under a name of its own (wipKeep.ts).
+ *
  * Never to a repository that can be read without signing in, nor to one whose
  * server does not say (`staysLocal`): the hidden ref is readable by everyone
  * who can fetch the repo.
@@ -319,7 +325,7 @@ export async function pushWipSnapshot(
     /** The question asked of the remote's server, for tests. */
     fetchImpl?: typeof fetch;
   },
-): Promise<{ ok: boolean; error?: string; permanent?: boolean; cannotFinish?: boolean; staysLocal?: boolean }> {
+): Promise<WipPush> {
   if (!opts.conversationIds.length) return { ok: true };
   const readers = await remoteReaders(cwd, opts.remote, opts.fetchImpl);
   if (readers !== "signed_in") {
@@ -331,24 +337,29 @@ export async function pushWipSnapshot(
   // git then reads origin's version of each changed file as a delta base, and
   // after a soft reset or a squash the clone never had those.
   const partial = await isPartialClone(cwd);
+  const push = async (args: string[], refspecs: string[]): Promise<WipPush> => {
+    const { code, stderr, timedOut } = await runWipPush([
+      "-C", cwd,
+      ...(partial ? ["-c", "push.negotiate=true"] : []),
+      ...GIT_PUSH,
+      ...args,
+      ...(partial ? ["--no-thin"] : []),
+      opts.remote,
+      ...refspecs,
+    ], { env: { ...(opts.env ?? process.env), ...NO_LAZY_FETCH }, timeoutMs: opts.timeoutMs });
+    if (timedOut) return { ok: false, error: "push did not finish in time and was stopped", cannotFinish: true };
+    if (code === 0) return { ok: true };
+    const error = (stderr.replace(/^warning: lazy fetching disabled.*\n/gm, "").trim() || `git push ended with ${code ?? "a signal"}`).slice(0, 300);
+    return { ok: false, error, permanent: isPermanentPushFailure(error), cannotFinish: /eof before pack header|promisor remote/.test(stderr) };
+  };
+  const refs = new Map(opts.conversationIds.map((id) => [id, wipRef(id)]));
+  if (await repoHeld(cwd, (await gitCommonDir(cwd)) ?? cwd)) return pushKeepingOlder(cwd, { remote: opts.remote, refs, sha: opts.sha, env: opts.env }, push);
   // One invocation carrying every session's refspec. Sessions sharing a
   // checkout share the snapshot commit (the message has no per-session
   // trailer), so this is a single object upload plus N cheap ref updates —
   // one network round trip instead of N. On this machine that is ~50 sessions
   // collapsing to 6 repos.
-  const { code, stderr, timedOut } = await runWipPush([
-    "-C", cwd,
-    ...(partial ? ["-c", "push.negotiate=true"] : []),
-    ...GIT_PUSH,
-    "--force",
-    ...(partial ? ["--no-thin"] : []),
-    opts.remote,
-    ...opts.conversationIds.map((id) => `${opts.sha}:${wipRef(id)}`),
-  ], { env: { ...(opts.env ?? process.env), ...NO_LAZY_FETCH }, timeoutMs: opts.timeoutMs });
-  if (timedOut) return { ok: false, error: "push did not finish in time and was stopped", cannotFinish: true };
-  if (code === 0) return { ok: true };
-  const error = (stderr.replace(/^warning: lazy fetching disabled.*\n/gm, "").trim() || `git push ended with ${code ?? "a signal"}`).slice(0, 300);
-  return { ok: false, error, permanent: isPermanentPushFailure(error), cannotFinish: /eof before pack header|promisor remote/.test(stderr) };
+  return push(["--force"], [...refs.values()].map((ref) => `${opts.sha}:${ref}`));
 }
 
 /** A file a push would upload larger than this is not read for known values: a credential sits in a config file, not a dump. */
@@ -514,7 +525,7 @@ async function restoreFromRemote(cwd: string, opts: RestoreOptions): Promise<Res
   if (readers === "anyone") return null;
   if (readers !== "signed_in") return { notRestored: `the remote holds a snapshot of it at ${ref}, but did not say whether it still takes new ones, so this one may be old` };
   // Fetch into the same ref name locally so the object is reachable and named.
-  if ((await askAgain(() => gitTry(cwd, ["fetch", "--force", opts.remote, `${ref}:${ref}`]), (a) => a === null, pauses)) === null) {
+  if ((await askAgain(() => fetchWipRef(cwd, opts.remote, opts.conversationId).then(() => true, () => null), (a) => a === null, pauses)) === null) {
     return { notRestored: `the remote holds a snapshot of it at ${ref}, but it could not be fetched` };
   }
 
