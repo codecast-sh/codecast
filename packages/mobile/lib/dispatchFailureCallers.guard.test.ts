@@ -28,6 +28,7 @@ const NOT_A_STORE_WRITE: Record<string, [number, string]> = {
   "components/VaultFence.tsx": [1, "revealing a value is a Convex action"],
   "components/accounts/SignInSteps.tsx": [2, "reading the pasted code, and the sign-in's own mutation"],
   "components/auth/CertificateField.tsx": [1, "opening the picked certificate on the phone"],
+  "components/auth/ConnectAccount.tsx": [1, "connecting an existing account is Convex mutations of its own"],
   "components/calls/CallNotesBlock.tsx": [1, "the clipboard"],
   "components/calls/CallThread.tsx": [1, "the call thread's own mutation"],
   "components/calls/GuestDoor.tsx": [2, "the guest link's own mutations"],
