@@ -108,7 +108,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["calls.ts:getRoomKnocks", named(1)],
   ["calls.ts:invite", named(2)],
   ["calls.ts:sweepMissedInvite", named(1)],
-  ["ccAccountsShared.ts:accountSpawnProblem", account(4)],
   ["ccAccountsShared.ts:activeCodexProfile", account(2)],
   ["ccAccountsShared.ts:activeTokenProfile", account(2)],
   ["ccAccountsShared.ts:claudeSignedOut", account(1)],
@@ -218,6 +217,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/callRecordingRuns.ts:teammateName", named(1)],
   ["lib/forkedFromDetails.ts:forkedFromDetails", named(1)],
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
+  ["lib/spawnAccount.ts:accountSpawnProblem", account(4)],
   ["lib/recoveryRecord.ts:recoveryDecision", account(4)], // the switch notice names the logins to the device's owner only
   ["lib/conversationBasics.ts:attachSenderIdentities", named(1)],
   ["lib/commentSessionInfo.ts:taskCommentsWithSessionInfo", named(1)],

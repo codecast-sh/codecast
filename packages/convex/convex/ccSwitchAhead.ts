@@ -12,7 +12,7 @@ import {
   resolveDeviceProfile,
   type AutoSwitchProfile,
 } from "./ccAccountsShared";
-import { headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
+import { DAEMON_COMMAND_TTL_MS, headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
 
 // Switch-ahead thresholds: the fleet moves off an account while its windows
 // still have room, before Claude Code's grace window (at 100%) and its
@@ -34,6 +34,12 @@ export const SWITCH_AHEAD_COOLDOWN_MS = 3 * 60 * 1000;
 // drain, and an unmeasured meter ranks behind every known percent, so the
 // loop was leaving the account they picked for one at 80%.
 export const MANUAL_TARGET_HOLD_MS = 2 * 60 * 60 * 1000;
+// How long that switch can still be on its way: the daemon command expires
+// after DAEMON_COMMAND_TTL_MS, and the heartbeat after it reports the account.
+// Past this, a machine on another account was moved again or never moved, and
+// waiting for the old target only stops its recovery (three hosts moved again
+// after a banner press left their sessions parked for over an hour, 2026-12-28).
+export const MANUAL_SWITCH_FLIGHT_MS = 2 * DAEMON_COMMAND_TTL_MS;
 
 type ManualTargetInput = {
   now: number;
@@ -70,7 +76,7 @@ export function holdsManualTarget(input: ManualTargetInput): boolean {
  *  email yet. The meter still describes the account they are leaving, so it
  *  must not pick the next hop, and it must not resume sessions there. */
 export function awaitsManualTarget(input: ManualTargetInput): boolean {
-  if (!manualSwitchFresh(input)) return false;
+  if (!manualSwitchFresh(input) || input.now - input.lastActionAt! > MANUAL_SWITCH_FLIGHT_MS) return false;
   return input.decision!.target_email !== input.fleetEmail;
 }
 

@@ -10500,7 +10500,7 @@ async function executeRemoteCommand(
     error = err instanceof Error ? err.message : String(err);
   }
 
-  if (command === "start_session" && result && !error) (await import("./accountStartHold.js")).recordAccountStart(JSON.parse(commandArgs || "{}").conversation_id, null); // up: a saved start is spent
+  if (command === "start_session" && result && !error) result = (await import("./accountStartHold.js")).startUp(commandArgs, result);
 
   // The outcome, beside the "Executing command" line. Bodies are logged only
   // for session lifecycle commands: other results can carry tokens.
