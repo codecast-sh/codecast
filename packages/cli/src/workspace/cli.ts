@@ -28,7 +28,7 @@ import { MANIFEST_REL_PATH, mergeManifests } from "./resolver.js";
 import { readVerifyCommand, runVerifyCommand } from "./verify.js";
 import { locateWorkspace, readState, recordWorkspaceSession } from "./contract.js";
 import { DISK_FULL_EXIT, DiskFullError } from "../diskFull.js";
-import { DestroyRefused, takeKeptNotices } from "./destroyGuard.js";
+import { DestroyRefused, keptNotices } from "./destroyGuard.js";
 import { registerArchiveCommands } from "./archiveCli.js";
 import { publishWorktrees } from "../worktreeMirror.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
@@ -398,7 +398,7 @@ export function registerWorkspaceCommand(program: Command): void {
       // repository (a change flow's, say) looks in each, as `cast ws path` does.
       const here = findRepoRoot();
       const repoRoot = readState(here, name) ? here : locateWorkspace([here, ...linkedCheckouts(here)], name)?.root ?? here;
-      printKeptNotices(repoRoot);
+      printKeptNotices(repoRoot, true);
       const how = await destroyWorkspace(repoRoot, name, { despiteRuns: opts.despiteRuns, force: opts.force, say: (line) => console.log(line) }).catch((err: Error) => {
         console.error(`destroy ${err instanceof DestroyRefused ? "" : "failed: "}${err.message}`);
         process.exit(1);
@@ -428,7 +428,8 @@ export function registerWorkspaceCommand(program: Command): void {
     .description("List all tracked workspaces")
     .action(() => {
       const repoRoot = findRepoRoot();
-      printKeptNotices(repoRoot);
+      // Over ssh, from a script or an agent nobody may be reading: the notice stays for a person at a terminal.
+      printKeptNotices(repoRoot, !!process.stderr.isTTY);
       const list = listWorkspaces(repoRoot);
       if (list.length === 0) {
         console.log("(no workspaces)");
@@ -665,7 +666,7 @@ function printPickup(p: ResolvedPickup): void {
 }
 
 /** Trees a destroy kept, because they changed in the minutes before their delete, told to a person who asked from no session. */
-function printKeptNotices(repoRoot: string): void {
-  const notices = takeKeptNotices(repoRoot);
+function printKeptNotices(repoRoot: string, mayTake: boolean): void {
+  const notices = keptNotices(repoRoot, mayTake);
   if (notices) console.error(notices);
 }

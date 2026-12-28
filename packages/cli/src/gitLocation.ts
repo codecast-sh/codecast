@@ -10,10 +10,16 @@ export function repoCheckoutRoot(commonDir: string | undefined, toplevel: string
   return root && checkoutOfMoveClone(root);
 }
 
+/**
+ * One read from a checkout, never writing its index: GIT_OPTIONAL_LOCKS=0 keeps `git status` from it, and `git diff`
+ * heeds only diff.autoRefreshIndex. With that off, a patch still leaves out a file that was only touched, but
+ * --name-only, --name-status and --raw would name it.
+ */
 export function execGitIn(projectPath: string, args: string): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile("git", args.split(" "), {
+    execFile("git", ["-c", "diff.autoRefreshIndex=false", ...args.split(" ")], {
       cwd: projectPath,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
       encoding: "utf-8",
       maxBuffer: 10 * 1024 * 1024,
       timeout: 60_000,

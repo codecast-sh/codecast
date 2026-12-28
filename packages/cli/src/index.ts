@@ -13444,7 +13444,7 @@ program
 
     if (options.auto) {
       try {
-        const statusOutput = execSync("git status --porcelain", {
+        const statusOutput = execSync("git --no-optional-locks status --porcelain", {
           encoding: "utf-8",
           stdio: ["pipe", "pipe", "ignore"],
         }).trim();
