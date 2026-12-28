@@ -9,11 +9,10 @@ import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 import { whichBin } from "./proc.js";
 import { probeDaemonPid, processStartedAtMs } from "./daemonPid.js";
 import { shellWords } from "@codecast/shared/contracts/shellWords";
+import { holdsAny, spellings } from "./workspace/treePolicy.js";
 
-const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 function inside(tree: string, candidate: string): boolean {
-  if (!path.isAbsolute(candidate)) return false;
-  return [candidate, real(candidate)].some(p => { const rel = path.relative(tree, p); return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); });
+  return path.isAbsolute(candidate) && holdsAny(tree, [candidate]);
 }
 function readJson(file: string): any {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); }
@@ -37,7 +36,7 @@ export interface LaunchPathDeps {
 /** A reason to keep the tree, including an unreadable dependency record. No saved session names are logged. */
 export async function launchPathKeepReason(tree: string, deps: LaunchPathDeps = {}): Promise<string | null> {
   if (!fs.existsSync(tree)) return null;
-  tree = real(tree);
+  const names = (text: string) => spellings(tree).some(t => text.includes(`${t}${path.sep}`));
   const configDir = deps.configDir ?? defaultConfigDir();
   try {
     const { cmd, prefixArgs } = resolveCastInvocation();
@@ -50,7 +49,7 @@ export async function launchPathKeepReason(tree: string, deps: LaunchPathDeps = 
       let text: string;
       try { const buf = Buffer.alloc(65536); text = buf.subarray(0, fs.readSync(fd, buf)).toString("utf8"); }
       finally { fs.closeSync(fd); }
-      if (text.startsWith("#!") && (text.includes(`${tree}${path.sep}`) || shellWords(text).some(p => inside(tree, p)))) return "the installed cast launcher starts from it";
+      if (text.startsWith("#!") && (names(text) || shellWords(text).some(p => inside(tree, p)))) return "the installed cast launcher starts from it";
     }
     const daemonPid = Number((() => { try { return fs.readFileSync(path.join(configDir, "daemon.pid"), "utf8"); } catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return "0"; throw err; } })());
     let oldDaemon = false;
@@ -63,7 +62,7 @@ export async function launchPathKeepReason(tree: string, deps: LaunchPathDeps = 
         const current = stamp?.pid === daemon.pid && Number.isFinite(started) && stamp.startedAt === started;
         oldDaemon = !current || stamp.freshWrapper !== true;
         const argv = current && Array.isArray(stamp.argv) ? stamp.argv : shellWords(daemon.command);
-        if (argv.some((p: string) => inside(tree, p)) || daemon.command.includes(`${tree}${path.sep}`)) return "the running daemon starts from it";
+        if (argv.some((p: string) => inside(tree, p)) || names(daemon.command)) return "the running daemon starts from it";
       }
     }
     const saved = readJson(path.join(deps.sdkDir ?? sdkHostDir(), "conversations.json"));

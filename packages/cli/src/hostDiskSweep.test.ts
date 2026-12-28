@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 
 function world() {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-"));
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-")));
   const repo = path.join(work, "repo");
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
@@ -266,6 +266,23 @@ test("a clean workspace a live session acquired, or a process works in, stays; o
   expect(r.released).toEqual([done]);
   expect([fs.existsSync(acquired), fs.existsSync(busy), fs.existsSync(done)]).toEqual([true, true, false]);
 }, 60_000);
+
+test("a work folder reached through a symlink: a tree a session, a process or a command line uses under its real name stays", async () => {
+  const { work, repo } = world();
+  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const link = `${work}-link`;
+  fs.symlinkSync(work, link);
+  const tree = path.join(repo, ".codecast", "worktrees", "a");
+  const listed = path.join(link, "repo", ".codecast", "worktrees", "a");
+  git(repo, "worktree", "add", "-q", "-b", "codecast/a", tree);
+  const sweep = (use: { session?: string[]; cwds?: string[]; args?: string[] } = {}) =>
+    sweepHostDisk({ workDir: link, inUsePaths: use.session ?? [], processCwds: async () => use.cwds ?? [], processArgs: async () => use.args ?? [], log: () => {} });
+  expect(await sweep({ session: [path.join(tree, "packages")] })).toEqual({ released: [], kept: [] });
+  expect(await sweep({ cwds: [tree] })).toEqual({ released: [], kept: [{ path: listed, reason: "a running process sits in it" }] });
+  expect(await sweep({ args: [`bun ${tree}/line.ts`] })).toEqual({ released: [], kept: [{ path: listed, reason: "a running process names a path in it" }] });
+  expect(fs.existsSync(tree)).toBe(true);
+  expect((await sweep()).released).toEqual([listed]);
+});
 
 test("a deploy target's kept tree stays while no deploy runs in it, so the next send needs no checkout and install", async () => {
   const { work } = world();

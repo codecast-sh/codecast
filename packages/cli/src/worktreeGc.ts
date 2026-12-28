@@ -52,7 +52,7 @@ import { execFileAsync } from "./proc.js";
 import { fetchRemote, waitAtMost } from "./gitFetch.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
-import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
+import { heldReason, refuseHeld, holdsAny } from "./workspace/treePolicy.js";
 import { treeGitDir } from "./land/hold.js";
 import { runSide, type SnapshotResult } from "./cloud/syncSide.js";
 import { MERGED_REF_PREFIX, worktreeMatchesMergedBack } from "./mergeBack.js";
@@ -496,7 +496,7 @@ export async function releaseSessionMadeWorktrees(
     const name = path.basename(tree);
     const reason = heldReason(tree) ?? (!cwds
       ? "could not read which processes sit in it"
-      : cwds.some((c) => c === tree || c.startsWith(`${tree}/`)) ? "a running process sits in it" : await contentKeepReason(tree, repoRoot));
+      : holdsAny(tree, cwds) ? "a running process sits in it" : await contentKeepReason(tree, repoRoot));
     if (reason) {
       out.push({ action: "kept", name, path: tree, reason });
       continue;

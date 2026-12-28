@@ -83,7 +83,7 @@ export function readTreePolicy(): TreePolicy | { unreadable: string } {
 const within = (p: string, dir: string) => p === dir || p.startsWith(dir === "/" ? dir : `${dir}/`);
 
 /** `p` as written and with the symlinks of whatever part of it exists resolved. */
-function spellings(p: string): string[] {
+export function spellings(p: string): string[] {
   const full = path.resolve(p);
   for (let at = full; ; at = path.dirname(at)) {
     try {
@@ -96,6 +96,12 @@ function spellings(p: string): string[] {
 
 /** `p` with the symlinks of whatever part of it exists resolved, so two ways to write one path compare equal. */
 export const realSpelling = (p: string): string => spellings(p).at(-1)!;
+
+/** Whether any of `paths` is `dir` or under it, however each is written: a Mac's temp folder is /var/… and /private/var/…. */
+export function holdsAny(dir: string, paths: readonly string[]): boolean {
+  const dirs = spellings(dir);
+  return paths.some((p) => [p, ...spellings(p)].some((at) => dirs.some((d) => within(at, d))));
+}
 
 /**
  * Why nothing may touch `target`, a tree or folder, or null when the never-touch list does not cover it. `ownFiles`: the

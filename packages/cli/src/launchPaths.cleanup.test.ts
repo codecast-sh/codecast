@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
+import { launchPathKeepReason } from "./launchPaths.js";
 import { releaseTree } from "./worktreeGc.js";
 import { pruneTree } from "./land/prune.js";
 import type { TreeReport } from "./land/scan.js";
@@ -60,4 +61,17 @@ test("GC still releases an unused folder", async () => {
   save({ cwd: root, executable: "/usr/bin/claude" });
   await releaseTree(root, tree);
   expect(fs.existsSync(tree)).toBe(false);
+});
+test("a checkout reached through a symlink keeps the folder of a saved executable that is not there now, whichever name was saved", async () => {
+  const link = `${root}-link`;
+  fs.symlinkSync(root, link);
+  const linked = path.join(link, path.relative(root, tree));
+  try {
+    for (const [asked, savedAt] of [[linked, tree], [tree, linked]]) {
+      save({ cwd: root, executable: path.join(savedAt!, "claude") });
+      expect(await launchPathKeepReason(asked!)).toBe("a saved session executable is in it");
+    }
+  } finally {
+    fs.unlinkSync(link);
+  }
 });

@@ -41,7 +41,7 @@ import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
-import { heldReason, readTreePolicy } from "./workspace/treePolicy.js";
+import { heldReason, holdsAny, readTreePolicy, realSpelling, spellings } from "./workspace/treePolicy.js";
 import { removeAtLowPriority, sayKept, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX, worktreeRoots } from "./workspace/trash.js";
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -52,21 +52,22 @@ async function git(cwd: string, args: string[]): Promise<string> {
 const isRepo = (dir: string) => fs.existsSync(path.join(dir, ".git"));
 /** Whether `p` is a directory now: one listed a moment ago may be gone, since runs and acquires remove worktrees while a sweep reads. */
 const isDir = (p: string) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const inUse = (dir: string, paths: readonly string[]) => paths.some((p) => p === dir || p.startsWith(`${dir}/`));
 
 /**
- * Whether a command line names `dir` or a path under it, as an argument or
+ * Whether a command line names `dir` or a path under it, however it is written, as an argument or
  * inside one (`--root=<dir>/x`). A tmux server keeps the command line of the
  * client that started it (`new-session -c <dir>`) for as long as it lives, so
  * it names nothing it uses; its panes count by their own working directories.
  */
 function namesPath(cmd: string, dir: string): boolean {
   if (/^(?:\S*\/)?tmux(?:\s|$)/.test(cmd)) return false;
-  for (let at = cmd.indexOf(dir); at >= 0; at = cmd.indexOf(dir, at + 1)) {
-    const next = cmd.charAt(at + dir.length);
-    if (next === "" || next === "/" || /[\s"']/.test(next)) return true;
-  }
-  return false;
+  return spellings(dir).some((name) => {
+    for (let at = cmd.indexOf(name); at >= 0; at = cmd.indexOf(name, at + 1)) {
+      const next = cmd.charAt(at + name.length);
+      if (next === "" || next === "/" || /[\s"']/.test(next)) return true;
+    }
+    return false;
+  });
 }
 
 /** Why a move clone must stay, or null when it may go. */
@@ -107,7 +108,7 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
   // Who uses `wt` at this moment, asked just before it goes.
   const usedNow = async (repo: string, wt: string): Promise<string | null> => {
     const live = (await opts.readLive?.()) ?? { inUsePaths, liveSessionIds };
-    if (inUse(wt, live.inUsePaths)) return "a live session sits in it";
+    if (holdsAny(wt, live.inUsePaths)) return "a live session sits in it";
     return workspaceUseReason(repo, wt, { ...opts, ...live, processCwds: () => read().catch(() => null), processArgs: () => readArgs().catch(() => null) }, startedAt);
   };
   opts = { ...opts, processCwds: () => (cwds ??= read().catch(() => null)), processArgs: () => (args ??= readArgs().catch(() => null)) };
@@ -134,7 +135,7 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
       await sweepCheckout(dir);
       continue;
     }
-    if (inUse(dir, opts.inUsePaths)) continue;
+    if (holdsAny(dir, opts.inUsePaths)) continue;
     const held = heldReason(dir);
     if (held) {
       result.kept.push({ path: dir, reason: held });
@@ -163,20 +164,20 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
 
 /** Why a worktree is in use, a live session sitting in it included, or null. */
 export async function worktreeUse(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
-  return inUse(wt, opts.inUsePaths) ? "a live session sits in it" : workspaceUseReason(repo, wt, opts, startedAt);
+  return holdsAny(wt, opts.inUsePaths) ? "a live session sits in it" : workspaceUseReason(repo, wt, opts, startedAt);
 }
 
 /** Why a worktree no live session sits in is still in use, or null. */
 async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
   const { listStates } = await import("./workspace/contract.js");
-  const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
+  const state = listStates(repo).find((s) => realSpelling(s.path) === realSpelling(wt));
   // Kept between a target's deploys so a send needs no checkout and install (deployAtCommit.ts keptTree).
   if (state?.purpose?.kind === "deploy-tree") return "a deploy target's kept tree";
   if (state && Date.parse(state.updatedAt) > startedAt) return "set up or changed since the sweep began";
   if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";
   const cwds = await opts.processCwds?.();
   if (cwds === null) return "could not read which processes sit in it";
-  if (cwds && inUse(wt, cwds)) return "a running process sits in it";
+  if (cwds && holdsAny(wt, cwds)) return "a running process sits in it";
   const args = await opts.processArgs?.();
   if (args === null) return "could not read which processes name it";
   if (args?.some((cmd) => namesPath(cmd, wt))) return "a running process names a path in it";
@@ -190,7 +191,7 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   for (const name of names) {
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
-    if (!isDir(wt) || !isRepo(wt) || inUse(wt, opts.inUsePaths)) continue;
+    if (!isDir(wt) || !isRepo(wt) || holdsAny(wt, opts.inUsePaths)) continue;
     const using = await workspaceUseReason(repo, wt, opts, startedAt).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
     if (using) {
       result.kept.push({ path: wt, reason: using });
