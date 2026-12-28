@@ -46,7 +46,7 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
+import { checkConversationAccess, resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
 import { resumeConversationSession } from "./daemonCommandUtils";
@@ -441,6 +441,14 @@ export async function applyPatches(
         // it silently drops and the reconcile resurrects their dismiss forever.
         if (!permitted && doc && table === "conversations") {
           permitted = await isSessionOwner(ctx, doc._id as Id<"conversations">, userId);
+        }
+        // A session's name is shared metadata: a teammate who reads it may
+        // rename it, the bar `cast rename` holds (conversations.cliRenameSession).
+        // Only the name: anything else in the patch stays the owner's.
+        if (!permitted && doc && table === "conversations" && typeof safe.title === "string" && safe.title.trim()
+          && await checkConversationAccess(ctx, userId, doc as Doc<"conversations">) === "team") {
+          for (const k of Object.keys(safe)) if (k !== "title" && k !== "title_is_custom") delete safe[k];
+          permitted = true;
         }
         if (!permitted) continue;
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;

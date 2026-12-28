@@ -134,6 +134,9 @@ import type { WorkbenchSnapshot } from "../store/workbench";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { getLabelColor, DEFAULT_LABELS } from "../lib/labelColors";
 import { toast } from "sonner";
+import { isPinned } from "../lib/sidebarPins";
+import { isSessionPick, sessionPicks, sessionPickTitle, type SessionPickMode } from "../lib/paletteSessionPicks";
+import { handOffSessionToPhone } from "./menus/HandoffToDeviceItem";
 import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
 import { gestureToast } from "../store/undoStack";
 import { counted } from "../store/undo/labels";
@@ -257,7 +260,7 @@ function withRelationIcon<T extends { task?: RelationTask }>(item: T): T & { ico
   return { ...item, icon: v.icon, color: v.color };
 }
 
-type ActionMode = "device" | "snooze" | "rename" | "character" | "project" | "project_status" | "deadline" | "trigger_cancel" | "trigger_delete" | "session_delete" | "status" | "priority" | "labels" | "assign" | "type" | "plan_status" | "agent_run" | "agent_switch" | "agent_fork" | "agent_handoff" | "bucket" | "model" | "view" | "parent" | "blocker" | "related" | "layout_save" | "layout_update" | "layout_rename" | "layout_delete";
+type ActionMode = SessionPickMode | "device" | "snooze" | "rename" | "character" | "project" | "project_status" | "deadline" | "trigger_cancel" | "trigger_delete" | "session_delete" | "status" | "priority" | "labels" | "assign" | "type" | "plan_status" | "agent_run" | "agent_switch" | "agent_fork" | "agent_handoff" | "bucket" | "model" | "view" | "parent" | "blocker" | "related" | "layout_save" | "layout_update" | "layout_rename" | "layout_delete";
 
 // Modes that act on the WORKSPACE rather than on selected rows: they open with
 // no target and show no entity header. Everything else needs something picked.
@@ -649,6 +652,7 @@ export function ActionSubmenu({
 
   const items = useMemo(() => {
     const q = search.toLowerCase();
+    if (isSessionPick(mode)) return target ? sessionPicks(mode, target).filter((item) => item.label.toLowerCase().includes(q)) : [];
     if (mode === "snooze") return [...SNOOZE_CHOICES.map((item) => ({ ...item, icon: Clock })), { key: "d", label: "Pick date…", icon: CalendarDays }].filter((item) => item.label.toLowerCase().includes(q));
     // A character is picked by typing what sets the face apart (or a name to give them), so
     // the whole set is one keystroke away without a grid to arrow around.
@@ -911,6 +915,7 @@ export function ActionSubmenu({
   const selectItem = useCallback((index: number) => {
     const item = items[index] as any;
     if (!item) return;
+    if (isSessionPick(mode)) { item.run(); onClose(); return; }
     if (mode === "character") {
       const store = useInboxStore.getState();
       const ids = targets.map((t) => t._id);
@@ -1283,6 +1288,7 @@ export function ActionSubmenu({
   }, [highlightIndex]);
 
   const modeLabel =
+    isSessionPick(mode) ? sessionPickTitle(mode) :
     mode === "character" ? "Pick a face, or type a name…" :
     mode === "snooze" ? "Snooze session for…" :
     mode === "rename" ? "Enter a new name…" :
@@ -2344,7 +2350,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     if (!targets.length) return;
     const target = targets[0] as any;
 
-    if (["device", "snooze", "status", "priority", "labels", "assign", "type", "plan_status", "agent_run", "agent_switch", "agent_fork", "agent_handoff", "rename", "project", "project_status", "deadline", "trigger_cancel", "trigger_delete", "session_delete", "bucket", "model", "parent", "blocker", "related", "character"].includes(actionKey)) {
+    if (isSessionPick(actionKey) || ["device", "snooze", "status", "priority", "labels", "assign", "type", "plan_status", "agent_run", "agent_switch", "agent_fork", "agent_handoff", "rename", "project", "project_status", "deadline", "trigger_cancel", "trigger_delete", "session_delete", "bucket", "model", "parent", "blocker", "related", "character"].includes(actionKey)) {
       setActionSearch("");
       setEnteredViaRoot(true);
       setActionMode(actionKey as ActionMode);
@@ -2435,6 +2441,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       if (actionKey === "session_parent") { navigate(`/conversation/${session.parent_conversation_id}`); return; }
       if (actionKey === "session_branch") { void copyToClipboard(session.git_branch || "").then(() => toast.success("Branch copied")); closePalette(); return; }
       if (actionKey === "session_files") { navigate(filesHref({ localPath: session.project_path || session.git_root, device: session.owner_device_id })); return; }
+      if (actionKey === "session_phone") { handOffSessionToPhone(session._id); closePalette(); return; }
+      if (actionKey === "session_unread") {
+        for (const t of targets) state.markSessionUnread(t._id);
+        toast.success("Marked unread");
+        if (targets.length > 1) useInboxSelection.getState().clear();
+        closePalette();
+        return;
+      }
       const each: Record<string, (id: string) => void> = {
         session_restore: (id) => state.restoreSession(id),
         // The teardown rides the hide transition server side (dispatch.applyPatches);
@@ -2489,7 +2503,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     return `${targets.length} ${targetType}s selected`;
   }, [targets, target, targetType, hasTargets]);
 
-  const actions = [...paletteActions(targetType, targets, currentUser?._id, chatOn, identityPrefs), ...(targetType === "session" && target && targets.length === 1 ? getPaletteSessionCommands(target._id) : [])];
+  // The pick lists with something to pick: a session in the only workspace
+  // its person has offers no move.
+  const offeredPicks = useMemo(() => new Set<string>(
+    open && targetType === "session" && target && targets.length === 1
+      ? (["session_workspace", "session_priority", "session_notify", "session_recap"] as const).filter((m) => sessionPicks(m, target).length > 0)
+      : [],
+  ), [open, target, targets, targetType]);
+  const actions = [...paletteActions(targetType, targets, currentUser?._id, chatOn, identityPrefs, (id) => isPinned(useInboxStore.getState(), "session", id)).filter((a) => !isSessionPick(a.key) || offeredPicks.has(a.key)), ...(targetType === "session" && target && targets.length === 1 ? getPaletteSessionCommands(target._id) : [])];
 
   const rootTaskStatuses = useTeamTaskStatusList(target?.team_id);
   const pinnedAgents = usePinnedAgentIds();
