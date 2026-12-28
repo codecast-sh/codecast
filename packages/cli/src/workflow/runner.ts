@@ -11,7 +11,7 @@ import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
-import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, liveHandFinished, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
+import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, liveHandFinished, PIN_TAIL, pinIsLastWord, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
 import { isStopped, keepsStops, notShownGone, stopAndProve, stoppedBySomebody } from "./handStop.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { cliCall } from "./cliCall.js";
@@ -895,6 +895,18 @@ async function waitOnStation(
     const waiting = await taskWaiting((route, body) => cliCall(options, route, body), options.taskId);
     if (waiting && clock.park()) console.log(`${c.dim}  ${shortId}: its task waits (${waiting}); the node's clock stops until it clears${c.reset}`);
   };
+  // Whether a hand that reads done still stands on its dormant pin; null when that could not be read. Its row reads so
+  // for a moment when codecast restarts under a parked hand, and a changed status alone is nothing new: a pin the run
+  // has seen it wait on stands until its transcript moves (heldDormant), and one the run has not, as when its runner was
+  // started again, stands unless a turn began after it (ct-120442). A hand that ended a further turn without pinning
+  // again is what a done read with an old dormant pin meant before that, and still settles.
+  let heldPinAt: unknown;
+  const standsOnPin = async (pinAt: unknown): Promise<boolean | null> => {
+    if (heldDormant) return true;
+    if (typeof pinAt !== "number" || pinAt === heldPinAt) return false;
+    const read = await cliCall(options, "/cli/read", { conversation_id: conversationId, tail: PIN_TAIL });
+    return read ? pinIsLastWord(Array.isArray(read.messages) ? read.messages : [], pinAt) : null;
+  };
   let over: string | null = null;
   while (!(over = watch.over())) {
     await new Promise(r => setTimeout(r, handPollIntervalMs(Date.now() - startMs, options.pollIntervalMs)));
@@ -1069,6 +1081,7 @@ async function waitOnStation(
       : undefined;
     // A row that reads dormant on the hand's own dormant pin is the wait it declared, held as the settled read is (below).
     if (restPin?.status === "dormant" && !row.awaiting_input && !row.blocked_on) {
+      heldPinAt = restPin.at;
       await holdDormant(row);
       continue;
     }
@@ -1121,9 +1134,18 @@ async function waitOnStation(
       person = { at: pinned?.at, count: row.message_count ?? 0, shown: true, task: true };
       continue;
     }
-    if (!subject && pinned?.status === "dormant" && (state !== "done" || asleepOnItsWait(row, pinned.status)) && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
-      await holdDormant(row);
-      continue;
+    // A pin that cannot be read, of a hand the run has seen wait on one, leaves it waiting.
+    if (!subject && (pinned ? pinned.status === "dormant" : heldDormant) && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
+      const stands = state !== "done" || asleepOnItsWait(row, "dormant") || (!(dark && answered) && await standsOnPin(pinned?.at));
+      if (stands === null) {
+        askedOnce = false;
+        continue;
+      }
+      if (stands) {
+        if (pinned) heldPinAt = pinned.at;
+        await holdDormant(row);
+        continue;
+      }
     }
     // Quiet alone, with no status and nothing the session declared, is no answer yet (UnjudgedHand).
     if (noStatusYet && !["done", "dormant", "blocked"].includes(pinned?.status)) {

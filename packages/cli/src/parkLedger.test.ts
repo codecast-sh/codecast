@@ -10,7 +10,7 @@ const ledgerFile = () => {
   dirs.push(dir);
   return path.join(dir, "parked-sessions.json");
 };
-// How every version up to 1.1.736 reads the file.
+// How every version before the park times reads the file.
 const readByOlderVersion = (file: string) => {
   const raw: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
   return (Array.isArray(raw) ? raw : []).filter((id) => typeof id === "string");
