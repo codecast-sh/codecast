@@ -6,6 +6,7 @@
 
 import { isClaudeAutoContinueLine, localAgentClient } from "@codecast/shared/contracts";
 import type { AgentClientId, LivenessVerdict } from "@codecast/shared/contracts";
+import { isAntigravityLoginScreen, isCursorLoginScreen } from "./agentLoginScreens.js";
 import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, COMPOSER_CARET_ROW, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseSelectDialog } from "./interactivePrompt.js";
 
 // Codex's working-directory picker, as the TUI renders it (0.153):
@@ -184,13 +185,6 @@ export function isCursorTrustDialog(text: string): boolean {
   return !/Trusting workspace|Cursor Agent|→ /.test(after.slice(after.search(/\[q\]\s*Quit/i) + 1));
 }
 
-// cursor-agent's signed-out splash ("Press any key to log in..."). Any key
-// starts a browser login nobody at the web can finish, so the pane is held,
-// never typed into, until the machine's cursor-agent is logged in again.
-export function isCursorLoginScreen(text: string): boolean {
-  return /Press any key to log in/i.test(text);
-}
-
 // Codex's signed-out screen, drawn when its login can no longer refresh
 // (codex 0.167/0.169, MacBook-Pro-2, 2026-11-14):
 //
@@ -219,21 +213,6 @@ export function isCodexLoginScreen(text: string): boolean {
 //   Waiting for approval…
 export function isGrokLoginScreen(text: string): boolean {
   return /Approve in your browser to finish signing in/i.test(text);
-}
-
-// Antigravity's signed-out start (agy 1.6.4, jx72p2qh 2026-12-24):
-//
-//   Welcome to the Antigravity CLI. You are currently not signed in.
-//   Select login method:
-//   > 1. Continue with Google
-//     2. Use enterprise SSO
-//     ↑/↓ Navigate · enter Select
-//
-// A numbered menu with its cursor on a row, so it read as a question for a
-// person. Its footer must be the last thing on the pane: an agent that quotes
-// this screen has its own composer painted below.
-export function isAntigravityLoginScreen(text: string): boolean {
-  return /You are currently not signed in\.\s+Select login method:[^\S\n]*\n[\s\S]{0,600}Navigate · enter Select\s*$/.test(text);
 }
 
 /** Which agent's own login screen the pane shows, or null. */

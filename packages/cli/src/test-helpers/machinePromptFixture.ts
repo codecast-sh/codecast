@@ -50,8 +50,8 @@ import { awaitsRunTranscript } from "../triggerPane";
 
 
 // The fixture lifts delivery code out of daemon.ts by name; the pane classifiers
-// it calls live in tmuxPaneState.ts, so both files are read as one source.
-export const source = ["../daemon.ts", "../tmuxPaneState.ts", "../pollMessage.ts"].map(file => fs.readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
+// it calls live in tmuxPaneState.ts, so these files are read as one source.
+export const source = ["../daemon.ts", "../tmuxPaneState.ts", "../agentLoginScreens.ts", "../pollMessage.ts"].map(file => fs.readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
 export const scratch: string[] = [];
 export function cleanupFixtures() { for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); clearPromptHolds(); setPendingRedrive(null); }
 export const poll = JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Deploy" });
