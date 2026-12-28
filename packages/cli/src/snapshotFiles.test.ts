@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { gitPullWorktree, gitPushWorktree, clearHostLeftovers, verifyRemoteSync, LANDED_REF, syncedRef, type RemoteHost } from "./remote/session-move.js";
-import { addHeld, heldBack, isHeldPath } from "./snapshotFiles.js";
+import { gitPullWorktree, gitPushWorktree, clearHostLeftovers, rehearseLanding, verifyRemoteSync, LANDED_REF, syncedRef, type RemoteHost } from "./remote/session-move.js";
+import { addHeld, heldBack, heldBackShell, heldInCommits, isHeldPath } from "./snapshotFiles.js";
 import { createTurnSnapshot, snapshotToPush } from "./treeSnapshot.js";
 import { createWipSnapshot, createWipSnapshotStrict, remoteSnapshotScript, wipRef } from "./wipSnapshot.js";
 
@@ -278,4 +278,84 @@ describe("a move there and back", () => {
     expect(await gitPullWorktree(host, cwd, there, head)).toMatchObject({ ff: true, conflicts: [] });
     expect(read(cwd, "app/.env.production")).toBe("public v3\n");
   });
+
+  // The host already holds, outside git, a file that a commit here then brings.
+  const ENV = "app/.env.production";
+  for (const [name, f] of [["one git tracks", ENV], ["one it did not know", "deploy.pem"]] as const) {
+    test(`the same bytes on the host, ${name}: a commit of them lands`, async () => {
+      write(cwd, f, "agreed\n");
+      await gitPushWorktree(host, cwd, there);
+      write(there, f, "agreed\n");
+      write(there, "other.txt", "a host session's\n");
+      git(cwd, "add", f);
+      git(cwd, "commit", "-qm", "settings");
+      write(cwd, "work.txt", "more\n");
+      expect(await rehearseLanding(host, cwd, there)).toEqual({ hostHas: true, error: null });
+      const { head } = await gitPushWorktree(host, cwd, there);
+      expect(verifyRemoteSync(host, cwd, there, head)).toMatchObject({ headsMatch: true, remoteDirty: 0 });
+      expect([read(there, f), read(there, "work.txt"), read(there, "other.txt")]).toEqual(["agreed\n", "more\n", "a host session's\n"]);
+      expect(git(there, "status", "--porcelain", "--", f)).toBe("");
+    });
+
+    test(`other bytes on the host, ${name}: refused by name at once, and nothing there changes`, async () => {
+      await gitPushWorktree(host, cwd, there);
+      write(there, f, "host's own\n");
+      const at = git(there, "rev-parse", "HEAD");
+      write(cwd, f, "public v2\n");
+      write(cwd, "work.txt", "more\n");
+      git(cwd, "add", "-A");
+      git(cwd, "commit", "-qm", "settings");
+      const why = `both changed ${f}; nothing was moved`;
+      expect((await rehearseLanding(host, cwd, there)).error).toContain(why);
+      await expect(gitPushWorktree(host, cwd, there)).rejects.toThrow(why);
+      expect([read(there, f), read(there, "work.txt"), git(there, "rev-parse", "HEAD")]).toEqual(["host's own\n", "committed work.txt\n", at]);
+    });
+  }
+
+  test("one the host deleted while a commit here changed it is refused by name", async () => {
+    await gitPushWorktree(host, cwd, there);
+    fs.rmSync(path.join(there, ENV));
+    write(cwd, ENV, "public v2\n");
+    git(cwd, "commit", "-qam", "settings");
+    await expect(gitPushWorktree(host, cwd, there)).rejects.toThrow(`both changed ${ENV}; nothing was moved`);
+    // Deleted in both is done already.
+    git(cwd, "rm", "-q", ENV);
+    git(cwd, "commit", "-qm", "gone");
+    await gitPushWorktree(host, cwd, there);
+    expect(fs.existsSync(path.join(there, ENV))).toBe(false);
+  });
+
+  test("a host on another branch: its own version is named before the switch, one the switch leaves alone stays", async () => {
+    git(cwd, "checkout", "-qb", "topic");
+    write(cwd, ENV, "topic\n");
+    git(cwd, "commit", "-qam", "topic");
+    git(there, "fetch", "-q", cwd, "topic:topic");
+    write(there, ENV, "host's own\n");
+    write(there, "conf/.npmrc", "host's own\n");
+    await expect(gitPushWorktree(host, cwd, there)).rejects.toThrow(`is on main with its own ${ENV}`);
+    expect([read(there, ENV), git(there, "branch", "--show-current")]).toEqual(["host's own\n", "main"]);
+    write(there, ENV, `committed ${ENV}\n`);
+    await gitPushWorktree(host, cwd, there);
+    expect([read(there, ENV), read(there, "conf/.npmrc"), git(there, "branch", "--show-current")]).toEqual(["topic\n", "host's own\n", "topic"]);
+  });
+
+  test("a host that cannot answer does not read as one that holds nothing", () => {
+    const ask = (at: string) => execFileSync("sh", ["-c", `cd '${at}' && ${heldBackShell("@")}`], { encoding: "utf-8", stdio: "pipe", env: process.env });
+    expect(ask(there)).toBe("");
+    write(there, "a b.pem", "x\n");
+    expect(ask(there)).toMatch(/^@[0-9a-f]{40} a b\.pem\n$/);
+    expect(() => ask(path.dirname(there))).toThrow();
+  });
+});
+
+test("many commits the remote lacks are read without a pattern per name", async () => {
+  for (let i = 0; i < 200; i++) write(cwd, `src/d${i % 20}/f${i}.ts`, "x\n");
+  git(cwd, "add", "-A");
+  let at = git(cwd, "commit-tree", git(cwd, "write-tree"), "-p", "HEAD", "-m", "0");
+  for (let i = 1; i < 120; i++) at = git(cwd, "commit-tree", `${at}^{tree}`, "-p", at, "-m", String(i));
+  const trace = path.join(dir, "trace");
+  process.env.GIT_TRACE = trace;
+  expect(await heldInCommits(cwd, at, ["HEAD"])).toEqual([]);
+  // A pathspec per name keeps git from pruning trees: 13 s for 200 commits of a large repository.
+  expect(fs.readFileSync(trace, "utf-8")).not.toContain("icase");
 });
