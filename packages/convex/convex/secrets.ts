@@ -740,7 +740,6 @@ async function tellAskers(ctx: any, askers: Id<"conversations">[], from: Id<"use
     const conversation: any = await ctx.db.get(id);
     if (!conversation) continue;
     if (isHostedAgentType(conversation.agent_type) && String(from) !== String(conversation.user_id)) continue;
-    // The line is the Vault's own fixed notice, so it records nobody's input into the session.
     await enqueuePendingMessage(ctx, conversation, from, { content, client_id: clientId, human: true, wake_cause: "approval" });
     delivered = true;
   }

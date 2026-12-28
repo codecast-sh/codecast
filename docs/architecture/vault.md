@@ -595,8 +595,8 @@ decision ids and the dormant line. The CLI prints both on stderr and exits 3
 command. The card's words are `shared/contracts/keyAccessCard.ts`. The title
 asks to allow the key and quotes the session's `--why`, or says it gave
 none. The body leads with the risk, since a collapsed card shows only its first
-lines, then Approve, Deny, the whole reason when the title could not hold it, who has text in the session without
-use of the key, and the names and `sec-N` ids. The reason is an agent's text,
+lines, then Approve, Deny, the whole reason when the title could not hold it,
+and the names and `sec-N` ids. The reason is an agent's text,
 maybe steered: `plainClaim` keeps it on one line inside quotes it cannot close,
 without markup, cut to a length, and `redactSecrets` runs over it first. What
 the key opens is its record's note, which people without use may not see, so it
