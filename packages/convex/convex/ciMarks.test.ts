@@ -126,6 +126,71 @@ describe("repostDue", () => {
   });
 });
 
+// A post from before a change can reach GitHub after the change's own: the status is posted again until GitHub holds
+// the commit's state as it stands.
+describe("an older post that lands last", () => {
+  const running = { status: "running", conclusion: undefined, host: "h1", mark_due_at: undefined };
+  const GitHub = {
+    takes: async () => new Response("{}", { status: 201 }),
+    refuses: async () => new Response("abuse detection", { status: 403 }),
+    never: async (): Promise<Response> => { throw new Error("The signal has been aborted"); },
+  };
+  /** The run's pending post, held on its way while `meanwhile` happens and its own post is taken; then `came` of it. */
+  const slow = (w: Awaited<ReturnType<typeof world>>, meanwhile: () => Promise<unknown>, came: () => Promise<Response>, after = GitHub.takes) =>
+    w.github(async () => {
+      w.github(GitHub.takes);
+      await w.t.action(internal.ciStatus.postLease, { lease_id: (await meanwhile()) as any });
+      w.github(after);
+      return await came();
+    });
+  const finish = (w: Awaited<ReturnType<typeof world>>) => async () => {
+    await w.t.run(async (ctx: any) => { await ctx.db.patch(w.lease, { status: "done", conclusion: "success", updated_at: T0 + 1000, mark_due_at: T0 + MARK_GRACE_MS }); });
+    return w.lease;
+  };
+
+  test("a pending that got no answer, after the pass was taken: the pass is posted again", async () => {
+    const w = await world(running);
+    slow(w, finish(w), GitHub.never);
+    await expect(w.t.action(internal.ciStatus.postLease, { lease_id: w.lease })).rejects.toThrow("aborted");
+    expect(w.sent.map((s) => s.state)).toEqual(["pending", "success"]);
+    w.at(3);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    expect(w.sent.at(-1)!.state).toBe("success");
+    expect(await w.row()).toMatchObject({ posted: { state: "success" } });
+    w.at(60);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+  });
+
+  test("a pending GitHub took last, and the pass sent after it refused: the pass is posted again", async () => {
+    const w = await world(running);
+    slow(w, finish(w), GitHub.takes, GitHub.refuses);
+    expect(await w.t.action(internal.ciStatus.postLease, { lease_id: w.lease })).toMatchObject({ posted: false });
+    expect(w.sent.map((s) => s.state)).toEqual(["pending", "success", "success"]);
+    expect((await w.row()).posted.state).toBe("pending");
+    w.github(GitHub.takes);
+    w.at(3);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    expect((await w.row()).posted.state).toBe("success");
+    w.at(60);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+  });
+
+  test("a pass that got no answer, after another lane joined and posted its pending: the pending is posted again", async () => {
+    const w = await world({ mark_due_at: undefined });
+    slow(w, () => w.t.run(async (ctx: any) => {
+      const { _id, _creationTime, conclusion, ...l } = await ctx.db.get(w.lease);
+      return await ctx.db.insert("ci_leases", { ...l, lane: "darwin", status: "queued", updated_at: T0 + 1000, mark_due_at: T0 + MARK_GRACE_MS });
+    }), GitHub.never);
+    await expect(w.t.action(internal.ciStatus.postLease, { lease_id: w.lease })).rejects.toThrow("aborted");
+    expect(w.sent.map((s) => s.state)).toEqual(["success", "pending"]);
+    w.at(3);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    expect(w.sent.at(-1)!.state).toBe("pending");
+    w.at(60);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+  });
+});
+
 test("every change of a lease makes its status due, and the post that GitHub takes settles it", async () => {
   const w = await world({ status: "queued", conclusion: undefined, mark_due_at: undefined, mark_tries: 5, mark_error: "old" });
   // The jobs a change schedules never start here: the queue stands still.
