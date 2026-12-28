@@ -193,6 +193,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["emails/send.ts:sendTeamInvite", server(1, "the inviter's own address in the invite mail, sent because they chose to invite and left out by teams.sendInviteEmail when they hide it")],
   ["emails/send.ts:sendWelcome", arg(2)],
   ["emails/templates.ts:confirmNewEmail", arg(3)],
+  ["emails/templates.ts:connectAccount", arg(3)],
   ["emails/templates.ts:passkeyAdded", arg(2)],
   ["emails/templates.ts:passwordReset", arg(2)],
   ["emails/templates.ts:welcome", arg(1)],

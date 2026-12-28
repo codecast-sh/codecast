@@ -22,7 +22,7 @@ import { isTeamAdmin } from "./privacy";
 import { adminPageViewer, emailFor, emailHidden, joinRequestViewer, personNameFor } from "./lib/personNaming";
 import { addTeamMember } from "./teams";
 import { deliver } from "./emails/send";
-import { confirmNewEmail, verifyEmail } from "./emails/templates";
+import { confirmNewEmail, connectAccount, verifyEmail } from "./emails/templates";
 import { emailProven, workDomain } from "./lib/workDomain";
 import { CODE_TTL_MS, confirmEmailCode, sendEmailCode } from "./lib/emailProof";
 
@@ -175,12 +175,17 @@ export const sendWorkEmailCode = mutation({
 });
 
 /** Mails a code lib/emailProof issued: to prove the account's own address,
- *  or, with `moving`, to move the account to this one (accountEmail.ts). */
+ *  with `moving`, to move the account to this one, or with `connecting`, to
+ *  open the account that has it (accountEmail.ts). */
 export const deliverWorkEmailCode = internalAction({
-  args: { email: v.string(), code: v.string(), moving: v.optional(v.boolean()) },
+  args: { email: v.string(), code: v.string(), moving: v.optional(v.boolean()), connecting: v.optional(v.boolean()) },
   handler: async (_ctx, args) => {
     if (args.moving) {
       await deliver(args.email, confirmNewEmail({ code: args.code, email: args.email, expiryMinutes: CODE_TTL_MS / 60_000 }), "change-email");
+      return;
+    }
+    if (args.connecting) {
+      await deliver(args.email, connectAccount({ code: args.code, email: args.email, expiryMinutes: CODE_TTL_MS / 60_000 }), "connect-account");
       return;
     }
     await deliver(args.email, verifyEmail({ code: args.code, email: args.email }), "verify-email");
