@@ -17,6 +17,7 @@ export type SetupStepKey =
   | "share_full"
   | "agents"
   | "notifications"
+  | "phone"
   | "team_features"
   | "desktop";
 
@@ -58,6 +59,8 @@ export type SetupFacts = {
   agentFeatures: SetupFeatureCount;
   /** On this device. */
   notifications: PermissionReadiness;
+  /** Absent until the line is live. */
+  phonePaired?: boolean;
   /** The desktop app, on some machine, has been allowed to notify them. */
   notifiedElsewhere: boolean;
   /** The desktop app is offered on this device and has never been used. */
@@ -113,6 +116,9 @@ export function setupSteps(f: SetupFacts): SetupStep[] {
           : (!isPermissionActionable(f.notifications) && permissionHint("notifications", f.notifications)) || "Off",
       done: here || f.notifiedElsewhere,
     });
+  }
+  if (f.phonePaired !== undefined) {
+    steps.push({ key: "phone", label: "Text with codecast", state: f.phonePaired ? "Paired" : "Not paired", done: f.phonePaired });
   }
   if (f.teams.some((t) => t.isAdmin)) {
     teamStep(
