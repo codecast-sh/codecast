@@ -239,6 +239,17 @@ describe("the line for a machine", () => {
     expect(refusalFor(antigravity, [device("laptop"), device("old", { online: false })])).toBe("Only Claude Code sessions can be transferred");
     expect(refusalFor(row(), [device("laptop")])).toBeNull();
     expect(refusalFor(antigravity, [])).toBeNull();
+    // Every other machine offline: said of the list, never as "Machine is offline" under the stuck machine's name.
+    expect(refusalFor(antigravity, [device("old", { online: false })])).toBe("No online machine to move to");
+    expect(refusalFor(row(), [device("old", { online: false })])).toBe("No online machine to move to");
+  });
+
+  test("a refusal that opens with a machine's name keeps the name as typed", () => {
+    const device = (id: string, over: Record<string, any> = {}): any => ({ device_id: id, label: id, display_name: id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...over });
+    const source = device("main-mac", { online: false });
+    const cloud = device("cloud-1", { platform: "linux", is_remote: true });
+    const { options } = moveTargetsForWait("main-mac", [row({ owner_device_id: "main-mac" })], [cloud], [source, cloud], null, NOW);
+    expect(moveRefusal(options)).toBe("main-mac is offline");
   });
 });
 
