@@ -20,9 +20,9 @@ import { v } from "convex/values";
 import { QUEUE_RESOLVED_WINDOW_MS } from "@codecast/shared/contracts/answeredWindow";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
+import { canAccessConversation, canAccessTask, makePermanent } from "./lib/access";
 import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOrigin";
-import { isTeamMember, teamVisibleConvTeam } from "./privacy";
+import { isTeamMember } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
 import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
@@ -45,7 +45,7 @@ import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
 import { clearReexplains, viewerReexplain } from "./decisionReexplain";
-import { readDecisionDoc, shownDecisionDoc } from "./lib/limitedDoc";
+import { shownDecisionDoc } from "./lib/limitedDoc";
 import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
 import { answerBubbleShape } from "./lib/decisionAnswerBubble";
@@ -80,6 +80,7 @@ import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
 import { invalidUntil, nextUntil, reaskedUntil, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
 import { tellSooner, untilInput } from "./lib/cardUntil";
+import { upsertDecisionDoc } from "./lib/decisionDoc";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
 import { settlePersonWaitCard } from "./lib/personWait";
@@ -1188,38 +1189,6 @@ export type AskArgs = {
 };
 
 // The ask, as a plain function so tests drive it against the fake db.
-// The decision's long body as a docs row. A re-ask of an open question
-// updates the row it already has instead of orphaning a new one, unless that
-// one is limited and not open to whoever writes: they get one of their own.
-async function upsertDecisionDoc(
-  ctx: Ctx,
-  writer: Id<"users">,
-  conversation: any,
-  question: string,
-  doc_md: string,
-  now: number,
-  existingDocId?: Id<"docs">,
-): Promise<Id<"docs">> {
-  const existing = await readDecisionDoc(ctx, { doc_id: existingDocId }, writer);
-  if (existing.state === "open") {
-    await ctx.db.patch(existing.doc._id, { title: question, content: doc_md, updated_at: now });
-    return existing.doc._id;
-  }
-  return ctx.db.insert("docs", {
-    user_id: conversation.user_id,
-    team_id: teamVisibleConvTeam(conversation),
-    workspace: computeWorkspaceKey({ user_id: conversation.user_id } as any, conversation as any),
-    title: question,
-    content: doc_md,
-    doc_type: "decision",
-    source: "agent",
-    conversation_id: conversation._id,
-    project_path: conversation.project_path,
-    created_at: now,
-    updated_at: now,
-  });
-}
-
 export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: AskArgs): Promise<any> {
   // A run request is always the same card: the command, Run or Don't run.
   const parsedRun = args.run !== undefined ? parseRunCommand(args.run) : null;
