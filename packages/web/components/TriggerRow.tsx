@@ -187,7 +187,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   onDuplicate?: () => void;
   onDelete?: () => void;
   // Replaces the store's triggerAction for every verb. The server toasts
-  // ("Run queued", "Trigger canceled") belong to the store path and stay off.
+  // ("Runs within a minute", "Trigger canceled") belong to the store path and stay off.
   actions?: TriggerVerbAction;
   // Replaces the store's run history and what opening a run does (the
   // marketing hero shows fixture runs and opens none of them).
@@ -217,7 +217,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   // the right-click menu.
   const openPageLabel = "Open trigger page";
   const taskId = task._id as Id<"agent_tasks">;
-  const runNow = () => { triggerAction(taskId, "runNow"); confirm(() => toast.success("Run queued")); };
+  const runNow = () => { triggerAction(taskId, "runNow"); confirm(() => toast.success("Runs within a minute")); };
   const runAgain = () => { triggerAction(taskId, "reactivate"); confirm(() => toast.success("Re-armed: runs within ~30s")); };
   const pause = () => triggerAction(taskId, "pause");
   const resume = () => triggerAction(taskId, "resume");

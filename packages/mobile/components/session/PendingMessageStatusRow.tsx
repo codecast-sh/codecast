@@ -7,7 +7,7 @@ import { hostedConnectionWords } from '@codecast/web/components/conversation/Hos
 import type { ConnectionChipCopy } from '@codecast/web/hooks/useAppOffline';
 import { cancelPendingSend } from '@codecast/web/lib/cancelPendingSend';
 import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
-import { pendingCancelRef, pendingMessageHoldReason, pendingMessageUnconfirmed } from '@codecast/web/lib/pendingBanner';
+import { pendingCancelRef, pendingMessageHoldReason, pendingMessageReachedSession, pendingMessageUnconfirmed } from '@codecast/web/lib/pendingBanner';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { mobilePendingStatusKind } from '@/lib/pendingMessageStatus';
 
@@ -64,7 +64,7 @@ export function PendingMessageStatusRow({
     }
     void useInboxStore.getState().retryPendingMessage(conversationId, pendingCancelRef(item._id, conversationPending)).then(
       (status) => {
-        if (status === 'cancelled' || status === 'not_found') showToast('This message is no longer queued');
+        if (status === 'cancelled' || status === 'not_found') showToast('This message is no longer waiting');
         else if (status === 'delivered' || status === 'injected') showToast('This message has already reached the session');
       },
       (e) => { if (!wasDispatchFailureReported(e)) showToast("Couldn't resend. Check your connection and try again."); },
@@ -113,7 +113,7 @@ export function PendingMessageStatusRow({
   return (
     <RNView style={styles.row}>
       <RNText style={[styles.text, { color: Theme.textDim }]}>
-        {hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}
+        {hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Sending'}
       </RNText>
     </RNView>
   );
