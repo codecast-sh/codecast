@@ -10,12 +10,13 @@
 // account's machine runs and bills as that account, the way any session placed
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
+import { isRecordsReservation } from "@codecast/shared/contracts";
 import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 
 type Ctx = { db: any };
 
-/** `held`: an operator holds the machine from line runs (devices.line_hold), so its `runs` is 0. */
+/** `held`: an operator holds the machine from line runs (devices.line_hold), or it is reserved for its records, so its `runs` is 0. */
 export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true };
 /** A machine that offers the checkout and takes no runs now: `missing` is the sign-in it lacks, null when it is offline. */
 export type MachineOut = { device: any; missing: { agent: string; login: string } | null };
@@ -143,7 +144,9 @@ export function missingAgentOn(device: { cloud_agent_blocks?: any[] | null; cc_a
 }
 
 /** The runs a device's line slot takes at once: none while an operator holds the device (linePool.holdLine). */
-export const slotRuns = (device: { line_hold?: unknown }, slot: { runs: number }): number => (device.line_hold ? 0 : slot.runs);
+export const slotRuns = (device: { line_hold?: unknown; reserved_for?: string | null }, slot: { runs: number }): number => (lineHeld(device) ? 0 : slot.runs);
+/** Held from line runs: by an operator (devices.line_hold), or as a machine reserved for its records, which takes no new run. */
+export const lineHeld = (device: { line_hold?: unknown; reserved_for?: string | null }): boolean => !!device.line_hold || isRecordsReservation(device);
 
 /** The runner's devices that offer any line checkout: their runs are counted by the pool, not the runner's own cap. */
 export async function poolDeviceIds(ctx: Ctx, runner: string): Promise<Set<string>> {
@@ -259,7 +262,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     const user = String(d.user_id);
     // A run's decisions are asked by its sessions, which run as the machine's account.
     if (!waiting.has(user)) waiting.set(user, await runsWaitingOnAPerson(ctx, user));
-    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(d.line_hold ? { held: true as const } : {}) };
+    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(lineHeld(d) ? { held: true as const } : {}) };
     known?.set(`${d.device_id}|${origin}`, read);
     slots.push(read);
   }

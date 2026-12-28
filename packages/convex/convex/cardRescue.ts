@@ -180,7 +180,7 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
   const home = rescue.starts === 0 && asker.owner_device_id ? await ownDevice(ctx, asker.user_id, asker.owner_device_id) : null;
   const seats = [...(card.readers ?? [])];
   for (const angle of angles) {
-    const started = await spawnSessionCore(ctx, card.user_id, {
+    const started = await spawnSessionCore(ctx, card.user_id, { refusalAsSessionError: true,
       projectPath: asker.project_path,
       gitRoot: asker.git_root,
       homeOk: true,

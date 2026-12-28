@@ -1,4 +1,5 @@
 import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { refuseNewWorkOn } from "./lib/recordsMachine";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
@@ -1839,6 +1840,7 @@ export const createQuickSession = mutation({
     const sessionId = args.session_id || crypto.randomUUID();
     const agentType = args.agent_type || "claude_code";
 
+    // Also refuses a host reserved for its records: the row is born owned there, which the start would read as a restart.
     if (args.cloud_device_id) await resolveCloudDevice(ctx, userId, args.cloud_device_id);
     const cloudWorkspace = args.cloud_device_id ? (args.cloud_workspace ?? "isolated") : undefined;
     const cloudStartFrom = args.cloud_device_id ? effectiveStartFrom(cloudWorkspace, args.cloud_start_from, undefined) : undefined;
@@ -6306,6 +6308,8 @@ export const forkFromMessage = mutation({
       gitRoot: original.git_root,
       ownerDeviceId: original.owner_device_id ?? null,
     });
+    // A fork is a new session: refused when it would itself run on a machine reserved for its records.
+    await refuseNewWorkOn(ctx, userId, ownerTarget);
     const forkProjectPath = args.cloud_project_path ?? original.project_path;
     // Fast path applies when the fork's history is the parent's transcript
     // verbatim AND the same claude binary will resume it — the daemon copies
@@ -12919,7 +12923,7 @@ export const reconfigureSession = mutation({
     }
     if (args.cloud_device_id) {
       if (userId !== conv.user_id) throw new Error("Only the session's runner can move it to the cloud");
-      await resolveCloudDevice(ctx, conv.user_id, args.cloud_device_id);
+      await resolveCloudDevice(ctx, conv.user_id, args.cloud_device_id, conv.owner_device_id);
     }
     // Re-pointing a parked row is the runner's call, like parking it: a
     // co-owner may pick a model on a preparing row but not cancel or move

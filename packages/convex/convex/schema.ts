@@ -3189,6 +3189,9 @@ export default defineSchema({
     // is the person's own word, so newSessionDefaults.defaultDeviceFor and web's intendedMachineId honor it
     // on a reserved machine on purpose. Absent means any work may land here.
     reserved_for: v.optional(v.string()),
+    // The session that leads the machine's reserved work (cast devices reserve --lead), set by its owner. Optional, and
+    // no exception to anything yet: a machine reserved for its records takes no new work, its lead's included.
+    lead_session_id: v.optional(v.id("conversations")),
     ...deviceStartQueueFields,
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
     // heartbeat-reported: is origin a real rendezvous URL, does fetch succeed,
