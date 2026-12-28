@@ -87,7 +87,7 @@ function plans() {
       for (const f of [...(row.images ?? []), ...(row.files ?? [])]) await deleteStored(ctx, counts, f.storage_id);
     },
   };
-  // A decision's searchable words (lib/decisionSearch.ts) go with it.
+  // A decision's searchable words (lib/decisionParkWake.ts) go with it.
   const decision: Partial<PurgeNode> = { children: [under("decision_search", "by_decision", "decision_id")] };
   const conversationRows: PurgeNode[] = [
     ...CONVERSATION_ROW_TABLES.map(([table, index, field = "conversation_id"]): PurgeNode =>

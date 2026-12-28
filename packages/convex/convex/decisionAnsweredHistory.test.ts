@@ -3,7 +3,7 @@
 // searchAnswered finds a card by the words of its question, context, options or
 // answer. Both answer to userMayRead row by row: a private session's card is its
 // owner's, in a page and in a search. decision_search follows every write
-// (lib/decisionSearch.ts): an answer adds a card's row, a reopen drops it, an
+// (lib/decisionParkWake.ts): an answer adds a card's row, a reopen drops it, an
 // edit re-derives it.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -11,7 +11,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
-import { makeDecisionSearchDb } from "./lib/decisionSearch";
+import { makeDecisionSearchDb } from "./lib/decisionParkWake";
 
 setDefaultTimeout(120_000);
 
