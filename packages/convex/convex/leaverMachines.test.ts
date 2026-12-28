@@ -8,7 +8,9 @@ import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { rollback } from "./deployRollback";
 import { recordDeployMarker } from "./deploys";
 import { moveStoppedSend, sweepUnclaimedSends } from "./deploySenders";
-import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN as DEPLOY_TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN as DEPLOY_TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 const EXTRACTOR = { kind: "conversation", path: ".codecast/moments/conversation.ts", version: "b".repeat(40), quiet_ms: 5 * 60_000, timeout_ms: 30_000 };
 

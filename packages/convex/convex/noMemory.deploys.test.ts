@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { view } from "./deployTargets";
 import { recordDeployMarker } from "./deploys";
-import { NOW, TEAM, TOKEN, WS, REPO, published, pushMain, sha } from "./deployTargets.testkit";
+import { NOW, TEAM, TOKEN, WS, REPO, published, pushMain, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // The deploy targets of a team name the session behind each commit by its title, in the queue and in the deploy that
 // carried it. An agent is not told the title of a session without memory (the person is), and a session without memory
