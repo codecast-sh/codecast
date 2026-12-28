@@ -89,6 +89,11 @@ export const accountPoolTables = {
     user_id: v.id("users"),
     device_id: v.optional(v.string()),
     started_at: v.number(),
+    // On the person's own row: when the next group of their stopped sessions may be woken, whichever machine it is on
+    // (reserveWake). Absent = now.
+    next_wake_at: v.optional(v.number()),
+    // The gap between groups when that time was set.
+    wake_spacing: v.optional(v.number()),
     // Skipped rows yield their place only for the current set of follow-ups.
     turns: v.optional(v.array(v.object({
       id: v.id("conversations"), at: v.number(), skipped: v.optional(v.boolean()),
