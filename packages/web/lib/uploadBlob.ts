@@ -6,6 +6,7 @@
 // the storage id. Anything that then references those bytes — a chat
 // attachment, a walkie recording — carries that id.
 import { api as _api } from "@codecast/convex/convex/_generated/api";
+import { rememberUploadedImage } from "./uploadedImages";
 
 const api = _api as any;
 
@@ -39,6 +40,7 @@ export async function uploadBlobToStorage(
       });
       if (res.ok) {
         const { storageId } = await res.json();
+        if (storageId) rememberUploadedImage(storageId, blob);
         return storageId ?? null;
       }
       if (!retryable(res.status)) return null;
