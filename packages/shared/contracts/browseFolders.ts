@@ -29,12 +29,14 @@ export const BROWSE_RESULT_MAX_BYTES = 256 * 1024;
 /** How long the web waits for an answer before it says the machine did not answer. */
 export const BROWSE_WAIT_MS = 6_000;
 
+// The key is `folder`, not `path`: a daemon older than the command, on a machine with rules for several servers, reads any
+// `*path` key as a folder to check and writes a refused one into its log.
 export type BrowseFoldersArgs =
-  | { op: "dirs"; path: string; hidden?: true }
+  | { op: "dirs"; folder: string; hidden?: true }
   | { op: "find"; q: string };
 
 const KEYS: Record<BrowseFoldersArgs["op"], readonly string[]> = {
-  dirs: ["op", "path", "hidden"],
+  dirs: ["op", "folder", "hidden"],
   find: ["op", "q"],
 };
 
@@ -64,10 +66,10 @@ export function parseBrowseFoldersArgs(raw: unknown): BrowseFoldersArgs | null {
     const q = text(a.q, BROWSE_QUERY_MAX);
     return q === null ? null : { op, q };
   }
-  const path = text(a.path, BROWSE_PATH_MAX);
-  if (path === null) return null;
+  const folder = text(a.folder, BROWSE_PATH_MAX);
+  if (folder === null) return null;
   if (a.hidden !== undefined && a.hidden !== true) return null;
-  return a.hidden === true ? { op, path, hidden: true } : { op, path };
+  return a.hidden === true ? { op, folder, hidden: true } : { op, folder };
 }
 
 /** One folder as the picker draws it (the same shape the loopback answers). */

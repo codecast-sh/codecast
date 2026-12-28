@@ -46,13 +46,13 @@ export async function askMachine(
   wanted: () => boolean,
   waitMs = BROWSE_WAIT_MS,
 ): Promise<RemoteAnswer> {
-  if (knownOldDaemon(deviceId)) return { kind: "none" };
+  if (knownOldDaemon(deviceId) || !wanted()) return { kind: "none" };
   let commandId: string;
   try {
     const sent = await convex.mutation(api.users.requestBrowseFolders, {
       device_id: deviceId,
       op: request.op,
-      ...(request.op === "dirs" ? { path: request.path, ...(request.hidden ? { hidden: true } : {}) } : { q: request.q }),
+      ...(request.op === "dirs" ? { folder: request.folder, ...(request.hidden ? { hidden: true } : {}) } : { q: request.q }),
     });
     commandId = sent.command_id;
   } catch {

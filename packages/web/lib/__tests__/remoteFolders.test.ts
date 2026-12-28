@@ -30,9 +30,9 @@ beforeEach(() => resetRemoteFolders());
 describe("askMachine", () => {
   test("sends the request for that machine and returns the answer once it is there", async () => {
     const { client, calls } = fake({ rows: [{}, { executed_at: 1, result: ANSWER }] });
-    const out = await askMachine(client, "dev-b", { op: "dirs", path: "~/src", hidden: true }, always, 3_000);
+    const out = await askMachine(client, "dev-b", { op: "dirs", folder: "~/src", hidden: true }, always, 3_000);
     expect(out).toEqual({ kind: "answer", raw: ANSWER });
-    expect(calls[0]).toEqual({ name: "users:requestBrowseFolders", args: { device_id: "dev-b", op: "dirs", path: "~/src", hidden: true } });
+    expect(calls[0]).toEqual({ name: "users:requestBrowseFolders", args: { device_id: "dev-b", op: "dirs", folder: "~/src", hidden: true } });
     expect(calls.filter((c) => c.name === "users:getCommandResult").every((c) => c.args.command_id === "cmd1")).toBe(true);
   });
   test("a search sends only its text", async () => {
@@ -66,8 +66,8 @@ describe("askMachine", () => {
     expect(await askMachine(fake({ rows: [{ executed_at: 1, result: null, error: null }] }).client, "dev-b", { op: "find", q: "a" }, always, 3_000)).toEqual({ kind: "none" });
   });
   test("the daemon's refusal of the path is an answer that holds no listing", async () => {
-    expect(await askMachine(fake({ rows: [{ executed_at: 1, error: "path must be absolute or ~-relative" }] }).client, "dev-b", { op: "dirs", path: "x" }, always, 3_000)).toEqual({ kind: "answeredError" });
-    expect(await askMachine(fake({ rows: [{ executed_at: 1, error: "could not list folders" }] }).client, "dev-b", { op: "dirs", path: "/x" }, always, 3_000)).toEqual({ kind: "none" });
+    expect(await askMachine(fake({ rows: [{ executed_at: 1, error: "path must be absolute or ~-relative" }] }).client, "dev-b", { op: "dirs", folder: "x" }, always, 3_000)).toEqual({ kind: "answeredError" });
+    expect(await askMachine(fake({ rows: [{ executed_at: 1, error: "could not list folders" }] }).client, "dev-b", { op: "dirs", folder: "/x" }, always, 3_000)).toEqual({ kind: "none" });
   });
   test("the wait stops when nobody wants the answer any more", async () => {
     const { client, calls } = fake({ rows: [{}] });
@@ -79,9 +79,9 @@ describe("askMachine", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(calls.filter((c) => c.name === "users:getCommandResult").length).toBe(polls);
   });
-  test("nothing is read once nobody wants the answer", async () => {
+  test("nothing is sent once nobody wants the answer", async () => {
     const { client, calls } = fake({ rows: [{ executed_at: 1, result: ANSWER }] });
     expect(await askMachine(client, "dev-b", { op: "find", q: "a" }, () => false, 3_000)).toEqual({ kind: "none" });
-    expect(calls.filter((c) => c.name === "users:getCommandResult")).toHaveLength(0);
+    expect(calls).toEqual([]);
   });
 });

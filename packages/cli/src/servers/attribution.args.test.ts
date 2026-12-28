@@ -86,8 +86,8 @@ const DELEGATES: Delegate[] = [
     host_device_id: "a cloud host's device", action: "what to do to it", image_id: "a machine image", instance_type: "a machine size",
   } },
   { commands: ["agent_tool_setup"], file: "agentToolSetup.ts", within: "parseAgentToolSetupArgs", vars: ["parsed"], reads: { tool: "browser or computer", op: "check or start" } },
-  { commands: ["browse_folders"], file: "fs/browseCommand.ts", within: "runBrowseFolders", vars: ["args"], reads: {
-    op: "which listing", path: "a folder whose directory names are listed, never checked: a refusal would put its name in the log", hidden: "dot folders too", q: "a folder name to look for",
+  { commands: ["browse_folders"], file: "fs/browseCommand.ts", within: "listFolders", vars: ["args"], reads: {
+    op: "which listing", folder: "a folder whose directory names are listed, never checked: a refusal would put its name in the log", hidden: "dot folders too", q: "a folder name to look for",
   } },
   { commands: ["set_provider_key"], file: "providerKeyCrypto.ts", within: "applyProviderKeyCommand", vars: ["parsed"], reads: { op: "set or remove", provider: "a model provider", payload: "the sealed key" } },
 ];

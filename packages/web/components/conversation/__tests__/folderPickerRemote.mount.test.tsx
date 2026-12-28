@@ -82,7 +82,7 @@ test("the folders of the routed machine are listed in the picker, with a sign wh
   await act(async () => { root.unmount(); });
   container.remove();
   expect(asking).toBe("Listing folders on Studio Mac");
-  expect(requested[0]).toEqual({ device_id: "dev-studio", op: "dirs", path: "/home/me/code" });
+  expect(requested[0]).toEqual({ device_id: "dev-studio", op: "dirs", folder: "/home/me/code" });
   expect(text).toContain("remote-proj");
   expect(text).not.toContain("Can't list folders");
   expect(container.querySelector("[data-cc-folders-asking]")).toBeNull();

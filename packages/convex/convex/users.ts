@@ -34,7 +34,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { BLANKED_WHEN_CLOSED, blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
+import { BLANKED_WHEN_CLOSED, blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, withoutFolderNames } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -1025,7 +1025,7 @@ export const requestBrowseFolders = mutation({
   args: {
     device_id: v.string(),
     op: v.union(v.literal("dirs"), v.literal("find")),
-    path: v.optional(v.string()),
+    folder: v.optional(v.string()),
     hidden: v.optional(v.boolean()),
     q: v.optional(v.string()),
   },
@@ -1179,9 +1179,7 @@ export const getPendingCommands = query({
           .withIndex("by_user_pending", (q) => q.eq("user_id", args.user_id!))
       : ctx.db.query("daemon_commands");
 
-    const commands = await query.order("desc").take(100);
-
-    return commands;
+    return (await query.order("desc").take(100)).map(withoutFolderNames);
   },
 });
 

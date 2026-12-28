@@ -514,6 +514,9 @@ export async function ensureBrowseRowBlanked(ctx: { scheduler: { runAfter: (ms: 
   await ctx.scheduler.runAfter(BROWSE_ROW_TTL_MS, blank, { command_id: commandId });
 }
 
+/** A command as staff see it: a folder request without what was typed or answered. */
+export const withoutFolderNames = <T extends { command: string }>(row: T): T => (row.command === "browse_folders" ? { ...row, args: undefined, result: undefined } : row);
+
 /** Take the typed text and the folder names off a row, and close it when nobody answered. Idempotent. */
 export async function blankBrowseRow(ctx: Db, commandId: Id<"daemon_commands">, now: number): Promise<void> {
   const row = await ctx.db.get(commandId);

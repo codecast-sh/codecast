@@ -333,7 +333,7 @@ export const DAEMON_COMMANDS = [
   // The new-session picker listing the folders of THIS machine from another of
   // the person's machines (contracts/browseFolders.ts). Read-only: directory
   // names under a path, or folders whose name holds a text. args: { op:
-  // "dirs", path, hidden? } | { op: "find", q }. Result JSON: what the
+  // "dirs", folder, hidden? } | { op: "find", q }. Result JSON: what the
   // loopback /fs/dirs and /fs/find answer. The row's args, result and error
   // are blanked a minute after it was asked. Old daemons: "Unknown command"
   // (the picker says it cannot list folders there).

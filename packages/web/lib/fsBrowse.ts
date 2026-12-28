@@ -43,7 +43,7 @@ const ASKING_SIGN_MS = 400;
 const listings = new Map<string, { at: number; listing: DiskListing }>();
 // What each machine said its home is: "~" and a bare folder resolve there, never against another machine's home.
 const homes = new Map<string, string>();
-// Machines whose daemon answered the last ask on the loopback: they get the short debounce and no ask beside it.
+// Machines whose daemon has answered on the loopback, so the one the person sits at: asked there only, after the short debounce.
 const loopbackDevices = new Set<string>();
 let endpointMissAt = 0;
 
@@ -150,18 +150,22 @@ async function askDevice<T>(
   read: (raw: string) => T | null,
   wanted: () => boolean,
 ): Promise<Asked<T>> {
+  let answeredHere = false;
   const local = daemonAsk<T>(convex, pathAndQuery, { deviceId }).then((a) => {
-    if (deviceId) loopbackDevices[a.reached ? "add" : "delete"](deviceId);
+    if (a.reached && deviceId) {
+      answeredHere = true;
+      loopbackDevices.add(deviceId);
+    }
     return a;
   });
-  if (!deviceId) return local;
+  // A machine that has answered on the loopback is the one the person sits at: its folders are never asked for elsewhere.
+  if (!deviceId || loopbackDevices.has(deviceId)) return local;
   const remote = async (): Promise<Asked<T>> => {
-    const answer = await askMachine(convex, deviceId, request, wanted);
+    const answer = await askMachine(convex, deviceId, request, () => wanted() && !answeredHere);
     if (answer.kind === "none") return { reached: false, body: null };
     return { reached: true, body: answer.kind === "answer" ? read(answer.raw) : null };
   };
-  // A machine that has answered on the loopback keeps its folders there: a slow answer is waited for, not sent around.
-  const quick = await (loopbackDevices.has(deviceId) ? local : Promise.race([local, new Promise<null>((r) => setTimeout(() => r(null), HEDGE_MS))]));
+  const quick = await Promise.race([local, new Promise<null>((r) => setTimeout(() => r(null), HEDGE_MS))]);
   if (quick?.reached) return quick;
   return quick ? remote() : firstReached([local, remote()]);
 }
@@ -181,7 +185,7 @@ async function fetchDirListing(
     convex,
     deviceId,
     `/fs/dirs?path=${encodeURIComponent(dir)}${hidden ? "&hidden=1" : ""}`,
-    { op: "dirs", path: dir, ...(hidden ? { hidden: true as const } : {}) },
+    { op: "dirs", folder: dir, ...(hidden ? { hidden: true as const } : {}) },
     readBrowseListing,
     wanted,
   );
@@ -293,7 +297,9 @@ export function useDirListing(
   // Another machine's "~" is its own: until it has said what its home is, the text goes as typed and its daemon expands it.
   const knownHome = deviceId ? homes.get(deviceId) : undefined;
   const useHome = deviceId ? knownHome : home;
-  const split = useMemo(() => (opts.enabled ? splitDirQuery(query, useHome, base) : undefined), [opts.enabled, query, useHome, base]);
+  // The base a bare name resolves under comes from the caller's recents, which can be another machine's: outside this one's home it names nothing here.
+  const useBase = knownHome && !loopbackDevices.has(deviceId!) && base !== knownHome && !base?.startsWith(`${knownHome}/`) ? undefined : base;
+  const split = useMemo(() => (opts.enabled ? splitDirQuery(query, useHome, useBase) : undefined), [opts.enabled, query, useHome, useBase]);
   const dir = split?.dir;
   const hidden = split?.hidden ?? false;
   const [state, setState] = useState<{ device: string | null; listing: DiskListing | null; home: string | undefined; failed?: string; unreachable?: true }>({

@@ -32,7 +32,7 @@ async function world() {
   const report = (id: Id<"daemon_commands">, over: { result?: string; error?: string }) => t.mutation(api.users.reportCommandResult, { api_token: presentToken("there-secret", "there"), command_id: id, ...over });
   return { t, as, rows, report, ...ids };
 }
-const ask = (w: Awaited<ReturnType<typeof world>>, over: object = {}) => w.as(w.ann).mutation(api.users.requestBrowseFolders, { device_id: "there", op: "dirs", path: PATH, ...over } as any);
+const ask = (w: Awaited<ReturnType<typeof world>>, over: object = {}) => w.as(w.ann).mutation(api.users.requestBrowseFolders, { device_id: "there", op: "dirs", folder: PATH, ...over } as any);
 
 describe("asking for a machine's folders", () => {
   test("a live machine of the viewer's own takes the command, targeted at it", async () => {
@@ -40,13 +40,18 @@ describe("asking for a machine's folders", () => {
     const { command_id } = await ask(w);
     const [row] = await w.rows();
     expect(row).toMatchObject({ _id: command_id, user_id: w.ann, command: "browse_folders", target_device_id: "there" });
-    expect(JSON.parse(row.args!)).toEqual({ op: "dirs", path: PATH });
-    expect(JSON.parse((await ask(w, { op: "find", path: undefined, q: "alp" }).then(async () => (await w.rows())[1])).args!)).toEqual({ op: "find", q: "alp" });
+    expect(JSON.parse(row.args!)).toEqual({ op: "dirs", folder: PATH });
+    // Staff see that a request waits, not what it asks for.
+    const staff = await w.t.run((ctx) => ctx.db.insert("users", { name: "Op", email: "op@x.dev", staff: true } as any));
+    const [seen] = await w.as(staff).query(api.users.getPendingCommands, { user_id: w.ann });
+    expect(seen).toMatchObject({ _id: command_id, command: "browse_folders" });
+    expect(seen.args).toBeUndefined();
+    expect(JSON.parse((await ask(w, { op: "find", folder: undefined, q: "alp" }).then(async () => (await w.rows())[1])).args!)).toEqual({ op: "find", q: "alp" });
   });
   test("another person's machine is refused and nothing is queued", async () => {
     const w = await world();
     await expect(ask(w, { device_id: "bos-mac" })).rejects.toThrow(/not yours/);
-    await expect(w.as(w.bo).mutation(api.users.requestBrowseFolders, { device_id: "there", op: "dirs", path: PATH })).rejects.toThrow(/not yours/);
+    await expect(w.as(w.bo).mutation(api.users.requestBrowseFolders, { device_id: "there", op: "dirs", folder: PATH })).rejects.toThrow(/not yours/);
     expect(await w.rows()).toEqual([]);
   });
   test("a machine that is not live is refused", async () => {
@@ -57,12 +62,12 @@ describe("asking for a machine's folders", () => {
   });
   test("a person who is not signed in is refused", async () => {
     const w = await world();
-    await expect(w.t.mutation(api.users.requestBrowseFolders, { device_id: "there", op: "dirs", path: PATH })).rejects.toThrow();
+    await expect(w.t.mutation(api.users.requestBrowseFolders, { device_id: "there", op: "dirs", folder: PATH })).rejects.toThrow();
     expect(await w.rows()).toEqual([]);
   });
   test("only the two shapes are taken", async () => {
     const w = await world();
-    for (const over of [{ path: undefined }, { path: "" }, { op: "find", path: PATH, q: "x" }, { op: "find", path: undefined }, { path: `/${"a".repeat(2000)}` }, { q: "x" }]) {
+    for (const over of [{ folder: undefined }, { folder: "" }, { op: "find", folder: PATH, q: "x" }, { op: "find", folder: undefined }, { folder: `/${"a".repeat(2000)}` }, { q: "x" }]) {
       await expect(ask(w, over)).rejects.toThrow(/not a folder request/);
     }
     expect(await w.rows()).toEqual([]);

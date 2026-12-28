@@ -44,7 +44,7 @@ const convex: any = {
     asked.push({ name: getFunctionName(ref), args });
     if (remoteMode === "offline") throw new Error("That machine is offline");
     const id = `cmd${++seq}`;
-    commands.set(id, { path: args.path, q: args.q, polls: 0 });
+    commands.set(id, { path: args.folder, q: args.q, polls: 0 });
     return { command_id: id };
   },
   query: async (ref: any, args: any) => {
@@ -91,13 +91,13 @@ afterEach(() => { globalThis.fetch = realFetch; });
 
 type Mounted = { root: Root; text: () => string; set: (p: { query?: string; device?: string | null; search?: string | null }) => Promise<void> };
 
-async function mount(initial: { query: string; device: string | null; search?: string | null }): Promise<Mounted> {
+async function mount(initial: { query: string; base?: string; device: string | null; search?: string | null }): Promise<Mounted> {
   const container = w.document.createElement("div");
   w.document.body.appendChild(container);
   const root = createRoot(container);
   let props = { ...initial, search: initial.search ?? null };
   function Probe() {
-    const list = useDirListing(convex, props.query, probeHome, undefined, { enabled: true, deviceId: props.device });
+    const list = useDirListing(convex, props.query, probeHome, props.base, { enabled: true, deviceId: props.device });
     const found = useDirSearch(convex, props.search, { enabled: props.search !== null, deviceId: props.device });
     return createElement("div", { "data-state": JSON.stringify({ names: list.listing?.dirs.map((d) => d.name) ?? null, home: list.home, unreachable: !!list.unreachable, asking: !!list.asking, found: found ? { q: found.query, names: found.dirs.map((d) => d.name), unavailable: !!found.unavailable, unreachable: !!found.unreachable } : null }) });
   }
@@ -120,7 +120,7 @@ test("a machine that is not the one on the loopback is listed through the backen
   endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
   const m = await mount({ query: "~/", device: "dev-b" });
   await settle(1_000);
-  expect(mutations().map((a) => a.args)).toEqual([{ device_id: "dev-b", op: "dirs", path: "~" }]);
+  expect(mutations().map((a) => a.args)).toEqual([{ device_id: "dev-b", op: "dirs", folder: "~" }]);
   expect(loopbackHits).toEqual([]);
   expect(state(m)).toMatchObject({ names: ["src", "other"], home: "/home/b" });
   expect(mutations()).toHaveLength(1);
@@ -148,6 +148,29 @@ test("a machine that answered on the loopback is waited for there, however slow 
   await settle(1_500);
   expect(state(m)).toMatchObject({ names: ["second-on-a"], unreachable: false });
   expect(mutations()).toEqual([]);
+  await act(async () => m.root.unmount());
+});
+
+test("a loopback that answers after the backend was asked ends that ask", async () => {
+  endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
+  remoteMode = "silent";
+  loopbackDelay["/home/a/src"] = 1_000;
+  const m = await mount({ query: "/home/a/src/", device: "dev-a" });
+  await until(() => state(m).names, 3_000);
+  expect(state(m).names).toEqual(["only-on-a"]);
+  expect(mutations()).toHaveLength(1);
+  const reads = asked.length;
+  await settle(700);
+  expect(asked.length).toBe(reads);
+  await act(async () => m.root.unmount());
+});
+
+test("a bare name is not asked of another machine under a folder of this one, once that machine said its home", async () => {
+  const m = await mount({ query: "~/", device: "dev-b", base: "/home/a/src" });
+  await until(() => state(m).names, 3_000);
+  await m.set({ query: "oth" });
+  await settle(600);
+  expect(mutations().map((a) => a.args.folder)).toEqual(["~"]);
   await act(async () => m.root.unmount());
 });
 
@@ -211,7 +234,7 @@ test("the newest text wins and one request is in flight", async () => {
   const firstPolls = commands.get("cmd1")!.polls;
   await settle(900);
   expect(commands.get("cmd1")!.polls).toBe(firstPolls);
-  expect(mutations().map((a) => a.args.path)).toEqual(["/home/b/src", "/home/b/other"]);
+  expect(mutations().map((a) => a.args.folder)).toEqual(["/home/b/src", "/home/b/other"]);
   await act(async () => m.root.unmount());
 });
 
@@ -223,7 +246,7 @@ test("typing quickly asks once, after the longer pause", async () => {
   await m.set({ query: "/home/b/src/" });
   expect(mutations()).toEqual([]);
   await settle(1_300);
-  expect(mutations().map((a) => a.args.path)).toEqual(["/home/b/src"]);
+  expect(mutations().map((a) => a.args.folder)).toEqual(["/home/b/src"]);
   await act(async () => m.root.unmount());
 });
 
@@ -271,7 +294,7 @@ test("another machine's ~ is its own, never the home the loopback machine has", 
   probeHome = "/home/a";
   const m = await mount({ query: "~/", device: "dev-b" });
   await settle(1_000);
-  expect(mutations()[0].args).toMatchObject({ device_id: "dev-b", path: "~" });
+  expect(mutations()[0].args).toMatchObject({ device_id: "dev-b", folder: "~" });
   await act(async () => m.root.unmount());
 });
 
@@ -283,7 +306,7 @@ test("once a machine has said its home, ~ is spelled out with it and the answer 
   expect(mutations()).toHaveLength(1);
   await m.set({ query: "~/src/" });
   await until(() => mutations().length > 1);
-  expect(mutations()[1].args).toMatchObject({ path: "/home/b/src" });
+  expect(mutations()[1].args).toMatchObject({ folder: "/home/b/src" });
   await until(() => state(m).names?.[0] === "only-on-b");
   expect(state(m)).toMatchObject({ names: ["only-on-b"] });
   await act(async () => m.root.unmount());
