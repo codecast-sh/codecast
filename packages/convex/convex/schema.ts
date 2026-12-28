@@ -8941,6 +8941,16 @@ export default defineSchema({
     // A place at a station that takes only so many runs at once (the line profile's caps.stations), held from
     // admission (admitToStation) until the run reports another station or ends.
     station_place: v.optional(v.object({ node_id: v.string(), at: v.number() })),
+    // What whoever cancelled the run said happens to its change (lib/owedRules CancelThen).
+    cancel_then: v.optional(v.union(v.literal("requeue"), v.literal("replaced"), v.literal("unsaid"), v.literal("person"))),
+    // A failed change run whose change is still owed (owedChanges.ts): since when, when it last stopped, what it waits
+    // for in words, how often it restarted itself, when a session was asked or took over, when the person was told.
+    // Looked at again at `owed_look_at`, which is set only while it is owed.
+    owed: v.optional(v.object({
+      since: v.number(), stopped_at: v.number(), step: v.union(v.literal("restart"), v.literal("blocked"), v.literal("session"), v.literal("takeover")),
+      why: v.string(), restarts: v.number(), asked_at: v.optional(v.number()), took_over: v.optional(v.boolean()), told_at: v.optional(v.number()),
+    })),
+    owed_look_at: v.optional(v.number()),
   })
     .index("by_share_token", ["share_token"])
     // A daemon's sweep for its own live runs whose runner is gone.
@@ -8988,6 +8998,7 @@ export default defineSchema({
     .index("by_resume_queued", ["resume_queued.since"])
     // Sparse in effect: the runs an incident holds, resumed when it closes (flowStops.settleIncidentRuns).
     .index("by_incident_status", ["incident_task_id", "status"])
+    .index("by_owed_look", ["owed_look_at"])
     // The run behind a pull request (changeApprovals.ts).
     .index("by_pr", ["pr.repository", "pr.number"])
     // Sparse in effect: a repository's runs with a landing commit by status, read live by the approval sweep

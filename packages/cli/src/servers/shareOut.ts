@@ -192,7 +192,7 @@ export function shareSettings(raw: unknown): SharedSettings | undefined {
 
 // ---------------------------------------------------------------- resources
 
-const POINT_KEYS = ["at", "cpuPercent", "memoryTotal", "memoryAvailable", "memoryAvailableIsEstimate", "compressedBytes", "swapUsedBytes", "pressure", "load1", "logicalCpus", "processCount", "threadCount", "diskReadBytesPerSecond", "diskWriteBytesPerSecond", "networkReceivedBytesPerSecond", "networkSentBytesPerSecond", "governor"] as const;
+const POINT_KEYS = ["at", "cpuPercent", "memoryTotal", "memoryAvailable", "memoryAvailableIsEstimate", "compressedBytes", "swapUsedBytes", "pressure", "load1", "logicalCpus", "processCount", "threadCount", "diskReadBytesPerSecond", "diskWriteBytesPerSecond", "networkReceivedBytesPerSecond", "networkSentBytesPerSecond", "diskFreeBytes", "governor"] as const;
 const PROCESS_KEYS = ["pid", "ppid", "startedAt", "name", "kind", "cpu", "rss", "sessionId", "sharedSessionIds", "detached", "background"] as const;
 const GROUP_KEYS = ["kind", "cpu", "rss", "processCount"] as const;
 const JOB_KEYS = ["kind", "project", "conversationId", "at"] as const;

@@ -1,0 +1,201 @@
+// A change somebody sent to ship stays owed until it is live, its task closes, or a person stops it (ct-120767; Ashot,
+// 2026-12-28: what a person said to deploy may not be left undeployed). Between Dec 26 and 28, 132 change runs of
+// Codecast and Union failed, 66 of them cancelled by another session, and 42 changes were left off main with no run and
+// nobody told: a stop marked the task blocked and nothing more.
+//
+// When a change run fails, `note` puts `owed` on it, and `sweep` looks at each owed run until it is settled. What
+// happens at each look is lib/owedRules nextOwedMove's: restart where it stood, ask its session, start a new session, or
+// wait and say for what. The change is settled when a newer run of its task exists, its task closed, or the run goes on.
+//
+// Left to their own machinery: a role's line run (orgLine), a run a shared incident holds (flowStops) and one its machine
+// killed while it still resumes itself (machineDeaths). Those are looked at again, and taken up once that has given up.
+import { ConvexError, v } from "convex/values";
+import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
+import type { Blocker } from "@codecast/shared/tasks";
+import { internalMutation } from "./functions";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { resumeFailedRunCore } from "./failedRunResume";
+import { heldByIncident } from "./flowStops";
+import { resumeStationOf } from "./machineDeaths";
+import { openBlockersOf } from "./lib/taskGraph";
+import { changeSessionOf, isSessionWorking } from "./lib/taskOwner";
+import { runMachine } from "./lib/runMachine";
+import { runWorkflowOf } from "./lib/runGraph";
+import { runNameOf, tellSpawner } from "./lib/runSpawnerTell";
+import { listResourceSnapshots } from "./lib/startQueue";
+import { LOOK_AGAIN_MS, nextOwedMove, noRestartOn, personIsDue, type CancelThen, type OwedStep } from "./lib/owedRules";
+import { insertTaskComment, spawnSessionForTask } from "./tasks";
+import { isTerminalTaskStatus } from "@codecast/shared/tasks";
+import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
+
+/** Owed runs one sweep looks at; the rest wait for the next. */
+const SWEEP_READ = 25;
+const AUTHOR = "codecast";
+type Run = Doc<"workflow_runs">;
+type Task = Doc<"tasks">;
+
+const blockerWords = (b: Blocker): string =>
+  b.kind === "task" ? b.ref : b.kind === "decision" ? b.decision : b.kind === "time" ? `${new Date(b.at).toISOString().slice(0, 16).replace("T", " ")} UTC` : `${b.repository}#${b.pr_number}`;
+
+/** Runs of a task read to find its newest change run: reviews and evals on it are runs too, and replace nothing. */
+const TASK_RUNS_READ = 30;
+
+/** A task's change runs, newest first. */
+async function changeRunsOf(ctx: any, taskId: Id<"tasks">): Promise<Run[]> {
+  const runs: Run[] = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).order("desc").take(TASK_RUNS_READ);
+  const out: Run[] = [];
+  for (const r of runs) if (sourceTakesSessionChange((await runWorkflowOf(ctx, r) as { source?: string } | null)?.source)) out.push(r);
+  return out;
+}
+
+/** A failed run of a flow that ships a change, still the one that speaks for its open task. */
+async function isOwed(ctx: any, run: Run): Promise<boolean> {
+  if (run.status !== "failed" || run.run_kind === "workflow" || run.org_role_id || run.cancel_then === "person" || run.cancel_then === "replaced") return false;
+  // The driver's own "dropped" exit is a decision about the change, not a stop on the way.
+  if (run.current_node_id?.split("__").pop() === "dropped") return false;
+  const task: Task | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+  if (!task || isTerminalTaskStatus(task.status)) return false;
+  return String((await changeRunsOf(ctx, task._id))[0]?._id) === String(run._id);
+}
+
+/** Put a run that just failed on the owed list. Scheduled by every path that fails a run, in its own transaction. */
+export const note = internalMutation({
+  args: { run_id: v.id("workflow_runs") },
+  handler: async (ctx, args): Promise<boolean> => {
+    const run: Run | null = await ctx.db.get(args.run_id);
+    if (!run || !(await isOwed(ctx, run))) return false;
+    const now = Date.now();
+    // The change's record goes on from its run's last stop, else from the run before, unless that one went live: since
+    // when it is owed, whether the person knows, and whether a new session already took it over.
+    const before = (await changeRunsOf(ctx, run.task_id!))[1];
+    const had = run.owed ?? (before?.status === "failed" ? before.owed : undefined);
+    await ctx.db.patch(run._id, { owed: { since: had?.since ?? now, stopped_at: now, step: "session" as OwedStep, why: "Its run stopped", restarts: run.owed?.restarts ?? 0, ...(had?.took_over ? { took_over: true } : {}), ...(had?.told_at ? { told_at: had.told_at } : {}) }, owed_look_at: now });
+    await ctx.scheduler.runAfter(0, internal.owedChanges.look, { run_id: run._id });
+    return true;
+  },
+});
+
+/** Every owed run whose next look is due, each in its own transaction. */
+export const sweep = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<number> => {
+    const due: Run[] = await ctx.db.query("workflow_runs").withIndex("by_owed_look", (q: any) => q.gt("owed_look_at", 0).lte("owed_look_at", Date.now())).take(SWEEP_READ);
+    for (const run of due) await ctx.scheduler.runAfter(0, internal.owedChanges.look, { run_id: run._id });
+    return due.length;
+  },
+});
+
+/** The people who asked for a change: its run's account, or its task's when that is a bot. Never a bot. */
+async function askerOf(ctx: any, run: Run, task: Task): Promise<Doc<"users"> | null> {
+  for (const id of [run.user_id, task.user_id]) {
+    const user: Doc<"users"> | null = await ctx.db.get(id);
+    if (user && !user.is_bot) return user;
+  }
+  return null;
+}
+
+/** The session a change is asked of: the one bound to its task, else the one the run names. */
+async function sessionOf(ctx: any, run: Run, task: Task): Promise<Doc<"conversations"> | null> {
+  const comments = await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", task._id)).collect();
+  const bound = await changeSessionOf(ctx, task, comments);
+  if (bound) return bound;
+  for (const id of [run.subject_conversation_id, run.spawner_stand_in ? undefined : run.spawner_conversation_id]) {
+    const conv: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
+    if (conv && !conv.inbox_killed_at) return conv;
+  }
+  return null;
+}
+
+export const look = internalMutation({
+  args: { run_id: v.id("workflow_runs") },
+  handler: async (ctx, args): Promise<string> => {
+    const run: Run | null = await ctx.db.get(args.run_id);
+    if (!run?.owed) return "gone";
+    const now = Date.now();
+    if (!(await isOwed(ctx, run))) {
+      // The record stays for the change's next stop, which goes on from it (note).
+      await ctx.db.patch(run._id, { owed_look_at: undefined, });
+      return "settled";
+    }
+    const later = (owed: Partial<NonNullable<Run["owed"]>>) => ctx.db.patch(run._id, { owed: { ...run.owed!, ...owed }, owed_look_at: now + LOOK_AGAIN_MS });
+    if (run.resume_queued || (await heldByIncident(ctx, run)) || (machineDeathOf(run.fail_reason) && !run.machine_tries?.gave_up)) {
+      await later({});
+      return "elsewhere";
+    }
+
+    const task: Task = (await ctx.db.get(run.task_id!))!;
+    const session = await sessionOf(ctx, run, task);
+    const machineId = await runMachine(ctx, run);
+    const device: Doc<"devices"> | null = machineId ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", machineId)).first() : null;
+    const sample = machineId ? (await listResourceSnapshots(ctx, run.user_id)).find((r: any) => r.device_id === machineId)?.snapshot?.sample : null;
+    const blockers = (await openBlockersOf(ctx, task)).map(blockerWords);
+    const move = nextOwedMove({
+      now, since: run.owed.stopped_at, then: (run.cancel_then as CancelThen | undefined) ?? null, restarts: run.owed.restarts, blockers,
+      machine: noRestartOn(device as any, sample as any, now), session: !!session, asked_at: run.owed.asked_at, took_over: run.owed.took_over,
+    });
+
+    const said: Partial<NonNullable<Run["owed"]>> = {};
+    if (personIsDue({ now, since: run.owed.since, told_at: run.owed.told_at, blockers })) {
+      await tellPerson(ctx, run, task, "why" in move ? move.why : "It restarts now", now);
+      said.told_at = now;
+    }
+
+    if (move.do === "wait") {
+      await later({ ...said, step: move.step, why: move.why });
+      return move.step;
+    }
+    if (move.do === "restart") {
+      const station = resumeStationOf({ kind: "no_start", station: null }, run, (await runWorkflowOf(ctx, run)) as any) ?? "start";
+      try {
+        await resumeFailedRunCore(ctx, run.user_id, run._id, station);
+      } catch (e) {
+        // Its refusals come before any write: the change goes to its session at the next look.
+        if (!(e instanceof ConvexError)) throw e;
+        await later({ ...said, restarts: run.owed.restarts + 1, why: `It could not restart: ${String(e.data)}` });
+        return "refused";
+      }
+      await ctx.db.patch(run._id, { owed: { ...run.owed, ...said, restarts: run.owed.restarts + 1, step: "restart", why: "Restarted by itself" }, owed_look_at: undefined, cancel_then: undefined });
+      await insertTaskComment(ctx, task._id, { author: AUTHOR, comment_type: "note", text: "The run was stopped to make room and has started again by itself, on the same machine and commit." });
+      return "restarted";
+    }
+    if (move.do === "ask") {
+      const name = await runNameOf(ctx, run, task);
+      const text = [
+        `${task.short_id} was sent to ship and is not live: ${move.why}${run.fail_reason ? ` (${run.fail_reason.split("\n")[0].slice(0, 300)})` : ""}.`,
+        "It stays owed until it is live. Fix what stopped it and run `cast flow run` again, with `--device` when its machine cannot take it.",
+        `If it must wait, record what for: \`cast task dep ${task.short_id} --blocked-by <ref>\`. If another change replaced it, close the task as superseded. Only a person drops it.`,
+      ].join("\n");
+      const sent = await tellSpawner(ctx, run, session!, { name, text, clientId: `owed:${run._id}:${run.owed.stopped_at}` });
+      // Not reached: the next look finds no answer in time and starts a new session.
+      await later({ ...said, asked_at: now, step: "session", why: sent ? "Its session was asked to ship it again" : "Its session could not be reached" });
+      return "asked";
+    }
+    // A session at work on the task, or parked until its account's limit resets, is not replaced.
+    if (session && ((await isSessionWorking(ctx, session, now)) || session.pending_api_error_kind === "limit")) {
+      await later({ ...said, step: "session", why: "Its session is still on it" });
+      return "session";
+    }
+    const { conversationId } = await spawnSessionForTask(ctx, run.user_id, task, {
+      initial_message: [
+        `Take over shipping ${task.short_id}. A person sent this change to ship, its run stopped, and ${session ? "its session did not take it up again" : "its session is gone"}.`,
+        `Why it stopped: ${run.fail_reason?.slice(0, 1000) ?? "no reason was recorded"}`,
+        "Read the task's comments and the run's findings first. Work on the branch the change already has, settle what is still open, and run `cast flow run` until it is live. If it has to wait, record what for with `cast task dep`. Only a person drops it.",
+      ].join("\n\n"),
+    });
+    await later({ ...said, asked_at: now, took_over: true, step: "takeover", why: "A new session has it" });
+    await insertTaskComment(ctx, task._id, { author: AUTHOR, comment_type: "note", conversation_id: conversationId as Id<"conversations">, text: `${move.why}, so a new session takes the change over.` });
+    return "taken_over";
+  },
+});
+
+/** Tell the person who asked, once, that their change is still not live. */
+async function tellPerson(ctx: any, run: Run, task: Task, why: string, now: number): Promise<void> {
+  const user = await askerOf(ctx, run, task);
+  if (!user) return;
+  const hours = Math.round((now - run.owed!.since) / 3_600_000);
+  await ctx.runMutation(internal.notificationRouter.emit, {
+    event_type: "task_failed", direct_recipient_id: user._id, entity_type: "task", entity_id: String(task._id), actor_name: "Codecast",
+    message: `Not live after ${hours} hours: ${task.title}. ${why}.`,
+  });
+}

@@ -22848,8 +22848,9 @@ workflow
   .command("cancel <run>")
   .description("Stop a run: it ends as failed (\"Cancelled by user\"), its open decision is withdrawn, its station sessions stop, and its task says so. <run> is the task (ct-N) or plan (pl-N) it is bound to, or a run id")
   .option("--reason <words>", "Why it stops (superseded by a newer run, stuck at a station, started on the wrong change, the change dropped): kept on the run with the session that stopped it")
+  .option("--then <next>", "What happens to its change: requeue (stopped for room; it starts again by itself once its machine can take it) or replaced (another change carries it). Without it the change stays owed and its session is asked. To hold a change instead, record what it waits for: cast task dep <ct-N> --blocked-by <ref>")
   .option("--json", "Machine-readable output")
-  .action(async (ref: string, options: { json?: boolean; reason?: string }) => (await import("./workflow/runsCli.js")).cancelRun({ getCliEndpoint, detectCurrentSessionId }, ref, options));
+  .action(async (ref: string, options: { json?: boolean; reason?: string; then?: string }) => (await import("./workflow/runsCli.js")).cancelRun({ getCliEndpoint, detectCurrentSessionId }, ref, options));
 
 workflow
   .command("reask <task>")
