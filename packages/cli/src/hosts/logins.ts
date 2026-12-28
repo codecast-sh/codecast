@@ -6,9 +6,9 @@
  */
 import type { Command } from "commander";
 import { fmt, icons } from "../colors.js";
-import { hostReservations, patchHost, reachableRemoteHosts, resolveCloudHost, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, ownerOnlyHost, patchHost, reachableRemoteHosts, resolveCloudHost, type CloudHost } from "../browser/cloudHost.js";
 import { execFileAsync } from "../proc.js";
-import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
+import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, OPT_IN_LOGINS, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
 import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileSetting } from "../remote/awsProfiles.js";
 import { convexUrlOf } from "../remote/convexClient.js";
 import { copiesToEntry } from "../remote/recordsHost.js";
@@ -106,12 +106,17 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
     .option("--aws-profile <name>", "Of the aws login, only this profile (repeat for more; the first is also the host's default)", (v: string, prev: string[] | false | undefined) => [...(prev || []), v])
     .option("--no-aws-profile", "Undo --aws-profile: the aws login is every profile again")
     .option("--yes", "Make the --aws-profile change; without it, only say what the host would lose")
-    .addHelpText("after", `\nLogins: ${HOST_LOGIN_NAMES.join(", ")}\nA host added from now on starts with aws, kube, pgpass, netrc and git-credentials off.\n--aws-profile holds against your other machines too, once they run this version: the newest change wins, whichever machine it was made on.`)
+    .addHelpText("after", `\nLogins: ${HOST_LOGIN_NAMES.join(", ")}\n${[...OPT_IN_LOGINS].join(", ")} travels only to a host you turn it on for (--on), never to one open to a team. Turning it off, or opening the host to a team later, leaves the copy that is already there.\nA host added from now on starts with aws, kube, pgpass, netrc and git-credentials off.\n--aws-profile holds against your other machines too, once they run this version: the newest change wins, whichever machine it was made on.`)
     .action(async (id: string, o: LoginsOptions) => {
       try {
         const h = resolveCloudHost(id);
         const [read] = await hostReservations(deps.reservations, Date.now(), [h]);
-        const { why } = copiesToEntry(read?.host ?? h);
+        const now = read?.host ?? h;
+        const { why } = copiesToEntry(now);
+        const sayHeldBack = (logins: CloudHost["logins"]) => {
+          const held = [...OPT_IN_LOGINS].filter((n) => hostLoginTravels(logins, n));
+          if (held.length && !ownerOnlyHost(now)) console.log(`${held.join(", ")} is not sent to ${h.id}: it is open to other people, or codecast could not confirm that it is not`);
+        };
         let next = hostLoginSetting(h.logins, o);
         if (o.awsProfile !== undefined) {
           const aws = await awsSetting(h, o.awsProfile, !!o.yes, deps, why);
@@ -120,16 +125,19 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
         }
         if (next === h.logins) {
           console.log(`logins to ${h.id}: ${describeHostLogins(h.logins)}`);
+          sayHeldBack(next);
           if (why) for (const l of staysLines(h.id, why, await deps.hostAws(h))) console.log(l);
           return;
         }
         patchHost(h.id, { logins: next });
         if (why) {
           console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)}`);
+          sayHeldBack(next);
           if (o.awsProfile === undefined) for (const l of staysLines(h.id, why, await deps.hostAws(h))) console.log(l);
           return;
         }
         console.log(`${fmt.success(icons.check)} logins to ${h.id}: ${describeHostLogins(next)} (the daemon pushes the new set within a minute while the host is awake)`);
+        sayHeldBack(next);
         if (next?.aws?.profiles && !hostLoginTravels(next, "aws")) console.log(`aws is off for ${h.id}, so nothing is sent yet: cast hosts logins ${h.id} --on aws sends those profiles alone`);
       } catch (err) {
         console.error(`${fmt.error(icons.cross)} ${(err as Error).message}`);
