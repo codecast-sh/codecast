@@ -1,6 +1,6 @@
-// When the person last pressed a key or typed, so background bulk work (a
+// When the person last pressed a pointer or key or typed, so background bulk work (a
 // coalesced inbox apply re-places every session and wakes every subscriber)
-// can wait for a pause instead of landing between two keystrokes. Listeners
+// can wait for a pause instead of competing with navigation or typing. Listeners
 // are passive and capture-phase, so they see every key before any handler and
 // cost a timestamp. Where there is no DOM (the Expo app) nothing is recorded
 // and nothing waits.
@@ -10,6 +10,7 @@ const clock = (): number => (typeof performance !== "undefined" ? performance.no
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   const note = () => { lastInputAt = clock(); };
+  window.addEventListener("pointerdown", note, { capture: true, passive: true });
   window.addEventListener("keydown", note, { capture: true, passive: true });
   window.addEventListener("input", note, { capture: true, passive: true });
 }
@@ -24,7 +25,7 @@ export function msUntilInputQuiet(quietMs: number): number {
 export const TYPING_QUIET_MS = 400;
 
 /**
- * Run `fn` once input has been quiet for TYPING_QUIET_MS, or at the latest
+ * Run `fn` once pointer and keyboard input has been quiet for TYPING_QUIET_MS, or at the latest
  * `maxDeferMs` from now; at once when nobody is typing. Returns a cancel.
  */
 export function whenInputQuiet(fn: () => void, maxDeferMs: number): () => void {

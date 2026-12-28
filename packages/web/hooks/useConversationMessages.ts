@@ -1,5 +1,6 @@
 import { useCallback, useState, useRef, useMemo, useEffect } from "react";
 import { useConvex } from "convex/react";
+import { useAuthToken } from "@convex-dev/auth/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, useTrackedStore, isConvexId, ensureHydrated } from "../store/inboxStore";
@@ -14,6 +15,7 @@ import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
 import { shareTokenArg } from "../lib/shareTokenScope";
+import { httpQuery } from "../lib/httpQuery";
 import { useCleanThread } from "./useCleanThread";
 import { cleanThreadOf } from "./cleanThreadSync";
 import { cleanChatOf } from "../lib/cleanThread";
@@ -221,6 +223,9 @@ export function useConversationMessages(
   });
 
   const convex = useConvex();
+  const authToken = useAuthToken();
+  const authTokenRef = useRef(authToken);
+  authTokenRef.current = authToken;
 
   // The tail anchor is fixed per visit: local rows at or before it are
   // history, rows after it belong to the live tail subscription. null = not
@@ -231,22 +236,31 @@ export function useConversationMessages(
   tailAnchorRef.current = tailState.id === conversationId ? tailState.anchor : null;
 
   const [snapshotLoading, setSnapshotLoading] = useState(false);
-  const snapshotInFlightRef = useRef<string | null>(null);
+  const snapshotInFlightRef = useRef<{ id: string; token: typeof authToken } | null>(null);
 
   // One-shot page-1 fetch: cold opens, and the recovery path for deletes /
   // backfill edits (transcript_revision jumps). Replaces the window and
   // re-anchors the tail at the fresh newest row.
   const fetchSnapshot = useCallback(async () => {
-    if (snapshotInFlightRef.current === conversationId) return;
-    snapshotInFlightRef.current = conversationId;
+    const pending = snapshotInFlightRef.current;
+    if (pending?.id === conversationId && pending.token === authToken) return;
+    const request = { id: conversationId, token: authToken };
+    snapshotInFlightRef.current = request;
     setSnapshotLoading(true);
     try {
-      const res: any = await convex.query(api.conversations.listMessages, {
+      const args = {
         conversation_id: convId,
         // A clean thread reads its history from useCleanThread; this is its live end.
         paginationOpts: { numItems: drawsClean ? WARM_TAIL_ROWS : MESSAGE_PAGE_SIZE, cursor: null },
         ...shareTokenArg(conversationId),
-      });
+      };
+      // The initial transcript must not queue behind the window's live
+      // subscriptions. Use the same one-shot reader as message jumps;
+      // before auth is ready, the socket still owns authentication retries.
+      const res: any = await (authToken || args.share_token
+        ? httpQuery(api.conversations.listMessages, args, authToken, convex.url)
+        : convex.query(api.conversations.listMessages, args));
+      if (authTokenRef.current !== authToken || snapshotInFlightRef.current !== request) return;
       const state = useInboxStore.getState();
       const meta: any = state.conversations[conversationId] ?? state.sessions[conversationId];
       if (meta?.fork_status === "copying" && (state.messages[conversationId]?.length ?? 0) > 0) return;
@@ -255,18 +269,20 @@ export function useConversationMessages(
         hasMoreAbove: res ? !res.isDone : false,
         initialized: true,
       });
-      setTailState({
+      setTailState((current) => current.id !== conversationId ? current : ({
         id: conversationId,
         anchor: page.length ? page[page.length - 1].timestamp - 1 : 0,
-      });
+      }));
     } catch (err) {
        
       console.warn("[useConversationMessages] snapshot fetch failed", { conversationId, err });
     } finally {
-      snapshotInFlightRef.current = null;
-      setSnapshotLoading(false);
+      if (snapshotInFlightRef.current === request) {
+        snapshotInFlightRef.current = null;
+        setSnapshotLoading(false);
+      }
     }
-  }, [convex, convId, conversationId, drawsClean]);
+  }, [convex, convId, conversationId, authToken, drawsClean]);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.

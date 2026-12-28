@@ -12,7 +12,7 @@ import { useSyncCollection } from "./useSyncCollection";
 import { useSyncTeamDeployRecords } from "./useSyncDeployTargets";
 import { workspaceRows } from "./useWorkspaceCollection";
 import { activeWorkspaceKeyOf, teamWorkspaceKey } from "../lib/workspaceScope";
-import { landedShas, sessionShips, type SessionShip } from "../lib/ship/sessionShip";
+import { landedShas, newestChangeRuns, sessionShips, type SessionShip } from "../lib/ship/sessionShip";
 import type { TeamDeployRow } from "../lib/deploys/targets";
 import { cachedAt, pinDetailRows } from "../lib/detailRows";
 import { useWatchEffect } from "./useWatchEffect";
@@ -77,6 +77,18 @@ export type ShipState = {
   sessionDecisions?: Record<string, any>;
 };
 
+// Decision and reach updates do not change which run is newest. Retain only
+// those runs until the immutable run table changes, so old history is not
+// rescanned for each question or deployment update.
+const newestRunsByTable = new WeakMap<object, Parameters<typeof sessionShips>[0]>();
+const NO_RUNS = {};
+function newestRuns(table: ShipState["workflowRuns"]) {
+  const source = table ?? NO_RUNS;
+  let runs = newestRunsByTable.get(source);
+  if (!runs) { runs = [...newestChangeRuns(Object.values(source)).values()]; newestRunsByTable.set(source, runs); }
+  return runs;
+}
+
 let memo: { runs: unknown; deploys: unknown; reach: unknown; decisions: unknown; workspace: string | null; viewer: string | null; map: Map<string, SessionShip> } | null = null;
 
 /** Every session's ship state, built once per change of the runs, deploys, reach or decisions: the ref holds still between. */
@@ -85,7 +97,7 @@ export function sessionShipMap(s: ShipState): Map<string, SessionShip> {
   const viewer = s.currentUser?._id ? String(s.currentUser._id) : null;
   if (memo && memo.runs === s.workflowRuns && memo.deploys === s.teamDeploys && memo.reach === s.deployReach && memo.decisions === s.sessionDecisions && memo.workspace === workspace && memo.viewer === viewer) return memo.map;
   const deploys = workspaceRows<TeamDeployRow>("teamDeploys", s.teamDeploys ?? {}, workspace);
-  const map = sessionShips(Object.values(s.workflowRuns ?? {}), deploys, s.deployReach ?? {}, viewer, s.sessionDecisions ?? {});
+  const map = sessionShips(newestRuns(s.workflowRuns), deploys, s.deployReach ?? {}, viewer, s.sessionDecisions ?? {});
   memo = { runs: s.workflowRuns, deploys: s.teamDeploys, reach: s.deployReach, decisions: s.sessionDecisions, workspace, viewer, map };
   return map;
 }
