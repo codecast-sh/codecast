@@ -82,7 +82,7 @@ export const INBOX_ROW_FIELDS = [
   "implementation_session",
   "inbox_pinned_at", "is_pinned", "inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "fire_and_forget", "inbox_dimmed_at",
   "inbox_snoozed_until", "inbox_killed_at", "temporary_expired_at", "inbox_closed_at", "inbox_adopted_at", "inbox_stash_ride", "headless_launch", "runs_in_parent", "is_deferred", "inbox_deferred_at", "inbox_rest", "inbox_rest_at", "user_rest",
-  "settle_verdict", "settle_verdict_at", "settle_ask", "is_favorite",
+  "settle_verdict", "settle_verdict_at", "settle_ask", "is_favorite", "clean_chat",
   "has_pending", "pending_since", "person_waiting_since", "send_held", "pending_hold_reason", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "session_error", "hosted_stop", "tool_blocker",
   // Started on the promise that nothing reaches it after its brief: the recovery card leaves it out.
   "one_brief",

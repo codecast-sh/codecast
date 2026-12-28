@@ -1,4 +1,5 @@
 import { cleanKeepsSystemRow } from "@codecast/shared/contracts/cleanThreadRows";
+import { agentRunsCast } from "@codecast/shared/contracts/cleanChat";
 import { sayTextOf } from "../components/castCommand";
 import { FOLD_KEPT_USER_KINDS, isCleanVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, ToolCall, UserMessageKind } from "../components/conversation/types";
@@ -38,8 +39,8 @@ const CONTINUES_EXCHANGE = new Set<UserMessageKind["kind"]>([
 ]);
 
 /**
- * The agent's side of a clean thread (a role's or the workspace agent's
- * conversation). The thread is a run of exchanges, each opened by the person
+ * The agent's side of a clean thread (a standing agent's conversation, or any
+ * session whose owner turned clean chat on). The thread is a run of exchanges, each opened by the person
  * (their message, their answer to a decision, a chat mention) or by a machine
  * (a trigger, a colleague's message, a handoff). An exchange shows what the
  * agent said with `cast say` and the cards addressed to the person (a
@@ -149,3 +150,15 @@ function personWords(kind: UserMessageKind, msg: Message): string | undefined {
     : "";
   return text.trim().split("\n")[0] || undefined;
 }
+
+/** Whether the reader sees an ordinary session as a clean chat: its owner does, while its switch (conversations.clean_chat) is on. Anyone else reads the whole transcript, since the switch is not theirs. */
+export function sessionCleanChat(session: { clean_chat?: boolean | null; anchor_id?: unknown; standing_role_id?: unknown } | null | undefined, isOwner: boolean): boolean {
+  return isOwner && !!session?.clean_chat && !isSeatThread(session);
+}
+
+/** Whether a session's own menu offers the clean chat switch: its owner, an agent that can run `cast say`, and not a standing agent's thread, whose switch is on its page. */
+export function canSetCleanChat(session: { agent_type?: string | null; session_id?: string | null; anchor_id?: unknown; standing_role_id?: unknown } | null | undefined, isOwner: boolean): boolean {
+  return isOwner && !!session?.session_id && !isSeatThread(session) && agentRunsCast(session);
+}
+
+const isSeatThread = (session: { anchor_id?: unknown; standing_role_id?: unknown }) => !!session.anchor_id || !!session.standing_role_id;

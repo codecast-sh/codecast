@@ -492,6 +492,7 @@ describe("stable-context at session start", () => {
     expect(filled.roles[0].seat).toBe(false);
     expect(filled.people).toEqual(where.people);
     expect(whereForNewSession({ ...where, project_context: projectContext } as any).project_context).toBeNull();
+    expect(whereForNewSession({ ...where, talk_context: "<clean-chat>say</clean-chat>" }).talk_context).toBeUndefined();
   });
 });
 
