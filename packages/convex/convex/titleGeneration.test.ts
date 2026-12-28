@@ -252,7 +252,7 @@ describe("maybeScheduleTitleGeneration", () => {
   const makeCtx = () => {
     const calls: { patches: any[]; scheduled: any[] } = { patches: [], scheduled: [] };
     const ctx = {
-      db: { patch: async (id: any, p: any) => { calls.patches.push({ id, ...p }); } },
+      db: { patch: async (id: any, p: any) => { calls.patches.push({ id, ...p }); }, query: () => ({ withIndex: () => ({ unique: async () => null }), first: async () => null }) },
       scheduler: { runAfter: async (_d: any, _f: any, a: any) => { calls.scheduled.push(a); } },
     } as any;
     return { ctx, calls };

@@ -5,6 +5,7 @@ import type { MutationCtx } from "../functions";
 import type { Doc } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isToolResultCarrier, parseWorkflowHarnessFrame } from "@codecast/shared/contracts";
+import { skipsOptionalWork } from "./optionalWork";
 import { isLowSignalPrompt } from "./titleText";
 
 // Floor between generateTitle schedulings for one conversation. The
@@ -36,6 +37,9 @@ export async function maybeScheduleTitleGeneration(
   if (!shouldGen) return;
   const now = Date.now();
   if (now - (conversation.title_gen_scheduled_at ?? 0) < TITLE_GEN_MIN_INTERVAL_MS) return;
+  // A session that has its title waits for the next milestone; the stamp stays unset so that one is not held back.
+  const titled = conversation.title_is_custom || conversation.subtitle !== undefined;
+  if (titled && (await skipsOptionalWork(ctx))) return;
   await ctx.db.patch(conversation._id, { title_gen_scheduled_at: now });
   await ctx.scheduler.runAfter(0, internal.titleGeneration.generateTitle, {
     conversation_id: conversation._id,

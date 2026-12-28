@@ -223,7 +223,7 @@ describe("a model that does not answer", () => {
   const run = async (model: ReturnType<typeof slowModel>) => {
     const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"),
       "./syncOutbox.ts": () => import("./syncOutbox"), "./idleSummary.ts": () => import("./idleSummary"),
-      "./sessionInsights.ts": () => import("./sessionInsights"), "./vendorCoverage.ts": () => import("./vendorCoverage") });
+      "./sessionInsights.ts": () => import("./sessionInsights"), "./jobLag.ts": () => import("./jobLag"), "./vendorCoverage.ts": () => import("./vendorCoverage") });
     const id = await t.run(async (ctx) => {
       const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
       const id = await ctx.db.insert("conversations", { user_id, agent_type: "claude_code", session_id: `slow-${n++}`, started_at: S0, updated_at: S0, message_count: 2, is_private: true, status: "active" } as any);

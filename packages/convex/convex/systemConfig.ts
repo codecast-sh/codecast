@@ -2,7 +2,7 @@ import { query, mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { isStaff } from "./lib/staff";
-import { effectiveMinCliVersion, getSystemConfig, highestFloor, JOB_QUEUE_CHECKS_KEY } from "./lib/systemConfigRead";
+import { effectiveMinCliVersion, getSystemConfig, highestFloor, JOB_QUEUE_CHECKS_KEY, OPTIONAL_WORK_KEY } from "./lib/systemConfigRead";
 import { serverStamp } from "./lib/expoPushMessage";
 
 // The readers moved to lib/systemConfigRead so a module that only needs the
@@ -95,6 +95,15 @@ export const setJobQueueChecks = mutation({
   handler: async (ctx, args): Promise<{ on: boolean }> => {
     await setSystemConfig(ctx, JOB_QUEUE_CHECKS_KEY, args.on ? "on" : "off", args.api_token);
     return { on: args.on };
+  },
+});
+
+/** Staff only: when session insights and fresh titles are left out, at once and with no deploy (OPTIONAL_WORK_KEY). */
+export const setOptionalWorkSkip = mutation({
+  args: { skip: v.union(v.literal("automatic"), v.literal("always"), v.literal("never")), api_token: v.string() },
+  handler: async (ctx, args): Promise<{ skip: string }> => {
+    await setSystemConfig(ctx, OPTIONAL_WORK_KEY, args.skip, args.api_token);
+    return { skip: args.skip };
   },
 });
 

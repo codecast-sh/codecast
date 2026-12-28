@@ -2,6 +2,7 @@ import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
+import { skipsOptionalWork } from "./lib/optionalWork";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
@@ -1717,10 +1718,12 @@ export const createConversation = mutation({
           });
         }
 
-        await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
-          conversation_id: parentConversationId,
-          reason: "periodic",
-        });
+        if (!(await skipsOptionalWork(ctx))) {
+          await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
+            conversation_id: parentConversationId,
+            reason: "periodic",
+          });
+        }
       }
     }
 

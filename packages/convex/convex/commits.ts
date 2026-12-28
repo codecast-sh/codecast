@@ -6,6 +6,7 @@ import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation, canAccessCommit, makePermanent, temporaryRowOf } from "./lib/access";
 import { isConversationTeamVisible } from "./privacy";
+import { skipsOptionalWork } from "./lib/optionalWork";
 import { markCommitDirty } from "./lib/changesDirty";
 import { verifyApiToken } from "./apiTokens";
 import { extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
@@ -92,10 +93,12 @@ export const addCommit = mutation({
           });
         }
 
-        await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
-          conversation_id: args.conversation_id,
-          reason: "commit",
-        });
+        if (!(await skipsOptionalWork(ctx))) {
+          await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
+            conversation_id: args.conversation_id,
+            reason: "commit",
+          });
+        }
       }
     }
 
