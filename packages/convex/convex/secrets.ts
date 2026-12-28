@@ -75,7 +75,7 @@ import { DAEMON_COMMAND_TTL_MS, formatVaultDeclined, formatVaultReady, isHostedA
 import { isManaged, vaultRows } from "./lib/managedSecret";
 import { captureAccessFor, runVouchFor, scopedBy, vouchFor } from "./lib/secretCapture";
 import { approvedForUser, feedRefValidator, feedRow, hasValue, liveVersions, openValues, reachedUser, stillInFeed, valueRefOf, valueVersion, type FeedRef, type FeedRow, type ValueRef } from "./lib/secretFeed";
-import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
+import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, defaultAccessFor, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
 import { atLeast, isExposed, isRestricted, type VaultRole } from "@codecast/shared/contracts/secretAccess";
 
 type SecretRow = Doc<"secrets">;
@@ -527,7 +527,7 @@ export const insertSecret = internalMutation({
     if (twin) return { error: duplicate(twin) };
     const now = Date.now();
     const { user_id, value_enc, person, access: given, ...fields } = args;
-    const accessIn = given ?? (args.kind === "signin" && !person && args.team_id ? await captureAccessFor(ctx, user_id, { name: args.name, workspace: args.workspace, sites: args.sites }) : null);
+    const accessIn = given ?? (args.kind === "signin" && !person && args.team_id ? await captureAccessFor(ctx, user_id, { name: args.name, workspace: args.workspace, sites: args.sites }) : null) ?? (await defaultAccessFor(ctx, args.team_id));
     // Who may use it is set where the value first lands; the author keeps manage.
     const set = accessIn ? await accessForWrite(ctx, args.workspace, accessIn, user_id, now, user_id) : null;
     if (set && "error" in set) return set;
@@ -1180,7 +1180,10 @@ export const request = mutation({
         updated_at: now,
       });
     } else {
-      const proposed = args.access && where.team_id ? await accessForWrite(ctx, where.workspace, args.access, userId, now, userId) : null;
+      // Under admins only, the asker is no manager of it: they keep use, as the fill does (storeValue).
+      const preset = args.access ? null : await defaultAccessFor(ctx, where.team_id);
+      const access = args.access ?? preset;
+      const proposed = access && where.team_id ? await accessForWrite(ctx, where.workspace, access, userId, now, preset ? undefined : userId, preset ? userId : undefined) : null;
       if (proposed && "error" in proposed) return proposed;
       const short_id = await nextShortId(ctx.db as any, "sec");
       const id = await ctx.db.insert("secrets", {

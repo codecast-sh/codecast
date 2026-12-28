@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { OPEN_ACCESS, accessChange, hasManager, isExposed, isRestricted, normalizeAccess, roleIn, type SecretAccess } from "./secretAccess";
+import { OPEN_ACCESS, accessChange, accessLabel, adminsOnlyAccess, inputOfSummary, hasManager, isExposed, isRestricted, normalizeAccess, roleIn, type SecretAccess } from "./secretAccess";
 
 const g = (to: { group: string } | { user: string }, role: "use" | "manage") => ({ to, role, by: "u0", at: 1 }) as any;
 const payments: SecretAccess = { team: "none", grants: [g({ group: "pay" }, "use"), g({ user: "ana" }, "manage")] };
@@ -14,6 +14,24 @@ describe("roleIn", () => {
     expect(roleIn(payments, "bob", new Set(["pay"]))).toBe("use");
     expect(roleIn(payments, "ana", new Set(["pay"]))).toBe("manage");
     expect(roleIn({ ...payments, team: "use" }, "bob", new Set())).toBe("use");
+  });
+});
+
+describe("the admins grant", () => {
+  const admins: SecretAccess = { team: "none", grants: [g({ admins: true } as any, "manage")] };
+  test("opens to whoever is an admin, and to nobody who is not said to be one", () => {
+    expect(roleIn(admins, "ana", new Set(), true)).toBe("manage");
+    expect(roleIn(admins, "ana", new Set(), false)).toBe("none");
+    expect(roleIn(admins, "ana", new Set())).toBe("none");
+    expect(hasManager(admins, () => 0)).toBe(true);
+    expect(isRestricted(admins)).toBe(true);
+  });
+  test("closing an open secret to it narrows, and it survives a round trip through what a client shows", () => {
+    expect(accessChange(OPEN_ACCESS, admins).narrows).toBe(true);
+    const shown = { team: "none" as const, grants: [{ to: { admins: true as const }, role: "manage" as const, name: "Team admins" }] };
+    expect(inputOfSummary(shown)).toEqual(adminsOnlyAccess());
+    expect(accessLabel(shown)).toBe("Team admins");
+    expect(accessLabel({ ...shown, grants: [...shown.grants, { to: { user: "bob" }, role: "use", name: "Bob" }] })).toBe("Team admins +1");
   });
 });
 

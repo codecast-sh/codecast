@@ -1,7 +1,7 @@
 "use client";
 
-// Settings › Vault groups (docs/architecture/vault.md, Groups): the active
-// team's groups, each with its people and the secrets it opens. Admins make,
+// Settings › Vault access (docs/architecture/vault.md, Access): whether the
+// Vault opens to admins only, and the active team's groups, each with its people and the secrets it opens. Admins make,
 // rename and delete groups and set who is in them; every member reads them,
 // so anyone can tell why they can or cannot open a secret. Adding a person to
 // a group gives them every secret it reaches, so it goes through the confirm
@@ -20,6 +20,7 @@ import { usePresence } from "../../../lib/passkeyPresence";
 import { useAgentDrivenTab } from "../../../lib/agentTabGuard";
 import { SwitchReview, type SwitchLedger } from "../../../components/consequential/ConsequentialSwitch";
 import { SettingsPanel, SettingsSection } from "../../../components/settings/ui";
+import { VaultAdminsOnly } from "../../../components/settings/VaultAdminsOnly";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "../../../components/ui/command";
 
@@ -180,6 +181,7 @@ export default function VaultGroupsPage() {
 
   return (
     <SettingsPanel>
+      <VaultAdminsOnly key={teamId} teamId={teamId} edits={edits} onError={(e) => setError(errorText(e))} />
       {edits && (
         <form
           className="flex items-center gap-2"

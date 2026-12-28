@@ -612,6 +612,9 @@ export default defineSchema({
     // huddle records only when somebody presses Record (callRecordingStart
     // autoRecordHuddle). Anyone in the huddle can still stop it.
     record_huddles: v.optional(v.boolean()),
+    // The Vault opens to the team's admins only, set by one in Team settings
+    // (vaultAccess.setAdminsOnly): a secret that names nobody lands that way.
+    vault_admins_only: v.optional(v.boolean()),
     // The role that answers for the team: Slack, team chat, @anchor and
     // decision talk (anchors.workspaceAgentRoleOf). Set by an admin in Team
     // settings. Unset: the Head of People.
@@ -5866,7 +5869,7 @@ export default defineSchema({
       v.literal("session_owners_changed"),
       v.literal("session_wait_passed_up"),
       v.literal("vault_group_created"), v.literal("vault_group_renamed"), v.literal("vault_group_deleted"),
-      v.literal("vault_group_member_added"), v.literal("vault_group_member_removed"),
+      v.literal("vault_group_member_added"), v.literal("vault_group_member_removed"), v.literal("vault_admins_only_changed"),
     ),
     // One of the two: the person who acted, or the team read key that was used.
     actor_user_id: v.optional(v.id("users")),
