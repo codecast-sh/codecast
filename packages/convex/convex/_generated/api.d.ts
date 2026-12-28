@@ -124,6 +124,7 @@ import type * as ciFailures from "../ciFailures.js";
 import type * as ciForkGate from "../ciForkGate.js";
 import type * as ciLeases from "../ciLeases.js";
 import type * as ciPool from "../ciPool.js";
+import type * as ciPost from "../ciPost.js";
 import type * as ciRuns from "../ciRuns.js";
 import type * as ciStatus from "../ciStatus.js";
 import type * as ciUnclaimed from "../ciUnclaimed.js";
@@ -1365,6 +1366,7 @@ declare const fullApi: ApiFromModules<{
   ciForkGate: typeof ciForkGate;
   ciLeases: typeof ciLeases;
   ciPool: typeof ciPool;
+  ciPost: typeof ciPost;
   ciRuns: typeof ciRuns;
   ciStatus: typeof ciStatus;
   ciUnclaimed: typeof ciUnclaimed;

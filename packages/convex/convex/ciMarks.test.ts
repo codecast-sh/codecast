@@ -168,3 +168,53 @@ test("staff switch the check and the lateness probe off and on again with no dep
   await turn(true);
   expect(await w.check()).toEqual({ due: 1, posted: 1 });
 });
+
+describe("cast ci post", () => {
+  const post = (w: Awaited<ReturnType<typeof world>>, who = w.host, sha = SHA) => w.t.withIdentity({ subject: `${who}|session` }).action(internal.ciPost.now, { repository: REPO, sha });
+
+  test("posts the stored verdict within the call, before its grace is over, and settles it", async () => {
+    const w = await world({ conclusion: "failure" });
+    expect(await post(w)).toEqual({ repository: REPO, sha: SHA, posts: [{ run_kind: "main", posted: true, state: "failure" }] });
+    expect(w.sent.map((s) => [s.context, s.state])).toEqual([["codecast/union-ci", "failure"]]);
+    expect((await w.row()).mark_due_at).toBeUndefined();
+    expect(await w.t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
+  });
+
+  test("a run that is not over posts as pending, never as a pass", async () => {
+    const w = await world({ status: "running", conclusion: undefined, host: "h1" });
+    expect((await post(w)).posts).toEqual([{ run_kind: "main", posted: true, state: "pending" }]);
+  });
+
+  test("the main run and the landing run post beside each other", async () => {
+    const w = await world();
+    await w.t.run(async (ctx: any) => { const { _id, _creationTime, ...l } = await ctx.db.get(w.lease); await ctx.db.insert("ci_leases", { ...l, event: "pull_request", landing: "b", conclusion: "failure" }); });
+    await post(w);
+    expect(w.sent.map((s) => [s.context, s.state]).sort()).toEqual([["codecast/union-ci", "success"], ["codecast/union-ci-landing", "failure"]]);
+  });
+
+  test("a verdict recorded with no lease posts from its row", async () => {
+    const w = await world();
+    const sha = "cd".repeat(20);
+    await w.t.run(async (ctx: any) => { await ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha, kind: "runner", name: "union-ci", status: "completed", conclusion: "success", started_at: T0, updated_at: T0 }); });
+    expect((await post(w, w.host, sha)).posts).toEqual([{ run_kind: "main", posted: true, state: "success" }]);
+  });
+
+  test("a refusal is said and stays due; a commit with nothing stored posts nothing", async () => {
+    const w = await world();
+    w.github(async () => new Response("no", { status: 403 }));
+    expect((await post(w)).posts).toEqual([{ run_kind: "main", posted: false, reason: expect.stringContaining("403") }]);
+    expect((await w.row()).mark_due_at).toBe(T0 + MARK_GRACE_MS);
+    w.sent.length = 0;
+    expect((await post(w, w.host, "ef".repeat(20))).posts).toEqual([]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test("only a member of the repository's team may post, and only a full sha", async () => {
+    const w = await world();
+    const stranger = await w.t.run(async (ctx: any) => await ctx.db.insert("users", { name: "Stranger", email: "s@else.dev" }));
+    await expect(post(w, stranger)).rejects.toThrow("not a member");
+    await expect(w.t.action(internal.ciPost.now, { repository: REPO, sha: SHA })).rejects.toThrow();
+    await expect(post(w, w.host, SHA.slice(0, 10))).rejects.toThrow("40-character");
+    expect(w.sent).toEqual([]);
+  });
+});
