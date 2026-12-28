@@ -32,6 +32,7 @@ import { codexTurnErrorMessage, codexTurnSessionError } from "./codexTurnError.j
 import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/ingestTypes.js";
 import { TranscriptRetryOwner, transcriptFailureLog, type TranscriptRetrySource } from "./workers/ingestRetryOwner.js";
 import { ingestRetainedWeight } from "./workers/ingestTransport.js";
+import { readTranscriptCwdAsync } from "./workers/transcriptObservation.js";
 import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
 import { commandOf, selfArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
@@ -377,8 +378,8 @@ import {
 } from "./reconciliation.js";
 import { SubagentFinishTracker } from "./subagentFinish.js";
 import { holdForInProcessSubagent } from "./subagentPromotionGate.js";
-import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, takeExcludedPaths, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
-import { notePassScope, passScope, queuedScopeRefusal } from "./queuedScope.js";
+import { TEST_SCRATCH_DIRNAME, geminiWorkspace, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, takeExcludedPaths, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
+import { holdWrite, notePassScope, passScope, queuedScopeRefusal, releaseHeldWrites } from "./queuedScope.js";
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
@@ -6013,6 +6014,7 @@ async function sendHeartbeat(): Promise<void> {
 
   // `cast config excluded_paths` and a managed policy write the same file.
   if (activeConfig && takeExcludedPaths(activeConfig, config, log)) void pushUnsyncedFilesHandler?.("Excluded paths narrowed").catch(() => {});
+  if (activeConfig && retryQueueRef) await releaseHeldWrites(retryQueueRef, activeConfig, conversationFolder).then((n) => n && log(`Queued ${n} held write(s) again: their folders sync`), (err) => log(`Held writes: ${err}`, "warn"));
 
   // Before publishing the account inventories, make sure the active logins are
   // in them — this is what makes a new `/login` (or `codex login`) show up in
@@ -11117,15 +11119,24 @@ export async function retryCreateTranscriptConversation(params: CreateConversati
   });
 }
 
+/** Where a conversation's agent works, for a queued write that does not say: its Codex thread's folder, or its transcript's. */
+export async function conversationFolder(conversationId: string, cache = conversationCacheRef ?? readConversationCache()): Promise<string | null> {
+  const thread = persistedAppServerThreads.get(conversationId)?.cwd, sessionId = findCachedSessionIdForConversation(cache, conversationId);
+  const file = thread || !sessionId ? null : await awaitRecentSessionFile(sessionId); // a miss while the first walk runs would send the write
+  if (file?.agentType === "claude") return readTranscriptCwdAsync(file.path);
+  if (file?.agentType === "gemini") return geminiWorkspace(file.path, activeConfig ?? {});
+  return (file?.agentType === "codex" ? await codexRolloutCwd(file.path) : thread) ?? null;
+}
+
 // Replays one queued operation, and answers whether it is done (false leaves an
-// unknown type queued). One whose folder left the sync scope is let go of: its
-// transcript still holds the lines, and syncs them if the folder is chosen again.
+// unknown type queued). One whose folder left the sync scope is held, unsent,
+// until the folder is back (queuedScope.ts).
 export async function executeRetryOperation(op: RetryOperation, deps: Pick<TranscriptSyncDeps, "syncService" | "conversationCache" | "pendingMessages" | "retryQueue" | "updateState">): Promise<boolean> {
   const { scope: _scope, ...queued } = op.params;
-  // A session id binding holds no lines and no transcript would send it again.
-  const refusal = op.type === "updateSessionId" ? null : queuedScopeRefusal(op, activeConfig ?? {});
-  if (refusal) {
-    log(`Retry: not sending queued ${op.type} for ${queued.sessionId ?? queued.conversationId}: ${refusal}`);
+  const refusal = await queuedScopeRefusal(op, activeConfig ?? {}, (id) => conversationFolder(id, deps.conversationCache));
+  if (refusal && op.type !== "updateSessionId") {
+    holdWrite(op);
+    log(`Retry: holding queued ${op.type} for ${queued.sessionId ?? queued.conversationId}: ${refusal}`);
     deps.updateState();
     return true;
   }
@@ -11144,7 +11155,9 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
       deps.updateState();
       return true;
     }
-    await deps.syncService.updateSessionId(params.conversationId, params.sessionId, params.projectPath, params.gitRoot, params.gitRemoteUrl, params.notARepo);
+    // The binding is what deliveries go by. Outside the scope it goes without the folder and its git address.
+    if (refusal) await deps.syncService.updateSessionId(params.conversationId, params.sessionId);
+    else await deps.syncService.updateSessionId(params.conversationId, params.sessionId, params.projectPath, params.gitRoot, params.gitRemoteUrl, params.notARepo);
     log(`Retry: Rebound session ${params.sessionId.slice(0, 8)} -> conversation ${params.conversationId.slice(0, 12)}`);
     deps.updateState();
     return true;
@@ -11359,27 +11372,6 @@ function transcriptOutOfScope(label: string, sessionId: string, workspacePath: s
   return refusal !== null;
 }
 const cursorOutOfScope = async (sessionId: string, folder?: string): Promise<boolean> => transcriptOutOfScope("Cursor", sessionId, folder ?? await findWorkspacePathForCursorConversation(sessionId), launchedTranscript(sessionId));
-/**
- * The folder a Gemini transcript belongs to, or null. gemini-cli keeps a
- * project's sessions in ~/.gemini/tmp/<project>/chats: it writes the folder to
- * a `.project_root` file beside `chats`, and older versions named <project> by
- * the SHA-256 of the folder instead. A hash names a folder only when it is one
- * the scope lists, selected or excluded.
- */
-function geminiWorkspace(transcriptPath: string, config: Config): string | null {
-  const projectDir = path.dirname(path.dirname(transcriptPath));
-  let recorded = "";
-  try { recorded = fs.readFileSync(path.join(projectDir, ".project_root"), "utf8").trim(); } catch {}
-  if (path.isAbsolute(recorded)) return recorded;
-  const listed = [
-    ...(config.sync_projects ?? []),
-    ...(config.sync_excluded ?? []),
-    ...managedExcludedPaths(),
-    ...(config.excluded_paths ?? "").split(",").map(p => p.trim()).filter(p => p.length > 0),
-  ];
-  return listed.map(folder => path.resolve(folder))
-    .find(folder => createHash("sha256").update(folder).digest("hex") === path.basename(projectDir)) ?? null;
-}
 function queueTranscriptConversation(retryQueue: RetryQueue, params: Record<string, unknown>, error: string): string {
   const existing = retryQueue.getPendingOperations().find(op => op.type === "createConversation" && op.params.sessionId === params.sessionId);
   return existing?.id ?? retryQueue.add("createConversation", params, error);
@@ -29952,15 +29944,15 @@ export function syncCursorDatabase(deps: TranscriptSyncDeps, dbPath: string, ses
 
 // The retry owners of a Claude transcript the live watcher or the hook path
 // admitted, and of a Cursor workspace database (the composer SQLite store).
-export function claudeTranscriptRetrySync(syncs: Map<string, InvalidateSync>, filePath: string, sessionId: string, projectPath: string, deps: TranscriptSyncDeps): InvalidateSync {
-  return transcriptRetrySync(syncs, filePath, { client: "claude", file: path.resolve(filePath), sessionId }, () => syncClaudeTranscript(deps, filePath, sessionId, projectPath));
+export function claudeTranscriptRetrySync(syncs: Map<string, InvalidateSync>, filePath: string, sessionId: string, folder: () => string, deps: TranscriptSyncDeps): InvalidateSync {
+  return transcriptRetrySync(syncs, filePath, { client: "claude", file: path.resolve(filePath), sessionId }, () => syncClaudeTranscript(deps, filePath, sessionId, folder()));
 }
 // A hook's re-read of its session's transcript. The scope is asked every time:
 // a transcript followed before the person narrowed what syncs stops here too.
 export function syncHookTranscript(syncs: Map<string, InvalidateSync>, filePath: string, sessionId: string, deps: TranscriptSyncDeps): void {
-  const projectPath = resolveTranscriptProjectPath(filePath, path.basename(path.dirname(filePath)));
-  if (transcriptScopeRefusal(projectPath, deps.config, launchedTranscript(sessionId, filePath))) return;
-  claudeTranscriptRetrySync(syncs, filePath, sessionId, projectPath, deps).invalidate();
+  const folder = () => resolveTranscriptProjectPath(filePath, path.basename(path.dirname(filePath)));
+  if (transcriptScopeRefusal(folder(), deps.config, launchedTranscript(sessionId, filePath))) return;
+  claudeTranscriptRetrySync(syncs, filePath, sessionId, folder, deps).invalidate();
 }
 export function cursorDatabaseRetrySync(syncs: Map<string, InvalidateSync>, event: Pick<CursorSessionEvent, "dbPath" | "sessionId" | "workspacePath">, deps: TranscriptSyncDeps): InvalidateSync {
   return transcriptRetrySync(syncs, event.dbPath, { client: "cursorDb", file: path.resolve(event.dbPath), sessionId: event.sessionId }, () => syncCursorDatabase(deps, event.dbPath, event.sessionId, event.workspacePath));
@@ -32313,7 +32305,7 @@ async function main(): Promise<void> {
     // drain. updateState is declared just below; onEnqueue only fires from
     // add(), which runs well after setup, so the forward reference is safe.
     onEnqueue: () => updateState(),
-    scopeOf: ({ sessionId, conversationId }) => passScope((sessionId as string | undefined) ?? findCachedSessionIdForConversation(conversationCache, conversationId as string)),
+    scopeOf: ({ sessionId, conversationId }) => passScope((sessionId as string | undefined) ?? findCachedSessionIdForConversation(conversationCache, conversationId as string), persistedAppServerThreads.get(conversationId as string)?.cwd),
   });
 
   retryQueueRef = retryQueue; useOwnMessageQueue(retryQueue);
@@ -32619,7 +32611,7 @@ async function main(): Promise<void> {
     canonicalTranscripts.set(event.sessionId, incoming);
     learnSessionFile(event.sessionId, { path: filePath, agentType: "claude" });
 
-    claudeTranscriptRetrySync(fileSyncs, filePath, event.sessionId, projectPath, transcriptDeps).invalidate();
+    claudeTranscriptRetrySync(fileSyncs, filePath, event.sessionId, () => resolveTranscriptProjectPath(filePath, event.projectPath), transcriptDeps).invalidate();
   };
   watcher.on("session", onClaudeTranscript);
 

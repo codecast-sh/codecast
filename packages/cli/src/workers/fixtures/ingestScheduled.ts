@@ -25,7 +25,7 @@ export async function scheduledReview(f:any){
   const deps:any={config:{user_id:'fixture'},conversationCache:cache,retryQueue,pendingMessages:pending,titleCache:{},updateState:()=>{},syncService};
   const file=(id:string,text:string,ext='.jsonl')=>{const p=path.join(home,id+ext);fs.writeFileSync(p,text);cache[id]='conv-'+id;return p;};
   const claude=file('scheduled-claude',claudeLine('sc','scheduled Claude'));
-  d.claudeTranscriptRetrySync(new Map(),claude,'scheduled-claude',home,deps).invalidate();
+  d.claudeTranscriptRetrySync(new Map(),claude,'scheduled-claude',()=>home,deps).invalidate();
   const cursor=file('scheduled-cursor','user:\nhello scheduled Cursor\n\nassistant:\nreply scheduled Cursor\n','.txt');
   await d.handleCursorTranscriptEvent({filePath:cursor,sessionId:'scheduled-cursor'},new Map(),deps);
   const dbPath=path.join(home,'scheduled-cursor.db'),db=new Database(dbPath);db.run('CREATE TABLE ItemTable(key TEXT,value TEXT)');db.run('INSERT INTO ItemTable VALUES(?,?)',['workbench.panel.aichat.view.aichat.chatdata',JSON.stringify({tabs:[{tabId:'tab',bubbles:[{type:'user',id:'scheduled-sqlite-row',initText:'scheduled SQLite',contextCacheTimestamp:1000}]}]})]);cache['scheduled-db']='conv-scheduled-db';
