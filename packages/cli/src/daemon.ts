@@ -23699,6 +23699,17 @@ const HIBERNATE_ABANDONED_EVIDENCE_MAX = 4 * HIBERNATE_MAX_PER_PASS;
 const HIBERNATION_ATTEMPT_TIMEOUT_MS = 15_000;
 export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): void {
   if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return;
+  // A parked session has no process, so a record from before its park is a replay (a spool or status file read again at
+  // boot), never a wake: the session stays hibernated. Published, it put an old "dormant" over the park the boot had
+  // just restored, and a run took the hand's old pin for its answer (ct-120442).
+  const parkedAt = hibernatedSessions.parkedAt(sessionId);
+  if (parkedAt !== undefined && data.ts * 1000 <= parkedAt) {
+    pendingOpenTaskReports.delete(sessionId);
+    log(`Hook status ${data.status} for session ${sessionId.slice(0, 8)} is older than its park: still hibernated`);
+    return;
+  }
+  // A newer one wakes it, also when it says what the last record before the park said.
+  if (parkedAt !== undefined && lastSentAgentStatus.get(sessionId) === "hibernated") statusChanged = true;
   // settleKindChanged: the KIND of the settle can move while its status does
   // not — a boundary idle followed by a real idle, or two turns of a
   // background-task session that both settle as "waiting". Both must reach the
