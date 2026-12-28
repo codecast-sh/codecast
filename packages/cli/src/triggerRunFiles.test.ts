@@ -120,6 +120,7 @@ test("what cannot be told is taken for alive", async () => {
     ["its agent session running elsewhere", [me, { pid: 7, ppid: 1, command: "claude --resume 11111111-aaaa" }], gone],
     ["tmux that does not answer", [me], async () => ({ status: null, stdout: "", stderr: "", killed: true })],
     ["a tmux session of its name", [me], async () => ({ status: 0, stdout: "", stderr: "" })],
+    ["a session of a client that is neither Claude nor Codex", [me], async (args: string[]) => (args.includes("ct-opencode-a") ? { status: 0, stdout: "", stderr: "" } : gone())],
   ];
   put();
   for (const [what, table, tmux] of cases) expect([what, await clearStoppedRunFiles(() => false, { processes: async () => table, tmux }), files()]).toEqual([what, 0, both("a")]);

@@ -60,3 +60,11 @@ test("a known field of the wrong type still refuses the beat", async () => {
     error.mockRestore();
   }
 });
+
+test("a beat that says its daemon keeps a trigger's pin is recorded over the route, and only a plain true counts", async () => {
+  const { beat, device } = await setup();
+  await beat({ run_pins: "yes" });
+  expect((await device())?.run_pins).toBeUndefined();
+  await beat({ run_pins: true });
+  expect((await device())?.run_pins).toBe(true);
+});

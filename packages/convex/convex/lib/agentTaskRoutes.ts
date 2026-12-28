@@ -418,6 +418,8 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           mode: body.mode,
           agent_type: body.agent_type,
           model: body.model,
+          cc_account: body.cc_account,
+          claude_profile: body.claude_profile,
           project_path: body.project_path,
           max_runtime_ms: body.max_runtime_ms,
           watch: body.watch,

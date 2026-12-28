@@ -4,7 +4,7 @@ import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
 import { heartbeatTailnetPatch } from "./lib/heartbeatTailnet";
-import { selfUpdateBeatPatch, updateRequestFor } from "./lib/deviceUpdate";
+import { runPinsBeatPatch, selfUpdateBeatPatch, updateRequestFor } from "./lib/deviceUpdate";
 import { getUserOrToken } from "./lib/auth";
 import { highestFloor } from "./lib/systemConfigRead";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -599,6 +599,7 @@ export const daemonHeartbeat = mutation({
         cli_version: args.version,
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
         ...selfUpdateBeatPatch(existingDevice, args),
+        ...runPinsBeatPatch(existingDevice, args),
         ...heartbeatTailnetPatch(existingDevice?.tailnet, args.tailnet),
         ...(args.browser_bridge_ready !== undefined ? { browser_bridge_ready: args.browser_bridge_ready } : {}),
         ...(args.peer_browser_off !== undefined ? { peer_browser_off: args.peer_browser_off } : {}),
