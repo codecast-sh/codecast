@@ -13,14 +13,14 @@ import { killSessionsLedger } from "./ledgers";
 
 const titleOf = (s: InboxSession) => (s as { title?: string }).title || "Untitled session";
 
-/** What a kill cuts off, by the reason the session is in flight. A queued
- *  message is the Queued row's, not a cut-off. */
+/** What a kill cuts off, by the reason the session is in flight. An unsent
+ *  message is the Unsent row's, not a cut-off. */
 const CUT_OFF: Record<InFlightReason, string | null> = {
   live: "Unfinished turns",
   awaiting: "Questions waiting on you",
   workflow: "Workflow runs",
   background: "Background work",
-  fleet: "Queued starts",
+  fleet: "Workers waiting to start",
   loop: "Running /loops",
   limit: "Pick-ups after a limit",
   queued: null,

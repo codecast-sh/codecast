@@ -121,7 +121,7 @@ export function queueAhead(id: string, rows: SlotRow[]): number {
 }
 
 export function queuedLabel(ahead: number): string {
-  return ahead === 0 ? "queued, next" : `queued, ${ahead} ahead`;
+  return ahead === 0 ? "waiting, next" : `waiting, ${ahead} ahead`;
 }
 
 // ── Merge back ───────────────────────────────────────────────────────────────

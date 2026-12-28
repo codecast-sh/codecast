@@ -255,6 +255,19 @@ describe("serverPendingBubbles", () => {
     expect(serverPendingBubbles(pending, timeline({ seen: new Set(["c_d1"]) })).map((b) => b._id)).toEqual(["serverpending_w", "serverpending_d2"]);
   });
 
+  // Stop and send: the message is in the transcript from the press, not in a line above the composer.
+  test("a message held until the turn stops is a bubble, and never late", () => {
+    const held = row("h", "do this instead", { status: "held", queued: true });
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline()).map((b) => b.content)).toEqual(["do this instead"]);
+    expect(inFlightPending(held)).toBeNull();
+    expect(inFlightPending({ inflight: [held] } as any)).toBeNull();
+  });
+
+  test("a teammate's waiting message is drawn as theirs", () => {
+    const theirs = row("p", "check mobile", { from_user_id: "u_bob" });
+    expect(serverPendingBubbles({ ...theirs, inflight: [theirs] }, timeline())[0]).toMatchObject({ from_user_id: "u_bob" });
+  });
+
   test("an older server without the list still renders its one row", () => {
     expect(serverPendingBubbles(row("a", "one"), timeline()).map((b) => b._id)).toEqual(["serverpending_a"]);
   });

@@ -45,7 +45,7 @@ describe("killReviewOf", () => {
     expect(lost({ awaiting_input: true } as any)).toBe("Questions waiting on you");
     expect(lost({ loop_state: { status: "waiting", wakeup_at: now + 60_000, event_at: now - 1000 } } as any)).toBe("Running /loops");
     expect(lost({ workflow_run_id: "w1", workflow_run_status: "running", workflow_run_kind: "workflow" } as any)).toBe("Workflow runs");
-    expect(lost({ subagent_slot: "queued" } as any)).toBe("Queued starts");
+    expect(lost({ subagent_slot: "queued" } as any)).toBe("Workers waiting to start");
     expect(lost({ is_idle: false })).toBe("Unfinished turns");
     const two = killReviewOf([s("a", { is_idle: false }), s("b", { awaiting_input: true } as any)], [], now)!;
     expect(two.rows.find((r) => r.k === "Working")?.list).toEqual(["Row a", "Row b"]);
@@ -53,9 +53,9 @@ describe("killReviewOf", () => {
     assertGlance(two);
   });
 
-  test("queued messages ask first", () => {
+  test("unsent messages ask first", () => {
     const l = killReviewOf([s("a", { has_pending: true })], [])!;
-    expect(l.rows.find((r) => r.k === "Queued")?.v).toBe("Messages dropped");
+    expect(l.rows.find((r) => r.k === "Unsent")?.v).toBe("Messages dropped");
     assertGlance(l);
   });
 
