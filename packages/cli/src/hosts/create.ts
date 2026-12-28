@@ -111,16 +111,18 @@ type NamedDevice = { device_id?: string; display_name?: string | null; cloud_hos
 
 /**
  * What a new machine is called when nobody names it: the next number in the
- * pool of the host it copies ("union-line-7" from Union Line 3), else of
+ * pool of the host it copies ("union-line-7" from Union Line 3) when both are
+ * the same kind of machine, else of
  * codecast's own ("codecast-worker-9", "codecast-mac-3"), which every screen
  * shows as "Codecast Worker 9". Counts the machines codecast lists and the
  * instances AWS has, since either may hold a number the other does not know;
  * AWS alone answers when the server is out of reach.
  */
-export async function nextHostName(platform: string, opts: { region: string; profile?: string }, like?: { deviceId?: string; name?: string }, deps = { devices: serverDevices as () => Promise<NamedDevice[]>, aws }): Promise<string> {
+export async function nextHostName(platform: string, opts: { region: string; profile?: string }, like?: { deviceId?: string; name?: string; platform?: string }, deps = { devices: serverDevices as () => Promise<NamedDevice[]>, aws }): Promise<string> {
   const devices = await deps.devices().catch(() => []);
   const copied = like?.deviceId ? devices.find((d) => d.device_id === like.deviceId) : undefined;
-  const named = [copied?.display_name, copied?.cloud_host?.name, like?.name]
+  const sameKind = !like || (like.platform === "darwin") === (platform === "mac");
+  const named = (sameKind ? [copied?.display_name, copied?.cloud_host?.name, like?.name] : [])
     .map((name) => name && machinePoolName({ label: "", platform: "", cloud_host: { name } })?.toLowerCase().replace(/\s+/g, "-"))
     .find((slug) => slug && /^[a-z0-9][a-z0-9-]{0,50}$/.test(slug));
   const pool = named || (platform === "mac" ? "codecast-mac" : "codecast-worker");
@@ -162,7 +164,7 @@ export function registerHostCreateCommand(hosts: Command): void {
         if (!like) throw new Error(`no registered host ${given.like} (cast hosts ls)`);
         const inst = describeInstance(like);
         options = optionsLike(given, like, inst, given.name ?? await nextHostName(platform, { region: given.region ?? like.region, profile: given.profile ?? like.profile },
-          { deviceId: like.deviceId, name: inst?.Tags?.find((t: { Key: string }) => t.Key === "Name")?.Value }));
+          { deviceId: like.deviceId, platform: like.platform, name: inst?.Tags?.find((t: { Key: string }) => t.Key === "Name")?.Value }));
         console.log(`Copying ${like.id}: ${options.region} · ${options.subnet} · ${options.securityGroup} · key ${options.keyName}`);
       }
       options.region ??= "us-west-2";
