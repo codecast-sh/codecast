@@ -16,6 +16,7 @@ import { useReviewComposer } from "../reviewContext";
 import { useRef, useState, useMemo, useCallback, Fragment } from "react";
 import { useNewSessionChords } from "../../hooks/useNewSessionChords";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useT } from "../../hooks/useI18n";
 import { isMac } from "../../shortcuts";
 import { useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from "../../hooks/usePinnedAgents";
 import { agentAccent } from "../../lib/agentColors";
@@ -250,6 +251,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // falls back server-side to an online machine with the repo, and a cloud
   // host boots when the session starts.
   const routedMachine = machineChips.find((d) => d.device_id === selectedDeviceId) ?? machineChips[0];
+  const t = useT();
   // The cloud host to offer, if the user has one (offline included — a stopped
   // host is asleep, not gone).
   const cloudHost = useMemo(() => cloudHostOf(machineChips), [machineChips]);
@@ -339,7 +341,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // The machine's real folders behind the typed text (shell-completion style),
   // from the daemon on THIS machine — and only while the session routes here:
   // a cloud session's folders live on the host, another machine's on it.
-  const { listing: diskListing, home: diskHome, unreachable: listingUnreachable } = useDirListing(convex, filter, inferredHome, projectBase, {
+  const { listing: diskListing, home: diskHome, unreachable: listingUnreachable, asking: listingAsking } = useDirListing(convex, filter, inferredHome, projectBase, {
     enabled: picking && !cloudMode,
     deviceId: scopedDeviceId,
   });
@@ -354,6 +356,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // machine's disk, a lookup that failed in the last 30s): the picker says so
   // by name rather than reading as "no match"; recents and typed paths stay.
   const folderListUnreachable = !!filter.trim() && !cloudMode && !!(listingUnreachable || foundDirs?.unreachable);
+  // Another machine's folders come through the backend: a quiet sign while the answer is on its way.
+  const folderListAsking = !!filter.trim() && !cloudMode && !folderListUnreachable && !!(listingAsking || foundDirs?.asking);
 
   const hiddenCount = Math.min(remainingProjects.length, BROWSE_MAX - visibleProjects.length + (currentPath ? 1 : 0));
 
@@ -786,6 +790,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
           {folderListUnreachable && (
             <span data-cc-folders-unreachable className="w-full text-center text-xs text-sol-orange px-2.5 py-1">
               {routedMachine ? <>Can&apos;t list folders on {deviceDisplayName(routedMachine)}</> : "Can't list this machine's folders"}
+            </span>
+          )}
+          {folderListAsking && (
+            <span data-cc-folders-asking role="status" className="w-full text-center text-meta text-sol-text-dim px-2.5">
+              {routedMachine ? t("Listing folders on {name}", { name: deviceDisplayName(routedMachine) }) : t("Listing folders")}
             </span>
           )}
           {pickList.length === 0 ? (
