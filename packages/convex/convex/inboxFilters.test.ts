@@ -335,8 +335,7 @@ describe("isSessionIdle", () => {
       hasPending: false,
       lastRoleIsUser: false,
       recentlyUpdated: false,
-      daemonAlive: true,
-      now: NOW,
+      daemonAlive: true, now: NOW, declaredStatus: null, threadStateAt: null, lastTurnAt: null, pinPredatesUserMessage: null, settleVerdict: null, settleVerdictAt: null,
       ...partial,
     };
   }
@@ -385,10 +384,10 @@ describe("isSessionIdle", () => {
     ).toBe(true);
   });
 
-  test("no daemon status: defers to liveness + recency", () => {
-    expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: true, recentlyUpdated: true }))).toBe(false);
-    expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: true, recentlyUpdated: false }))).toBe(true);
-    // Dead daemon, not recently updated → idle (needs user attention).
+  test("no daemon status: own heartbeat keeps a short quiet turn", () => {
+    expect(isSessionIdle(idleInput({ agentStatus: undefined, agentType: "grok", ownHeartbeatAlive: true, updatedAt: NOW - 2 * 60_000 }))).toBe(false);
+    expect(isSessionIdle(idleInput({ agentStatus: undefined, agentType: "grok", ownHeartbeatAlive: true, updatedAt: NOW - 21 * 60_000 }))).toBe(true);
+    expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: true }))).toBe(true);
     expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: false, recentlyUpdated: false }))).toBe(true);
   });
 });
@@ -824,12 +823,17 @@ describe("classifyWorkState", () => {
     expect(classifyWorkState(wsi({ isIdle: false, hasPending: true, armedOnceTriggerHome: true }))).toBe("working");
   });
 
+  test("no status stays working unless a pin or verdict speaks", () => {
+    expect(classifyWorkState(wsi({ isIdle: false }))).toBe("working");
+    expect(classifyWorkState(wsi({ isIdle: false, declaredStatus: "blocked" }))).toBe("working");
+    // A block does not speak while the row is not idle. The hold is decided before classify.
+    expect(classifyWorkState(wsi({ isIdle: false, declaredStatus: "blocked" }))).toBe("working");
+    expect(classifyWorkState(wsi({ isIdle: false, agentStatus: "idle", declaredStatus: "blocked" }))).toBe("working");
+  });
+
   test("a blocked pin outranks the classifier's soft verdict", () => {
-    // The pin is the agent's explicit claim on the human (it un-stashes, see
-    // setThreadState); a model reading prose never softens it to done.
     expect(classifyWorkState(wsi({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", settleVerdict: "done" }))).toBe("needs_input");
     expect(classifyWorkState(wsi({ isIdle: true, declaredStatus: "blocked", settleVerdict: "done" }))).toBe("needs_input");
-    // …but the agent's own next declaration overrides its old pin.
     expect(classifyWorkState(wsi({ agentStatus: "done", isIdle: true, declaredStatus: "blocked" }))).toBe("done");
   });
 
@@ -1019,8 +1023,7 @@ describe("trustedAgentStatus (stale 'working' trust TTL)", () => {
       hasPending: false,
       lastRoleIsUser: false,
       recentlyUpdated: now - updatedAt < AGENT_IDLE_GRACE_MS,
-      daemonAlive: true,
-      now,
+      daemonAlive: true, now, declaredStatus: null, threadStateAt: null, lastTurnAt: null, pinPredatesUserMessage: null, settleVerdict: null, settleVerdictAt: null,
     });
     return classifyWorkState({
       agentStatus,
@@ -1055,8 +1058,7 @@ describe("trustedAgentStatus (stale 'working' trust TTL)", () => {
         hasPending: false,
         lastRoleIsUser: false,
         recentlyUpdated: false,
-        daemonAlive: true,
-        now,
+        daemonAlive: true, now, declaredStatus: null, threadStateAt: null, lastTurnAt: null, pinPredatesUserMessage: null, settleVerdict: null, settleVerdictAt: null,
       }),
       awaitingInput: false,
       hasPending: false,
@@ -1119,8 +1121,7 @@ describe("trustedAgentStatus (lapsed heartbeat)", () => {
       hasPending: false,
       lastRoleIsUser: false,
       recentlyUpdated: now - updatedAt < AGENT_IDLE_GRACE_MS,
-      daemonAlive: heartbeatAlive,
-      now,
+      daemonAlive: heartbeatAlive, now, declaredStatus: null, threadStateAt: null, lastTurnAt: null, pinPredatesUserMessage: null, settleVerdict: null, settleVerdictAt: null,
     });
     return classifyWorkState({
       agentStatus,

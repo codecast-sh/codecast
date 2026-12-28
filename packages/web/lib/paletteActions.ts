@@ -2,7 +2,7 @@ import { isArtifactDocType } from "@codecast/shared/artifacts";
 import type { ComponentType } from "react";
 import { DEFAULT_IDENTITY_PREFS, sessionIdentity, type IdentityPrefs } from "./sessionIdentity";
 import { cleanTitle } from "./conversationProcessor";
-import { Archive, ArrowRightLeft, Bell, ListRestart, MailOpen, Smartphone, Target, Users, ArrowUp, Bot, CircleDot, Clock, Copy, CornerDownRight, Cpu, FolderKanban, ExternalLink, SunDim, FileText, Folder, Forward, GitBranch, Link, Moon, Pencil, Pin, PinOff, Play, RefreshCw, Square, Star, Tag, Trash2, User, CalendarDays, Plus, Smile, MessageSquare, Headphones, ArrowRight, Hourglass, Link2, X } from "lucide-react";
+import { Archive, ArrowRightLeft, Bell, ListRestart, MailOpen, Smartphone, Target, Users, ArrowUp, Bot, CheckCircle2, CircleDot, Clock, Copy, CornerDownRight, Cpu, FolderKanban, ExternalLink, SunDim, FileText, Folder, Forward, GitBranch, Link, Moon, Pencil, Pin, PinOff, Play, RefreshCw, Square, Star, Tag, Trash2, User, CalendarDays, Plus, Smile, MessageSquare, Headphones, ArrowRight, Hourglass, Link2, X } from "lucide-react";
 import { getShortcutsForAction, inputGuardBypass, isEditableTarget, matchShortcut, type ShortcutAction } from "../shortcuts/registry";
 import { canControlModel } from "./modelSwitch";
 import { canMoveSessionToMachine, sessionMoveVerbs } from "./sessionControl";
@@ -140,6 +140,7 @@ export function paletteActions(type: PaletteTargetType | null, targets: any[], u
           row("session_dim", many(`Dim ${noun}`, `Dim # ${nouns}`), SunDim, "b", "session.dim"),
           row("session_defer", many(`Defer ${noun}`, `Defer # ${nouns}`), Clock, "d", "session.deferAdvance"),
           row("session_dormant", "Sleep: a machine wakes it", Moon, "z", "session.dormantAdvance"),
+          row("session_done", "File under Done", CheckCircle2, "e"),
           row("session_needs_input", "Mark needs you", CircleDot, "g"),
         ]),
         ...(!isSessionKilled(target) ? [row("session_kill", many("Done", `Done with # ${nouns}`), X, undefined, "session.close")] : []),

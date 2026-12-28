@@ -726,6 +726,9 @@ export function SessionMenuItems({
           >
             Sleeping — a machine wakes it
           </CtxItem>
+          {session.user_rest !== "done" && (
+            <CtxItem icon={Check} onSelect={() => animatedSetSessionRest(id, "done")}>File under Done</CtxItem>
+          )}
           <CtxItem icon={CircleDot} onSelect={() => animatedSetSessionRest(id, "needs_input")}>
             Mark needs you
           </CtxItem>

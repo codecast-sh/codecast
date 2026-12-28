@@ -119,7 +119,7 @@ describe("the Modern card, mounted", () => {
   test("Hide and Done sit beside Pin and Label", async () => {
     const tools = host.querySelector("[data-mc-tools]")!;
     const buttons = [...tools.querySelectorAll("button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "Hide", "Done"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "File under Done", "Hide", "Done"]);
     // One row: every action is a direct child of the toolbar, which lays
     // them out side by side (flex, no wrap, no column).
     expect(buttons.every((b) => b.parentElement === tools)).toBe(true);
@@ -132,10 +132,20 @@ describe("the Modern card, mounted", () => {
     const openPalette = useInboxStore.getState().openPalette;
     useInboxStore.setState({ openPalette: (() => { opened = true; }) as any });
     calls.length = 0;
-    for (const b of buttons.filter((button) => button.getAttribute("aria-label") !== "Hide")) await press(b);
+    for (const b of buttons) {
+      const label = b.getAttribute("aria-label");
+      if (label === "File under Done" || label === "Hide") continue;
+      await press(b);
+    }
     useInboxStore.setState({ openPalette });
     expect(calls).toEqual([`pin ${ID}`, `close ${ID}`]);
     expect(opened).toBe(true);
+    await press(buttons.find((b) => b.getAttribute("aria-label") === "File under Done") ?? null);
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+    expect(useInboxStore.getState().sessions[ID]?.user_rest).toBe("done");
+    // The entrance observer watches document for a second after the row is
+    // filed. Let it drop before the suite closes the window.
+    await act(async () => { await new Promise((r) => setTimeout(r, 1100)); });
   });
 
   test("Done asks before stopping a busy session and cancel keeps it in the inbox", async () => {

@@ -395,6 +395,15 @@ describe("the card's second line", () => {
     expect(sessionCardLine({ row: r, status: "done", now: NOW, prompt: "do it" })).toMatchObject({ text: "do it", prompt: true, rest: [] });
   });
 
+  test("a needs-you turn that asked for nothing says Replied", () => {
+    const r = row({ agent_status: "idle", idle_summary: "Checked the inbox rail" });
+    const line = sessionCardLine({ row: r, status: "needs_you", now: NOW, summary: "Checked the inbox rail" });
+    expect(line.reason).toBe("Replied");
+    expect(line.reasonTitle).toContain("File it under Done");
+    expect(line.text).toBe("Checked the inbox rail");
+    expect(sessionCardLine({ row: row({ agent_status: "idle", thread_state_status: "blocked" }), status: "needs_you", now: NOW }).reason).toBe("Blocked");
+  });
+
   test("the person's own move in flight is said whatever the state", () => {
     const r = row();
     expect(sessionCardLine({ row: r, status: "needs_you", now: NOW, live: { restarting: true } }).reason).toBe("Restarting");

@@ -4,8 +4,11 @@ import {
   inboxEpoch,
   inboxSortTime,
   INBOX_CREATE_GRACE_MS,
+  sessionQuietHold,
   type InboxSortTimeInput,
   type LiveFactsRow,
+  type PinVerdictFacts,
+  type SessionIdleInput,
 } from "./inboxProjection";
 import { rowLiveDeadlines } from "./inboxPlacement";
 
@@ -21,7 +24,8 @@ describe("deriveLiveAt: one idle rule at any instant", () => {
   const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
   const maybe = <T,>(v: T): T | null => (rnd() < 0.3 ? null : v);
-  const facts = (): LiveFactsRow => ({
+  const pins = { thread_state_status: null, thread_state_at: null, last_turn_at: null, pin_predates_user_message: null, settle_verdict: null, settle_verdict_at: null };
+  const facts = (): LiveFactsRow & PinVerdictFacts => ({
     status: pick(["active", "active", "completed"]),
     updated_at: T0 - Math.floor(rnd() * 3 * H),
     message_count: pick([0, 3, 40]),
@@ -38,8 +42,9 @@ describe("deriveLiveAt: one idle rule at any instant", () => {
     open_tasks: rnd() < 0.3 ? [{}] : null,
     open_tasks_at: maybe(T0 - Math.floor(rnd() * 15 * MIN)),
     loop_state: null,
+    ...pins,
   });
-  const live = (r: LiveFactsRow, t: number) => deriveLiveAt(r, t);
+  const live = (r: LiveFactsRow & PinVerdictFacts, t: number) => deriveLiveAt(r, t);
 
   test("re-running over the shipped (already coerced) live fields is idempotent", () => {
     for (let i = 0; i < 150; i++) {
@@ -58,7 +63,7 @@ describe("deriveLiveAt: one idle rule at any instant", () => {
   // idle while its heartbeat lived is stopped once the heartbeat lapses
   // (ct-56054).
   test("a payload shipped at one instant derives every later instant exactly as the raw facts do", () => {
-    const shipped = (r: LiveFactsRow, t: number): LiveFactsRow => ({ ...r, awaiting_input: live(r, t).awaiting_input });
+    const shipped = (r: LiveFactsRow & PinVerdictFacts, t: number): LiveFactsRow & PinVerdictFacts => ({ ...r, awaiting_input: live(r, t).awaiting_input });
     for (let i = 0; i < 150; i++) {
       const r = facts();
       for (const t1 of [T0 - 2 * MIN, T0, T0 + 50 * S]) {
@@ -66,9 +71,10 @@ describe("deriveLiveAt: one idle rule at any instant", () => {
         for (const t2 of [t1, t1 + 50 * S, t1 + 2 * MIN, t1 + 2 * H]) expect(live(payload, t2)).toEqual(live(r, t2));
       }
     }
-    const decayed: LiveFactsRow = {
+    const decayed: LiveFactsRow & PinVerdictFacts = {
       status: "completed", updated_at: T0 - 14 * 24 * H, message_count: 14, agent_status: "working",
       agent_status_updated_at: T0 - 25 * MIN, last_heartbeat: T0 - 17 * S, daemon_alive_until: T0 + 103 * S,
+      ...pins,
     };
     expect(live(decayed, T0 + 35 * S).agent_status).toBe("idle");
     expect(live(shipped(decayed, T0 + 35 * S), T0 + 120 * S).agent_status).toBe("stopped");
@@ -187,5 +193,32 @@ describe("inboxSortTime — one stamp per class", () => {
     expect(sort({ work_state: "done", turnCompletedAt: NaN, activityAt: EPOCH - HOUR }).at).toBe(EPOCH - HOUR);
     expect(sort({ work_state: "done" }).at).toBe(0);
     expect(sort({ work_state: "working", createdAt: Infinity }, EPOCH).key).toBe(0);
+  });
+});
+
+describe("sessionQuietHold", () => {
+  const now = EPOCH;
+  const quiet: SessionIdleInput = {
+    hasPending: false, lastRoleIsUser: false, recentlyUpdated: false, daemonAlive: true,
+    ownHeartbeatAlive: true, now, updatedAt: now - 2 * 60_000, agentType: "grok",
+    declaredStatus: null, threadStateAt: null, lastTurnAt: null, pinPredatesUserMessage: null,
+    settleVerdict: null, settleVerdictAt: null,
+  };
+
+  test("a pinless quiet grok holds on its own heartbeat", () => {
+    expect(sessionQuietHold(quiet)).toBe(true);
+  });
+
+  test("a told lead ends the hold", () => {
+    expect(sessionQuietHold({ ...quiet, ownerHanded: true })).toBe(false);
+  });
+
+  test("an old blocked pin keeps the hold, and a pin of this turn ends it", () => {
+    expect(sessionQuietHold({ ...quiet, declaredStatus: "blocked", threadStateAt: now - 60 * 60_000, lastTurnAt: now - 3 * 60_000 })).toBe(true);
+    expect(sessionQuietHold({ ...quiet, declaredStatus: "blocked", threadStateAt: now - 60_000, lastTurnAt: now - 3 * 60_000 })).toBe(false);
+  });
+
+  test("no last_turn_at keeps the hold when the pin predates the person's message", () => {
+    expect(sessionQuietHold({ ...quiet, declaredStatus: "blocked", threadStateAt: now - 60 * 60_000, lastTurnAt: null, pinPredatesUserMessage: true })).toBe(true);
   });
 });

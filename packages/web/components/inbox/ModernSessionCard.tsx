@@ -14,6 +14,9 @@ import { formatDateFull } from "../../lib/utils";
 import { sessionIdentity } from "../../lib/sessionIdentity";
 import { SESSION_STATUS, cardSectionOf, sessionStatusOf } from "../../lib/sessionStatus";
 import { sessionCardLine } from "../../lib/sessionCardLine";
+import { needsYouKind } from "../../lib/needsYouKind";
+import { undeliveredLine } from "../../lib/machineWait";
+import { animatedSetSessionRest } from "../../store/undoActions";
 import { getProjectName, isFork, showsBlockedBadge, railRowPlacement } from "../../store/inboxStore";
 import { useSessionCardDrag } from "../../hooks/useSessionCardDrag";
 import { ImageLightbox } from "../ImageGallery";
@@ -174,6 +177,13 @@ export function ModernSessionCardView({
   // line 2 spells it out only when the word adds something: who holds the
   // wait, or a line with nothing else on it.
   const statusWordShown = !!withOwner || (!line.reason && !line.text);
+  // A Needs You card that asked for nothing can be filed under Done. Done on
+  // the same row stops the agent; this one leaves it running.
+  const fileDone = status === "needs_you" && needsYouKind(session, {
+    asksOk: liveness.asksOk,
+    asking: liveness.asking,
+    undelivered: !!undeliveredLine(session, now),
+  }) === "replied";
 
   const [thumbZoom, setThumbZoom] = useState(false);
   const [thumbBroken, setThumbBroken] = useState(false);
@@ -413,6 +423,7 @@ export function ModernSessionCardView({
             session={session}
             onPin={pinnable && onPin ? (e) => onPin(session._id, e) : undefined}
             onLabel={!nested && onOpenLabels ? () => onOpenLabels(session) : undefined}
+            onFileDone={fileDone ? () => { void animatedSetSessionRest(session._id, "done"); } : undefined}
             onClose={onClose && (() => onClose(session._id))}
           />
         )

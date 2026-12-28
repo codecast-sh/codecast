@@ -144,9 +144,10 @@ describe("command menu keyboard reuse", () => {
     }
   });
 
-  test("Done uses the reviewed stop action and has no competing filing command", () => {
+  test("Done stops the session, and File under Done is the separate filing", () => {
     expect(actions.find(a => a.key === "session_kill")?.label).toBe("Done");
-    expect(actions.some(a => a.key === "session_close" || a.key === "session_done")).toBe(false);
+    expect(actions.find(a => a.key === "session_done")?.label).toBe("File under Done");
+    expect(actions.some(a => a.key === "session_close")).toBe(false);
   });
 
   test("duplicate Alt-letter commands no longer run", () => {

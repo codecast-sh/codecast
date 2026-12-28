@@ -396,6 +396,7 @@ const PALETTE_SESSION_VERB: Record<string, string> = {
 
 const PALETTE_REST_VERDICT: Partial<Record<string, UserRest>> = {
   session_dormant: "dormant",
+  session_done: "done",
   session_needs_input: "needs_input",
 };
 

@@ -121,7 +121,11 @@ describe("dormant background task refresh", () => {
       thread_state_status: null,
       open_tasks: [{ id: "w301mlcjt", kind: "workflow" }],
     };
-    const live = deriveLiveAt(row, now);
+    const live = deriveLiveAt({
+      ...row,
+      thread_state_status: row.thread_state_status ?? null, thread_state_at: row.thread_state_at ?? null, last_turn_at: row.last_turn_at ?? null,
+      pin_predates_user_message: row.pin_predates_user_message ?? null, settle_verdict: row.settle_verdict ?? null, settle_verdict_at: row.settle_verdict_at ?? null,
+    }, now);
     expect(live.agent_status).toBe("waiting");
     expect(placeProjectableRow({ ...row, ...live }, false, now).work_state).toBe("dormant");
   });
