@@ -57,14 +57,8 @@ export function openAppRoute(to: TabRouter & { push: (href: never) => void }, ro
   else to.push(route as never);
 }
 
-/**
- * Open a tapped link. Never throws and never rejects — a dead link must not
- * take down the screen that rendered it.
- */
-export async function openLink(url: string): Promise<void> {
-  const trimmed = url?.trim();
-  if (!trimmed) return;
-
+/** A link in full, and the screen of this app it opens (null when the phone has none for it). */
+function resolveLink(trimmed: string): { absolute: string | null; route: string | null } {
   // A path ("/decisions/sd-12", what notifications and the server store) is
   // an address in this app. A bare "www.example.com" has no scheme; everything
   // else keeps its own. Normalise first, so "www.codecast.sh/tasks/ct-42" is
@@ -75,8 +69,23 @@ export async function openLink(url: string): Promise<void> {
     ? webLink(trimmed)
     : /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
   const local = trimmed.startsWith('/') ? trimmed : absolute && pathOnWebOrigin(absolute, WEB_ORIGIN);
+  return { absolute, route: mobileRouteForUrl(local ? `${DEFAULT_WEB_ORIGIN}${local}` : absolute ?? trimmed) };
+}
 
-  const route = mobileRouteForUrl(local ? `${DEFAULT_WEB_ORIGIN}${local}` : absolute ?? trimmed);
+/** Whether openLink shows this link on a screen of the app, which a modal it was tapped in would cover. */
+export function opensInApp(url: string): boolean {
+  const trimmed = url?.trim();
+  return !!trimmed && !!resolveLink(trimmed).route;
+}
+
+/**
+ * Open a tapped link. Never throws and never rejects — a dead link must not
+ * take down the screen that rendered it.
+ */
+export async function openLink(url: string): Promise<void> {
+  const trimmed = url?.trim();
+  if (!trimmed) return;
+  const { absolute, route } = resolveLink(trimmed);
   if (route) {
     openAppRoute(router, route);
     return;
