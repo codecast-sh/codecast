@@ -19,9 +19,10 @@ const { setupSteps } = await import("../../lib/setupProgress");
 // The account's facts come from Convex hooks; everything else here is real.
 const steps = setupSteps({
   connected: true,
-  team: null,
-  agentFeatures: { on: 6, total: 6 },
+  teams: [],
+  agentFeatures: { on: 6, declined: 0, total: 6 },
   notifications: "granted",
+  notifiedElsewhere: false,
   desktopOffered: false,
 });
 const real = { ...(await import("../../hooks/useSetupProgress")) };
@@ -57,8 +58,26 @@ test("the setup card's X dismisses it without opening the checklist, and it stay
   await act(async () => root.unmount());
 
   // Dismissed long ago still counts: it does not come back by itself.
-  await act(async () => useInboxStore.getState().updateClientDismissed("setup_meter", Date.now() - 90 * 24 * 60 * 60 * 1000));
+  await act(async () => useInboxStore.getState().updateClientDismissed("setup_meter_dismissed", Date.now() - 90 * 24 * 60 * 60 * 1000));
   const again = await mount();
   expect(meter()).toBeNull();
   await act(async () => again.unmount());
+});
+
+test('an old "Hide for a week" press runs out, as it said it would', async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const shows = async (hiddenAt: number) => {
+    await act(async () => {
+      useInboxStore.getState().updateClientDismissed("setup_meter_dismissed", 0);
+      useInboxStore.getState().updateClientDismissed("setup_meter", hiddenAt);
+    });
+    const container = dom.window.document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(<MemoryRouter><SetupMeter /></MemoryRouter>));
+    const shown = !!container.querySelector("[data-setup-meter]");
+    await act(async () => root.unmount());
+    return shown;
+  };
+  expect(await shows(Date.now() - 2 * DAY)).toBe(false);
+  expect(await shows(Date.now() - 24 * DAY)).toBe(true);
 });

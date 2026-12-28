@@ -186,3 +186,28 @@ export function pickSetupNudge(steps: SetupStep[], dismissed: DismissBag, now = 
   }
   return null;
 }
+
+/** Hiding the sidebar meter once held for a week; a press from then still runs out. */
+export const METER_SNOOZE_MS = 7 * DAY;
+
+export function meterHidden(dismissed: DismissBag, now = Date.now()): boolean {
+  if (dismissed?.setup_meter_dismissed) return true;
+  const at = Number(dismissed?.setup_meter ?? 0);
+  return at > 0 && now - at < METER_SNOOZE_MS;
+}
+
+/** Each Mac's desktop app keeps its own answer, so two Macs that differ never
+ *  overwrite each other; notified is any of them saying yes. */
+const MAC_NOTIFIES = "mac_notifies_";
+export function macNotifiesKey(deviceId: string) {
+  return `mac_notifies_${deviceId}` as const;
+}
+export function notifiedOnAnyMac(dismissed: DismissBag): boolean {
+  return Object.entries(dismissed ?? {}).some(([k, v]) => k.startsWith(MAC_NOTIFIES) && v === true);
+}
+/** What this Mac should store about its own grant, or null when nothing changed. */
+export function macNotifiesWrite(dismissed: DismissBag, deviceId: string | null, readiness: PermissionReadiness): boolean | null {
+  if (!deviceId || (readiness !== "granted" && readiness !== "off")) return null;
+  const on = readiness === "granted";
+  return on === (dismissed?.[macNotifiesKey(deviceId)] === true) ? null : on;
+}
