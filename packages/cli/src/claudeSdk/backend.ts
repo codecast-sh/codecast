@@ -603,23 +603,24 @@ export class ClaudeSdkBackend {
     return !!l && !l.client.gone && (await l.client.setModel(model)).ok;
   }
 
-  /** Change the running session's permission mode. False when no host runs it. */
-  async setPermissionMode(conversationId: string, mode: string): Promise<boolean> {
-    const l = this.live.get(conversationId);
-    return !!l && !l.client.gone && (await l.client.setPermissionMode(mode)).ok;
-  }
-
-  /** Shift+Tab: the next mode in Claude Code's order that this session takes.
-   *  Claude refuses auto where the account or model lacks it, and bypass where
-   *  the launch did not allow it, so a refused mode is stepped over. Null when
-   *  no host runs it or none was taken. */
-  async stepPermissionMode(conversationId: string): Promise<string | null> {
+  /** Change the running session's permission mode: to `target`, or to the next
+   *  one it takes in Shift+Tab's order. Claude refuses auto where the account or
+   *  model lacks it, and bypass where the launch did not allow it, so a refused
+   *  mode is stepped over. One that got no answer is not: going on could end in
+   *  a mode that asks for less than the one the press was for. */
+  async setPermissionMode(conversationId: string, target?: string): Promise<{ mode: string } | { error: string }> {
     const at = PERMISSION_MODE_CYCLE.indexOf(this.permissionModeFor(conversationId) ?? "default");
-    for (let step = 1; step < PERMISSION_MODE_CYCLE.length; step++) {
-      const mode = PERMISSION_MODE_CYCLE[(at + step) % PERMISSION_MODE_CYCLE.length]!;
-      if (await this.setPermissionMode(conversationId, mode)) return mode;
+    const next = PERMISSION_MODE_CYCLE.map((_, i) => PERMISSION_MODE_CYCLE[(at + 1 + i) % PERMISSION_MODE_CYCLE.length]!);
+    let error = "is not running";
+    for (const mode of target ? [target] : next.slice(0, -1)) {
+      const client = this.live.get(conversationId)?.client;
+      if (!client || client.gone) break;
+      const reply = await client.setPermissionMode(mode);
+      if (reply.ok) return { mode };
+      error = `did not change to ${mode}: ${reply.error}`;
+      if (!reply.refused) break;
     }
-    return null;
+    return { error: `The Claude SDK session for ${conversationId} ${error}` };
   }
 
   /** Interrupt the running turn and wait for it to drain. False when nothing ran here. */
