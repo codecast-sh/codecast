@@ -16,8 +16,18 @@ describe("managedHost", () => {
       provision: async (id) => { provisioned.push(id); },
     });
     expect(sent).toEqual(["ssh-ed25519 AAAA me"]);
-    expect(h).toMatchObject({ id: "i-0abc", provider: "codecast", user: "ubuntu", keyPath: "/k/id_ed25519", platform: "linux" });
+    expect(h).toMatchObject({ id: "i-0abc", provider: "codecast", user: "ubuntu", keyPath: "/k/id_ed25519", platform: "linux", setupUnfinished: true });
     expect(provisioned).toEqual(["i-0abc"]);
+  });
+
+  test("a machine whose setup did not finish is set up again, never launched twice", async () => {
+    let mine: CloudHost = { id: "i-0abc", provider: "codecast", region: "us-west-2", user: "ubuntu", keyPath: "/k", setupUnfinished: true };
+    const h = await managedHost(() => {}, {
+      hosts: () => [mine],
+      request: () => { throw new Error("must not launch"); },
+      provision: async () => { mine = { ...mine, setupUnfinished: undefined }; },
+    });
+    expect(h).toMatchObject({ id: "i-0abc", setupUnfinished: undefined });
   });
 
   test("later runs reuse the registered machine and launch nothing", async () => {

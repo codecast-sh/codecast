@@ -289,10 +289,17 @@ export function pinCodecastHooks(mirroredHooks: unknown, currentHooks: unknown, 
   return Object.keys(out).length ? out : undefined;
 }
 
+/** A mirror never shortens how long this host keeps Claude's session records: a held host is set to keep them all (hosts/recordsHold.ts), and a lower value deletes them. The longer of the two stands. */
+function keepLongerCleanup(merged: Record<string, unknown>, ...from: Record<string, unknown>[]): void {
+  const days = from.map((s) => s.cleanupPeriodDays).filter((d): d is number => typeof d === "number");
+  if (days.length) merged.cleanupPeriodDays = Math.max(...days);
+}
+
 /**
  * settings.json for the host: deepMerge(current, mirrored), then the host's
  * pins — its codecast hooks, the persistence env, any env key the agent-auth
- * manifest lists, `model`, `skipDangerousModePermissionPrompt`.
+ * manifest lists, `model`, `skipDangerousModePermissionPrompt` — and the longer
+ * of the two `cleanupPeriodDays`.
  */
 export function mergeClaudeSettings(
   mirrored: unknown,
@@ -312,6 +319,7 @@ export function mergeClaudeSettings(
   merged.env = env;
   if (cur.model !== undefined) merged.model = cur.model;
   if (cur.skipDangerousModePermissionPrompt !== undefined) merged.skipDangerousModePermissionPrompt = cur.skipDangerousModePermissionPrompt;
+  keepLongerCleanup(merged, cur, mir);
   return merged;
 }
 
@@ -783,6 +791,7 @@ export function finalBytes(file: ParsedFile, current: Buffer | null, home: strin
         if (file.kind === "codex-hooks") stripCodecastTopLevelHooks(obj, home);
         if (file.kind === "claude-settings") {
           delete obj.model;
+          delete obj.cleanupPeriodDays;
           delete obj.skipDangerousModePermissionPrompt;
           if (isPlainObject(obj.env)) {
             for (const key of [FORCE_PERSISTENCE_VAR, ...pinnedEnvKeys]) delete obj.env[key];
@@ -801,6 +810,7 @@ export function finalBytes(file: ParsedFile, current: Buffer | null, home: strin
         for (const key of pinnedEnvKeys) if (original.env?.[key] !== undefined) env[key] = original.env[key];
         merged.env = env;
         for (const key of ["model", "skipDangerousModePermissionPrompt"]) if (original[key] !== undefined) merged[key] = original[key];
+        keepLongerCleanup(merged, original, parse(text));
       }
       return json(merged, file.kind === "claude-settings" ? 4 : 2);
     }
