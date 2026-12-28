@@ -101,16 +101,22 @@ export async function heldBack(cwd: string, exclude: readonly string[] = []): Pr
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
-/** heldBack in shell, run at a checkout's root: each file as `<mark><blob id or -> <path>`. */
+/** Shell that sets h and m to the blob id and mode of "$f" on disk: "-" for a file that is gone, "?" for what is no readable file. A link's is stored, as git reads it to compare one. */
+const fileShell = (hash: string) => `m=0; if [ -L "$f" ]; then m=120000; h=$(printf %s "$(readlink "$f")" | git hash-object -w --stdin); elif [ -f "$f" ]; then m=100644; [ ! -x "$f" ] || m=100755; h=$(${hash} -- "$f" 2>/dev/null); ` +
+  `elif [ -e "$f" ]; then h=; else h=-; fi; h=\${h:-?}`;
+
+/** heldBack in shell, run at a checkout's root: each file as `<mark><blob id> <mode> <path>` (fileShell). */
 export function heldBackShell(mark: string, exclude: readonly string[] = []): string {
   const specs = [...heldSpecs(), ...exclude.map((p) => `:(top,exclude)${p}`)].map(shellQuote).join(" ");
   // Through a file, since a pipe would report the loop's success for a git that failed.
   return `(l=$(mktemp) && { git --no-optional-locks diff --name-only --no-renames --no-relative -z HEAD -- ${specs} && git ls-files -z --others --exclude-standard -- ${specs}; } > "$l" && tr '\\0' '\\n' < "$l" | ` +
-    `while IFS= read -r f; do case "$f" in */) continue;; esac; printf '%s%s %s\\n' ${shellQuote(mark)} "$(git hash-object --no-filters -- "$f" 2>/dev/null || echo -)" "$f"; done; s=$?; rm -f "$l"; [ $s = 0 ])`;
+    `while IFS= read -r f; do case "$f" in */) continue;; esac; ${fileShell("git hash-object --no-filters")}; printf '%s%s %s %s\\n' ${shellQuote(mark)} "$h" "$m" "$f"; done; s=$?; rm -f "$l"; [ $s = 0 ])`;
 }
 
-/** A held file that differs between two commits. A side without it: id "-". */
-export interface HeldChange { path: string; was: string; now: string; mode: string }
+/** A held file as one side has it. Gone: id "-". */
+export interface HeldFile { path: string; now: string; mode: string }
+/** One that differs between two commits. */
+interface HeldChange extends HeldFile { was: string }
 
 async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChange[]> {
   if (a === b) return [];
@@ -128,21 +134,18 @@ async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChang
  * What another checkout's disk holds of the held files that commits change on
  * its way from `at` over `start` (a switch of branch) to `head`. Its snapshot
  * shows them as committed, so only the disk tells. `ask` runs shell at its
- * root. `switching`: its own version would stop the switch. `clash`: neither
- * the version the commits start from nor the one they end at. `done`: already
- * as `head` has it.
+ * root, of any length: a commit can bring a thousand such files. `switching`:
+ * its own version would stop the switch. `clash`: neither the version the
+ * commits start from nor the one they end at. `done`: already as `head` has it.
  */
-export async function heldOnTheWay(cwd: string, way: { at: string; start: string; head: string }, ask: (shell: string) => string): Promise<{ switching: string[]; clash: string[]; done: HeldChange[] }> {
+export async function heldOnTheWay(cwd: string, way: { at: string; start: string; head: string }, ask: (shell: string) => string): Promise<{ switching: string[]; clash: string[]; done: HeldFile[] }> {
   const first = await heldBetween(cwd, way.at, way.start);
   const then = await heldBetween(cwd, way.start, way.head);
   const paths = [...new Set([...first, ...then].map((c) => c.path))];
   if (!paths.length) return { switching: [], clash: [], done: [] };
   const mark = "@cast-held:";
-  // By number, so any name is safe; "?" is something there that is no file.
-  const said = ask(paths.map((p, n) => {
-    const f = shellQuote(p);
-    return `if [ -L ${f} ]; then h=$(printf %s "$(readlink ${f})" | git hash-object --stdin); elif [ -e ${f} ]; then h=$(git hash-object -- ${f} 2>/dev/null); else h=-; fi; printf '${mark}%s %s\\n' ${n} "\${h:-?}"`;
-  }).join("; "));
+  // By number, so any name is safe.
+  const said = ask([`id() { ${fileShell("git hash-object")}; printf '${mark}%s %s\\n' "$1" "$h"; }`, ...paths.map((p, n) => `f=${shellQuote(p)}; id ${n}`)].join("\n"));
   const disk = new Map(said.split("\n").filter((l) => l.startsWith(mark)).map((l) => l.slice(mark.length).split(" ")).map(([n, id]) => [paths[Number(n)]!, id!]));
   if (disk.size !== paths.length) throw new Error("the other checkout did not say which files named like credentials it holds");
   const switching = first.filter((c) => disk.get(c.path) !== c.was).map((c) => c.path);
@@ -154,10 +157,10 @@ export async function heldOnTheWay(cwd: string, way: { at: string; start: string
   };
 }
 
-/** Shell that gives the index in use `done` as they are now, so a read-tree to the new commit leaves those files alone. */
-export function heldDoneShell(done: readonly HeldChange[]): string {
-  if (!done.length) return ":";
-  const lines = done.map((c) => shellQuote(`${c.now === "-" ? "0" : c.mode} ${c.now === "-" ? "0".repeat(c.was.length) : c.now}\t${c.path}`));
+/** Shell that gives the index in use `files` as they are on disk; `id` is any object id of the repository. */
+export function heldIndexShell(files: readonly HeldFile[], id: string): string {
+  if (!files.length) return ":";
+  const lines = files.map((c) => shellQuote(`${c.now === "-" ? "0" : c.mode} ${c.now === "-" ? "0".repeat(id.length) : c.now}\t${c.path}`));
   return `printf '%s\\0' ${lines.join(" ")} | git update-index -z --index-info`;
 }
 
@@ -173,16 +176,18 @@ export async function addHeld(root: string, exclude: readonly string[], copied: 
 export function blobHere(root: string, rel: string): string | null {
   const file = path.join(root, rel);
   const st = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!st) return null;
+  if (!st || st.isDirectory()) return null;
   return execFileSync("git", ["-C", root, "hash-object", "--stdin"], { input: st.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file), encoding: "utf-8" }).trim();
 }
 
-/** Of the files heldBackShell printed on another machine, those that are not the same here. */
-export function heldElsewhere(root: string, out: string, mark: string): string[] {
-  return out.split("\n").filter((l) => l.startsWith(mark)).map((l) => l.slice(mark.length)).filter((l) => {
-    const [id, ...name] = l.split(" ");
-    return blobHere(root, name.join(" ")) !== (id === "-" ? null : id);
-  }).map((l) => l.slice(l.indexOf(" ") + 1));
+/** The files heldBackShell printed on another machine: the names of those that are not the same here, and those that are. */
+export function heldElsewhere(root: string, out: string, mark: string): { differ: string[]; same: HeldFile[] } {
+  const all = out.split("\n").filter((l) => l.startsWith(mark)).map((l) => {
+    const [now, mode, ...name] = l.slice(mark.length).split(" ");
+    return { path: name.join(" "), now: now!, mode: mode! };
+  });
+  const same = all.filter((f) => blobHere(root, f.path) === (f.now === "-" ? null : f.now));
+  return { differ: all.filter((f) => !same.includes(f)).map((f) => f.path), same };
 }
 
 /**

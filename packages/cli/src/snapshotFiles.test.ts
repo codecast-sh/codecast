@@ -339,11 +339,51 @@ describe("a move there and back", () => {
     expect([read(there, ENV), read(there, "conf/.npmrc"), git(there, "branch", "--show-current")]).toEqual(["topic\n", "host's own\n", "topic"]);
   });
 
+  test("held files that are the same on both sides leave the host checkout clean once the work is home", async () => {
+    const same = [ENV, "conf/.npmrc", "x.pem", "app/run.env"];
+    for (const at of [cwd, there]) {
+      for (const f of same) write(at, f, "both\n");
+      fs.chmodSync(path.join(at, "app/run.env"), 0o755);
+      fs.rmSync(path.join(at, "certs/old.key"));
+      fs.symlinkSync("run.env", path.join(at, "app/link.env"));
+    }
+    write(there, "work.txt", "edited there\n");
+    expect(await gitPullWorktree(host, cwd, there)).toMatchObject({ ff: true, conflicts: [] });
+    expect(clearHostLeftovers(host, cwd, there)).toBeNull();
+    expect(git(there, "status", "--porcelain")).toBe("");
+    expect(read(there, ENV)).toBe(`committed ${ENV}\n`);
+    for (const f of same) expect(read(cwd, f)).toBe("both\n");
+    // One edited on the host after that keeps the checkout, whole.
+    write(there, "x.pem", "host's own\n");
+    write(there, "work.txt", "again\n");
+    expect(await gitPullWorktree(host, cwd, there)).toMatchObject({ ff: true });
+    expect(clearHostLeftovers(host, cwd, there)).toContain("x.pem on the host did not come home");
+    expect([read(there, "x.pem"), read(there, "work.txt")]).toEqual(["host's own\n", "again\n"]);
+  });
+
+  test("a commit of more held files than one command line can name moves, and comes home clean", async () => {
+    await gitPushWorktree(host, cwd, there);
+    const many = Array.from({ length: 900 }, (_, i) => `fixtures/a-folder-with-a-rather-long-name/another-one/case-${i}.pem`);
+    for (const f of many) write(cwd, f, "fixture\n");
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-qm", "fixtures");
+    // Half of them are there already, so both the question and the answer are long.
+    for (const f of many.slice(0, 700)) write(there, f, "fixture\n");
+    const { head } = await gitPushWorktree(host, cwd, there);
+    expect(verifyRemoteSync(host, cwd, there, head)).toMatchObject({ headsMatch: true, remoteDirty: 0 });
+    expect(git(there, "status", "--porcelain")).toBe("");
+    expect(read(there, many[899]!)).toBe("fixture\n");
+    for (const at of [cwd, there]) for (const f of many) write(at, f.replace("fixtures/", "loose/"), "loose\n");
+    expect(await gitPullWorktree(host, cwd, there, head)).toMatchObject({ ff: true });
+    expect(clearHostLeftovers(host, cwd, there)).toBeNull();
+    expect(git(there, "status", "--porcelain")).toBe("");
+  });
+
   test("a host that cannot answer does not read as one that holds nothing", () => {
     const ask = (at: string) => execFileSync("sh", ["-c", `cd '${at}' && ${heldBackShell("@")}`], { encoding: "utf-8", stdio: "pipe", env: process.env });
     expect(ask(there)).toBe("");
     write(there, "a b.pem", "x\n");
-    expect(ask(there)).toMatch(/^@[0-9a-f]{40} a b\.pem\n$/);
+    expect(ask(there)).toMatch(/^@[0-9a-f]{40} 100644 a b\.pem\n$/);
     expect(() => ask(path.dirname(there))).toThrow();
   });
 });
