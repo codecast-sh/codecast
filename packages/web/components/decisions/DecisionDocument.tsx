@@ -1,4 +1,5 @@
 "use client";
+import { DecisionHtmlLayout, DecisionHtmlAnswers } from "./DecisionHtml";
 
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { type ReactNode } from "react";
@@ -24,6 +25,9 @@ import { OptionPages } from "./OptionPages";
 import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
+import { nextOpenInSet } from "../../lib/decisions/decisionSet";
+import { useDecisionSet } from "../../hooks/useDecisionSet";
+import { useT } from "../../hooks/useI18n";
 import { HandoffNote } from "./DecisionParties";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./ChangeCardView";
 import { KEYS_ONLY, TOUCH_HEIGHT } from "../../lib/narrowTouch";
@@ -48,16 +52,19 @@ import { keyBelongsElsewhere } from "../../shortcuts/keyOwnership";
 export function DecisionDocument({ id, pager = true, nav }: { id: string; pager?: boolean; nav?: ReactNode }) {
   const page = useDecisionPage(id);
   if (!page.detail || !page.decision) {
-    if (page.missing && page.ready) return <Empty text="This decision does not exist, or it is not yours to read." />;
+    if (page.missing && page.ready) return <MissingDecision id={id} pager={pager} />;
     return <AppLoader />;
   }
   return <DocumentBody decision={page.decision} detail={page.detail} answerable={page.answerable} pager={pager} nav={nav} />;
 }
 
-function Empty({ text }: { text: string }) {
+/** A set's unreadable member keeps the way through the set: its pager holds the only list and Share a narrow window has. */
+function MissingDecision({ id, pager }: { id: string; pager: boolean }) {
+  const step = useDecisionStep([id]);
   return (
     <div className="flex flex-col items-center justify-center h-full gap-3 text-center px-6">
-      <div className="text-lg text-sol-text">{text}</div>
+      <div className="text-lg text-sol-text">This decision does not exist, or it is not yours to read.</div>
+      {pager && step?.scope.kind === "set" && <DecisionPager step={step} activeId={id} />}
       <Link href="/decisions" className="text-sm text-sol-text-dim hover:text-sol-text">Back to the queue</Link>
     </div>
   );
@@ -101,6 +108,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const body = hasWords && !restated ? <DecisionBody decision={decision} detail={detail} report={false} /> : null;
 
   return (
+    <DecisionHtmlLayout>
     <div className={`h-full overflow-y-auto decision-doc${pager ? " decision-doc-nav" : ""}`} data-main-scroll>
       {/* One measure for every decision: a change card stacks its proof over its examples, so it needs no wider page. */}
       {/* A priority card sets its changes beside where your words went, so it takes a wider page. */}
@@ -111,7 +119,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               <ArrowLeft className="w-3 h-3" /> All decisions
             </Link>
             {/* A priority card's page is built for the phone too: 44px controls there, no key caps. */}
-            <span className="ml-auto"><DecisionPager step={step} touch={!!priorityCard} /></span>
+            {step && <span className="ml-auto"><DecisionPager step={step} activeId={decision.short_id ?? decision._id} touch={!!priorityCard} /></span>}
           </nav>
         ))}
 
@@ -156,6 +164,8 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {/* What the question is about, straight under the question. */}
         {!decision.card && !priorityCard && body && <section className="mt-6">{body}</section>}
 
+        <DecisionReport decision={decision} className="mt-6" />
+
         {/* The card asks, answers and records in one place: no option list or answer footer beside it. */}
         {priorityCard && <section className="mt-5" data-decision-priority-card><PriorityCardDecision decision={decision} card={priorityCard} onAnswer={onAnswer} /></section>}
 
@@ -169,7 +179,6 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
           </section>
         )}
 
-        <DecisionReport decision={decision} className="mt-6" />
 
         {/* A change card's lead verdict reads before its proof. A plain
             decision reads question, context, then the lead's call beside
@@ -206,7 +215,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
           <h2 className="decision-kicker mb-2">The answer</h2>
           <DecisionAnswerRecord decision={decision} a={a} />
         </section>}
-        {!settled && !verdictBar && !outcome && !priorityCard && <section className="mt-8">
+        {!settled && !verdictBar && !outcome && !priorityCard && <DecisionHtmlAnswers><section className="mt-8">
           <h2 className="decision-kicker">{!pending && a.changeable ? "Change your answer" : decision.card ? "Your call" : "Options"}{decision.kind && decision.kind !== "single" ? ` · ${decision.kind === "multi" ? "pick several" : decision.kind === "rank" ? "rank them" : "a form"}` : ""}</h2>
           {/* Option pages (L6) compare side by side above the list; a card's
               number answers on a single kind, where one option is the answer. */}
@@ -251,7 +260,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             </div>
           )}
           <RunFallbackLine run={pending ? decision.run : undefined} className="mt-3" />
-        </section>}
+        </section></DecisionHtmlAnswers>}
 
         {/* ── Answer ── */}
         {/* What follows a settled answer (reopen, a grant offer); the answer itself is said above. */}
@@ -260,27 +269,36 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         </section>}
 
         {/* Settled: where to go from here, the thread that asked or the next decision waiting. */}
-        {!pending && !nav && <DecisionNext decisionId={decision._id} step={step} openSession={priorityCard ? undefined : jumpToAsk} />}
+        {!pending && !nav && <DecisionNext decision={decision} step={step} openSession={priorityCard ? undefined : jumpToAsk} />}
       </div>
     </div>
+    </DecisionHtmlLayout>
   );
 }
 
-function DecisionNext({ decisionId, step, openSession }: { decisionId: string; step: DecisionStep; openSession?: () => Promise<boolean> }) {
+const NO_SET: readonly string[] = [];
+
+function DecisionNext({ decision, step, openSession }: { decision: Pick<SessionDecisionItem, "_id" | "short_id">; step: DecisionStep | null; openSession?: () => Promise<boolean> }) {
   // Only something still waiting on the viewer, as the sidebar counts it (a
   // decision, or a session parked on a terminal question or permission prompt,
   // `s:<conversation>` as useDecisionStep refs it): the list's next when it
   // waits (working down a list keeps its order), else the first in the queue.
   // The list's order can hold settled rows; those stay for the ‹ › pager.
+  // A set stays inside itself: its next is its own next open decision,
+  // whoever that waits on. A decision opened alone offers no next.
+  const active = useTabActive();
   const queue = useDecisionQueue();
-  const waiting = queue.filter((q) => q.decisionId !== decisionId);
-  const listNext = step.pos.next?.toLowerCase();
+  const t = useT();
+  const waiting = queue.filter((q) => q.decisionId !== decision._id);
+  const listNext = step?.pos.next?.toLowerCase();
   const refs = (q: (typeof waiting)[number]) => q.decisionId ? [q.shortId, q.decisionId] : [`s:${q.conversationId}`];
   const queued = (listNext && waiting.find((q) => refs(q).some((r) => r?.toLowerCase() === listNext))) || waiting[0];
-  const next = queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
-  const active = useTabActive();
+  const set = step?.scope.kind === "set" ? step.scope.set : null;
+  const members = useDecisionSet(set ?? NO_SET);
+  const setNext = set ? nextOpenInSet(set, [decision.short_id, decision._id], (r) => members.get(r) === "open" || members.get(r) === "loading") : null;
+  const next = !step ? null : set ? setNext : queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
   useWatchEffect(() => {
-    if (!active || !next) return;
+    if (!active || !next || !step) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.key !== "n" && e.key !== "N") || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented || hasOpenModal() || keyBelongsElsewhere(e.target)) return;
       e.preventDefault();
@@ -289,15 +307,16 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [active, next, step]);
+  if (!step && !openSession) return null;
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>
       {openSession && <Button type="button" variant="outline" size="sm" onClick={() => void openSession()} data-decision-next-session>
         <MessagesSquare />Open the session
       </Button>}
-      <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
-        {next ? <>Next decision<span className={KEYS_ONLY}><KeyCap size="xs" tone="onAccent">N</KeyCap></span><ArrowRight /></> : "No decisions waiting"}
-      </Button>
+      {step && <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
+        {next ? <>Next decision<span className={KEYS_ONLY}><KeyCap size="xs" tone="onAccent">N</KeyCap></span><ArrowRight /></> : set ? t("All answered") : "No decisions waiting"}
+      </Button>}
     </div>
   );
 }
