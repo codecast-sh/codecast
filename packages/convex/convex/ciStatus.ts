@@ -15,7 +15,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { GITHUB, rest } from "./lib/githubRest";
 import { siteUrl } from "./lib/siteUrl";
-import { jobQueueChecksOn } from "./lib/systemConfigRead";
+import { getSystemConfig, jobQueueChecksOn } from "./lib/systemConfigRead";
 import { statusesRefusal } from "./changeApprovals";
 import { teamKey } from "./deployTargetsCi";
 import { installationRoutingRepoTo } from "./githubApp";
@@ -299,6 +299,53 @@ export const MARK_TRIES_MAX = 8;
 /** Commits one pass posts, one request each. */
 const REPOST_MAX = 10;
 
+// Leases that changed before mark_due_at existed never became due, so a status already late when this shipped would stay
+// lost. The first passes after the deploy make them due, once, in whatever room the due ones leave. To delete, with its
+// system_config row, once that row reads "done".
+/** system_config key: the time the catch-up reaches back to while it runs, "done" after. */
+export const CATCH_UP_KEY = "ci_marks_catch_up";
+const CATCH_UP_MS = 4 * 60 * 60_000;
+/** How long before that a lease may have been queued and still be found. */
+const CATCH_UP_QUEUED_MS = 24 * 60 * 60_000;
+
+/** Up to `room` more leases to post, one per status: main's and the landings a flow asked for, then other pull requests, the newest change first. */
+async function catchUp(ctx: any, room: number, taken: Set<string>): Promise<Doc<"ci_leases">[]> {
+  const at = await getSystemConfig(ctx, CATCH_UP_KEY);
+  if (at === "done" || room <= 0) return [];
+  const now = Date.now();
+  const since = at === null ? now - CATCH_UP_MS : Number(at);
+  if (at === null) await ctx.db.insert("system_config", { key: CATCH_UP_KEY, value: String(since), updated_at: now });
+  const recent: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_creation_time", (q: any) => q.gte("_creationTime", since - CATCH_UP_QUEUED_MS)).order("desc").take(500);
+  // Any post since the deploy leaves its word on the lease, so none is caught up twice.
+  const silent = recent.filter((l) => l.team_id && l.updated_at >= since && l.mark_due_at === undefined && l.posted === undefined && l.mark_error === undefined);
+  if (!silent.length) {
+    const row = await ctx.db.query("system_config").withIndex("by_key", (q: any) => q.eq("key", CATCH_UP_KEY)).unique();
+    await ctx.db.patch(row._id, { value: "done", updated_at: now });
+    return [];
+  }
+  const rank = (l: Doc<"ci_leases">) => (l.event === "push" || l.asked_run_id ? 0 : 1);
+  const picked: Doc<"ci_leases">[] = [];
+  for (const l of silent.sort((a, b) => rank(a) - rank(b) || b.updated_at - a.updated_at).slice(0, 50)) {
+    if (picked.length >= room) break;
+    if (taken.has(statusKey(l))) continue;
+    taken.add(statusKey(l));
+    if (await judgedByHandSince(ctx, l)) await ctx.db.patch(l._id, { mark_error: "a run started by hand posted its own status later" });
+    else picked.push(l);
+  }
+  return picked;
+}
+
+/** Whether a run no lease asked for recorded its verdict after this lease ended: GitHub holds that one, and the lease's would replace it. */
+async function judgedByHandSince(ctx: any, l: Doc<"ci_leases">): Promise<boolean> {
+  if (l.status !== "done") return false;
+  const asked = new Set((await leasesOfStatus(ctx, statusOf(l))).map(recordedRunId));
+  const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", l.repository).eq("sha", l.sha)).take(20);
+  return rows.some((r) => r.kind === "runner" && r.workspace === l.workspace && isRunOfKind(r, leaseRunKind(l)) && r.updated_at > l.updated_at && !asked.has(r.run_id ?? null));
+}
+
+/** One status on GitHub: a commit's of one kind of run. */
+const statusKey = (l: Doc<"ci_leases">) => `${l.workspace} ${l.repository} ${l.sha} ${leaseRunKind(l)}`;
+
 /** The leases whose status is due again, one per commit and kind of run, each put off to its next try before it is made. */
 export const takeDueMarks = internalMutation({
   args: {},
@@ -315,7 +362,11 @@ export const takeDueMarks = internalMutation({
         continue;
       }
       await ctx.db.patch(l._id, { mark_due_at: now + againIn(tries), mark_tries: tries });
-      picked.set(`${l.workspace} ${l.repository} ${l.sha} ${leaseRunKind(l)}`, l._id);
+      picked.set(statusKey(l), l._id);
+    }
+    for (const l of await catchUp(ctx, REPOST_MAX - due.length, new Set(picked.keys()))) {
+      await ctx.db.patch(l._id, { mark_due_at: now + againIn(1), mark_tries: 1 });
+      picked.set(statusKey(l), l._id);
     }
     return [...picked.values()];
   },

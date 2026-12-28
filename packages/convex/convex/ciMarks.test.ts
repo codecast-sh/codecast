@@ -268,6 +268,98 @@ describe("an older post that lands last", () => {
   });
 });
 
+describe("the catch-up after the deploy", () => {
+  const HOUR = 60 * MIN;
+  /** Leases as they stood before mark_due_at existed. */
+  const old = (w: Awaited<ReturnType<typeof world>>, leases: Array<Record<string, unknown>>) => w.t.run(async (ctx: any) => {
+    const { _id, _creationTime, mark_due_at, ...base } = await ctx.db.get(w.lease);
+    const ids: any[] = [];
+    for (const l of leases) ids.push(await ctx.db.insert("ci_leases", { ...base, ...l }));
+    return ids;
+  });
+  const sha = (n: number) => n.toString(16).padStart(40, "0");
+  const get = (w: Awaited<ReturnType<typeof world>>, id: any) => w.t.run((ctx: any) => ctx.db.get(id)) as Promise<any>;
+  const taken = { posted: { state: "success", description: "union-ci passed", at: T0 }, mark_due_at: undefined };
+
+  test("an old lease without the field gets its status, one GitHub took stays, one older than four hours too, and it happens once", async () => {
+    const w = await world(taken);
+    const [late, longAgo] = await old(w, [{ sha: sha(1), posted: undefined, updated_at: T0 - 3 * HOUR }, { sha: sha(2), posted: undefined, updated_at: T0 - 5 * HOUR }]);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    expect(w.sent.map((s) => s.state)).toEqual(["success"]);
+    expect(await get(w, late)).toMatchObject({ posted: { state: "success", at: T0 } });
+    expect((await get(w, late)).mark_due_at).toBeUndefined();
+    expect((await get(w, longAgo)).posted).toBeUndefined();
+    expect(await w.row()).toMatchObject({ posted: taken.posted });
+    w.at(2);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+    // Over: a lease like the first is left alone from here on.
+    const [after] = await old(w, [{ sha: sha(3), posted: undefined, updated_at: T0 }]);
+    w.at(4);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+    expect((await get(w, after)).posted).toBeUndefined();
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test("ten a pass, what is due first, then main and asked landings, then other pull requests, the newest first", async () => {
+    const w = await world();
+    const urls: string[] = [];
+    const took = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init: any) => { urls.push(String(url).slice(-40)); return await took(url, init); }) as any;
+    await old(w, [
+      ...Array.from({ length: 11 }, (_, i) => ({ sha: sha(i + 1), event: "pull_request", landing: `b${i}`, updated_at: T0 - (i + 1) * MIN })),
+      { sha: sha(20), updated_at: T0 - 90 * MIN },
+      { sha: sha(21), updated_at: T0 - 80 * MIN },
+      { sha: sha(22), event: "pull_request", landing: "b", asked_run_id: "run1", updated_at: T0 - 85 * MIN },
+    ]);
+    w.at(2);
+    expect(await w.check()).toEqual({ due: 10, posted: 10 });
+    expect(urls).toEqual([SHA, sha(21), sha(22), sha(20), ...[1, 2, 3, 4, 5, 6].map(sha)]);
+    w.at(4);
+    expect(await w.check()).toEqual({ due: 5, posted: 5 });
+    expect(urls.slice(10)).toEqual([7, 8, 9, 10, 11].map(sha));
+    w.at(6);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+  });
+
+  test("a refusal is tried again as any other, and two lanes of a commit take one request", async () => {
+    const w = await world(taken);
+    const [linux, darwin] = await old(w, [{ sha: sha(1), posted: undefined }, { sha: sha(1), lane: "darwin", posted: undefined }]);
+    w.github(async () => new Response("API rate limit exceeded", { status: 403 }));
+    expect(await w.check()).toEqual({ due: 1, posted: 0 });
+    w.at(2);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+    w.github(async () => new Response("{}", { status: 201 }));
+    w.at(4);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    for (const id of [linux, darwin]) expect(await get(w, id)).toMatchObject({ posted: { state: "success" } });
+    w.at(60);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+    expect(w.sent).toHaveLength(2);
+  });
+
+  test("it waits while the check is switched off, and never replaces the later verdict of a run started by hand", async () => {
+    const w = await world(taken);
+    const [late, judged] = await old(w, [{ sha: sha(1), posted: undefined, updated_at: T0 - HOUR }, { sha: sha(2), posted: undefined, conclusion: "infra", run_id: "r1", updated_at: T0 - HOUR }]);
+    const turn = (value: string) => w.t.run(async (ctx: any) => {
+      const row = await ctx.db.query("system_config").withIndex("by_key", (q: any) => q.eq("key", "job_queue_checks")).unique();
+      if (row) await ctx.db.patch(row._id, { value });
+      else await ctx.db.insert("system_config", { key: "job_queue_checks", value, updated_at: T0 });
+    });
+    await w.t.run((ctx: any) => ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: sha(2), name: "union-ci", kind: "runner", run_kind: "main", status: "completed", conclusion: "success", host: "h2", run_id: "castci-byhand", started_at: T0, updated_at: T0, jobs: [] }));
+    await turn("off");
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+    expect((await get(w, late)).posted).toBeUndefined();
+    await turn("on");
+    w.at(2);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    expect(await get(w, late)).toMatchObject({ posted: { state: "success" } });
+    expect((await get(w, judged)).posted).toBeUndefined();
+    expect(w.sent).toHaveLength(1);
+    w.at(4);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+  });
+});
+
 test("every change of a lease makes its status due, and the post that GitHub takes settles it", async () => {
   const w = await world({ status: "queued", conclusion: undefined, mark_due_at: undefined, mark_tries: 5, mark_error: "old" });
   // The jobs a change schedules never start here: the queue stands still.
