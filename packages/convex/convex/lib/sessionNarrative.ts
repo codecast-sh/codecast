@@ -18,6 +18,7 @@
 import { parseJsonBlock } from "@codecast/shared/contracts/modelCall";
 import { isAgentMessage, isCompactionSummaryMessage, isScheduledTaskMessage, isSessionMessage, isTaskNotificationMessage, parseSlashCommand } from "@codecast/shared/contracts";
 import { STRONG_MODEL, type SurfaceRequest } from "./anthropic";
+import { NARRATIVE_MODEL } from "./sessionNarrativeModel";
 import { typedWords, ownText, stripMessageTags } from "./userSend";
 import { clipText } from "./wellFormed";
 
@@ -353,13 +354,6 @@ export interface NarrativeRecord {
   /** The messages since, raw. */
   recent: RecordLine[];
 }
-
-/**
- * The model that writes the overview. A false line is the worst this can do,
- * and on fourteen real sessions Opus wrote half as many as the Sonnet model on
- * the same prompt; the notes on older stretches stay on STRONG_MODEL.
- */
-export const NARRATIVE_MODEL = "claude-opus-5-6";
 
 export function narrativeRequest(input: NarrativeRecord & { previous?: object | null; model?: string }): SurfaceRequest {
   const older = [
