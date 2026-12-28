@@ -449,7 +449,7 @@ export function registerDevicesCommand(program: Command): void {
   const settings = [...Object.keys(MACHINE_SETTINGS), "app_push"].join(", ");
   devices
     .command("set <device> <setting> <value>")
-    .description(`Turn a setting (${settings}) or an installed snippet on or off, or set stable to solo|team|off. app_push lets a listed cloud machine push through the codecast GitHub App; switching it on needs a person's word`)
+    .description(`Turn a setting (${settings}) or an installed snippet on or off, or set stable to solo|team|off. app_push lets a listed cloud machine push through the codecast GitHub App, which is for the machine's person to decide`)
     .option("--global", "stable only: inject in every project, not just this one")
     .action(async (needle: string, setting: string, value: string, o: { global?: boolean }) => {
       // The setting and value are checked before any network call, so a typo
