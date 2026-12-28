@@ -368,7 +368,7 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
     rows: [
       ...(w ? [{ k: "Working", v: plural(w, "session"), list: few(r.working), tone: "warn" as const }, { k: "Lost", v: (r.lost?.length ? r.lost : ["Unfinished turns"]).join(" · "), tone: "warn" as const }] : []),
       ...(t ? [{ k: "Triggers", v: `${plural(t, "trigger")} canceled`, list: few(triggers), tone: "warn" as const }] : []),
-      ...(q ? [{ k: "Queued", v: one ? "Messages dropped" : `Dropped in ${plural(q, "session")}`, tone: "warn" as const }] : []),
+      ...(q ? [{ k: "Unsent", v: one ? "Messages dropped" : `Dropped in ${plural(q, "session")}`, tone: "warn" as const }] : []),
       { k: "To undo", v: w ? "Restore · that work lost" : "Restore · triggers re-arm" },
     ],
     confirm: one ? "Kill it" : `Kill ${r.total}`,

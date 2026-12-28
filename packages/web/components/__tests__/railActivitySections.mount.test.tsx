@@ -296,11 +296,11 @@ test("a session waiting in the work queue sleeps saying its place, linked to the
   expect(sectionIds(host, "dormant")).toContain(QUEUED);
   const line = lineOf(host, QUEUED)!;
   expect(line.getAttribute("data-activity-line")).toBe("queued");
-  expect(line.textContent).toContain("Queued · 1st");
+  expect(line.textContent).toContain("Waiting to start · 1st");
   expect(line.textContent).toContain("when a machine has room");
   const link = line.querySelector("a[data-queue-place]")!;
   expect(link.getAttribute("href")).toBe("/resources#queue");
-  expect(link.textContent).toBe("Queued · 1st");
+  expect(link.textContent).toBe("Waiting to start · 1st");
   const card = line.closest(".relative.border-b")!;
   expect(card.textContent).not.toContain("nothing scheduled");
   expect(card.textContent).not.toContain("back to you");

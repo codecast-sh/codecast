@@ -96,7 +96,7 @@ function reasonOf(input: CardLineInput): Reason {
     // Its first message is held while it waits for a machine, so the queue outranks "Sending".
     if (input.queuedPlace && row.subagent_slot !== "queued") return { reason: queuedWords(input.queuedPlace), reasonTitle: "Waiting for a machine with room. Open the queue on Resources.", queuedPlace: input.queuedPlace };
     if (live.pendingSend && !input.hosted) return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
-    if (row.subagent_slot === "queued") return { reason: "Queued", reasonTitle: "Waiting for a subagent slot" };
+    if (row.subagent_slot === "queued") return { reason: "Waiting to start", reasonTitle: "Waiting for a subagent slot" };
   }
   switch (status) {
     case "error": {

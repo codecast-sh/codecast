@@ -40,7 +40,7 @@ describe("describeSendOutcome", () => {
   test("one line per kind", () => {
     expect(describeSendOutcome({ kind: "sent", sent_ids: ["a"] }, { to: "jx7abcd" })).toBe("1 note sent to jx7abcd");
     expect(describeSendOutcome({ kind: "queued", sent_ids: ["a", "b"], waiting: "offline" })).toBe(
-      "2 notes sent to the session, queued until it is back online",
+      "2 notes sent to the session, goes in when it is back online",
     );
     expect(describeSendOutcome({ kind: "sent_and_resolved", sent_ids: ["a"] }, { noun: "comment" })).toBe("1 comment sent to the session and resolved");
     expect(describeSendOutcome({ kind: "resolve_failed", sent_ids: ["a", "b"], open_ids: ["b"], reason: "gone" })).toBe(
