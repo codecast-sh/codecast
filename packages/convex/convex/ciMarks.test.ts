@@ -104,7 +104,8 @@ describe("repostDue", () => {
     const seen = await w.row();
     await w.t.run(async (ctx: any) => { await ctx.db.patch(w.lease, { status: "done", conclusion: "failure", mark_due_at: T0 + 5 * MIN }); });
     await w.t.mutation(internal.ciStatus.settleMark, { leases: [{ id: w.lease, mark: JSON.stringify([seen.status, null, seen.host]) }], posted: { state: "pending", description: "union-ci run running on h1" } });
-    expect(await w.row()).toMatchObject({ mark_due_at: T0 + 5 * MIN, posted: { state: "pending" } });
+    // Due anew, so the change's own post, sent before this one ended, does not settle it.
+    expect(await w.row()).toMatchObject({ mark_due_at: T0 + 5 * MIN + 1, posted: { state: "pending" } });
   });
 
   test("a pool that names no runner posts nothing, and its leases are not tried again", async () => {
@@ -173,6 +174,82 @@ describe("an older post that lands last", () => {
     expect((await w.row()).posted.state).toBe("success");
     w.at(60);
     expect(await w.check()).toEqual({ due: 0, posted: 0 });
+  });
+
+  /** GitHub holding every request until the test answers it, in any order. */
+  const holding = () => {
+    const held: Array<{ state: string; take: () => void; refuse: () => void; drop: () => void }> = [];
+    globalThis.fetch = ((_url: string, init: any) => new Promise((res, rej) => held.push({
+      state: JSON.parse(init.body).state,
+      take: () => res(new Response("{}", { status: 201 })),
+      refuse: () => res(new Response("abuse detection", { status: 403 })),
+      drop: () => rej(new Error("The signal has been aborted")),
+    }))) as any;
+    const until = async (n: number) => { for (let i = 0; held.length < n; i++) { if (i > 500) throw new Error(`only ${held.length} of ${n} requests came`); await new Promise((r) => setTimeout(r, 10)); } };
+    return { held, until };
+  };
+  const passes = async (w: Awaited<ReturnType<typeof world>>) => {
+    const again: string[] = [];
+    globalThis.fetch = (async (_url: string, init: any) => { again.push(JSON.parse(init.body).state); return new Response("{}", { status: 201 }); }) as any;
+    w.at(3);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    w.at(60);
+    expect(await w.check()).toEqual({ due: 0, posted: 0 });
+    expect(again).toEqual(["success"]);
+  };
+
+  test("a pending that ends while the pass is still on its way: the pass's answer does not settle it", async () => {
+    for (const how of ["drop", "take, then the pass sent after it refused"]) {
+      const w = await world({ ...running, mark_due_at: T0 + MARK_GRACE_MS });
+      const { held, until } = holding();
+      const old = w.t.action(internal.ciStatus.postLease, { lease_id: w.lease }).catch((e: any) => String(e));
+      await until(1);
+      const pass = finish(w)().then((id) => w.t.action(internal.ciStatus.postLease, { lease_id: id as any }));
+      await until(2);
+      if (how === "drop") held[0]!.drop();
+      else { held[0]!.take(); await until(3); held[2]!.refuse(); }
+      expect(await old).toMatch(/aborted|403/);
+      held[1]!.take();
+      await pass;
+      expect(held.map((h) => h.state)).toEqual(how === "drop" ? ["pending", "success"] : ["pending", "success", "success"]);
+      await passes(w);
+      setSystemTime(new Date(T0));
+    }
+  });
+
+  test("the run's own record posts as its lease does: its late pending is replaced too, its verdict goes out at once", async () => {
+    const w = await world({ ...running, run_id: "r1", mark_due_at: T0 + MARK_GRACE_MS });
+    const record = (over: Record<string, unknown>) => w.t.run(async (ctx: any) => {
+      const row = await ctx.db.query("commit_ci").first();
+      if (row) await ctx.db.patch(row._id, over);
+      else await ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", kind: "runner", run_kind: "main", host: "h1", run_id: "castci-r1", started_at: T0, updated_at: T0, jobs: [], ...over });
+    });
+    const post = () => w.t.action(internal.ciStatus.post, { team_id: w.team, user_id: w.host, repository: REPO, sha: SHA, name: "union-ci", run_kind: "main" });
+    await record({ status: "in_progress" });
+    const { held, until } = holding();
+    const old = post().catch((e: any) => String(e));
+    await until(1);
+    // The verdict is recorded while the lease still runs.
+    await record({ status: "completed", conclusion: "success", updated_at: T0 + 500 });
+    const verdict = post();
+    await until(2);
+    held[1]!.take();
+    await verdict;
+    const pass = finish(w)().then((id) => w.t.action(internal.ciStatus.postLease, { lease_id: id as any }));
+    await until(3);
+    held[2]!.take();
+    await pass;
+    held[0]!.drop();
+    expect(await old).toContain("aborted");
+    expect(held.map((h) => h.state)).toEqual(["pending", "success", "success"]);
+    await passes(w);
+  });
+
+  test("a run started by hand after its commit's lease ended posts its own verdict, once", async () => {
+    const w = await world({ conclusion: "infra", run_id: "r1", mark_due_at: undefined });
+    await w.t.run((ctx: any) => ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", kind: "runner", run_kind: "main", status: "completed", conclusion: "success", host: "h2", run_id: "castci-byhand", started_at: T0, updated_at: T0, jobs: [] }));
+    expect(await w.t.action(internal.ciStatus.post, { team_id: w.team, user_id: w.host, repository: REPO, sha: SHA, name: "union-ci", run_kind: "main" })).toMatchObject({ posted: true, state: "success" });
+    expect(w.sent.map((s) => s.state)).toEqual(["success"]);
   });
 
   test("a pass that got no answer, after another lane joined and posted its pending: the pending is posted again", async () => {

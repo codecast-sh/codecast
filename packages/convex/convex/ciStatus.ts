@@ -5,8 +5,8 @@
 // without a verdict means (superseded, not triggered, abandoned). A workflow that must know the
 // verdict (Union's deploy.yml) reads the commit's status with its own GITHUB_TOKEN, whoever dispatched it, and a
 // branch ruleset can require the context. A lease's status that GitHub refused, that got no answer or whose
-// job has not started is posted again every few minutes until GitHub took it (repostDue). A status without a lease is
-// sent once: a run recorded without one (post), and a fork refused before it got one (ciForkGate). The status is a copy
+// job has not started is posted again every few minutes until GitHub took it (repostDue). A status that is
+// no lease's is sent once: a run no lease asked for (post), and a fork refused before it got one (ciForkGate). The status is a copy
 // for GitHub's readers: codecast's own decisions read commit_ci (deployTargetsCi.ts deployCiRows).
 
 import { v } from "convex/values";
@@ -72,15 +72,38 @@ export const storedRunnerRow = internalQuery({
   },
 });
 
+/** The run id `cast ci` records for the run that holds a lease. */
+const recordedRunId = (l: { run_id?: string }) => (l.run_id ? `castci-${l.run_id}` : null);
+
+/**
+ * The lease a stored run's status is posted for: the one whose run it is, or, for a run that has not ended, any lease
+ * of its status still open, which reads as pending too. Null for a run no lease asked for (one started by hand).
+ */
+export const leaseOfRun = internalQuery({
+  args: { team_id: v.id("teams"), repository: v.string(), sha: v.string(), name: v.string(), run_kind: runKindArg, run_id: v.optional(v.string()), ended: v.boolean() },
+  handler: async (ctx, args): Promise<Id<"ci_leases"> | null> => {
+    const workspace = teamKey(args.team_id);
+    const pools: Doc<"ci_pools">[] = await ctx.db.query("ci_pools").withIndex("by_repository", (q: any) => q.eq("repository", args.repository)).take(10);
+    // Another name (a darwin lane's, a partial run's) posts under a context no lease writes.
+    if (pools.find((p) => p.workspace === workspace)?.name !== args.name) return null;
+    const leases = await leasesOfStatus(ctx, { workspace, repository: args.repository, sha: args.sha, kind: args.run_kind ?? "main" });
+    const its = leases.find((l) => !!args.run_id && recordedRunId(l) === args.run_id) ?? (args.ended ? undefined : leases.find((l) => l.status !== "done"));
+    return its?._id ?? null;
+  },
+});
+
 /**
  * Post the stored runner row's status on its commit, as it stands when this runs (a later record supersedes an earlier
- * post). Says what it did; a repository the App cannot write statuses on is skipped with the reason.
+ * post). Says what it did; a repository the App cannot write statuses on is skipped with the reason. The run of a lease
+ * posts as that lease does, so what GitHub holds is put right the same way when the two cross.
  */
 export const post = internalAction({
   args: { team_id: v.id("teams"), user_id: v.id("users"), repository: v.string(), sha: v.string(), name: v.string(), run_kind: runKindArg },
   handler: async (ctx, args): Promise<{ posted: boolean; reason?: string; state?: string }> => {
     const row: Doc<"commit_ci"> | null = await ctx.runQuery(internal.ciStatus.storedRunnerRow, { team_id: args.team_id, repository: args.repository, sha: args.sha, name: args.name, run_kind: args.run_kind });
     if (!row) return { posted: false, reason: "no runner row at that commit" };
+    const lease: Id<"ci_leases"> | null = await ctx.runQuery(internal.ciStatus.leaseOfRun, { team_id: args.team_id, repository: args.repository, sha: args.sha, name: args.name, run_kind: args.run_kind, run_id: row.run_id, ended: row.status === "completed" });
+    if (lease) return await postMark(ctx, lease);
     const installation: Doc<"github_app_installations"> | null = await ctx.runQuery(internal.githubApp.getInstallationForRepo, { repository: args.repository, user_id: args.user_id as Id<"users">, team_id: args.team_id });
     if (!installation) return { posted: false, reason: `codecast's GitHub App does not cover ${args.repository}` };
     return await sendStatus(ctx, installation.installation_id, args.repository, args.sha, commitStatusOf(row));
@@ -139,21 +162,25 @@ const SEVERITY: Record<CommitStatus["state"], number> = { failure: 3, error: 2, 
  * One commit's status of one run kind from all of its leases (a pool with several lanes runs one per lane, under one context) and the
  * stored runner row: the worst lease decides, a failure over an error over pending over success, so a lane still
  * queued or passed never hides another lane's failure. A failure or a pass `cast ci record` already stored posts that
- * row's status, which names the failed jobs; a pass outranks "not triggered".
+ * row's status, which names the failed jobs; a pass outranks "not triggered". A run records its verdict before it ends
+ * its lease, so a lease still running whose run has recorded one reads as that verdict.
  */
-export function commitStatusFrom(leases: Array<Parameters<typeof leaseStatusOf>[0]>, row: Parameters<typeof commitStatusOf>[0] | null, name: string): CommitStatus | null {
+export function commitStatusFrom(leases: Array<Parameters<typeof leaseStatusOf>[0] & { run_id?: string }>, row: (Parameters<typeof commitStatusOf>[0] & { run_id?: string }) | null, name: string): CommitStatus | null {
   if (!leases.length) return null;
-  const all = leases.map((l) => leaseStatusOf(l, name));
+  const judged = (l: { status: string; run_id?: string }) => l.status === "running" && row?.status === "completed" && !!row.run_id && recordedRunId(l) === row.run_id;
+  const all = leases.map((l) => leaseStatusOf(judged(l) ? { ...l, status: "done", conclusion: row?.conclusion } : l, name));
   const worst = all.reduce((a, b) => (SEVERITY[b.state] > SEVERITY[a.state] || (b.state === a.state && b.state === "success" && !b.description.startsWith("not triggered")) ? b : a));
   const recorded = row && row.status === "completed" ? commitStatusOf(row) : null;
   return recorded && recorded.state === worst.state && (worst.state === "failure" || worst.state === "success") ? recorded : worst;
 }
 
-/** Every lease whose verdict goes into the same status as this one's: its commit and kind of run, one per lane. */
-async function leasesOfStatus(ctx: any, lease: Doc<"ci_leases">): Promise<Doc<"ci_leases">[]> {
-  const rows: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_sha_lane", (q: any) => q.eq("repository", lease.repository).eq("sha", lease.sha)).take(10);
-  return rows.filter((l) => l.workspace === lease.workspace && leaseRunKind(l) === leaseRunKind(lease));
+/** Every lease whose verdict goes into one status: a commit's of one kind of run, one per lane. */
+async function leasesOfStatus(ctx: any, of: { workspace: string; repository: string; sha: string; kind: RunKind }): Promise<Doc<"ci_leases">[]> {
+  const rows: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_sha_lane", (q: any) => q.eq("repository", of.repository).eq("sha", of.sha)).take(10);
+  return rows.filter((l) => l.workspace === of.workspace && leaseRunKind(l) === of.kind);
 }
+
+const statusOf = (l: Doc<"ci_leases">) => ({ workspace: l.workspace, repository: l.repository, sha: l.sha, kind: leaseRunKind(l) });
 
 /**
  * A lease with what posting its commit's status needs: every lease of the same commit and kind in its team (one per
@@ -166,7 +193,7 @@ export const leaseForPost = internalQuery({
     if (!lease || !lease.team_id) return null;
     const pools: Doc<"ci_pools">[] = await ctx.db.query("ci_pools").withIndex("by_repository", (q: any) => q.eq("repository", lease.repository)).take(10);
     const name = pools.find((p) => p.workspace === lease.workspace)?.name ?? null;
-    const leases = await leasesOfStatus(ctx, lease);
+    const leases = await leasesOfStatus(ctx, statusOf(lease));
     const rows: Doc<"commit_ci">[] = name ? await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", lease.repository).eq("sha", lease.sha)).take(50) : [];
     const row = rows.find((r) => r.kind === "runner" && r.name === name && r.workspace === lease.workspace && isRunOfKind(r, leaseRunKind(lease))) ?? null;
     const installation = await installationRoutingRepoTo(ctx as any, lease.repository, lease.team_id);
@@ -190,7 +217,7 @@ async function postMark(ctx: any, leaseId: Id<"ci_leases">): Promise<Sent> {
   if (!read) return { posted: false, reason: "no such lease" };
   // Leaves on the leases what came of it: GitHub's mark, or why it has none.
   const settle = (r: LeaseRead, came: { posted?: CommitStatus; error?: string; never?: boolean }) => ctx.runMutation(internal.ciStatus.settleMark, {
-    leases: r.leases.map((l) => ({ id: l._id, mark: markOf(l) })),
+    leases: r.leases.map((l) => ({ id: l._id, mark: markOf(l), due: l.mark_due_at })),
     ...(came.posted ? { posted: { state: came.posted.state, description: came.posted.description } } : {}),
     ...(came.error ? { error: came.error.slice(0, 300) } : {}),
     ...(came.never ? { never: true } : {}),
@@ -233,33 +260,34 @@ export const postLease = internalAction({
  * whose leases post nothing at all.
  *
  * A lease that changed, or joined the commit, after the post read them is due even when its own post was taken: this
- * one is older and may have reached GitHub last, also when nothing answered it.
+ * one is older and may have reached GitHub last, also when nothing answered it. It is made due anew, not left as it
+ * was: a newer post still on its way settles only the due time it read, so it cannot take back what this one found.
  */
 export const settleMark = internalMutation({
   args: {
-    leases: v.array(v.object({ id: v.id("ci_leases"), mark: v.string() })),
+    leases: v.array(v.object({ id: v.id("ci_leases"), mark: v.string(), due: v.optional(v.number()) })),
     posted: v.optional(v.object({ state: v.string(), description: v.string() })),
     error: v.optional(v.string()),
     never: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<null> => {
-    const outdated = { mark_due_at: Date.now() + MARK_GRACE_MS, mark_tries: undefined };
+    const dueAnew = (l: Doc<"ci_leases">) => (l.mark_due_at === undefined ? { mark_due_at: Date.now() + MARK_GRACE_MS, mark_tries: undefined } : { mark_due_at: l.mark_due_at + 1 });
     let first: Doc<"ci_leases"> | null = null;
-    for (const { id, mark } of args.leases) {
+    for (const { id, mark, due } of args.leases) {
       const row: Doc<"ci_leases"> | null = await ctx.db.get(id);
       if (!row) continue;
       first ??= row;
       const current = markOf(row) === mark;
       await ctx.db.patch(id, {
         ...(args.posted ? { posted: { ...args.posted, at: Date.now() } } : {}),
-        ...((args.posted || args.never) && current ? { mark_due_at: undefined, mark_tries: undefined } : {}),
-        ...(!args.never && !current && row.mark_due_at === undefined ? outdated : {}),
+        ...((args.posted || args.never) && current && row.mark_due_at === due ? { mark_due_at: undefined, mark_tries: undefined } : {}),
+        ...(!args.never && !current ? dueAnew(row) : {}),
         mark_error: args.error,
       });
     }
     if (!first || args.never) return null;
     const read = new Set(args.leases.map((l) => l.id));
-    for (const l of await leasesOfStatus(ctx, first)) if (!read.has(l._id) && l.mark_due_at === undefined) await ctx.db.patch(l._id, outdated);
+    for (const l of await leasesOfStatus(ctx, statusOf(first))) if (!read.has(l._id)) await ctx.db.patch(l._id, dueAnew(l));
     return null;
   },
 });

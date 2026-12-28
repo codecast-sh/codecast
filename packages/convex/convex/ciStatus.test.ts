@@ -38,7 +38,7 @@ describe("post", () => {
 
   const ctxWith = (stored: any, permissions: Record<string, string> | undefined = { statuses: "write" }) => ({
     runQuery: async (ref: any, args: any) =>
-      getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions } : "user_id" in args ? { installation_id: 7 } : stored,
+      getFunctionName(ref) === "ciStatus:leaseOfRun" ? null : getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions } : "user_id" in args ? { installation_id: 7 } : stored,
   }) as any;
   const args = { team_id: "t" as any, user_id: "u" as any, repository: REPO, sha: SHA, name: "union-ci" };
 
@@ -111,6 +111,13 @@ describe("commitStatusFrom", () => {
     expect(commitStatusFrom([lease({ conclusion: "success" }), lease({ status: "running", host: "mac" })], null, "union-ci")?.state).toBe("pending");
     expect(commitStatusFrom([lease({ conclusion: "not_triggered" }), lease({ conclusion: "success" })], null, "union-ci")?.description).toBe("union-ci passed");
     expect(commitStatusFrom([], null, "union-ci")).toBeNull();
+  });
+
+  test("a running lease whose own run has recorded its verdict reads as that verdict, another run's does not count", () => {
+    const running = lease({ status: "running", run_id: "r1" });
+    expect(commitStatusFrom([running], row({ run_id: "castci-r1" }), "union-ci")?.state).toBe("success");
+    expect(commitStatusFrom([running], row({ run_id: "castci-r0" }), "union-ci")?.state).toBe("pending");
+    expect(commitStatusFrom([running, lease({ status: "running", run_id: "r2" })], row({ run_id: "castci-r1" }), "union-ci")?.state).toBe("pending");
   });
 
   test("a stored failure keeps the failed jobs' names on GitHub", () => {
