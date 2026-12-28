@@ -26,7 +26,7 @@
 // and those changes, so a later push that drops this work can name who to
 // tell. One drop blocks a push, the held list of the shared folders
 // (scripts/held-list.ts), and so does a prod that cannot be read when the tree
-// lacks that list; nothing else in the diff or the record does.
+// lacks that list (a diff that failed over the tree has prod asked by itself); nothing else in the diff or the record does.
 // Function logs keep streaming in the same pane through `convex logs`.
 //
 // The state machine is `Gate`, with every side effect injected, so the test
@@ -35,7 +35,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { pushRefusal } from "./held-list";
+import { pushRefusal, type Refusal } from "./held-list";
 import { typecheck, type CheckResult } from "./typecheck";
 
 export const QUIET_MS = 3_000;
@@ -93,7 +93,7 @@ export type GateIO = {
   /** What the push would change on prod, printed for the person; null when prod or the tree can't be read. */
   diff: () => Promise<PushChanges | null>;
   /** Why this push must not go out (held-list.ts), or null. */
-  refusal: (changes: PushChanges | null) => string | null;
+  refusal: (changes: PushChanges | null) => Promise<Refusal | null>;
   /** Record a push that went out as a deploy. Must not throw: a push is never undone by its record. */
   record: (changes: PushChanges | null) => Promise<void>;
   log: (line: string) => void;
@@ -151,11 +151,11 @@ export class Gate {
       this.dirty = false;
       this.io.log("Typecheck green.");
       const changes = await this.io.diff();
-      const refusal = this.io.refusal(changes);
+      const refusal = await this.io.refusal(changes);
       if (refusal) {
-        this.io.log(refusal);
+        this.io.log(refusal.reason);
         // An unreadable prod is asked again by itself; a tree that lacks the list waits for the next save or pull.
-        if (!changes) {
+        if (refusal.prodUnread) {
           this.dirty = true;
           this.retryAt = this.io.now() + FAILED_PUSH_RETRY_MS;
         }

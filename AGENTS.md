@@ -41,7 +41,7 @@ A Convex deploy pushes a whole-tree snapshot: a tree behind origin/main DELETES 
 - **Deploy ONLY via `packages/convex/deploy.sh`. Raw `npx convex deploy` is banned.** The script refuses a tree behind codecast-sh/codecast main, keeps the repo-root `.env.local` from hijacking the CLI, typechecks, and holds a lock so overlapping runs wait. When it refuses because no machine has room to typecheck, deploy again later; never work around it.
 - **The dev watcher pushes to prod too.** It is `packages/convex/scripts/gated-push.ts`, started by `dev.sh`; never run a raw `convex dev`, which shipped a `ReferenceError` to prod on 2026-09-21, and don't start the watcher by hand from `packages/convex`. If `dev.sh` refuses to start it from a stale tree, pull; it starts by itself afterwards.
 - **A clean `git status` is NOT a freshness check.** Deploy only from a superset of origin/main. If you are testing unpushed functions, push them early: any other superset deploy reverts what is not on origin/main.
-- **Every push prints what it drops from prod, then goes ahead regardless.** Read that list. A `deploy_dropped_work` notification means a push dropped work of yours that went out uncommitted or through the watcher: commit and push it, then redeploy, or let it go.
+- **Every push prints what it drops from prod, then goes ahead regardless**, except one that would take the held list of the shared folders off prod, which is refused. Read that list. A `deploy_dropped_work` notification means a push dropped work of yours that went out uncommitted or through the watcher: commit and push it, then redeploy, or let it go.
 
 How the freshness check, push records and typecheck fallback work: `packages/convex/AGENTS.md`.
 

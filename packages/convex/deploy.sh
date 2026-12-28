@@ -83,7 +83,8 @@ DIRTY="$(git -C "$ROOT" status --porcelain -- packages/convex/convex packages/sh
 # whoever's uncommitted push it was. Prod unreadable, the push goes ahead
 # without it. One drop refuses, the held list of the shared folders
 # (scripts/held-list.ts), and so does a prod that cannot be read when this tree
-# lacks that list. A refusal takes the file with it, so nobody records a push.
+# lacks that list. The diff also fails over a tree that does not load, so then
+# prod is asked about that list by itself. A refusal takes the file with it, so nobody records a push.
 # Under `cast ship checkout` the ship names the file (CAST_PUSH_CHANGES_FILE),
 # reads it after this step and puts it on the deploy it records.
 if [ -n "${CAST_PUSH_CHANGES_FILE:-}" ]; then
@@ -97,8 +98,13 @@ refuse_held_list() {
     echo "REFUSING to deploy: the check that keeps the held list on prod did not pass (above). Nothing was pushed." >&2
     exit 1
 }
+# Asks prod as it is now; only a tree without the list has to.
+ask_prod_for_held_list() {
+    bun scripts/held-list.ts --tree >/dev/null 2>&1 && return 0
+    ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/held-list.ts --now || refuse_held_list
+}
 if [ -z "$CHANGES" ] || ! ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/prod-diff.ts --out "$CHANGES"; then
-    bun scripts/held-list.ts --changes "" || refuse_held_list
+    ask_prod_for_held_list
     echo "warning: could not read what this push changes on prod; pushing without that check" >&2
     # The ship still records where the push came from; with no lists in it, nobody reads it as "dropped nothing".
     if [ -n "${CAST_PUSH_CHANGES_FILE:-}" ]; then echo '{}' > "$CAST_PUSH_CHANGES_FILE"; elif [ -n "$CHANGES" ]; then rm -f "$CHANGES"; fi
@@ -129,10 +135,7 @@ fi
 # the tree that was fresh above may now delete what landed since.
 require_fresh
 # So may prod: another machine's deploy may have put the held list there since the diff above.
-# Only a tree without that list has to ask.
-if ! bun scripts/held-list.ts --tree >/dev/null 2>&1; then
-    ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/held-list.ts --now || refuse_held_list
-fi
+ask_prod_for_held_list
 
 ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
 restore_convex_env

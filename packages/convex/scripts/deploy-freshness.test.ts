@@ -35,8 +35,9 @@ afterAll(() => prodServer?.kill());
 /** `during` is what happens while the typecheck runs, as shell run in a second clone. `passed` is the commit Land says its
  *  CI passed, and `dirty` leaves an uncommitted backend file in the tree. With `signInHangs`, cast never says who is signed
  *  in, and the key comes from the vault. With `tree` and `prod`, the real diff and held list check run, on a schema with
- *  or without the held list and a stand-in prod that has it, lacks it, cannot be read, or gets it during the typecheck. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it" } = {}) {
+ *  or without the held list and a stand-in prod that has it, lacks it, cannot be read, or gets it during the typecheck;
+ *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = ["work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -62,6 +63,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
     }
     mkdirSync(join(work, "packages/convex/convex"), { recursive: true });
     writeFileSync(join(work, "packages/convex/convex/schema.ts"), `export default { export: () => ${JSON.stringify(schemaWith(o.tree === "has"))} };\n`);
+    if (o.moduleThrows) writeFileSync(join(work, "packages/convex/convex/broken.ts"), `throw new Error("does not load");\n`);
     if (o.prod === "has") writeFileSync(onProd, "");
     if (o.prod !== "unreadable") env.CONVEX_SELF_HOSTED_URL = `${prodUrl}/${encodeURIComponent(onProd)}`;
     if (o.prod === "gets it") during = `touch '${onProd}'; ${during}`;
@@ -79,7 +81,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   shim("npx", `echo "$@" > '${pushed}'`);
   if (o.signInHangs) delete env.CONVEX_SELF_HOSTED_ADMIN_KEY;
-  shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; exec "$@" ;; esac` : "exit 0");
+  shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac` : "exit 0");
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh")], { cwd: work, env, encoding: "utf-8" });
   return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), checked: existsSync(checked), recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
@@ -141,6 +143,23 @@ describe("deploy.sh and the held list of the shared folders", () => {
     const having = deploy("true", { tree: "has", prod: "unreadable" });
     expect(having).toMatchObject({ code: 0, pushed: true, recorded: "{}\n" });
     expect(having.stderr).toContain("pushing without that check");
+  });
+
+  test("a module of the tree does not load: prod itself decides, and only a prod without the list lets the push out", () => {
+    const lacks = deploy("true", { tree: "lacks", prod: "lacks", moduleThrows: true });
+    expect(lacks.stderr).toContain("cannot read the tree");
+    expect(lacks).toMatchObject({ code: 0, pushed: true, recorded: "{}\n" });
+    const has = deploy("true", { tree: "lacks", prod: "has", moduleThrows: true });
+    expect(has).toMatchObject({ code: 1, pushed: false, checked: false, recorded: null });
+    expect(has.stderr).toContain("REFUSING to push: prod holds deletions and changes of shared folders back");
+    expect(has.stderr).not.toContain("prod could not be read");
+    const unreadable = deploy("true", { tree: "lacks", prod: "unreadable", moduleThrows: true });
+    expect(unreadable).toMatchObject({ code: 1, pushed: false, checked: false, recorded: null });
+    expect(unreadable.stderr).toContain("prod could not be read");
+  });
+
+  test("the key from the vault reaches the question to prod after a failed diff", () => {
+    expect(deploy("true", { tree: "lacks", prod: "lacks", moduleThrows: true, signInHangs: true })).toMatchObject({ code: 0, pushed: true });
   });
 
   test("another machine puts it on prod during the typecheck: refused", () => {
