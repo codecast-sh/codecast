@@ -24,7 +24,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt, consumeUserRetryDedup } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeFailureCause, knownResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt, consumeUserRetryDedup } from "./pendingPromptHold.js";
 import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
@@ -6058,7 +6058,7 @@ async function sendHeartbeat(): Promise<void> {
         pid: process.pid,
         autostart_enabled: isAutostartEnabled(),
         has_tmux: hasTmux(),
-        ...projectRootsHeartbeatFields(),
+        ...projectRootsHeartbeatFields(), ...(await import("./installedAgents.js")).installedAgentsField(),
         // Per-repo git health (origin real? fetch ok? ahead/behind) — see gitPlane.ts.
         git_plane: gitPlaneHeartbeatPayload(),
         // The device's PUBLIC git key (gitIdentity.ts) — not a secret; the web
@@ -34733,7 +34733,7 @@ async function main(): Promise<void> {
             // which is correct: an "injected" write for an undelivered message strands it).
             injectedMessageTs.delete(msg._id);
             // Parked: back to pending as a hold, with no timer of its own.
-            if (resumeParkRemainingMs(msg.conversation_id) > 0) rependAfterAttempt(syncService, msg._id, { holdReason: "resuming this session keeps failing" }).catch(logConvexFailure);
+            if (resumeParkRemainingMs(msg.conversation_id) > 0) rependAfterAttempt(syncService, msg._id, { holdReason: resumeFailureCause(msg.conversation_id) ?? "resuming this session keeps failing" }).catch(logConvexFailure);
             else scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, messageContent);
           }
         } catch (err) {
@@ -34761,7 +34761,7 @@ async function main(): Promise<void> {
             // missing, or a turn is still running): held with its reason,
             // never spending the retry budget, and tried again at the error's
             // own pace.
-            logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${err.holdReason}: ${errMsg}`);
+            logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${err.holdReason}: ${errMsg}`); if (err instanceof BlankStartHoldError) knownResumeFailure(msg.conversation_id, err.holdReason);
             scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, msg.content, err.holdReason, err.recheckMs, err instanceof ForeignWriterHoldError ? err.holdScreen : undefined);
           } else if (err instanceof TmuxDeliveryExhaustedError) {
             // The pane took this payload TMUX_PASTE_WRITE_CAP times with no
