@@ -7,9 +7,10 @@
 // The cron measures from its own run, never through the queue it measures. When crons stand still too, or no action
 // slot is free, no event arrives at all: a watch on it must read silence as late.
 import { v } from "convex/values";
-import { internalAction, internalMutation } from "./functions";
+import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import { captureServerEvent } from "./analytics";
+import { skipsOptionalWork } from "./lib/optionalWork";
 import { jobQueueChecksOn } from "./lib/systemConfigRead";
 
 export type JobLag = { seconds: number; waiting: boolean };
@@ -28,12 +29,15 @@ export const take = internalMutation({
       if (job?.state.kind === "pending" || job?.state.kind === "inProgress") return { seconds: seconds(now - last.asked_at), waiting: true };
     }
     // A probe that failed or was canceled measured nothing: the next one does.
-    const next = { job_id: await ctx.scheduler.runAfter(0, internal.jobLag.probe, { asked_at: now }), asked_at: now, started_at: undefined };
+    const next = { job_id: await ctx.scheduler.runAfter(0, internal.jobLag.probe, { asked_at: now }), asked_at: now, started_at: undefined, last_ms: last?.started_at === undefined ? undefined : last.started_at - last.asked_at };
     if (last) await ctx.db.patch(last._id, next);
     else await ctx.db.insert("job_probes", next);
     return last?.started_at === undefined ? null : { seconds: seconds(last.started_at - last.asked_at), waiting: false };
   },
 });
+
+/** lib/optionalWork, asked by query so that no busy module loads it (entryClosure.test.ts). */
+export const optionalWorkSkipped = internalQuery({ args: {}, handler: async (ctx): Promise<boolean> => skipsOptionalWork(ctx) });
 
 export const probe = internalAction({
   args: { asked_at: v.number() },

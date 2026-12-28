@@ -1717,10 +1717,12 @@ export const createConversation = mutation({
           });
         }
 
-        await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
-          conversation_id: parentConversationId,
-          reason: "periodic",
-        });
+        if (!(await ctx.runQuery(internal.jobLag.optionalWorkSkipped, {}))) {
+          await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
+            conversation_id: parentConversationId,
+            reason: "periodic",
+          });
+        }
       }
     }
 

@@ -45,6 +45,8 @@ test("a queue that stands still shows itself while it does, and the whole delay 
   await w.drain();
   at(28);
   expect(await w.take()).toEqual({ seconds: 1560, waiting: false });
+  // The row remembers the delay until the next probe has started (lib/optionalWork).
+  expect(await w.t.run((ctx: any) => ctx.db.query("job_probes").first())).toMatchObject({ last_ms: 26 * 60_000 });
   await w.drain();
   at(30);
   expect(await w.take()).toEqual({ seconds: 0, waiting: false });
