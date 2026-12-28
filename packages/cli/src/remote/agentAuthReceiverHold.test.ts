@@ -179,20 +179,49 @@ d("a push to a held machine without a records label renews its own and adds, and
       expect(read(".codex/auth.json")).toBe(there);
     });
 
-    test("env: a missing key is added, none disappears, one with another value keeps it and is named without its value", () => {
+    const env = { SAME_API_KEY: "s", OTHER_API_KEY: "value-here", NEW_API_KEY: "n", OWN: "value-laptop" };
+
+    test("env: a key the manifest lists is renewed and a missing one added, both named without their values", () => {
       machine();
       setList(list);
-      const r = run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "value-here", NEW_API_KEY: "n", OWN: "laptop's" } });
-      expect(settings()).toEqual({ model: "x", env: { OWN: "own", SAME_API_KEY: "s", OTHER_API_KEY: "value-there", GONE_API_KEY: "g", NEW_API_KEY: "n" } });
-      expect(r.env).toEqual(["NEW_API_KEY", "SAME_API_KEY"]);
-      expect(r.kept).toEqual(["OWN env-held", "OTHER_API_KEY env-held", "GONE_API_KEY env-held"]);
+      const r = run({ claudeEnv: env });
+      expect(settings().env).toMatchObject({ OTHER_API_KEY: "value-here", NEW_API_KEY: "n", SAME_API_KEY: "s" });
+      expect(r.env).toEqual(["NEW_API_KEY", "OTHER_API_KEY", "SAME_API_KEY"]);
       expect(JSON.stringify(r)).not.toContain("value-");
-      expect(keptLoginNote(r.kept[1]!)).toStartWith("OTHER_API_KEY in the host's");
-      // Still listed as mirrored, and the host's own key is not: that decides what goes after the hold.
-      expect(manifest()).toEqual(["GONE_API_KEY", "NEW_API_KEY", "OTHER_API_KEY", "SAME_API_KEY"]);
+    });
+
+    test("env: a key with another value that the manifest does not list keeps it, and is named without its value", () => {
+      machine();
+      setList(list);
+      const r = run({ claudeEnv: env });
+      expect(settings().env.OWN).toBe("own");
+      expect(r.kept).toContain("OWN env-held");
+      expect(keptLoginNote("OWN env-held")).toStartWith("OWN in the host's");
+      expect(manifest()).not.toContain("OWN");
+    });
+
+    test("env: no key is removed, not even by an empty value or an empty push, and what stayed goes once the hold is lifted", () => {
+      machine();
+      setList(list);
+      const there = settings();
+      expect(run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "" } }).kept).toEqual(["OTHER_API_KEY env-held", "GONE_API_KEY env-held"]);
+      expect(settings()).toEqual(there);
+      run({ claudeEnv: {} });
+      expect(settings()).toEqual(there);
+      expect(manifest()).toEqual(["GONE_API_KEY", "OTHER_API_KEY", "SAME_API_KEY"]);
       setList({});
-      run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "value-here" } });
-      expect(settings().env).toEqual({ OWN: "own", SAME_API_KEY: "s", OTHER_API_KEY: "value-here" });
+      run({ claudeEnv: { SAME_API_KEY: "s" } });
+      expect(settings()).toEqual({ model: "x", env: { OWN: "own", SAME_API_KEY: "s" } });
+    });
+
+    test("env: a manifest that cannot be read lists nothing: no other value is renewed, no key removed, a missing one added", () => {
+      machine();
+      put(".codecast/mirrored-claude-env.json", "[ broken");
+      setList(list);
+      const there = settings();
+      const r = run({ claudeEnv: env });
+      expect(settings()).toEqual({ ...there, env: { ...there.env, NEW_API_KEY: "n" } });
+      expect(r.kept).toEqual(["OWN env-held", "OTHER_API_KEY env-held"]);
     });
 
     test("a settings file that cannot be merged with stays byte for byte", () => {
