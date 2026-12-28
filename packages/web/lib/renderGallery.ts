@@ -284,6 +284,15 @@ const CANVAS = `<div data-canvas-title="Render gallery canvas" style="padding:12
   </div>
 </div>`;
 
+const LIVE_CANVAS = `<div data-canvas-title="Render gallery live canvas">
+  <label>Spread <input id="k" type="range" min="4" max="40" value="14"></label> <a href="https://codecast.sh">a link</a>
+  <svg id="v" viewBox="0 0 100 40" width="100%"><path fill="none" stroke="var(--sol-violet)" stroke-width=".6"/></svg>
+  <script>
+    const draw = () => v.firstElementChild.setAttribute("d", "M" + Array.from({ length: 101 }, (_, x) => x + " " + (38 - 34 * Math.exp(-((x - 50) ** 2) / (2 * k.value ** 2)))).join("L"));
+    k.oninput = draw; draw();
+  </script>
+</div>`;
+
 const CAST_DIFF = `diff --git a/lib/x.ts b/lib/x.ts
 --- a/lib/x.ts
 +++ b/lib/x.ts
@@ -316,6 +325,12 @@ A visual canvas:
 
 \`\`\`cast-canvas
 ${CANVAS}
+\`\`\`
+
+A visual canvas that runs a script:
+
+\`\`\`cast-canvas
+${LIVE_CANVAS}
 \`\`\`
 
 A diff:

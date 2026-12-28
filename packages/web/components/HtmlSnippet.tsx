@@ -1,4 +1,4 @@
-import { useRef, useState, useMemo, type ReactNode } from "react";
+import { lazy, Suspense, useRef, useState, useMemo, type ReactNode } from "react";
 import { sanitizeCanvasHtml } from "../lib/canvasSanitize";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { CodeBlock } from "./CodeBlock";
@@ -8,44 +8,30 @@ import { closedPictureAddresses } from "@codecast/shared/contracts/closedPicture
 import { usePictureSignIn } from "../hooks/useClosedPicture";
 import { hydrateClosedPictures } from "../lib/closedPictureDom";
 import { webOrigin } from "../lib/closedPictures";
-import { hydrateWidgets, WIDGET_BASE_CSS } from "../lib/castWidgets";
+import { hydrateWidgets } from "../lib/castWidgets";
+import { canvasBaseCss } from "../../shared/render/canvasBase";
+import { isLiveCanvas } from "../../shared/render/isLiveCanvas";
 import { canvasHrefToRoute } from "../lib/canvasLinks";
 import { useRouter } from "next/navigation";
 import { CANVAS_HOST_CLASS } from "../lib/quoteUnits";
 
-// Inline visual canvas. The agent emits a ```cast-canvas fenced block holding
-// static HTML/CSS/SVG; we sanitize it (DOMPurify strips scripts, event handlers,
-// and risky embeds) and render it into a Shadow DOM.
+// Inline visual canvas: what an agent draws in a ```cast-canvas block. It is
+// drawn one of two ways, by what the markup holds:
 //
-// Why Shadow DOM + sanitize rather than a sandboxed iframe:
-//  - Inheritance: fonts, text color, and --sol-* custom properties pierce the
-//    shadow boundary, so the canvas matches codecast (incl. light/dark) for free.
-//  - Encapsulation: the agent's <style> is scoped to the shadow root (can't leak
-//    out and break the app); codecast's global .prose can't leak in and distort it.
-//  - Performance: plain DOM nodes, not a browsing context — cheap to mount in the
-//    virtualized message list, where an iframe per message would be ruinous.
-// Security: conversations sync across a team, so canvases are untrusted. All
-// script execution is stripped — there is no agent JS. (Charts are rendered by
-// codecast from declarative data, never by agent code.) The sanitization policy
-// lives in lib/canvasSanitize.ts so it stays testable without this component's
-// UI dependencies.
+//  - Static HTML/CSS/SVG is sanitized (lib/canvasSanitize.ts: no scripts, no
+//    third-party loads) and put in a Shadow DOM here. Plain DOM nodes are cheap
+//    in the virtualized message list, inherit the app's fonts and --sol-* tokens,
+//    and keep the agent's <style> from leaking out.
+//  - Markup with a script runs in a sandboxed frame (LiveCanvas), whose document
+//    and the limits on it are built by shared/render/liveCanvas.ts.
+//
+// Security: conversations sync across a team, so both treat a canvas as untrusted.
+const LiveCanvas = lazy(() => import("./LiveCanvas"));
 
 // Injected into every shadow root: a scoped reset plus themed defaults. Inherited
-// properties (font-family, line-height) cross the boundary automatically; color
-// and accents are pinned to the live sol tokens so unstyled content looks native
-// and follows light/dark.
-const SHADOW_BASE =
-  ":host{display:block;color:var(--sol-text);font-family:var(--font-mono),ui-monospace,monospace;line-height:1.5}" +
-  "*{box-sizing:border-box}" +
-  "a{color:var(--sol-blue)}" +
-  "::selection{background:color-mix(in srgb, var(--sol-blue) 30%, transparent)}" +
-  // Charts: force JetBrains Mono everywhere (Plot's HTML swatch legend ships its
-  // own inline font; a stylesheet !important overrides it). Scoped to .cast-chart
-  // so freeform canvases keep their own typography.
-  ".cast-chart,.cast-chart *{font-family:var(--font-mono),ui-monospace,monospace!important}" +
-  ".cast-chart figure{margin:0}" +
-  ".cast-chart figure>div{margin-bottom:14px!important;color:var(--sol-text-secondary)}" +
-  WIDGET_BASE_CSS;
+// properties cross the boundary by themselves; color and accents are pinned to the
+// live sol tokens, so unstyled content looks native and follows light and dark.
+const SHADOW_BASE = canvasBaseCss(":host");
 
 // Canvas metadata parsed from the sanitized markup: the header title (explicit
 // data-canvas-title, else the first heading) and the wide hint
@@ -174,7 +160,7 @@ export function hasCanvasFence(markdown: string): boolean {
 
 /** Returns a rendered canvas for a cast-canvas fence, else null (caller falls back to CodeBlock). */
 export function tryRenderCanvas(language: string | undefined, code: string): ReactNode {
-  if (language === CANVAS_FENCE && code) return <HtmlSnippet code={code} />;
+  if (language === CANVAS_FENCE && code) return <HtmlSnippet code={code} live />;
   return null;
 }
 
@@ -209,10 +195,12 @@ export function tryRenderHtmlMessage(content: string): ReactNode {
   return looksLikeHtml(content) ? <HtmlSnippet code={content} /> : null;
 }
 
-export function HtmlSnippet({ code }: { code: string }) {
+/** `live` lets the code run its scripts: a canvas an agent wrote as one, never a message that merely is HTML. */
+export function HtmlSnippet({ code, live = false }: { code: string; live?: boolean }) {
   const debounced = useDebounced(code, 150);
   const clean = useMemo(() => sanitizeCanvasHtml(debounced), [debounced]);
   const { title, wide } = useMemo(() => extractMeta(clean), [clean]);
+  const runs = live && isLiveCanvas(debounced);
   if (!code.trim()) return null;
   return (
     <BlockFrame
@@ -221,10 +209,14 @@ export function HtmlSnippet({ code }: { code: string }) {
       copyText={code}
       copyLabel="Copy HTML"
       wide={wide}
-      measureKey={clean}
-      fullscreen={() => <ShadowCanvas html={clean} className="w-full" />}
+      measureKey={debounced}
+      fullscreen={(close) => runs
+        ? <Suspense fallback={null}><LiveCanvas key={debounced} code={debounced} title={title} onEscape={close} fill /></Suspense>
+        : <ShadowCanvas html={clean} className="w-full" />}
     >
-      <ShadowCanvas html={clean} className="px-5 py-4" />
+      {runs
+        ? <div><Suspense fallback={<div className="h-[320px]" />}><LiveCanvas key={debounced} code={debounced} title={title} /></Suspense></div>
+        : <ShadowCanvas html={clean} className="px-5 py-4" />}
     </BlockFrame>
   );
 }

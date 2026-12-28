@@ -5,7 +5,7 @@ import { PAGE_THEME_MESSAGE, PAGE_THEME_TOKENS, type PageThemeTokens } from "../
 
 /** The --sol-* values this window paints with right now, whatever palette and
  *  visual style produced them. */
-function liveTokens(): PageThemeTokens {
+export function liveTokens(): PageThemeTokens {
   const style = getComputedStyle(document.documentElement);
   const tokens: PageThemeTokens = {};
   for (const name of PAGE_THEME_TOKENS) {
