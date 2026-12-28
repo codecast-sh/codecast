@@ -688,7 +688,7 @@ export async function hostGitAnswer(
     viewer_github_token: githubTokenFor(user, "repo"),
     viewer_github_gap: githubAccessGap(user, "repo"),
     viewer_github_login: user?.github_username ?? null,
-    ...(await appPushAsk(ctx, user, args.device_id, resolved, appPushMachines)),
+    ...(await appPushAsk(ctx, user, args, resolved, appPushMachines)),
   };
 }
 
@@ -752,7 +752,7 @@ export const hostGitCredential = action({
     // push to on GitHub, so GitHub decides, with their own credential. Their
     // own installation needs no second opinion: it is their access already.
     if (resolved.app_push) {
-      const reason = await appPushRefusal(ctx, resolved.app_push, { ...resolved, device_id: args.device_id });
+      const reason = await appPushRefusal(ctx, resolved.app_push, resolved);
       if (reason) return { reason };
     } else if (!resolved.personal) {
       const allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);

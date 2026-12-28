@@ -6,6 +6,7 @@ import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { internalMutation } from "../functions";
+import { deviceTokenCaller } from "../apiTokens";
 import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { generateAppJWT, mintRepositoryName } from "./githubAppToken";
 import { GITHUB_API_BASE } from "./githubInstallCallback";
@@ -41,7 +42,11 @@ export async function viewerCanPush(
 /** One machine of one person, for one repository. `hash` is the SHA-256 of "<device id>:<user id>", both in full. */
 export type AppPushEntry = { repository: string; hash: string };
 
-/** The machines for which the server may ask GitHub with the app's own token. A new entry needs a reviewed change. */
+/**
+ * The machines for which the server may ask GitHub with the app's own token. The entry is what permits it, and a new
+ * one needs a reviewed change. Any login of the person can turn the machine's switch on or off, so the off that holds
+ * is removing the entry.
+ */
 export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [
   { repository: "codecast-sh/codecast", hash: "5acccdb659f1808bfb02fe6b31aad571cde39a178b38bb9f0176797556c43adc" },
 ];
@@ -57,18 +62,21 @@ export type AppPushAsk = { on: boolean; github_id: string | null; token: string 
 
 /**
  * `{ app_push }` when a listed machine asks for its repository through a team's installation and the person's token
- * lacks repo access. Empty for everyone else, whose answer stays as it is. The switch is the device row's `app_push`,
- * read on every request; a row without it is off.
+ * lacks repo access. Empty for everyone else, whose answer stays as it is: also for a request without the person's
+ * token (a browser session) and for a token bound to another machine, since `deviceId` is only what the request says.
+ * The switch is the device row's `app_push`, read on every request; a row without it is off.
  */
 export async function appPushAsk(
   ctx: { db: any },
   user: any,
-  deviceId: string,
+  { device_id: deviceId, api_token }: { device_id: string; api_token?: string },
   resolved: { personal: boolean; repository: string },
   entries: readonly AppPushEntry[] = APP_PUSH_MACHINES,
 ): Promise<{ app_push?: AppPushAsk }> {
   if (!user || resolved.personal || githubTokenFor(user, "repo")) return {};
   if (!(await entriesFor(deviceId, user._id, entries)).some((e) => e.repository === resolved.repository)) return {};
+  const caller = await deviceTokenCaller(ctx, api_token);
+  if (caller?.userId !== user._id || (caller?.boundDeviceId && caller.boundDeviceId !== deviceId)) return {};
   const device = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", user._id).eq("device_id", deviceId))
@@ -110,12 +118,11 @@ const SIGN_IN = "Sign in with GitHub once in codecast (the basic sign-in is enou
 export async function appPushRefusal(
   ctx: { runMutation: (ref: any, args: any) => Promise<any> },
   ask: AppPushAsk,
-  at: { installation_id: number; account_login: string; repository: string; viewer_user_id: Id<"users">; device_id: string },
+  at: { installation_id: number; account_login: string; repository: string; viewer_user_id: Id<"users"> },
 ): Promise<string | null> {
   const { repository } = at;
   if (!ask.on) {
-    return `push to ${repository} through the codecast GitHub App is switched off for this machine. Switching it on needs a person's word: ` +
-      `cast devices set ${at.device_id.slice(0, 8)} app_push on`;
+    return `push to ${repository} through the codecast GitHub App is switched off for this machine. Ask the machine's person to switch it on`;
   }
   const { github_id, token } = ask;
   if (!github_id || !token) return `codecast holds no GitHub sign-in of yours, so GitHub cannot confirm that you may push to ${repository}. ${SIGN_IN}`;
@@ -146,7 +153,7 @@ export async function appPushRefusal(
   return `your GitHub account (${login}) cannot push to ${repository}, so the ${at.account_login} installation will not push for you`;
 }
 
-/** Turn the app path on or off for a machine. Only a listed machine has the switch, and only its own person holds it. */
+/** Turn the app path on or off for a machine: a listed one, by any login of its own person. */
 export async function setAppPushOn(
   ctx: { db: any },
   userId: Id<"users">,
