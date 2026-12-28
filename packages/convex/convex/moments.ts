@@ -37,7 +37,7 @@ import { agentJudgeFields, judgeInputs } from "./momentsSchema";
 import { judgeRunRow, liveBodyKey, momentRefs, momentView, readKeptBody } from "./lib/momentBody";
 import { putChunk } from "./lib/replayChunks";
 import { deleteHeldObjects } from "./lib/replayWrites";
-import { letGo } from "./lib/momentText";
+import { letGo, namesText } from "./lib/momentText";
 import type { ModelCallResult } from "@codecast/shared/contracts/modelCall";
 import { linesSince, renderExpectations, type ExpectationsVersion } from "@codecast/shared/contracts/expectations";
 import {
@@ -368,7 +368,7 @@ export async function dropMomentText(ctx: any, momentId: Id<"moments">): Promise
   const moment: Doc<"moments"> | null = await ctx.db.get(momentId);
   if (!moment) return;
   if (moment.body_key) await ctx.db.patch(moment._id, { body_key: undefined, body_expires_at: undefined });
-  await letGo(ctx, moment._id, [moment.body_key]);
+  await letGo(ctx, moment._id, [], moment.body_key);
 }
 
 /** A body's keep is over, reviewed or not, and whether or not its row still names it (prune unhooks an expired one first). A later reading's body has its own. */
@@ -752,7 +752,7 @@ export const bodyForCli = action({
  * Daily: a 30-day body past its days is gone from R2 (the lifecycle rule on
  * moments-30d/), so its row stops pointing at it; a kept body has no expiry
  * and is never touched. A moment no extractor ever took, or one that failed,
- * is dropped after 30 days, unless its row names copies set aside. Judge runs stay.
+ * is dropped after 30 days, unless its row still names stored text. Judge runs stay.
  */
 export const prune = internalMutation({
   args: {},
@@ -766,9 +766,9 @@ export const prune = internalMutation({
       cleared++;
     }
     for (const status of ["waiting", "failed", "skipped"] as const) {
-      const stale = await ctx.db.query("moments").withIndex("by_status_due", (q: any) => q.eq("status", status).lte("due_at", now - STALE_MS)).take(500);
-      for (const m of stale) {
-        if (m.aside_keys?.length) continue;
+      const stale = await ctx.db.query("moments").withIndex("by_status_due", (q: any) => q.eq("status", status).lte("due_at", now - STALE_MS)).take(2000);
+      // The rows kept for their text are read past, so they do not hold up the ones behind them.
+      for (const m of stale.filter((m: Doc<"moments">) => !namesText(m)).slice(0, 500)) {
         await ctx.db.delete(m._id);
         dropped++;
       }

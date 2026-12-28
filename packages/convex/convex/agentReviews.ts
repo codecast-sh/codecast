@@ -256,7 +256,7 @@ async function momentRefused(ctx: any, momentId: Id<"moments">, error: string | 
   for (const o of reviews) {
     await ctx.db.patch(o._id, { refused: true, transcript_key: undefined, transcript_bytes: undefined, ...(o.status === "queued" ? { status: "cancelled", error, updated_at: Date.now() } : {}) });
   }
-  for (const o of reviews) await letGo(ctx, o._id, [o.transcript_key]);
+  for (const o of reviews) await letGo(ctx, o._id, [], o.transcript_key);
   await dropMomentText(ctx, momentId);
 }
 
@@ -495,7 +495,7 @@ export const settle = internalMutation({
       updated_at: now,
     });
     // An earlier try's transcript gives way to this one, and nothing else names it; one of a refused moment is not kept.
-    if (transcript_key) await letGo(ctx, r._id, [r.transcript_key, transcript_key]);
+    if (transcript_key) await letGo(ctx, r._id, [r.transcript_key], r.refused ? transcript_key : undefined);
     if (refused) await momentRefused(ctx, r.moment_id, args.error);
     if (status === "failed") await reviewOver(ctx, r);
     if (status === "done" && file) await ctx.scheduler.runAfter(0, internal.agentReviews.fileReview, { review_id });

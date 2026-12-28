@@ -225,7 +225,7 @@ same door errors and deploys use, `POST /cli/ingest/<key>`):
   latest, reviewed or not; a review's transcript is then kept without the
   page and without what its tools returned. Codecast is keeping records for
   now, so none of this deletes anything: review cannot be set, and a copy
-  let go of stays stored, named on its row (`aside_keys`) and read by
+  let go of stays stored, named on its row (`dropped_key`, `aside_keys`) and read by
   nothing, until @infra allows deletion (`lib/momentText.ts`). Either way
   the row holds only what indexes it, and a host-kept body reaches the server only in hand, to
   be judged, and is never written there.

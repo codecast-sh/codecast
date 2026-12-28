@@ -10,7 +10,8 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
-import { textDeletion } from "./lib/momentText";
+import { letGo, textDeletion } from "./lib/momentText";
+import { purgeReplayMoments } from "./lib/optOutMoments";
 import { shareTail } from "./lib/poolLogins";
 import { AGENT_FINDINGS_TURN } from "@codecast/shared/contracts/agentJudges";
 
@@ -436,19 +437,19 @@ describe("agent reviews", () => {
       await lease();
       await done(r.review, { refused: true, error: "left out" });
       const refused = await at();
-      expect(refused.review).toMatchObject({ status: "cancelled", refused: true, aside_keys: [keys[1], keys[0]] });
+      expect(refused.review).toMatchObject({ status: "cancelled", refused: true, dropped_key: keys[0], aside_keys: [keys[1]] });
       expect(refused.review.transcript_key).toBeUndefined();
       expect(refused.moment.body_key).toBeUndefined();
-      expect(refused.moment.aside_keys).toEqual(["late", body, "again"]);
+      expect(refused.moment).toMatchObject({ dropped_key: "again", aside_keys: ["late", body] });
       // The other review ends without a refusal; its body goes to the list only where the source keeps text for the review.
       const other = (await rowsOf("moments")).find((x) => x.subject !== r.subject)!;
       await t.mutation(api.agentReviews.cancelForCli, { ...scope, source: "app" });
-      expect((await rowsOf("moments")).find((x) => x._id === other._id)!.aside_keys).toEqual(moment_retention === "review" ? [other.body_key] : undefined);
+      expect((await rowsOf("moments")).find((x) => x._id === other._id)!.dropped_key).toBe(moment_retention === "review" ? other.body_key : undefined);
       // The daily prune leaves a row that names copies.
       await t.run((ctx) => ctx.db.patch(refused.moment._id, { status: "failed", due_at: 0 }));
       await t.mutation(internal.moments.prune, {});
       await filing(t);
-      expect((await at()).moment.aside_keys).toHaveLength(3);
+      expect((await at()).moment.aside_keys).toHaveLength(2);
       expect([...s.objects.keys()].sort()).toEqual([body, "late", "again", keys[0], keys[1], other.body_key].sort());
 
       // Once deletion is allowed, letting go of the same moment takes what was set aside with it.
@@ -457,6 +458,36 @@ describe("agent reviews", () => {
       await filing(t);
       for (const k of [body, "late", "again"]) expect(s.objects.has(k)).toBe(false);
       expect((await at()).moment.aside_keys).toBeUndefined();
+      expect((await at()).moment.dropped_key).toBeUndefined();
+      textDeletion.on = false;
+    }
+  }, 120_000);
+
+  test("an opt-out after a refusal deletes the text the refusal let go, and replaced copies only where deletion is on", async () => {
+    for (const on of [false, true]) {
+      s.objects.clear();
+      const { t, ids } = await setup();
+      for (const k of ["b1", "b2", "t1", "t2"]) s.objects.set(k, new Uint8Array([1]));
+      const { moment, review } = await t.run(async (ctx) => {
+        const judge = (await ctx.db.query("judges").collect())[0]!;
+        const base = { workspace: ids.workspace, source_id: ids.source, created_at: T0, updated_at: T0, attempts: 1 };
+        const moment = await ctx.db.insert("moments", { ...base, short_id: "mo-9", kind: "replay", subject: "rp-9", status: "ready", events: 1, first_event_at: T0, event_at: T0, due_at: T0, body_key: "b1" } as any);
+        const review = await ctx.db.insert("agent_reviews", { ...base, judge_id: judge._id, judge: "review", judge_version: "v", moment_id: moment, moment_short_id: "mo-9", subject: "rp-9", short_id: "rv-9", status: "running", claim_device: "host-1", transcript_key: "t1" } as any);
+        // Each replaced once by a second copy, which is then current.
+        await ctx.db.patch(moment, { body_key: "b2" });
+        await letGo(ctx, moment, ["b1"]);
+        await ctx.db.patch(review, { transcript_key: "t2" });
+        await letGo(ctx, review, ["t1"]);
+        return { moment, review };
+      });
+      await t.mutation(internal.agentReviews.settle, { review_id: review, device_id: "host-1", status: "cancelled", refused: true, error: "left out" });
+      await filing(t);
+      expect([...s.objects.keys()].sort()).toEqual(["b1", "b2", "t1", "t2"]);
+      expect(await t.run((ctx) => ctx.db.get(moment))).toMatchObject({ dropped_key: "b2", aside_keys: ["b1"] });
+      textDeletion.on = on;
+      expect(await t.run((ctx) => purgeReplayMoments(ctx, ids.source, "rp-9"))).toBe(2);
+      await filing(t);
+      expect([...s.objects.keys()].sort()).toEqual(on ? [] : ["b1", "t1"]);
       textDeletion.on = false;
     }
   }, 120_000);
