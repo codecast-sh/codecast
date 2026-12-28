@@ -122,10 +122,18 @@ export function resolveBrowsePath(raw: string, home: string): string | null {
   return abs;
 }
 
+/** The items whose folder `keep` answers yes for, all of them without one. Before any cap, so what is left out takes no place. */
+export async function kept<T>(items: T[], folderOf: (item: T) => string, keep: ((folder: string) => Promise<boolean>) | undefined): Promise<T[]> {
+  if (!keep) return items;
+  const yes = await Promise.all(items.map((item) => keep(folderOf(item))));
+  return items.filter((_, i) => yes[i]);
+}
+
 export async function listDirectories(
   rawPath: string,
   showHidden: boolean,
   deps: BrowseDeps = defaultBrowseDeps,
+  keep?: (folder: string) => Promise<boolean>,
 ): Promise<DirListing | null> {
   const home = deps.home();
   const dir = resolveBrowsePath(rawPath, home);
@@ -138,9 +146,8 @@ export async function listDirectories(
   } catch {
     return { home, path: dir, exists: false, dirs: [] };
   }
-  const names = entries
-    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && (showHidden || !e.name.startsWith(".")))
-    .map((e) => e.name)
+  const shown = entries.filter((e) => (e.isDirectory() || e.isSymbolicLink()) && (showHidden || !e.name.startsWith("."))).map((e) => e.name);
+  const names = (await kept(shown, (name) => path.join(dir, name), keep))
     .sort((a, b) => a.localeCompare(b))
     .slice(0, MAX_ENTRIES);
 

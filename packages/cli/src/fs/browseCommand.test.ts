@@ -15,8 +15,8 @@ function tree(): string {
 }
 const depsFor = (home: string): BrowseCommandDeps => ({
   home: () => home,
-  dirs: async (p, hidden) => (await import("./browseHttp.js")).listDirectories(p, hidden, { ...(await import("./browseHttp.js")).defaultBrowseDeps, home: () => home }),
-  find: (q, h) => import("./findDirs.js").then((m) => m.findDirs(q, h)),
+  dirs: async (p, hidden, keep) => (await import("./browseHttp.js")).listDirectories(p, hidden, { ...(await import("./browseHttp.js")).defaultBrowseDeps, home: () => home }, keep),
+  find: (q, h, keep) => import("./findDirs.js").then((m) => m.findDirs(q, h, keep)),
 });
 
 describe("browse_folders on the daemon", () => {

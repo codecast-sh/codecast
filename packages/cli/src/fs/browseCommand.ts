@@ -10,6 +10,12 @@
  * logs `error=` for a failed command, and the server holds the error beside
  * the answer.
  *
+ * On a machine that syncs to more than one server, a folder a rule gives to
+ * another server is not listed, found or named as an entry's checkout: only the
+ * default server sends this command, and `mayName` asks its scope. The check is
+ * here, and not where the other commands' folders are checked (attribute.ts),
+ * because that refusal names the folder and is logged.
+ *
  * It runs beside the command queue (DETACHED_COMMANDS in daemon.ts) and gives
  * up after BROWSE_TIMEOUT_MS: a dead network mount can hold a listing for
  * good. A listing given up on still holds its place, so at most two stuck ones
@@ -17,8 +23,9 @@
  */
 
 import { BROWSE_RESULT_MAX_BYTES, parseBrowseFoldersArgs, type BrowseFoldersArgs } from "@codecast/shared/contracts/browseFolders";
-import { listDirectories, type DirListing } from "./browseHttp.js";
+import { listDirectories, resolveBrowsePath, type DirEntry, type DirListing } from "./browseHttp.js";
 import { findDirs } from "./findDirs.js";
+import * as fs from "fs";
 import * as os from "os";
 
 export type BrowseOutcome = { result?: string; error?: string };
@@ -31,13 +38,24 @@ let running = 0;
 export type BrowseCommandDeps = {
   timeoutMs?: number;
   home: () => string;
-  dirs: (path: string, hidden: boolean) => Promise<DirListing | null>;
-  find: (q: string, home: string) => ReturnType<typeof findDirs>;
+  dirs: (path: string, hidden: boolean, keep: Keep) => Promise<DirListing | null>;
+  find: (q: string, home: string, keep: Keep) => ReturnType<typeof findDirs>;
+  /** Whether the default server may be told of this folder. */
+  mayName?: Keep;
+};
+
+type Keep = (folder: string) => Promise<boolean>;
+
+// The rules resolve a folder with a synchronous realpath, which a dead mount would hold the whole daemon on, so they
+// are handed one that already answered. A folder that is not there is compared as written.
+const defaultMayName: Keep = async (folder) => {
+  const scope = (await import("../servers/boot.js")).hereScope();
+  return scope.open || scope.folder(await fs.promises.realpath(folder).catch(() => folder));
 };
 
 const defaultDeps: BrowseCommandDeps = {
   home: () => os.homedir(),
-  dirs: (path, hidden) => listDirectories(path, hidden),
+  dirs: (path, hidden, keep) => listDirectories(path, hidden, undefined, keep),
   find: findDirs,
 };
 
@@ -64,7 +82,13 @@ export async function runBrowseFolders(rawArgs: string | undefined, deps: Browse
 }
 
 async function listFolders(args: BrowseFoldersArgs, deps: BrowseCommandDeps): Promise<BrowseOutcome> {
-  if (args.op === "find") return { result: capped({ home: deps.home(), dirs: await deps.find(args.q, deps.home()) }) };
-  const listing = await deps.dirs(args.folder, args.hidden === true);
-  return listing ? { result: capped(listing) } : { error: "path must be absolute or ~-relative" };
+  const mayName = deps.mayName ?? defaultMayName;
+  const named = async <T extends { dirs: DirEntry[] }>(answer: T): Promise<BrowseOutcome> => ({
+    result: capped({ ...answer, dirs: await Promise.all(answer.dirs.map(async ({ checkout, ...dir }) => (checkout && await mayName(checkout) ? { ...dir, checkout } : dir))) }),
+  });
+  if (args.op === "find") return named({ home: deps.home(), dirs: await deps.find(args.q, deps.home(), mayName) });
+  const folder = resolveBrowsePath(args.folder, deps.home());
+  if (folder && !(await mayName(folder))) return { error: "that folder is not listed here" };
+  const listing = await deps.dirs(args.folder, args.hidden === true, mayName);
+  return listing ? named(listing) : { error: "path must be absolute or ~-relative" };
 }

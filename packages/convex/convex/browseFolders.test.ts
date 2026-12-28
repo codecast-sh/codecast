@@ -90,6 +90,20 @@ describe("the answer", () => {
     expect((await w.as(w.ann).query(api.users.getCommandResult, { command_id }))?.result).toBe(ANSWER);
     expect(await w.as(w.bo).query(api.users.getCommandResult, { command_id })).toBeNull();
   });
+  test("a machine that changes owner while a request waits neither takes it nor answers it", async () => {
+    const w = await world();
+    const { command_id } = await ask(w);
+    await w.t.run(async (ctx) => {
+      const device = await ctx.db.query("devices").filter((q) => q.eq(q.field("device_id"), "there")).first();
+      await ctx.db.patch(device!._id, { user_id: w.bo });
+      await ctx.db.insert("api_tokens", { user_id: w.bo, token_hash: await hashToken("bos-there"), name: "there", created_at: 1, last_used_at: 1, device_id: "there" } as any);
+    });
+    const api_token = presentToken("bos-there", "there");
+    expect(JSON.stringify(await w.t.query(api.users.getMyPendingCommands, { api_token, device_id: "there" } as any))).not.toContain("browse_folders");
+    expect(await w.t.mutation(api.users.reportCommandResult, { api_token, command_id, result: ANSWER })).toEqual({ error: "Command not found" });
+    expect((await w.as(w.ann).query(api.users.getCommandResult, { command_id }))?.result).toBeUndefined();
+    await expect(ask(w)).rejects.toThrow(/not yours/);
+  });
   test("it is not in any feed of commands", async () => {
     const w = await world();
     const { command_id } = await ask(w);

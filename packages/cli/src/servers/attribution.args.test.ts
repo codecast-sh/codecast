@@ -87,7 +87,7 @@ const DELEGATES: Delegate[] = [
   } },
   { commands: ["agent_tool_setup"], file: "agentToolSetup.ts", within: "parseAgentToolSetupArgs", vars: ["parsed"], reads: { tool: "browser or computer", op: "check or start" } },
   { commands: ["browse_folders"], file: "fs/browseCommand.ts", within: "listFolders", vars: ["args"], reads: {
-    op: "which listing", folder: "a folder whose directory names are listed, never checked: a refusal would put its name in the log", hidden: "dot folders too", q: "a folder name to look for",
+    op: "which listing", folder: "a folder whose directory names are listed, checked by the handler: a refusal from here would put its name in the log", hidden: "dot folders too", q: "a folder name to look for",
   } },
   { commands: ["set_provider_key"], file: "providerKeyCrypto.ts", within: "applyProviderKeyCommand", vars: ["parsed"], reads: { op: "set or remove", provider: "a model provider", payload: "the sealed key" } },
 ];
