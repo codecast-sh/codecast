@@ -65,7 +65,9 @@ A backfill runs by hand after the deploy, and passes keep running in the gap, so
 - **A backfill is idempotent**, also after people have edited rows. It defaults to a dry run, pages through the table (`auto: true` schedules the next page) and returns counts.
 - **Run it right after `deploy.sh`** with `packages/convex/run.sh <module>:run`, dry run first. Confirm by reading the rows (`packages/convex/run.sh data <table>`), not the return value. Name the command in the change's handoff, and once nothing reads the old field, delete the backfill and the field in a follow-up.
 
-## Prompt dry runs
+## Test sessions and prompt dry runs
+
+Test sessions are evidence for the session running the test. Keep smoke tests, doctor self-tests, echo probes and other disposable sessions out of the person's inbox. The session creating or running the test owns this, including when the test uses a stub that cannot follow instructions. Prefer the existing isolated harness; when testing requires a real synced session, stash that session with `cast stash <id>` as soon as its ID is available and verify it stays hidden when the test finishes or fails. Preserve useful evidence and report results or requests for human help in the originating session. A failed test does not make its disposable session a separate human task. Keep sessions the person explicitly asked to follow visible.
 
 Run any headless `claude -p` that grades a prompt through `packages/cli/scripts/prompt-dry-run.ts`, never a bare `claude -p`: the daemon syncs every transcript under `~/.claude/projects`, so a bare run lands in the founder's inbox, and only the harness isolates it and refuses its writes. `--model` is required; the script's header documents the rest. Don't edit the harness or its guard while a run is alive (bash reads a script as it runs). To grade a prod prompt against real moments, use `./evals`, which drives this harness.
 
