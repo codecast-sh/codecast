@@ -1027,11 +1027,13 @@ export const checkNeedsInput = internalMutation({
 // each child under the owners model that still matters to a person (its
 // process is alive, or a wait stands), so the nested window lists a subagent
 // for its starter: one past the kill cascade's reach, or a deleted parent's,
-// which the cascade never takes. A finished or idle child is history: it
-// stays unreleased and in nobody's inbox, and cannot crowd out the nested
-// window's real releases. A wait the parent was told stood "With <parent>"
-// and rang nobody, and the needs-input check runs only when the child's own
-// status moves, so its check runs again here and reaches the child's people.
+// which the cascade never takes. A child that declared the turn over is
+// history even while its process still heartbeats: it stays unreleased and
+// in nobody's inbox, and cannot crowd out the nested window's real releases.
+// A finished or idle child with no process is history the same way. A wait
+// the parent was told stood "With <parent>" and rang nobody, and the
+// needs-input check runs only when the child's own status moves, so its
+// check runs again here and reaches the child's people.
 // Paged, 50 children a call, over the sessions nested under it (a spawned
 // peer was never its child), so the kill or delete mutation never carries it.
 const DEAD_PARENT_PAGE = 50;
@@ -1065,6 +1067,10 @@ export async function performReleaseDeadParentChildren(
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
     const waiting = standingWait(child);
+    // A child that declared the turn over is history. Its process often keeps
+    // heartbeating until it exits, and releasing it on that heartbeat seated
+    // finished reviewers in the starter's inbox for good.
+    if (!waiting && child.thread_state_status === "done") continue;
     if (!waiting && !(await processAlive(ctx, child, now))) continue;
     if (child.parent_released_at == null) {
       // Its parent no longer owns it: an owners change no person made, so its

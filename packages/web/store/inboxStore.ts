@@ -2768,6 +2768,7 @@ function workingSetRowOf(s: InboxSession): WorkingSetRow {
     user_id: s.user_id ?? null,
     implicit_owner: s.implicit_owner ?? null,
     parent_released_at: s.parent_released_at ?? null,
+    thread_state_status: s.thread_state_status ?? null,
     wait_up_at: s.wait_up_at ?? null,
     wait_up_count: s.wait_up_count ?? null,
     wait_up_person: s.wait_up_person ?? null,
