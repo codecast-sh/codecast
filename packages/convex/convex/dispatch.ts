@@ -85,7 +85,6 @@ import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesS
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, cancelPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { composerSendContent } from "./sendAttribution";
 import { composerChannel } from "./pendingMessageWrites";
-import { performSetSessionCleanChat } from "./lib/cleanChat";
 import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
 import { effectiveStartFrom, enqueueCloudSpawn, findSharedCheckoutOccupant, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
@@ -1724,10 +1723,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // stampBrowserPaneOfferHandled).
   dismissBrowserPaneOffer: async (ctx, userId, [convId, at]: [string, number]) => {
     await stampBrowserPaneOfferHandled(ctx, userId, convId as Id<"conversations">, at);
-  },
-  // A session's clean chat: its thread, and a note that tells its agent (lib/cleanChat).
-  setSessionCleanChat: async (ctx, userId, [convId, on]: [string, boolean]) => {
-    await performSetSessionCleanChat(ctx, userId, convId as Id<"conversations">, on);
   },
   // The folder-transfer strip's Cancel: the web marks the row cancelling; the
   // owner's daemon reads the stamp back on its next progress report.
