@@ -26,6 +26,7 @@ describe("deviceDisplayName", () => {
     const host = { label: "Linux - ip-172-31-34-114", platform: "linux", is_remote: true };
     expect(deviceDisplayName({ ...host, cloud_host: { name: "union-line-1" } })).toBe("Union Line 1");
     expect(deviceDisplayName({ ...host, cloud_host: { name: "codecast-ci-2" } })).toBe("Codecast CI 2");
+    expect(deviceDisplayName({ ...host, cloud_host: { name: "worker-4" } })).toBe("Worker 4");
     expect(deviceDisplayName({ ...host, cloud_host: { name: "codecast-linux-24c732" } })).toBe("codecast-linux-24c732");
     expect(deviceDisplayName({ ...host, cloud_host: { name: "  " } })).toBe("Cloud Linux");
     expect(deviceDisplayName({ ...host, cloud_host: null })).toBe("Cloud Linux");
