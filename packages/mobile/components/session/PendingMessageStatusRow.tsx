@@ -113,9 +113,7 @@ export function PendingMessageStatusRow({
   return (
     <RNView style={styles.row}>
       <RNText style={[styles.text, { color: Theme.textDim }]}>
-        {kind === 'mid_turn'
-          ? "Queued · goes in at the agent's next step"
-          : (hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued')}
+        {hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}
       </RNText>
     </RNView>
   );

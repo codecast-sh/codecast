@@ -3884,8 +3884,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const agentStatusNow = useManagedSessionFields(conversation?._id ? String(conversation._id) : null)?.agent_status;
   // Mid-turn, or parked on a permission card that answers itself: a waiting
   // send is expected there, not stuck.
-  // A send waiting on a turn in progress: it goes in at the agent's next step,
-  // as the web bubble says (pendingBannerState "in_turn").
+  // A send during a turn in progress draws no status line (pendingBannerState "in_turn").
   const agentMidTurn = !!agentStatusNow && MID_TURN_AGENT_STATUSES.has(agentStatusNow);
   const agentBusy = agentMidTurn;
   const openTerminal = useCallback(() => {

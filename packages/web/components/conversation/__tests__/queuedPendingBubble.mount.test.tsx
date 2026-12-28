@@ -100,6 +100,28 @@ test("a queued session's pending message says it waits to start, at once and aft
   unmount();
 });
 
+test("a message sent while the agent is mid-turn draws no queued-for-next-step line and never offers Retry", () => {
+  jest.useFakeTimers();
+  seed(false);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(
+    <MemoryRouter><UserPrompt content="please review" timestamp={Date.now()} messageId="pm-1" conversationId={CONV as any} isPending agentStatus="working" /></MemoryRouter>,
+  ));
+  const check = () => {
+    expect(host.querySelector("[data-testid=pending-message-in-turn]")).toBeNull();
+    expect(host.textContent).not.toContain("goes in at the agent's next step");
+    expect(host.querySelector("[data-testid=pending-message-retry]")).toBeNull();
+    expect(host.textContent).toContain("please review");
+  };
+  check();
+  act(() => { jest.advanceTimersByTime(60_000); });
+  check();
+  act(() => root.unmount());
+  host.remove();
+});
+
 test("the same message on a session that is not queued still offers Retry past the grace", () => {
   jest.useFakeTimers();
   seed(false);

@@ -5,7 +5,7 @@
 // including rows failed as unconfirmed after already being typed into the
 // agent. Showing both "No confirmation from the agent yet" and "Failed to
 // send" contradicts itself and misstates what happened.
-export type MobilePendingStatusKind = "unconfirmed" | "failed" | "held" | "mid_turn" | "queued" | null;
+export type MobilePendingStatusKind = "unconfirmed" | "failed" | "held" | "queued" | null;
 
 export function mobilePendingStatusKind(opts: {
   isUnconfirmed: boolean;
@@ -19,7 +19,8 @@ export function mobilePendingStatusKind(opts: {
   if (opts.isUnconfirmed) return "unconfirmed";
   if (opts.isFailed) return "failed";
   if (opts.holdReason) return "held";
-  if (opts.isPending && !opts.hosted && opts.agentMidTurn) return "mid_turn";
+  // A send during a turn in progress draws no status row. The bubble is the message.
+  if (opts.isPending && !opts.hosted && opts.agentMidTurn) return null;
   if (opts.isQueued) return "queued";
   return null;
 }

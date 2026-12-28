@@ -102,10 +102,9 @@ describe("pendingBannerState", () => {
     }
     expect(pendingBannerState("thinking", opts({ restartInFlight: true, messageReachedSession: true }))).toBe("in_turn");
   });
-  test("agent mid-turn → 'in_turn' from the moment of sending: queued for its next step, never a kill & restart", () => {
-    // ct-106927: a message sent mid-turn showed only a faint stripe for the whole
-    // turn and read as stuck. The terminal shows it queued; the bubble must too,
-    // before any grace has passed (retryEligible false) and before it is typed in.
+  test("agent mid-turn → 'in_turn' from the moment of sending: never a kill & restart, and no status line", () => {
+    // A message sent mid-turn waits for the agent's next step. The state stays
+    // in_turn so the bubble never offers kill & restart, and it draws no line.
     for (const status of ["thinking", "working", "compacting", "permission_blocked"] as const) {
       expect(pendingBannerState(status, opts())).toBe("in_turn");
       expect(pendingBannerState(status, opts({ retryEligible: false, idleGraceElapsed: false, bootGraceElapsed: false }))).toBe("in_turn");
