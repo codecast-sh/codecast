@@ -151,3 +151,35 @@ test("palette: Escape closes without asking, reopening restores the draft, Clear
   expect(container!.textContent).not.toContain("draft restored");
   await unmount();
 }, 60_000);
+
+test("app: Escape collapses the rich editor first, then asks to keep the draft on the next press", async () => {
+  const stubId = await mountAppCompose();
+  await act(() => { typeInto(textarea(), "line one\nline two"); });
+  await flush(50);
+
+  // Open the rich editor via Mod+Shift+E (same shortcut as the expand button).
+  await act(() => {
+    textarea().dispatchEvent(new w.KeyboardEvent("keydown", { key: "e", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  });
+  // Wait for the lazy-loaded ComposeEditor to mount.
+  const deadline = Date.now() + 5_000;
+  while (!container!.querySelector('[contenteditable="true"]') && Date.now() < deadline) await flush(30);
+  const editable = container!.querySelector('[contenteditable="true"]') as HTMLElement | null;
+  expect(editable).not.toBeNull();
+
+  // First Escape collapses the rich editor back to the plain textarea without triggering close.
+  await act(() => {
+    editable!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await flush(30);
+  expect(container!.querySelector('[contenteditable="true"]')).toBeNull();
+  expect(textarea()).not.toBeNull();
+  expect(container!.querySelector("[role=alertdialog]")).toBeNull();
+
+  // Second Escape reaches requestClose and asks to keep the draft.
+  await pressEscape();
+  await flush(20);
+  expect(container!.querySelector("[role=alertdialog]")?.textContent).toContain("Keep this draft?");
+  expect(useInboxStore.getState().drafts[stubId]?.draft_message).toContain("line one");
+  await unmount();
+}, 60_000);

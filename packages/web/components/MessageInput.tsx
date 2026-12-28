@@ -31,6 +31,7 @@ import { cancelPendingSend } from "../lib/cancelPendingSend";
 import { cancelDraftWrite, scheduleDraftWrite } from "../lib/pendingDraftWrites";
 import { isResentCopyOfSentMessage } from "../lib/staleDraft";
 import { forgetSacred, readSacred, writeSacred } from "../lib/composerSacredInput";
+import { rememberForkSend, wasForkFailure } from "../lib/forkDraftRecovery";
 import type { SkillItem } from "../lib/conversationProcessor";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { QUEUE_CHORD } from "../shortcuts/sendChords";
@@ -202,7 +203,7 @@ function commitDraftText(conversationId: string, text: string) {
   else store.setDraft(conversationId, { ...existing, draft_message: text || null });
 }
 
-export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
+export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onForkTarget, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; /** Branches from a chosen message on plain send (fork dialog) and returns the fork's id; the composer delivers the message, images, files and expanded mentions into it. */ onForkTarget?: () => Promise<string | null> | string | null; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
   const t = useT();
   const sacredKey = sessionId || conversationId;
   const sacredKeyRef = useRef(sacredKey);
@@ -1001,15 +1002,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const suggestionRef = useRef<ComposerSuggestionHandle | null>(null);
   const [ghostText, setGhostText] = useState<string | null>(null);
   const ghostVisible = ghostText !== null;
-  // Tell the host (compose popup) when Escape is spoken for by inner UI — the
-  // lightbox, an image/queue chip selection, or the slash-command menu — so its
-  // document-capture Escape listener stands down and the textarea handler above
-  // gets to unwind that state instead of the whole dialog closing.
-  useWatchEffect(() => {
-    if (escapeOwnedRef) {
-      escapeOwnedRef.current = ac.trigger !== null || selectedImageIndex !== null || selectedQueueIndex !== null || lightboxImageIndex !== null || handoffOpen || dictation.active;
-    }
-  }, [escapeOwnedRef, ac.trigger, selectedImageIndex, selectedQueueIndex, lightboxImageIndex, handoffOpen, dictation.active]);
   const setSessionHasQueuedMessages = useInboxStore((s) => s.setSessionHasQueuedMessages);
   useWatchEffect(() => {
     setSessionHasQueuedMessages(conversationId, queuedMessages.length > 0);
@@ -1026,7 +1018,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // composer attaches: a comment composer inside the same view never does.
   const reviewComposer = useReviewComposer();
   const attachSend = reviewComposer?.conversationId === conversationId ? reviewComposer.attachSend : undefined;
-  const handleSubmitRef = useRef<((e: React.FormEvent, forkTail?: boolean) => Promise<unknown>) | null>(null);
+  const handleSubmitRef = useRef<((e: React.FormEvent, forkTail?: boolean, afterSend?: () => void) => Promise<unknown>) | null>(null);
   const handleKeyDownRef = useRef<((e: React.KeyboardEvent<HTMLTextAreaElement>) => void) | null>(null);
   const sendFormRef = useRef<((e: React.FormEvent) => void) | null>(null);
   useWatchEffect(() => {
@@ -1432,6 +1424,13 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // ComposerCatch. Checked once per send, never per keystroke (typing budget).
   // The bar's decision re-runs the same send with catchPassRef set.
   const [caught, setCaught] = useState<{ text: string; found: FoundSecret[]; resume: () => void } | null>(null);
+  // Tell the host (compose popup, fork dialog) when Escape belongs to inner UI, so
+  // its Escape handler lets the composer unwind that instead of closing the dialog.
+  useWatchEffect(() => {
+    if (escapeOwnedRef) {
+      escapeOwnedRef.current = ac.trigger !== null || selectedImageIndex !== null || selectedQueueIndex !== null || lightboxImageIndex !== null || handoffOpen || dictation.active || composeMode || !!caught;
+    }
+  }, [escapeOwnedRef, ac.trigger, selectedImageIndex, selectedQueueIndex, lightboxImageIndex, handoffOpen, dictation.active, composeMode, caught]);
   const catchPassRef = useRef(false);
   useWatchEffect(() => setCaught(null), [conversationId]);
   const holdForCredential = (text: string, resume: () => void): boolean => {
@@ -1493,10 +1492,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     return true;
   };
 
-  const handleSubmit = async (e: React.FormEvent, forkTail = false): Promise<unknown> => {
+  const handleSubmit = async (e: React.FormEvent, forkTail = false, afterSend?: () => void): Promise<unknown> => {
     e.preventDefault();
     // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
-    if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
+    if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail, afterSend))));
     if (sendHeldReason) { setHeldPressIn(conversationId); submitRefusedRef.current = true; return false; }
     // No one is signed in: nothing is emptied or painted, the words stay here.
     if (refuseSignedOutSend()) { submitRefusedRef.current = true; return false; }
@@ -1508,7 +1507,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       : messageRef.current;
     if (onGoalCommand?.(message)) return false;
     if (holdForCredential(message, () => {
-      void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent, forkTail);
+      void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent, forkTail, afterSend);
       if (!submitRefusedRef.current) onSubmitWithIntent?.(false);
     })) return false;
     if (takeSideQuestion(message)) {
@@ -1621,7 +1620,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // quoted pictures out, so its image quotes point by address instead.
     // A message selected forks from it; fork-and-send forks from the tail.
     const forkingFromSelection = !!(isSelectionActive && selectedMessageUuid && onForkFromMessage);
-    const forking = forkingFromSelection || (forkTail && !!onForkTail);
+    const forking = forkingFromSelection || (forkTail && !!onForkTail) || !!onForkTarget;
     // Each quoted picture is sent as a copy with its notes' points drawn on as
     // numbered markers; the bubble shows the original until that copy lands.
     // Notes pinned on the composer's own pictures ride with those pictures,
@@ -1638,10 +1637,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const beforeJoint = message;
     if (!forking) message = takeJointSend(conversationId, message);
     const typedWords = message === beforeJoint ? typed : undefined;
-    // An attached screen recording rides as its tag (a fork leaves it here).
-    if (!forking) message = screenRec.take(message);
+    // An attached screen recording rides as its tag (a fork leaves it here, unless this is the fork dialog's composer).
+    if (!forking || onForkTarget) message = screenRec.take(message);
     // Attached files ride as tags the daemon turns into local paths.
-    if (!forking) message = fileAttach.take(message);
+    if (!forking || onForkTarget) message = fileAttach.take(message);
     const quotedOriginals: OptimisticImage[] = quoted.map(q => ({ media_type: "image/png", storage_id: q.storageId }));
     const quotedUploads = quoted.map(q => uploadMarkedImage(convex, q));
     const hasUploadingImages = submitImages.some(img => img.uploading) || quotedUploads.length > 0 || marked.size > 0;
@@ -1701,6 +1700,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // bubble; the background task revokes them once the upload resolves.
     clearAllImages(!hasUploadingImages);
     useInboxStore.getState().clearDraftFinal(conversationId);
+    if (onForkTarget) forgetSacred(conversationId);
+    if (forking) rememberForkSend(targetConvId, conversationId, message, submitImages);
     if (composeMode) { composeRef.current?.clear(); setComposeMode(false); setComposeHasContent(false); }
     sendingRef.current = false;
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -1733,12 +1734,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         // `parked` means createSession is already in the durable outbox. Keep
         // the optimistic bubble pending; the rekey continuation sends it with
         // the same clientId once the real conversation row arrives.
-        if (isParkedDispatchError(error)) {
-          return;
-        }
+        if (isParkedDispatchError(error) || wasForkFailure(targetConvId)) return;
         toast.error(error instanceof Error ? error.message : "Failed to send message");
         useInboxStore.getState().markOptimisticAsFailed(targetConvId, clientId);
+        return;
       }
+      // A human send clears a stash. Queue it first, even when uploads
+      // outlive the form submission. A fork leaves the original session alone.
+      if (!forking) afterSend?.();
     };
 
     if (hasUploadingImages) {
@@ -1846,9 +1849,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // the Cmd/Ctrl+Shift+Enter combo and the fork button beside the send arrow.
   // "Send and stash": deliver, then set the session aside with the agent
   // still running. Same handler the Alt+Shift+Enter chord fires.
-  const handleSendAndStash = () => {
-    if (!onSendAndDismiss) return;
-    void handleSubmit({ preventDefault: () => {} } as unknown as React.FormEvent).then(saved => { if (saved !== false) onSendAndDismiss(); });
+  const canStashAfterSend = onSendAndDismiss && !onGateSend && !onWorkflowLaunch && !isSelectionActive;
+  const handleSendAndStash = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (canStashAfterSend) void handleSubmit(e, false, onSendAndDismiss);
   };
 
   const handleForkSend = () => {
@@ -1859,7 +1863,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // Opens the branch a fork send delivers into and returns its id, or null when
   // no fork came of it.
   const openFork = async (fromSelection: boolean): Promise<string | null> => {
-    if (!fromSelection) return (await onForkTail?.()) ?? null;
+    if (onForkTarget || !fromSelection) return (await (onForkTarget ?? onForkTail)?.()) ?? null;
     isSelectionEditedRef.current = true;
     savedDraftRef.current = null;
     onClearSelection?.();
@@ -2005,6 +2009,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // strip, then the queue — and from the caret at the very start of the
     // text (matching how those rungs take ↑). ⌥K / ⌥↑ climb from anywhere.
     const climbIntoTranscript = () => {
+      if (composerRootRef.current?.closest('[role="dialog"]')) return false;
       if (!enterReviewFromComposer()) return false;
       leaveStripSelection();
       setLightboxImageIndex(null);
@@ -2245,13 +2250,12 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // GitHub presses.
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      if (onGateSend) { void handleSubmit(e); return; }
+      if (onGateSend || onForkTarget) { void handleSubmit(e); return; }
       queueFromComposer();
       return;
     }
     if (e.key === "Enter" && e.altKey && e.shiftKey && onSendAndDismiss) {
-      e.preventDefault();
-      handleSubmit(e).then(saved => { if (saved !== false) onSendAndDismiss(); });
+      handleSendAndStash(e);
       return;
     }
     if (e.key === "Enter" && e.altKey && !e.shiftKey && onSendAndAdvance) {
@@ -2346,8 +2350,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           </button>
         </ShortcutTooltip>
       )}
-      {onSendAndDismiss && canSubmit && !onGateSend && !onWorkflowLaunch && (
-        <ShortcutTooltip label={t("Send and stash")} action="msg.sendDismiss" hint={t("the agent keeps running out of the inbox")} side="top">
+      {canStashAfterSend && canSubmit && (
+        <ShortcutTooltip label={t("Send and stash")} action="msg.sendDismiss" hint={t("The agent keeps working and only comes back if it needs you")} side="top">
           <button
             type="button"
             onClick={handleSendAndStash}
@@ -2458,14 +2462,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     awaitsOk={hostedAwaitsOk}
                     stopInDisc={!!hostedStop && !bareComposer}
                   />
+                ) : pendingRowHoldReason(existingPending) ? (
+                  // Held on purpose: the message's bubble says why, and nothing is being processed.
+                  null
                 ) : ((isSessionStarting && !agentStatus) || isAgentStarting) && !showStuckBanner ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
                     {queuedToStart ? "Waiting to start" : "Starting session..."}
                   </span>
-                ) : pendingRowHoldReason(existingPending) ? (
-                  // Held on purpose: the message's bubble says why, and nothing is being processed.
-                  null
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && (isAgentStarting || isAgentDelivering) ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
@@ -2841,7 +2845,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           const reserved = composerTop != null ? Math.max(0, window.innerHeight - composerTop) : 0;
           const available = composerTop != null ? Math.max(120, composerTop - 24) : undefined;
           return (
-        <div className="fixed inset-0 z-[10001] flex items-center justify-center" style={{ backgroundColor: `rgba(0,0,0,${0.8 * lightboxSwipe.backdropOpacity})`, paddingBottom: reserved, paddingTop: 12 }}>
+        <div data-cc-lightbox className="fixed inset-0 z-[10001] flex items-center justify-center" style={{ backgroundColor: `rgba(0,0,0,${0.8 * lightboxSwipe.backdropOpacity})`, paddingBottom: reserved, paddingTop: 12 }}>
           <div className="absolute inset-0" onClick={dismissLightbox} />
           <div className="relative" onClick={(e) => e.stopPropagation()} style={lightboxSwipe.style} {...lightboxSwipe.handlers}>
             {bareComposer ? (

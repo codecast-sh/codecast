@@ -14,6 +14,7 @@ import { agentSupportsFork } from "@codecast/shared/contracts";
 import { useInboxStore, convBucketMap, type BucketItem, type InboxSession } from "./inboxStore";
 import { DispatchNotWiredError } from "./mutativeMiddleware";
 import { withoutUndo } from "@platform/engine";
+import { clearForkSend, restoreForkSendDraft } from "../lib/forkDraftRecovery";
 
 // Loose view of the conversation a fork starts from: the fields the stub copies.
 export type ForkSource = {
@@ -146,6 +147,7 @@ export function beginLocalFork(
     message_uuid: messageUuid,
     session_id: forkSessionId,
   }).then((result) => {
+    clearForkSend(forkSessionId);
     useInboxStore.getState().resolveForkSessionId(forkSessionId, result.conversation_id);
     return result.conversation_id as string;
   });
@@ -158,6 +160,7 @@ export function beginLocalFork(
     // stub via altKey sync. Discarding here would tell the user the fork
     // failed while an agent for it spawns minutes later.
     if (err instanceof DispatchNotWiredError && err.parked) return;
+    restoreForkSendDraft(forkSessionId, parentId);
     useInboxStore.getState().discardForkStub(forkSessionId, parentId);
     onError?.(err instanceof Error ? err.message : "Failed to fork", err);
   });
