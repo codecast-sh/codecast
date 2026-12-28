@@ -80,7 +80,7 @@ const MAC = "mac";
 
 afterEach(() => setSystemTime());
 
-function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean; loseFirstCommand?: boolean; loseAll?: boolean; checks?: number }) {
+function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean; loseFirstCommand?: boolean; loseAll?: boolean; checks?: number; late?: (at: number) => number }) {
   let now = START;
   const usage = (percent: number) => ({
     fetched_at: now, session: { percent, resets_at: START + 3 * HOUR }, weekly: { percent, resets_at: START + 48 * HOUR },
@@ -107,7 +107,7 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   for (const [device_id, n] of Object.entries(o.parks)) for (let i = 0; i < n; i++) park(device_id, "claude_code");
   const tables: Record<string, any[]> = {
     users: [{ _id: "users_owner", name: "Owner" }], team_memberships: [], account_shares: [], notifications: [], messages: [],
-    devices, conversations, daemon_commands: [], pending_messages: [], recovery_passes: [],
+    devices, conversations, daemon_commands: [], pending_messages: [], recovery_passes: [], job_probes: [],
   };
   const db = makeFakeDb(tables);
   const queue: Array<{ at: number; name: string; args: any }> = [];
@@ -119,6 +119,8 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   };
   const scheduler = { runAt: book, runAfter: (ms: number, fn: any, args: any) => book(now + ms, fn, args) };
   const ran: string[] = [];
+  /** When each session was woken, in order. */
+  const woken: Array<{ at: number; id: string }> = [];
   /** How often each session was sent a restart or a continue. */
   const sent: Record<string, number> = {};
   let commands = 0;
@@ -138,7 +140,7 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
       if (args.profile) Object.assign(accounts, { active_email: `${args.profile}@x.com`, launch_profile: args.profile, active_since: now });
     }
     tables.pending_messages.length = 0;
-    for (const id of resumed) sent[id] = (sent[id] ?? 0) + 1;
+    for (const id of resumed) { sent[id] = (sent[id] ?? 0) + 1; woken.push({ at: now, id }); }
     // The newest sessions keep their original stop flag after delivery.
     for (const c of conversations.slice(o.stuck ?? 0)) if (resumed.includes(c._id)) Object.assign(c, { pending_api_error: false, pending_api_error_kind: undefined });
   };
@@ -149,8 +151,11 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
       queue.sort((a, b) => a.at - b.at);
       if (queue[0].at > START + hours * HOUR) break;
       const job = queue.shift()!;
-      now = Math.max(now, job.at);
+      // `late`: every job starts that much after its time, and the probe says so (lib/optionalWork.jobLagMs).
+      const lag = o.late?.(Math.max(now, job.at)) ?? 0;
+      now = Math.max(now, job.at + lag);
       setSystemTime(new Date(now));
+      if (o.late) tables.job_probes = [{ _id: "job_probes_1", job_id: "job", asked_at: now - lag, started_at: now }];
       // Heartbeats close missed commands once the daemon can no longer take them.
       for (const cmd of tables.daemon_commands) {
         if (cmd.lost && now - cmd.created_at >= DAEMON_COMMAND_TTL_MS) Object.assign(cmd, { executed_at: now, error: "expired_ttl" });
@@ -171,7 +176,7 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   const followUps = () => booked.filter((b) => b.args.due_at === undefined).map((b) => b.args.device_id ?? "person").sort();
   const hostChecks = () => booked.filter((b) => b.args.due_at !== undefined).map((b) => b.args.device_id).sort();
   const wake = (hours: number) => queue.push({ at: START + hours * HOUR, name: "accountSwitch:autoSwitchCheck", args: { user_id: "users_owner" } });
-  return { run, stopped, followUps, hostChecks, ran, booked, sent, queue, wake, conversations, devices, tables, commands: () => commands };
+  return { run, stopped, followUps, hostChecks, ran, booked, sent, queue, wake, conversations, devices, tables, commands: () => commands, woken };
 }
 
 describe("a burst past the cap of one pass", () => {
@@ -211,9 +216,8 @@ describe("a burst past the cap of one pass", () => {
       f.wake(2); // A refreshed meter before the first reset.
       await f.run(24);
       expect(f.followUps()).toHaveLength(1);
-      // The host sends two groups of 30. The laptop sends 30, then a probe
-      // and ten paced batches for the other 29.
-      expect(f.commands()).toBe(machine === "host" ? 2 : 12);
+      // The switch sends 30, then a probe and ten paced batches go to the other 29.
+      expect(f.commands()).toBe(12);
       expect(Object.keys(f.sent)).toHaveLength(60);
       expect(f.stopped()).toBe(stuck);
       expect(Math.max(...Object.values(f.sent))).toBeLessThanOrEqual(2);
@@ -280,6 +284,80 @@ describe("a burst past the cap of one pass", () => {
     expect(f.stopped()).toBe(60);
     expect(f.followUps()).toEqual(["host"]);
     expect(f.booked.at(-1)!.at).toBeGreaterThan(START + 2 * HOUR);
+  });
+});
+
+// ct-120879: every woken session books jobs of its own, so a reset that wakes a fleet at once makes everybody wait.
+describe("100 sessions free at the same moment", () => {
+  const MINUTE = 60_000;
+  const spread = { [MAC]: 20, h1: 20, h2: 20, h3: 20, h4: 20 };
+  /** The most sessions woken within any `ms`. */
+  const peak = (woken: Array<{ at: number }>, ms: number) => Math.max(...woken.map((w) => woken.filter((o) => o.at >= w.at && o.at < w.at + ms).length));
+  const minutes = (woken: Array<{ at: number }>) => (woken.at(-1)!.at - woken[0].at) / MINUTE;
+
+  // Jobs a minute late hold up nobody much, and waking one by one would keep the last session waiting for hours.
+  for (const lag of [0, 70_000]) test(`they wake three at a time, 20 s apart, across all machines, with jobs ${lag / 1000} s late`, async () => {
+    const f = fleet({ parks: spread, healthy: true, late: () => lag });
+    await f.run();
+    expect(f.stopped()).toBe(0);
+    expect(Object.values(f.sent)).toEqual(Array(100).fill(1));
+    // One session goes first on each of the five machines, then three every 20 s.
+    expect(peak(f.woken, 20_000)).toBeLessThanOrEqual(5 + 3);
+    expect(peak(f.woken.slice(5), 20_000)).toBeLessThanOrEqual(3);
+    expect(minutes(f.woken)).toBeGreaterThan(10);
+    expect(minutes(f.woken)).toBeLessThan(20);
+    expect(f.queue).toHaveLength(0);
+  });
+
+  test("while jobs start more than two minutes late, one wakes at a time, two minutes apart", async () => {
+    const f = fleet({ parks: spread, healthy: true, late: () => 150_000 });
+    await f.run(12);
+    expect(f.stopped()).toBe(0);
+    expect(peak(f.woken.slice(5), 119_000)).toBe(1);
+  });
+
+  test("the pace picks up again once jobs start in time", async () => {
+    const f = fleet({ parks: spread, healthy: true, late: (at) => (at < START + 20 * MINUTE ? 150_000 : 0) });
+    await f.run(12);
+    expect(f.stopped()).toBe(0);
+    const early = f.woken.slice(5).filter((w) => w.at < START + 20 * MINUTE);
+    expect(early.length).toBeLessThanOrEqual(10);
+    // At the slow pace the 80 left would take two hours.
+    expect(f.woken.at(-1)!.at).toBeLessThan(START + 45 * MINUTE);
+  });
+
+  test("those a person waits for wake first, on every machine, and workers last", async () => {
+    const f = fleet({ parks: spread, healthy: true, late: () => 150_000 });
+    const waited = new Set<string>(), workers = new Set<string>();
+    // The last two parks of each machine are the oldest, the ones a pass would otherwise reach last.
+    for (const device of Object.keys(spread)) {
+      const rows = f.conversations.filter((c) => c.owner_device_id === device);
+      for (const c of rows.slice(-2)) { c.last_turn_origin = "person"; waited.add(c._id); }
+      for (const c of rows.slice(2, 7)) { c.unattended = true; workers.add(c._id); }
+    }
+    await f.run(12);
+    expect(f.stopped()).toBe(0);
+    const order = f.woken.slice(5).map((w) => w.id);
+    expect(new Set(order.slice(0, waited.size))).toEqual(waited);
+    for (const device of Object.keys(spread)) {
+      const mine = order.filter((id) => f.conversations.find((c) => c._id === id)!.owner_device_id === device);
+      expect(mine.slice(-5).every((id) => workers.has(id))).toBe(true);
+    }
+  });
+
+  test("a host that is refused again stops its own release and nobody else's", async () => {
+    const f = fleet({ parks: { [MAC]: 10, h1: 10 }, healthy: true });
+    await f.run(0.001);
+    const host = f.devices.find((d) => d.device_id === "h1")!;
+    const probe = host.cc_auto_switch_state.limit_probe;
+    expect(probe).toBeDefined();
+    Object.assign(f.conversations.find((c) => c._id === probe.conversation_id), {
+      pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: probe.at + 1_000, updated_at: probe.at + 1_000,
+    });
+    for (const p of host.cc_accounts.profiles) p.usage.session = { percent: 100, resets_at: START + 3 * HOUR };
+    await f.run(1);
+    expect(f.stopped("h1")).toBe(10);
+    expect(f.stopped(MAC)).toBe(0);
   });
 });
 

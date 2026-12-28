@@ -9,6 +9,7 @@ import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
   isReservedDevice,
+  isUnattendedConversation,
   isCiReservation,
   blockedKindsForAgent,
   fallbackProfiles,
@@ -579,6 +580,16 @@ export const PACED_CONTINUE_KINDS: ReadonlySet<string> = new Set(["throttle", "c
 export const THROTTLE_CONTINUE_DELAY_MS = 60 * 1000;
 export const THROTTLE_CONTINUE_BATCH = RESUME_BURST_BATCH;
 export const THROTTLE_CONTINUE_SPACING_MS = RESUME_BURST_SPACING_MS;
+
+type WakeRow = Parameters<typeof isUnattendedConversation>[0] & { fire_and_forget?: boolean; last_turn_origin?: string };
+
+/** Which stopped session to wake first: 0 when a person waits for it (a person's message started its latest turn), 2
+ *  when nobody watches it (workers, workflow stations, trigger runs, standing sessions), 1 for the rest. */
+export function wakeRank(conv: WakeRow): 0 | 1 | 2 {
+  if (isUnattendedConversation(conv)) return 2;
+  return conv?.last_turn_origin === "person" && !conv.fire_and_forget ? 0 : 1;
+}
+
 // A session that 429s again after our continue is not a new burst: wait longer
 // each time, capped, so a misread usage limit cannot be retried every minute.
 export const THROTTLE_CONTINUE_BACKOFF_CAP_MS = 15 * 60 * 1000;
@@ -610,8 +621,8 @@ export function throttleContinueDueAt(
 }
 
 /** The paced-continue sessions (PACED_CONTINUE_KINDS) to continue on this
- * tick: those whose due time has arrived, oldest park first, capped at the
- * batch. `waiting` counts the ones still inside the delay or backoff — a
+ * tick: those whose due time has arrived, the ones a person waits for first
+ * (wakeRank) and then the oldest park, capped at the batch (`size`). `waiting` counts the ones still inside the delay or backoff — a
  * caller with nothing to send now but some waiting books the next tick for
  * the soonest of them. */
 export function pickThrottleContinueBatch<
@@ -624,19 +635,19 @@ export function pickThrottleContinueBatch<
   // pass (default) waits out the delay and backoff per row; a staged limit
   // release (pickLimitReleaseBatch) has already waited for the reset and the
   // probe, so every row is due at once and only the batch size paces it.
-  opts: { kinds?: ReadonlySet<string>; dueAt?: (c: T) => number } = {},
-): { batch: T[]; remaining: number; waiting: number; nextDueAt: number | null } {
+  opts: { kinds?: ReadonlySet<string>; dueAt?: (c: T) => number; size?: number } = {},
+): { batch: T[]; remaining: number; next?: T; waiting: number; nextDueAt: number | null } {
   const parkedAt = blockedAt;
   const dueAt = opts.dueAt ?? ((c: T): number => throttleContinueDueAt(parkedAt(c), c._id, attempts, now));
   const kinds = opts.kinds ?? PACED_CONTINUE_KINDS;
   const throttled = blocked
     .filter((c) => kinds.has(c.pending_api_error_kind ?? ""))
-    .sort((a, b) => parkedAt(a) - parkedAt(b));
+    .sort((a, b) => wakeRank(a) - wakeRank(b) || parkedAt(a) - parkedAt(b));
   const due = throttled.filter((c) => now >= dueAt(c));
   const waitingRows = throttled.filter((c) => now < dueAt(c));
-  const batch = due.slice(0, THROTTLE_CONTINUE_BATCH);
+  const batch = due.slice(0, opts.size ?? THROTTLE_CONTINUE_BATCH);
   const nextDueAt = waitingRows.length > 0 ? Math.min(...waitingRows.map(dueAt)) : null;
-  return { batch, remaining: due.length - batch.length, waiting: waitingRows.length, nextDueAt };
+  return { batch, remaining: due.length - batch.length, next: due[batch.length], waiting: waitingRows.length, nextDueAt };
 }
 
 // Staged release after a usage-limit reset. The meter says the window rolled,
@@ -674,22 +685,24 @@ export const LIMIT_PROBE_SETTLE_MAX_MS = 5 * 60 * 1000;
  *  - settling: the probe row still carries its pre-probe park (the continue
  *    has not been answered yet) and the settle window is open: look again.
  *  - release: the probe cleared (or settling timed out): the rows to send now
- *    and how many are left for the next tick. */
+ *    (`size` at most), how many are left for the next tick and the first of
+ *    those. */
 export function limitProbeStep<
   T extends { _id?: string; pending_api_error_kind?: string | null; pending_api_error_at?: number | null; updated_at?: number },
 >(
   blocked: T[],
   probe: LimitProbe,
   now: number,
-): { step: "reparked" } | { step: "settling" } | { step: "release"; batch: T[]; remaining: number } {
+  size?: number,
+): { step: "reparked" } | { step: "settling" } | { step: "release"; batch: T[]; remaining: number; next?: T } {
   const parkedAt = blockedAt;
   const sameKind = blocked.filter((c) => (c.pending_api_error_kind ?? "") === probe.kind);
   if (sameKind.some((c) => parkedAt(c) > probe.at)) return { step: "reparked" };
   const probeRow = sameKind.find((c) => c._id === probe.conversation_id);
   if (probeRow && now - probe.at < LIMIT_PROBE_SETTLE_MAX_MS) return { step: "settling" };
   const rest = sameKind.filter((c) => c._id !== probe.conversation_id);
-  const { batch, remaining } = pickThrottleContinueBatch(rest, now, [], { kinds: new Set([probe.kind]), dueAt: () => 0 });
-  return { step: "release", batch, remaining };
+  const { batch, remaining, next } = pickThrottleContinueBatch(rest, now, [], { kinds: new Set([probe.kind]), dueAt: () => 0, size });
+  return { step: "release", batch, remaining, next };
 }
 
 // The browser sign-in round trip, stored on the device row that runs it. The
