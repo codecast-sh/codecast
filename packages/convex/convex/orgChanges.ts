@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
-import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { workspaceGrantsAccess } from "./lib/access";
@@ -17,6 +16,8 @@ import { outsideKeptArea, scopeIds } from "./lib/orgScope";
 import { cliDocWriter, writeDocBody } from "./lib/docBody";
 import { noteOrgChange, openOrgBatch, openBatchId, resumeOrgBatch, sessionParent, withOrgChange, type OrgWrite } from "./lib/orgChangeLog";
 import { withOwnersAudit } from "./lib/ownersAudit";
+import { roleMayHoldSession } from "./lib/sessionTell";
+import { releaseStranded, undoLater } from "./orgRelease";
 import { pastSeatsFromLog } from "./lib/roleSeats";
 import { canonical, dependentBatches, invertRow, type OrgLogEntry, type OrgLogRow, type OrgUndoPreview } from "@codecast/shared/contracts/orgChange";
 
@@ -186,21 +187,22 @@ function inverseFor(row: StoredRow, writes: OrgWrite[], parent?: Step["parent"])
   return inverse;
 }
 
-// `leaving` names the sessions a later page of this same undo takes off the role.
+// `leaving` names the sessions this same undo takes off the role outside `writes`:
+// on a later page, or because where they came from no longer takes them.
 async function refuseOrphans(ctx: Ctx, writes: OrgWrite[], read: (id: string) => Promise<any>, leaving: ReadonlySet<string>) {
   for (const w of writes) {
     if (w.table !== "org_roles" || (await read(w.id))?.status !== "retired") continue;
     const role = await ctx.db.get(w.id);
     const references: any[] = [];
     for (const [table, index, field] of [["conversations", "by_org_role", "org_role_id"], ["conversations", "by_standing_role", "standing_role_id"], ["tasks", "by_assignee_updated", "assignee"]]) {
-      references.push(...await ctx.db.query(table).withIndex(index, (q: any) => q.eq(field, w.id)).take(CAP + 1));
+      references.push(...await ctx.db.query(table).withIndex(index, (q: any) => q.eq(field, w.id)).take(CAP + 1 + leaving.size));
     }
     references.push(...await rolesInBoundary(ctx, role));
     const workspace = role.team_id ? `team:${role.team_id}` : `user:${role.scope_user_id}`;
     for (const table of ["projects", "plans", "initiatives"]) references.push(...await ctx.db.query(table).withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).take(CAP + 1));
-    if (references.length > CAP) return "Too much later work to retire this role safely in one undo";
-    for (const candidate of references) {
-      if (leaving.has(String(candidate._id))) continue;
+    const staying = references.filter((c) => !leaving.has(String(c._id)));
+    if (staying.length > CAP) return "Too much later work to retire this role safely in one undo";
+    for (const candidate of staying) {
       const r = await read(candidate._id);
       const points = r?.org_role_id === w.id || r?.standing_role_id === w.id || (r?.assignee === w.id && !["done", "dropped"].includes(r.status)) || (r?.reports_to?.role_id === w.id && r.status !== "retired") || r?.owner_role_id === w.id || r?.owner?.role_id === w.id;
       if (points) return `Cannot retire @${role.handle}: later work still reports to it; move that work first`;
@@ -208,9 +210,32 @@ async function refuseOrphans(ctx: Ctx, writes: OrgWrite[], read: (id: string) =>
   }
 }
 
+/** Why a session cannot go back under the role a write names, or null when it
+ *  can: the refusals of performReparentSession, asked before anything is
+ *  written, so one session is left alone and the rest of the undo goes on. */
+async function cannotRefile(ctx: Ctx, userId: Id<"users">, w: OrgWrite, current: any, roleThen: (id: string) => Promise<any>): Promise<string | null> {
+  const to = w.before.org_role_id;
+  if (w.table !== "conversations" || !to || same(to, current.org_role_id)) return null;
+  const role = await roleThen(to);
+  if (!role || role.status === "retired") return "the role it was under is retired";
+  if ((current.standing_role_id || current.anchor_id) && !("standing_role_id" in w.after) && !("anchor_id" in w.after)) return "it is a standing agent's own session now";
+  if (role.team_id && String(current.team_id ?? "") !== String(role.team_id)) return "it is no longer in the role's team";
+  if (!(await roleMayHoldSession(ctx, role, current))) return "it is private now, and the role is one the team can read";
+  if ((await checkConversationAccess(ctx, userId, current)) !== "owner" && !(await userCanAdminRole(ctx, userId, role))) return "it is not yours to file there";
+  return null;
+}
+
 /** What undoing one row writes now: each record that still reads as the row left
- *  it goes back, the others are named in `leftAlone`. Null when nothing does. */
-async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id: string) => Promise<any>, leftAlone: OrgUndoPreview["left_alone"]): Promise<Step | null> {
+ *  it goes back, the others are named in `leftAlone`. Null when nothing does.
+ *  A session that cannot go back, filed under a role this undo retires, is put
+ *  in `homeless` with that role: it still has to leave it. */
+async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id: string) => Promise<any>, leftAlone: OrgUndoPreview["left_alone"], homeless: Map<string, string>): Promise<Step | null> {
+  // A role as this row's undo leaves it.
+  const roleThen = async (id: string) => {
+    const role = await read(id);
+    const own = row.writes?.find((w) => w.table === "org_roles" && w.id === id);
+    return role && own ? { ...role, ...patchOf(own.before) } : role;
+  };
   const writes: OrgWrite[] = [];
   // Ids whose write stands: restored as recorded, or with only its owners
   // left as they are now.
@@ -230,6 +255,13 @@ async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id:
     if (w.table === "org_roles") delete fieldsAfter.charter;
     if (!fieldsMatch(current, fieldsAfter)) {
       leaveAlone(w.id, current ? "it changed after this, or is no longer editable by you" : "it no longer exists");
+      continue;
+    }
+    const unfit = await cannotRefile(ctx, userId, w, current, roleThen);
+    if (unfit) {
+      const held = current.org_role_id ? await roleThen(String(current.org_role_id)) : null;
+      if (held?.status === "retired") homeless.set(w.id, String(held._id));
+      else leaveAlone(w.id, unfit);
       continue;
     }
     standing.add(w.id);
@@ -270,10 +302,11 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   const original = await requireBatch(ctx, userId, ref);
   const target = original.undone_by ? await requireBatch(ctx, userId, original.undone_by.batch) : original;
   const preview: OrgUndoPreview = { batch: String(target._id), will_change: [], left_alone: [], depends: [], cannot_take_back: [] };
+  const work = { steps: [] as Step[], pages: [] as StoredRow[], homeless: new Map<string, string>() };
   const targetRows = await rowsOf(ctx, target._id);
   const firstSeq = Math.min(target.seq, ...targetRows.map((row) => row.seq));
   const later = await ctx.db.query("org_change_batches").withIndex("by_workspace_seq", (q: any) => q.eq("workspace", target.workspace).gt("seq", firstSeq)).take(CAP + 1);
-  if (later.length > CAP || targetRows.length > CAP) return { original, target, preview: { ...preview, refused: "This history window is too large to undo safely" }, steps: [] as Step[], pages: [] as StoredRow[] };
+  if (later.length > CAP || targetRows.length > CAP) return { original, target, preview: { ...preview, refused: "This history window is too large to undo safely" }, ...work };
   const candidates = [];
   let count = targetRows.length;
   // The entry's own chain (its undo, the redo of that, and on) is its history, never later work that depends on it.
@@ -282,7 +315,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
     if (batch.undoes && chain.has(String(batch.undoes))) { chain.add(String(batch._id)); continue; }
     const rows = await rowsOf(ctx, batch._id);
     count += rows.length;
-    if (count > CAP) return { original, target, preview: { ...preview, refused: "This history window is too large to undo safely" }, steps: [] as Step[], pages: [] as StoredRow[] };
+    if (count > CAP) return { original, target, preview: { ...preview, refused: "This history window is too large to undo safely" }, ...work };
     candidates.push({ batch: String(batch._id), undoes: batch.undoes, undone: !!batch.undone_by, rows: rows.map(publicRow) });
   }
   const dependencies = dependentBatches({ batch: String(target._id), rows: targetRows.map(publicRow) }, candidates);
@@ -291,8 +324,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   const batches = [...preview.depends, { _id: target._id, seq: target.seq }].sort((a, b) => b.seq - a.seq);
   const virtual = new Map<string, any>();
   const read = undoReader(ctx, virtual);
-  const steps: Step[] = [];
-  const pages: StoredRow[] = [];
+  const { steps, pages, homeless } = work;
   // The pages of one entry are all about its role: who may change it is read once.
   const mayPage = new Map<string, boolean>();
   const mayChange = async (row: StoredRow) => {
@@ -324,7 +356,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
       preview.will_change.push(inverseFor(row, row.writes));
       continue;
     }
-    const step = await stepFor(ctx, userId, row, read, preview.left_alone);
+    const step = await stepFor(ctx, userId, row, read, preview.left_alone, homeless);
     if (!step) continue;
     const { writes } = step;
     for (const w of writes) {
@@ -335,14 +367,14 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
     preview.will_change.push(step.inverse);
     messageCount += row.effects.takeover?.told?.sessions ?? 0;
   }
-  const leaving = new Set(pages.flatMap((p) => (p.writes ?? []).filter((w) => w.table === "conversations" && w.before.org_role_id !== p.subject.id).map((w) => w.id)));
+  const leaving = new Set([...homeless.keys(), ...pages.flatMap((p) => (p.writes ?? []).filter((w) => w.table === "conversations" && w.before.org_role_id !== p.subject.id).map((w) => w.id))]);
   const refusal = await validateRestoredRoles(ctx, steps.flatMap((s) => s.writes), read) ?? await refuseOrphans(ctx, steps.flatMap((s) => s.writes), read, leaving);
   if (refusal) preview.refused ??= refusal;
   if (messageCount) preview.cannot_take_back.push({ kind: "message_sent", count: messageCount });
   let worked = 0;
   for (const id of sessions) if ((await ctx.db.get(id))?.message_count) worked++;
   if (worked) preview.cannot_take_back.push({ kind: "session_worked", count: worked });
-  return { original, target, preview, steps, pages };
+  return { original, target, preview, steps, pages, homeless };
 }
 
 // A session's owners an undo puts back are one audited change (lib/ownersAudit),
@@ -423,32 +455,43 @@ async function standAgain(ctx: Ctx, undoRow: StoredRow): Promise<void> {
   await ctx.db.patch(restored.batch, { undone_by: undefined });
 }
 
-/** Take back one release page of an entry whose own undo has run, then leave the
- *  rest to the next transaction. `batch` is that undo's entry; once it is itself
- *  taken back, what is left stays as it is. */
-export async function undoPagesCore(ctx: Ctx, args: { batch: Id<"org_change_batches">; user_id: Id<"users">; rows: Id<"org_changes">[]; redo: boolean }): Promise<{ changed: number }> {
-  const batch = await ctx.db.get(args.batch);
-  const [first, ...rest] = args.rows;
-  if (!batch || batch.undone_by || !first) return { changed: 0 };
-  const row: StoredRow | null = await ctx.db.get(first);
-  let changed = 0;
-  if (row && !row.undone_by) {
-    // A session goes back under a role only while that role is live.
-    const live = new Map<string, boolean>();
-    for (const id of new Set((row.writes ?? []).map((w) => w.before.org_role_id).filter(Boolean) as string[])) {
-      const role = await ctx.db.get(id);
-      live.set(id, !!role && role.status !== "retired");
-    }
-    const writes = (row.writes ?? []).filter((w) => !w.before.org_role_id || live.get(w.before.org_role_id));
-    const step = await stepFor(ctx, args.user_id, { ...row, writes }, undoReader(ctx, new Map()), []);
-    if (step) {
-      resumeOrgBatch(ctx, batch._id);
-      await applyStep(ctx, args.user_id, step, batch.team_id);
-      if (args.redo) await standAgain(ctx, row);
-      changed = step.writes.length;
-    }
+/** Is this page still the undo's to take back? Not once a later undo or redo of
+ *  the same entry has the last word. */
+async function pageStands(ctx: Ctx, batch: any, row: StoredRow, redo: boolean): Promise<boolean> {
+  if (row.undone_by || (await ctx.db.get(row.batch))?.undone_by?.batch !== batch._id) return false;
+  const original = redo && row.undoes ? await ctx.db.get(row.undoes) : null;
+  const by = original ? (await ctx.db.get(original.batch))?.undone_by : null;
+  return !by || by.batch === row.batch;
+}
+
+async function undoPage(ctx: Ctx, userId: Id<"users">, batch: any, row: StoredRow, redo: boolean): Promise<number> {
+  const step = await stepFor(ctx, userId, row, undoReader(ctx, new Map()), [], new Map());
+  resumeOrgBatch(ctx, batch._id);
+  if (step) await applyStep(ctx, userId, step, batch.team_id);
+  const ids = (row.writes ?? []).filter((w) => w.table === "conversations").map((w) => w.id);
+  const settled = new Set([...(step?.writes ?? []).map((w) => w.id), ...await releaseStranded(ctx, userId, row.subject.id, ids)]);
+  if (redo) await standAgain(ctx, row);
+  // The preview could not judge these one by one, so the entry says how many stayed.
+  const kept = ids.filter((id) => !settled.has(id)).length;
+  if (kept) {
+    await withOrgChange(ctx, userId, { kind: row.kind, subject: row.subject }, () =>
+      noteOrgChange(ctx, userId, { workspace: row.workspace, team_id: batch.team_id }, { kind: row.kind, subject: row.subject, labels: row.labels, effects: { sessions_kept: kept, paged: true } }));
   }
-  if (rest.length) await ctx.scheduler?.runAfter(0, internal.orgChanges.undoPages, { ...args, rows: rest });
+  return settled.size;
+}
+
+/** Take back the next release page of an entry whose own undo has run, then
+ *  leave the rest to the next transaction. `batch` is that undo's entry, and
+ *  `undoing` on it is what is left: the handoff sweep picks up a page that failed. */
+export async function undoPagesCore(ctx: Ctx, batchId: Id<"org_change_batches">): Promise<{ changed: number }> {
+  const batch = await ctx.db.get(batchId);
+  const rest = batch?.undoing;
+  if (!rest) return { changed: 0 };
+  const [first, ...rows] = batch.undone_by ? [] : rest.rows;
+  const row: StoredRow | null = first ? await ctx.db.get(first) : null;
+  const changed = row && await pageStands(ctx, batch, row, rest.redo) ? await undoPage(ctx, rest.by, batch, row, rest.redo) : 0;
+  if (rows.length) await undoLater(ctx, batchId, { ...rest, rows });
+  else await ctx.db.patch(batchId, { undoing: undefined });
   return { changed };
 }
 
@@ -473,10 +516,11 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
   for (const step of plan.steps) {
     await applyStep(ctx, userId, step, plan.target.team_id);
   }
+  for (const role of new Set(plan.homeless.values())) await releaseStranded(ctx, userId, role, [...plan.homeless].filter(([, r]) => r === role).map(([id]) => id));
   const batch = openBatchId(ctx)!;
-  for (const id of new Set(plan.steps.map((s) => s.row.batch))) await ctx.db.patch(id, { undone_by: { batch, user_id: userId, at: Date.now() } });
+  for (const id of new Set([...plan.steps.map((s) => s.row.batch), ...plan.pages.map((p) => p.batch)])) await ctx.db.patch(id, { undone_by: { batch, user_id: userId, at: Date.now() } });
   if (redo) for (const step of plan.steps) await standAgain(ctx, step.row);
-  if (plan.pages.length) await ctx.scheduler?.runAfter(0, internal.orgChanges.undoPages, { batch, user_id: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo });
+  if (plan.pages.length) await undoLater(ctx, batch, { by: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo });
   return { batch, changed: plan.steps.length, left_alone: plan.preview.left_alone.length };
 }
 
@@ -534,6 +578,6 @@ const undoArgs = { ...authArgs, batch: v.string(), with: v.optional(v.array(v.st
 export const undo = mutation({ args: undoArgs, handler: async (ctx, args) => performUndo(ctx, await caller(ctx, args.api_token), args) });
 export const redo = mutation({ args: undoArgs, handler: async (ctx, args) => performUndo(ctx, await caller(ctx, args.api_token), args, true) });
 export const undoPages = internalMutation({
-  args: { batch: v.id("org_change_batches"), user_id: v.id("users"), rows: v.array(v.id("org_changes")), redo: v.boolean() },
-  handler: async (ctx, args): Promise<{ changed: number }> => undoPagesCore(ctx, args),
+  args: { batch: v.id("org_change_batches") },
+  handler: async (ctx, { batch }): Promise<{ changed: number }> => undoPagesCore(ctx, batch),
 });

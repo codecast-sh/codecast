@@ -29,7 +29,7 @@ import { insertTask } from "./lib/triggerInsert";
 import { ROLE_HANDOFF_TITLE_PREFIX, roleHandoffPrompt, roleHandoffTitle, type HandoffReceiverSpec } from "./lib/orgRoutine";
 import { liveRoleByHandle, rolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
 import { mirrorBriefState, performRetireRole, roleForSession } from "./orgRoles";
-import { RELEASE_STALLED_MS } from "./orgRelease";
+import { RELEASE_STALLED_MS, resumeStalledUndos } from "./orgRelease";
 import { writeDocBody } from "./lib/docBody";
 import { getAuthenticatedUserId, reachableRole, tellRole } from "./pendingMessages";
 
@@ -290,7 +290,8 @@ export async function closeHandoff(ctx: Ctx, from: any, how: "done" | "deadline"
 /** Every handoff past its deadline closes with what was written. Each closes in
  *  its own transaction, so one role that cannot close never holds back the
  *  others; it is tried again on the next sweep. A retired role whose release
- *  stopped part way (orgRelease.ts) goes on from where it was. */
+ *  stopped part way (orgRelease.ts) goes on from where it was, and so does the
+ *  undo of one. */
 export async function sweepCore(ctx: Ctx, now = Date.now()): Promise<{ due: string[]; resumed: string[] }> {
   const due: string[] = [];
   const resumed: string[] = [];
@@ -304,6 +305,7 @@ export async function sweepCore(ctx: Ctx, now = Date.now()): Promise<{ due: stri
     await ctx.scheduler?.runAfter(0, internal.orgHandoff.closeOverdue, { role_id: role._id });
     due.push(role.short_id);
   }
+  resumed.push(...await resumeStalledUndos(ctx, now));
   return { due, resumed };
 }
 

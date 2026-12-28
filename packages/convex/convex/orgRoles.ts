@@ -801,7 +801,7 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
 // their owners, and every proposal is withdrawn and archived. One act for the
 // CLI and the web, gated on whoever may reshape the workspace: a team admin,
 // or the owner of a personal workspace.
-export type ResetOrgResult = { roles: Array<{ short_id: string; handle: string; name: string }>; sessions_returned: number; triggers_cancelled: number; proposals_archived: number };
+export type ResetOrgResult = { roles: Array<{ short_id: string; handle: string; name: string }>; sessions_returned: number; triggers_cancelled: number; proposals_archived: number; /** Sessions of a long role still on their way back: `sessions_returned` leaves them out. */ still_releasing?: boolean };
 
 export async function performResetOrg(ctx: any, userId: Id<"users">, args: { team_id?: Id<"teams"> }): Promise<ResetOrgResult> {
   const boundary = args.team_id ? { team_id: args.team_id } : { scope_user_id: userId };
@@ -811,6 +811,7 @@ export async function performResetOrg(ctx: any, userId: Id<"users">, args: { tea
     const retired = await performRetireRole(ctx, userId, { role_id: String(role._id), standing_session: "retire", fall_back: false });
     out.roles.push({ short_id: role.short_id, handle: role.handle, name: role.name });
     out.sessions_returned += retired.sessions_released;
+    if (retired.still_releasing) out.still_releasing = true;
     out.triggers_cancelled += retired.cancelled_triggers;
   }
   out.proposals_archived = (await performArchiveAll(ctx, boundary)).archived;

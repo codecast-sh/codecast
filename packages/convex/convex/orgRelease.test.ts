@@ -10,9 +10,10 @@ import { presentToken } from "@platform/auth/convex";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { performCreateRole, performProvisionRole, performRetireRole } from "./orgRoles";
+import { performCreateRole, performProvisionRole, performResetOrg, performRetireRole } from "./orgRoles";
+import { applyRetire } from "./orgInit";
 import { HANDOFF_DEADLINE_MS } from "./orgHandoff";
-import { planUndo } from "./orgChanges";
+import { performUndo, planUndo } from "./orgChanges";
 import { RELEASE_PAGE, RELEASE_STALLED_MS } from "./orgRelease";
 
 setDefaultTimeout(120_000);
@@ -52,8 +53,11 @@ async function seed(sessions: number) {
   const retireNow = () => t.run((ctx) => performRetireRole(ctx as any, me(), { role_id: String(ids.role), handoff: "skip" }));
   const me = () => ids.me as any;
   const filed = (role: any) => t.run(async (ctx) => (await ctx.db.query("conversations").withIndex("by_org_role", (q: any) => q.eq("org_role_id", role)).collect()).length);
+  const batchOf = () => t.run(async (ctx) => String((await ctx.db.query("org_changes").collect()).find((r: any) => r.kind === "retire" && r.subject.id === String(ids.role))!.batch));
+  const work = (i: number) => t.run(async (ctx) => (await ctx.db.query("conversations").collect()).find((c: any) => c.short_id === `jxw${String(i).padStart(4, "0")}`)!._id);
+  const keptIn = (batch: string) => t.run(async (ctx) => (await ctx.db.query("org_changes").collect()).filter((r: any) => String(r.batch) === batch).reduce((n: number, r: any) => n + (r.effects.sessions_kept ?? 0), 0));
   const row = (id: any) => t.run(async (ctx) => (await ctx.db.get(id)) as any);
-  return { t, ...ids, api_token: presentToken("ada_clisecret", "dev"), settle, failures, retireNow, filed, row };
+  return { t, ...ids, api_token: presentToken("ada_clisecret", "dev"), settle, failures, retireNow, filed, row, batchOf, work, keptIn };
 }
 
 describe("retiring a role with a long history", () => {
@@ -127,6 +131,92 @@ describe("retiring a role with a long history", () => {
     expect(await s.row(s.role)).toMatchObject({ status: "active" });
     expect((await s.row(s.role)).releasing).toBeUndefined();
     expect(await s.filed(s.role)).toBe(80);
+  });
+});
+
+describe("an undo or redo that cannot put every session back", () => {
+  test("a session that may not return stays, and every other one goes back", async () => {
+    const s = await seed(130);
+    await s.retireNow();
+    await s.settle();
+    const batch = await s.batchOf();
+    // One on the first page, one on a later page.
+    for (const i of [3, 77]) {
+      const id = await s.work(i);
+      await s.t.run((ctx) => ctx.db.patch(id, { is_private: true, team_visibility: "private" } as any));
+    }
+    const out: any = await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    expect(out.left_alone).toBe(1);
+    await s.settle();
+    expect(await s.failures()).toEqual([]);
+    expect(await s.filed(s.role)).toBe(128);
+    for (const i of [3, 77]) expect((await s.row(await s.work(i))).org_role_id).toBe(s.head);
+    // The later page could not be judged in the preview, so the entry says it.
+    expect(await s.keptIn(out.batch)).toBe(1);
+    expect((await s.row(out.batch)).undoing).toBeUndefined();
+  });
+
+  test("a redo after the heir was retired leaves nothing under the retired role", async () => {
+    const s = await seed(60);
+    await s.retireNow();
+    await s.settle();
+    const batch = await s.batchOf();
+    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    await s.settle();
+    await s.t.run((ctx) => performRetireRole(ctx as any, s.me, { role_id: String(s.head), handoff: "skip" }));
+    await s.settle();
+    const out: any = await s.t.mutation(api.orgChanges.redo, { batch, api_token: s.api_token });
+    await s.settle();
+    expect(await s.failures()).toEqual([]);
+    expect((await s.row(s.role)).status).toBe("retired");
+    expect(await s.filed(s.role)).toBe(0);
+    expect(await s.filed(s.head)).toBe(0);
+    expect(out.left_alone).toBe(0);
+    expect(await s.keptIn(out.batch)).toBe(0);
+  });
+
+  test("an undo that lost its next page goes on, and a page that keeps failing holds back no other", async () => {
+    const s = await seed(60);
+    await s.retireNow();
+    await s.settle();
+    const batch = await s.batchOf();
+    const { batch: undo }: any = await s.t.run((ctx) => performUndo({ db: ctx.db, scheduler: { runAfter: async () => {} } } as any, s.me, { batch }));
+    expect(await s.filed(s.role)).toBe(RELEASE_PAGE);
+    const left: string[] = (await s.row(undo)).undoing.rows;
+    expect((await s.t.mutation(api.orgHandoff.sweep, {})).resumed).toEqual([]);
+    await s.t.run(async (ctx) => { const b: any = await ctx.db.get(undo); await ctx.db.patch(undo, { undoing: { ...b.undoing, at: Date.now() - RELEASE_STALLED_MS - 1 } } as any); });
+    expect((await s.t.mutation(api.orgHandoff.sweep, {})).resumed).toEqual([undo]);
+    expect((await s.row(undo)).undoing.rows).toEqual([...left.slice(1), left[0]]);
+    await s.settle();
+    expect(await s.filed(s.role)).toBe(60);
+  });
+
+  test("an undo after the redo stops the redo's own pages", async () => {
+    const s = await seed(60);
+    await s.retireNow();
+    await s.settle();
+    const batch = await s.batchOf();
+    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    await s.settle();
+    const { batch: redo }: any = await s.t.run((ctx) => performUndo({ db: ctx.db, scheduler: { runAfter: async () => {} } } as any, s.me, { batch }, true));
+    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    await s.t.mutation(api.orgChanges.undoPages, { batch: redo });
+    await s.settle();
+    expect(await s.failures()).toEqual([]);
+    expect((await s.row(s.role)).status).toBe("active");
+    expect(await s.filed(s.role)).toBe(60);
+  });
+});
+
+describe("what a retire reports", () => {
+  test("a long role's count says the rest are still leaving", async () => {
+    const s = await seed(30);
+    const applied = await s.t.run((ctx) => applyRetire(ctx as any, s.me, { team_id: s.team } as any, "@head-of-people"));
+    expect(applied.note).not.toContain("so far");
+    const reset = await s.t.run((ctx) => performResetOrg(ctx as any, s.me, { team_id: s.team }));
+    expect(reset).toMatchObject({ sessions_returned: RELEASE_PAGE, still_releasing: true });
+    await s.settle();
+    expect(await s.filed(s.role)).toBe(0);
   });
 });
 

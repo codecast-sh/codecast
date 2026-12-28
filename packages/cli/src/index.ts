@@ -14982,7 +14982,7 @@ org
     if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
     const result = await cliPost("/cli/org/retire", { role_id: target.role_id, standing_session: options.standing, from_session: callingSession() });
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
-    console.log(`${c.green}✓${c.reset} retired ${result.name} ${c.dim}(${result.cleared} session${result.cleared === 1 ? "" : "s"} back under their owners${result.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : result.standing_session === "retired" ? "; the standing session was retired" : ""})${c.reset}`);
+    console.log(`${c.green}✓${c.reset} retired ${result.name} ${c.dim}(${result.cleared} session${result.cleared === 1 ? "" : "s"} back under their owners${result.still_releasing ? " so far, the rest are following" : ""}${result.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : result.standing_session === "retired" ? "; the standing session was retired" : ""})${c.reset}`);
   });
 
 // A reset clears the org (org-staffing.md S27). The workspace is named
@@ -15007,7 +15007,7 @@ org
     }
     const result = await cliPost("/cli/org/reset", body);
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
-    console.log(`${c.green}✓${c.reset} reset the org of ${workspaceLabel(ws)} ${c.dim}(${plural(result.roles.length, "role")} retired, ${plural(result.sessions_returned, "session")} back with their owners, ${plural(result.triggers_cancelled, "trigger")} cancelled, ${plural(result.proposals_archived, "proposal")} archived)${c.reset}`);
+    console.log(`${c.green}✓${c.reset} reset the org of ${workspaceLabel(ws)} ${c.dim}(${plural(result.roles.length, "role")} retired, ${plural(result.sessions_returned, "session")} back with their owners${result.still_releasing ? " so far, the rest are following" : ""}, ${plural(result.triggers_cancelled, "trigger")} cancelled, ${plural(result.proposals_archived, "proposal")} archived)${c.reset}`);
   });
 
 // The scope feed (scopes-and-feed.md F2): what a role owns, merged newest first.

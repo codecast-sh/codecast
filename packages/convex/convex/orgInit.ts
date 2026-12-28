@@ -1172,7 +1172,7 @@ export async function applyRetire(ctx: Ctx, userId: Id<"users">, boundary: Bound
   // applied row while the role it meant stays. Failed stays decidable.
   if (!role) return { status: "error", error: `No live role @${handle} in this workspace: it is already retired, or the handle is wrong; edit the handle or skip` };
   const r = await performRetireRole(ctx, userId, { role_id: String(role._id) });
-  return { status: "applied", note: `retired @${role.handle} (${r.cleared} sessions back under their owners, ${r.rehomed} roles re-homed)` };
+  return { status: "applied", note: `retired @${role.handle} (${r.cleared} sessions back under their owners${r.still_releasing ? " so far, the rest are following" : ""}, ${r.rehomed} roles re-homed)` };
 }
 
 // ── The staffing changes (org-staffing.md S4) ────────────────────────────────
