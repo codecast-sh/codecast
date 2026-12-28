@@ -53,6 +53,7 @@ import {
   LOGIN_FLOW_STALE_MS,
   MINT_FLOW_STALE_MS,
   THROTTLE_CONTINUE_SPACING_MS,
+  wakeRank,
   pickThrottleContinueBatch,
   pickLimitProbe,
   limitProbeStep,
@@ -77,7 +78,8 @@ import { poolMasks, requestedLogin } from "./lib/poolLogins";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
-import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
+import { jobLagMs } from "./lib/optionalWork";
+import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
@@ -148,9 +150,10 @@ async function listBlockedConversations(
   const all: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
   const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
   const subagents = all.filter(runsInParentProcess);
-  const acted = includeSafety
+  // A pass acts on so many at a time, and a machine wakes them in the order it gets them: those a person waits for lead.
+  const acted = [...(includeSafety
     ? includeSubagents ? [...topLevel, ...subagents] : topLevel
-    : actedBlockedConversations(all, includeSubagents);
+    : actedBlockedConversations(all, includeSubagents))].sort((a, b) => wakeRank(a) - wakeRank(b));
   const selected = cap === null ? acted : acted.slice(0, cap);
   return {
     blocked: selected,
@@ -637,7 +640,7 @@ export const enqueueSwitchContinue = internalMutation({
       });
     }
     if (args.index + 1 >= args.conversation_ids.length) return;
-    await ctx.scheduler.runAfter(THROTTLE_CONTINUE_SPACING_MS, internal.accountSwitch.enqueueSwitchContinue, {
+    await ctx.scheduler.runAfter(wakePace(await jobLagMs(ctx)).spacing, internal.accountSwitch.enqueueSwitchContinue, {
       user_id: args.user_id,
       command_id: args.command_id,
       conversation_ids: args.conversation_ids,
@@ -1148,13 +1151,14 @@ function limitContinueClientIds(blocked: Array<{ _id: string }>, bucket: number)
 // The account loop's "continue" for limit-parked rows. One row goes out as it
 // always did. Two or more go out in stages behind a probe (pickLimitProbe):
 // the probe now, the rest from throttleContinueCheck once the probe has
-// shown the account really has room, at the throttle pace. Returns the probe
+// shown the account really has room, at the throttle pace. A cloud host's
+// own pass (`deviceId`) does the same on the host's row. Returns the probe
 // to store on the switch state (null when nothing was staged) and the
 // booked tick, for the caller's state write.
 async function continueLimitParks(
   ctx: { db: any; scheduler: { runAt: (at: number, fn: any, args: any) => Promise<any> } },
   userId: Id<"users">,
-  input: { blocked: Doc<"conversations">[]; online: Doc<"devices">[]; primary: Doc<"devices">; now: number },
+  input: { blocked: Doc<"conversations">[]; online: Doc<"devices">[]; primary: Doc<"devices">; now: number; deviceId?: string },
 ): Promise<RecoveryDelivery & { restarted: number; probe: ReturnType<typeof pickLimitProbe>; throttle_check_at?: number }> {
   const { blocked, online, primary, now } = input;
   const picked = blocked.length > 1 ? pickLimitProbe(blocked, now) : null;
@@ -1172,15 +1176,18 @@ async function continueLimitParks(
   });
   if (!probe) return { ...res, probe: null };
   const at = now + THROTTLE_CONTINUE_SPACING_MS;
-  await ctx.scheduler.runAt(at, internal.accountSwitch.throttleContinueCheck, { user_id: userId });
+  await ctx.scheduler.runAt(at, internal.accountSwitch.throttleContinueCheck, { user_id: userId, ...(input.deviceId ? { device_id: input.deviceId } : {}) });
   return { ...res, probe, throttle_check_at: at };
 }
 
 export const throttleContinueCheck = internalMutation({
-  args: { user_id: v.id("users") },
+  // device_id: the tick of one cloud host's own pass, which only releases
+  // what that pass staged. slot: this tick's time was reserved (reserveWake).
+  args: { user_id: v.id("users"), device_id: v.optional(v.string()), slot: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const now = Date.now();
-    const { online, primary } = await listOnlineDevices(ctx, args.user_id, now);
+    const { online, primary: laptop } = await listOnlineDevices(ctx, args.user_id, now);
+    const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop);
     // A retry is a "continue" typed into the person's session: it runs only
     // under a recovery mode they chose, like every other automatic continue.
     if (!autoRecoveryEnabled(primary)) return { acted: "off" };
@@ -1189,18 +1196,20 @@ export const throttleContinueCheck = internalMutation({
     const writeState = async (extra: Record<string, unknown>) => {
       if (primary) await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, ...extra } });
     };
-    const book = async (at: number, extra: Record<string, unknown> = {}) => {
-      await ctx.scheduler.runAt(at, internal.accountSwitch.throttleContinueCheck, { user_id: args.user_id });
+    const again = { user_id: args.user_id, ...(args.device_id ? { device_id: args.device_id } : {}) };
+    const book = async (at: number, extra: Record<string, unknown> = {}, slot = false) => {
+      await ctx.scheduler.runAt(at, internal.accountSwitch.throttleContinueCheck, { ...again, ...(slot ? { slot } : {}) });
       await writeState({ ...extra, throttle_check_at: at });
     };
     const { blocked, uncapped, skipped } = await listBlockedConversations(ctx, args.user_id, false);
-    const dismissed = await dismissSkippedWorkersAutomatically(ctx, primary, skipped);
+    const dismissed = args.device_id ? 0 : await dismissSkippedWorkersAutomatically(ctx, primary, skipped);
+    const pace = wakePace(await jobLagMs(ctx));
 
     // A staged limit release in flight (continueLimitParks) comes first: the
     // probe's fate decides whether anything else leaves this tick.
     const probe = state.limit_probe;
     if (probe && primary) {
-      // The rows the person's pass staged: a host's parks are its own pass's.
+      // The rows this machine's pass staged: a host's parks are its own pass's.
       const hosts = new Set(online.filter(runsOwnFleet).map((d) => d.device_id));
       const pass = await readRecoveryPass(ctx, args);
       const accounts = primary.codex_accounts;
@@ -1212,21 +1221,31 @@ export const throttleContinueCheck = internalMutation({
       // with this probe can receive its paced continues.
       const staged = probe.staged && new Set(probe.staged);
       const step = limitProbeStep(uncapped.filter((c) =>
-        onClaudeAccount(c) && isPassPark(c, hosts, undefined) && (!staged || staged.has(c._id) || blockedAt(c) > probe.at) &&
-        (c._id === probe.conversation_id || turns.waiting(c, probe.at))), probe, now);
+        onClaudeAccount(c) && isPassPark(c, hosts, args.device_id) && (!staged || staged.has(c._id) || blockedAt(c) > probe.at) &&
+        (c._id === probe.conversation_id || turns.waiting(c, probe.at))), probe, now, pace.batch);
       if (step.step === "reparked") {
         // The account is still spent. The account loop reads the new park
         // against the continue it already recorded (continueHasNewEvidence)
         // and lands on its exhausted branch, booked at the next known reset,
         // or on a switch where one is allowed.
         await writeState({ limit_probe: undefined, throttle_check_at: undefined });
-        await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: args.user_id, due_at: now });
+        await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { ...again, due_at: now });
         return { acted: "probe_reparked", dismissed, probe: probe.conversation_id };
       }
       if (step.step === "settling") {
         const at = now + THROTTLE_CONTINUE_SPACING_MS;
         await book(at);
         return { acted: "probe_settling", dismissed, probe: probe.conversation_id, next_check_at: at };
+      }
+      // All the person's machines take their turn in one line (reserveWake).
+      // A session a person waits for does not stand in it.
+      const inLine = (c?: Doc<"conversations">) => !!c && wakeRank(c) !== 0;
+      if (!args.slot && inLine(step.batch[0])) {
+        const at = await reserveWake(ctx, args.user_id, now, pace.spacing);
+        if (at > now) {
+          await book(at, {}, true);
+          return { acted: "in_line", dismissed, remaining: step.batch.length + step.remaining, next_check_at: at };
+        }
       }
       const res = await insertSwitchCommands(ctx, args.user_id, {
         profile: undefined,
@@ -1239,8 +1258,9 @@ export const throttleContinueCheck = internalMutation({
       });
       await turns.record(ctx, uncapped, step.batch, res);
       if (step.remaining > 0) {
-        const at = now + THROTTLE_CONTINUE_SPACING_MS;
-        await book(at);
+        const slot = inLine(step.next);
+        const at = slot ? await reserveWake(ctx, args.user_id, now + pace.spacing, pace.spacing) : now + pace.spacing;
+        await book(at, {}, slot);
         return { acted: "released", continued: res.messaged + res.restarted, dismissed, remaining: step.remaining, next_check_at: at };
       }
       await writeState({ limit_probe: undefined, throttle_check_at: undefined });
@@ -1251,7 +1271,10 @@ export const throttleContinueCheck = internalMutation({
       // Nothing left to release: fall through to the paced throttle rows.
     }
 
-    const { batch, remaining, waiting, nextDueAt } = pickThrottleContinueBatch(blocked, now, attempts);
+    // The paced throttle rows of every machine are the person's tick's.
+    if (args.device_id) return { acted: "nothing_staged" };
+
+    const { batch, remaining, waiting, nextDueAt } = pickThrottleContinueBatch(blocked, now, attempts, { size: pace.batch });
     if (batch.length === 0) {
       if (nextDueAt !== null) {
         await book(Math.max(nextDueAt, now + 1000));
@@ -1272,7 +1295,7 @@ export const throttleContinueCheck = internalMutation({
     });
     const nextAttempts = appendAttempts(attempts, batch.map((c) => throttleContinueAttemptKey(c._id)), now);
     if (remaining > 0 || waiting > 0) {
-      const at = remaining > 0 ? now + THROTTLE_CONTINUE_SPACING_MS : Math.max(nextDueAt ?? now, now + THROTTLE_CONTINUE_SPACING_MS);
+      const at = remaining > 0 ? now + pace.spacing : Math.max(nextDueAt ?? now, now + pace.spacing);
       await book(at, { attempts: nextAttempts });
       return { acted: "continued", continued: res.messaged + res.restarted, dismissed, remaining, waiting, next_check_at: at };
     }
@@ -1766,7 +1789,8 @@ export const autoSwitchCheck = internalMutation({
         ? c.agent_type !== "codex" || onCodexLogin(c)
         : c.pending_api_error_kind === "auth" && (!c.owner_device_id || c.owner_device_id === primary.device_id));
     // Let the paced batches finish before another pass can replace their probe.
-    if (state.limit_probe && state.throttle_check_at && state.throttle_check_at >= now - THROTTLE_CONTINUE_SPACING_MS) {
+    // Their next tick starts as late as every other job.
+    if (state.limit_probe && state.throttle_check_at && state.throttle_check_at >= now - THROTTLE_CONTINUE_SPACING_MS - ((await jobLagMs(ctx)) ?? 0)) {
       await bookRecheck(Math.max(now, state.throttle_check_at) + THROTTLE_CONTINUE_SPACING_MS);
       return { acted: "probe_settling" };
     }
@@ -2073,11 +2097,7 @@ export const autoSwitchCheck = internalMutation({
       // Same no-switch revive the banner uses: a message where one can
       // reach the session, a restart (pin corrected) where it cannot. Two or
       // more rows go out in stages behind a probe (continueLimitParks).
-      // A host's parks go out together: the staged release behind a probe
-      // (throttleContinueCheck) keeps its bookkeeping on the laptop's row.
-      const res = hostPass
-        ? { ...(await insertSwitchCommands(ctx, args.user_id, { profile: undefined, blocked: resumable, online, primary, continueBlocked: true, now })), probe: null, throttle_check_at: undefined }
-        : await continueLimitParks(ctx, args.user_id, { blocked: resumable, online, primary, now });
+      const res = await continueLimitParks(ctx, args.user_id, { blocked: resumable, online, primary, now, deviceId: args.device_id });
       if (res.probe) state = { ...state, limit_probe: res.probe, throttle_check_at: res.throttle_check_at };
       await recordContinue(resumable, res);
       await recordAction("continue", [AUTO_SWITCH_CONTINUE_KEY], await bookFollowUp(codexLimit.length), buildDecision("continue", activeProfile));
