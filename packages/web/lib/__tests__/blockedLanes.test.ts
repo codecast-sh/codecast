@@ -109,3 +109,39 @@ test("one Continue groups the same account across machines and respects the sele
     { target: undefined, sessions: [sessions[2]] },
   ]);
 });
+
+const live = { expires_at: NOW + 300 * 24 * H };
+const authLane = (device: LaneDevice) =>
+  blockedLanes({ sessions: [{ _id: "a", pending_api_error_kind: "auth" }], executorFor: () => device, pool: [], now: NOW })[0];
+const rented: LaneDevice = {
+  device_id: "rented", label: "Rented Mac", is_remote: false, online: true,
+  profiles: [
+    { name: "pool-spent", email: "spent@x.com", usage: spent(20), setup_token: live },
+    { name: "pool-room", email: "room@x.com", usage: room(33), setup_token: live },
+  ],
+};
+
+test("a machine on no account moves its sessions to an account it holds, and asks for no sign-in", () => {
+  const lane = authLane(rented);
+  expect(lane.state).toBe("switch");
+  expect(lane.accounts.map((a) => a.email)).toEqual(["room@x.com"]);
+  expect(lane.signInOn).toBeUndefined();
+});
+
+test("a machine on no account whose accounts are all spent waits for the first reset", () => {
+  const lane = authLane({ ...rented, profiles: rented.profiles.slice(0, 1) });
+  expect([lane.state, lane.resumesOn, lane.signInOn]).toEqual(["wait", "spent@x.com", undefined]);
+});
+
+test("a dead login moves to another account, and asks for a sign-in only when there is none", () => {
+  const dead = { name: "me", email: "me@x.com", login_expired_at: NOW - H };
+  const mac: LaneDevice = { ...rented, active_email: "me@x.com", profiles: [dead, ...rented.profiles] };
+  expect([authLane(mac).state, authLane(mac).signInOn]).toEqual(["switch", undefined]);
+  expect(authLane({ ...mac, profiles: [dead] }).signInOn?.device_id).toBe("rented");
+  expect(authLane({ ...rented, profiles: [] }).signInOn?.device_id).toBe("rented");
+});
+
+test("an account with a live token is continued, never signed in again", () => {
+  const mac: LaneDevice = { ...rented, active_email: "room@x.com" };
+  expect([authLane(mac).state, authLane(mac).signInOn]).toEqual(["continue", undefined]);
+});

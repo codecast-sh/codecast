@@ -6,7 +6,7 @@
 // The banner draws one lane per group of machines that share an inventory, and
 // each lane says what will happen there: continue, switch, or wait for a reset
 // (with the account that would end the wait, when one is kept off them).
-import { fleetAccount, isFleetProfile, isUsageExhausted, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { claudeSignedOut, fleetAccount, isFleetProfile, isUsageExhausted, profileHasSetupToken, profileNeedsSignIn, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { exhaustedLabel, fallbackProfiles, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
 
 export type LaneProfile = {
@@ -57,11 +57,14 @@ export type BlockedLane = {
   heldAccounts: number;
   /**
    * continue: a continue can work on the account they run now.
-   * switch: that account is spent and another one here has room.
+   * switch: that account is spent or signed out, or they run on none, and
+   *   another one here has room.
    * wait: every account these machines can use is spent.
    * offline: no machine can act on them until their owner is back.
    */
   state: "continue" | "switch" | "wait" | "offline";
+  /** The machine to sign in on, when these sessions stopped on its login and no account it holds can take them. */
+  signInOn?: LaneDevice;
   /** Accounts to move to, ranked by room; `missingOn` names lane machines without it. */
   accounts: LaneAccount[];
   /** Saved accounts that cannot take the sessions, with why. */
@@ -162,8 +165,17 @@ export function blockedLanes(input: {
 
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
     const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models));
+    // Nothing can continue on a machine that runs on no account, or on one whose login is dead.
+    const fleetProfileOf = (d: LaneDevice) => d.profiles.find((p) => isFleetProfile(p, d, now));
+    const signedOut = devices.length > 0 && devices.every((d) => claudeSignedOut(d, now) || profileNeedsSignIn(fleetProfileOf(d), now));
+    const holdsUsable = devices.some((d) => d.profiles.some((p) => usableOn(d, p, now)));
+    const mustMove = signedOut ? holdsUsable : limitOnly && fleetSpent;
     const state: BlockedLane["state"] =
-      devices.length === 0 ? "offline" : !limitOnly || !fleetSpent ? "continue" : accounts.length > 0 ? "switch" : "wait";
+      devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
+    // A live setup token carries the account whatever became of its login, so a restart is the cure there.
+    const signInOn = state === "continue" && g.sessions.some((s) => s.pending_api_error_kind === "auth")
+      ? devices.find((d) => !d.is_remote && !profileHasSetupToken(fleetProfileOf(d), now))
+      : undefined;
 
     // The wait ends at the first reset of any account these machines can run.
     let resumesAt: number | undefined;
@@ -210,6 +222,7 @@ export function blockedLanes(input: {
       fleetUsage,
       heldAccounts,
       state,
+      signInOn,
       accounts,
       unavailable: [...unavailable],
       resumesAt,

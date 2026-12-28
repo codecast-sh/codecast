@@ -88,6 +88,7 @@ export interface CcProfileMeta {
   // Pooled copy: ccPool.ts
   pool_share_id?: string;
   pool_contributor?: string;
+  pool_own?: boolean; // the machine's owner put this account in the pool, so it is theirs and not a colleague's
   pool_hidden?: boolean; pool_label?: string; // whether the sharer hides the login from this person, and the name the copy goes by then (poolDisplay.ts)
   active: boolean;
 }
@@ -1448,9 +1449,9 @@ function fleetLaunchFile(): string {
   return path.join(defaultConfigDir(), "cc-fleet.env");
 }
 
-/** This machine holds at least one copy from an account pool (ccPool.ts). */
-function holdsPoolCopies(): boolean {
-  return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+/** This machine holds at least one copy from an account pool (ccPool.ts), or with `ownOnly` one of its owner's own accounts. */
+function holdsPoolCopies(ownOnly = false): boolean {
+  return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id && (!ownOnly || !!m.pool_own));
 }
 
 /** A cloud host holding pool copies (ccPool.ts, accountPool.deviceMayHold). */
@@ -1624,14 +1625,16 @@ export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?:
   const recorded = isRemoteDevice() ? readLaunchRecord()?.profile : undefined;
   const name = launchProfileName(now) ?? (isRemoteDevice() ? undefined : activeProfileName());
   if (!name) {
-    // A teammate's user on a team machine, signed into no Claude account of
-    // its own and holding pool copies, starts on the pool as a host does
-    // rather than waiting for someone to sign it in. Only there: team copies
-    // reach every teammate's laptop too, and a laptop whose login read fails
-    // once must never move onto a colleague's account.
+    // A machine signed into no Claude account of its own starts on the pool
+    // rather than waiting for someone to sign it in. On a team machine any copy
+    // will do. Elsewhere only the owner's own accounts: team copies reach every
+    // teammate's laptop too, and it must never move onto a colleague's account.
+    // The read is strict, so a keychain that cannot answer (it throws) is not
+    // taken for a machine with no login.
     if (!isRemoteDevice()) {
       const teamMachine = opts.teamMachine ?? !!teamHostHeartbeat();
-      if (!(teamMachine && holdsPoolCopies() && !(await readActiveCredentialAsync()))) return null;
+      if (!holdsPoolCopies(!teamMachine) || (await readActiveCredentialAsync(true))) return null;
+      if (!teamMachine) return startOnOwnPool(now);
     }
     const copy = recorded ? poolCopyForAccount(recorded) : null;
     if (copy) {
@@ -1665,6 +1668,16 @@ export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?:
     if (moved) return moved;
     return `cannot carry "${name}": ${err instanceof Error ? err.message : String(err)}`;
   }
+}
+
+/** Start a signed-out machine on one of its owner's own pooled accounts. A
+ *  spent one still beats none: its sessions park on a limit that names a reset,
+ *  where a machine on no account stops each of them on "Not logged in". */
+async function startOnOwnPool(now: number): Promise<string> {
+  const failures: string[] = [];
+  const state = await moveFleetToFallback(undefined, now, { orSpent: true, ownOnly: true, failures });
+  if (state) return `started the ${describeFleetWrite(state)} from its owner's pool`;
+  return `cannot start on its owner's pool: ${failures[0] ?? "no pooled account of theirs can carry sessions"}`;
 }
 
 /** The fleet's account can never carry a session again until a person signs
@@ -1704,16 +1717,18 @@ function withLaunchFacts<P extends { name: string; uuid?: string; email?: string
 
 /** Fleet onto auto-switch's pick besides `leaving`, else null. With `orSpent`,
  *  accounts at their limit come after those with room, soonest reset first
- *  (an unknown reset last), as chooseLaunchAccount ranks them for a launch. */
+ *  (an unknown reset last), as chooseLaunchAccount ranks them for a launch.
+ *  `ownOnly` keeps to pool copies of the owner's own accounts; `failures`
+ *  collects why each account tried could not carry. */
 export async function moveFleetToFallback(
   leaving: string | undefined,
   now: number,
-  opts: { orSpent?: boolean } = {},
+  opts: { orSpent?: boolean; ownOnly?: boolean; failures?: string[] } = {},
 ): Promise<FleetState | null> {
   const { accounts: usage } = readUsageCache();
   const others = listProfiles()
     // A host's fleet carries only its pool copies (fleetStoreEnabled).
-    .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id))
+    .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id) && (!opts.ownOnly || !!p.pool_own))
     .map((p) => withLaunchFacts(p, usage));
   const leavingEmail = leaving ? readProfileIndex().profiles[leaving]?.email : undefined;
   const withRoom = fallbackProfiles(others, leavingEmail, now);
@@ -1725,8 +1740,9 @@ export async function moveFleetToFallback(
   for (const candidate of [...withRoom, ...spent]) {
     try {
       return await putFleetOn(candidate.name, now);
-    } catch {
+    } catch (err) {
       // This one cannot carry either (its login lapsed since the last probe): try the next.
+      opts.failures?.push(err instanceof Error ? err.message : String(err));
     }
   }
   return null;

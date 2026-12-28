@@ -55,6 +55,8 @@ export interface PoolState {
     email: string;
     name: string;
     contributor_name: string;
+    /** The machine's owner put this account in the pool. */
+    own?: boolean;
     /** Whether this person may not read the sharer's login, and the label that stands for the copy then. */
     hidden?: boolean;
     label?: string;
@@ -109,17 +111,17 @@ function freeName(base: string, shareId: string): string {
   throw new Error(`no free profile name for ${base}`);
 }
 
-/** What the index keeps of how a copy is shown: whether its sharer's login is theirs to hide, and the label then. */
-const poolDisplayMeta = (copy: PoolState["copies"][number]) => ({ ...(copy.hidden !== undefined ? { pool_hidden: copy.hidden } : {}), ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) });
+/** What the index keeps of whose account a copy is and how it is shown: whether its sharer's login is theirs to hide, and the label then. */
+const poolDisplayMeta = (copy: PoolState["copies"][number]) => ({ ...(copy.own !== undefined ? { pool_own: copy.own } : {}), ...(copy.hidden !== undefined ? { pool_hidden: copy.hidden } : {}), ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) });
 
 /** A copy already installed takes the server's word on whether its sharer hides the login, so a sharer who turns the
  *  setting on or off reaches the profile without a new token. */
 function refreshPoolDisplay(name: string, copy: PoolState["copies"][number]): void {
   const index = readProfileIndex();
   const meta = index.profiles[name];
-  if (!meta || copy.hidden === undefined) return;
-  const next = { ...meta, pool_contributor: copy.contributor_name, pool_hidden: copy.hidden, ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) };
-  if (!copy.hidden || !copy.label) delete next.pool_label;
+  if (!meta || (copy.hidden === undefined && copy.own === undefined)) return;
+  const next = { ...meta, pool_contributor: copy.contributor_name, ...poolDisplayMeta(copy) };
+  if (copy.hidden !== undefined && (!copy.hidden || !copy.label)) delete next.pool_label;
   if (JSON.stringify(next) === JSON.stringify(meta)) return;
   index.profiles[name] = next;
   writeProfileIndex(index);
