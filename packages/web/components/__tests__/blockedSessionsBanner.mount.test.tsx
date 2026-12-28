@@ -143,6 +143,14 @@ test("a session signed out on another Mac continues on an account that Mac holds
     expect(host.textContent).toContain("Sign in as");
     expect(host.textContent).not.toContain("laptop@example.com");
   });
+  // Its login died with room left and its only other account is spent: the sign-in, and the spent account by name.
+  const dead = { name: "me", email: "me@example.com", login_expired_at: now - 1000, usage: { fetched_at: now, weekly: { percent: 10, resets_at: now + 3600000 } } };
+  const spentCopy = { ...rented.profiles[0], usage: { fetched_at: now, weekly: { percent: 100, resets_at: now + 3600000 } } };
+  await withBanner([laptop, { ...rented, active_email: "me@example.com", profiles: [dead, spentCopy] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as me@example.com");
+    expect(host.textContent).toContain("bea used up");
+    expect(host.textContent).not.toContain("me used up");
+  });
   // With that Mac offline, signing in on the laptop would not bring its login back.
   await withBanner([laptop, { ...rented, online: false }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
     expect(host.textContent).not.toContain("Sign in as");

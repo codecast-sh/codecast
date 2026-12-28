@@ -1715,9 +1715,9 @@ function withLaunchFacts<P extends { name: string; uuid?: string; email?: string
   return { ...p, usage: usage[p.uuid || p.email || ""], setup_token: accountTokenInfo(p.name) };
 }
 
-/** A machine signed into no login of its own, which is not a team machine, runs
- *  on its owner's accounts alone, however it came to move. So does one whose
- *  keychain cannot say. */
+/** The daemon moves a machine with no login of its own, unless it is a team
+ *  machine, onto its owner's accounts alone, and one whose keychain cannot say.
+ *  A switch the server sends (switchFleetTo) is not checked here. */
 async function ownAccountsOnly(teamMachine = !!teamHostHeartbeat()): Promise<boolean> {
   if (isRemoteDevice() || teamMachine) return false;
   return !credentialHealth(await readActiveCredentialAsync(true).catch(() => null)).usable;

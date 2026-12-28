@@ -53,8 +53,8 @@ export type BlockedLane = {
   /** The accounts these machines run now. */
   fleetEmails: string[];
   fleetUsage?: CcUsage;
-  /** How many accounts these machines can run at all. */
-  heldAccounts: number;
+  /** The accounts these machines can run at all, spent or not. */
+  heldAccounts: string[];
   /**
    * continue: a continue can work on the account they run now.
    * switch: that account is spent or signed out, or they run on none, and
@@ -63,8 +63,9 @@ export type BlockedLane = {
    * offline: no machine can act on them until their owner is back.
    */
   state: "continue" | "switch" | "wait" | "offline";
-  /** The machine whose login stopped sessions here, and those sessions. Set only
-   *  while they would continue on that login: a switch or a wait needs no sign-in. */
+  /** The machine whose login stopped sessions here, and those sessions. Set while
+   *  they would continue on that login, or wait although its account has room:
+   *  then signing in brings them back before the reset. A switch needs none. */
   signIn?: { device: LaneDevice; sessionIds: string[] };
   /** Accounts to move to, ranked by room; `missingOn` names lane machines without it. */
   accounts: LaneAccount[];
@@ -209,9 +210,14 @@ export function blockedLanes<S extends LaneSession>(input: {
       devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const loginOf = (s: S) => (s.pending_api_error_kind === "auth" ? input.loginMachineFor(s) : undefined);
-    const signInDevice = state === "continue"
-      ? g.sessions.map(loginOf).find((d) => !!d && !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)))
-      : undefined;
+    // The dead login's account, unless its last reading was spent or its organization refuses it.
+    const deadWithRoom = (d: LaneDevice) => {
+      const own = fleetProfilesOf(d);
+      return own.some((p) => profileNeedsSignIn(p, now)) && !own.some((p) => p.access_refused_at || isUsageExhausted(p.usage, now, models));
+    };
+    const signInHelps = (d: LaneDevice) =>
+      state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && deadWithRoom(d);
+    const signInDevice = g.sessions.map(loginOf).find((d) => !!d && signInHelps(d));
     const signIn = signInDevice && {
       device: signInDevice,
       sessionIds: g.sessions.filter((s) => loginOf(s)?.device_id === signInDevice.device_id).map((s) => s._id),
@@ -252,7 +258,7 @@ export function blockedLanes<S extends LaneSession>(input: {
       }
     }
 
-    const heldAccounts = new Set(devices.flatMap((d) => d.profiles.filter((p) => usableOn(d, p, now)).map((p) => emailKey(p.email) || p.name))).size;
+    const heldAccounts = [...new Set(devices.flatMap((d) => d.profiles.filter((p) => usableOn(d, p, now)).map((p) => emailKey(p.email) || p.name)))];
     lanes.push({
       key,
       label: laneLabel(devices),

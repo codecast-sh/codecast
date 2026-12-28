@@ -60,7 +60,7 @@ test("line hosts with only spent pool accounts wait, say when, and name the kept
   expect(lane.state).toBe("wait");
   expect(lane.label).toBe("2 line hosts");
   expect(lane.sessionIds).toEqual(["a", "b"]);
-  expect(lane.heldAccounts).toBe(3);
+  expect(lane.heldAccounts).toHaveLength(3);
   expect(lane.resumesOn).toBe("claude6@x.com");
   expect(lane.resumesAt).toBe(NOW + 72 * H);
   // Freshest first; the account the line hosts refuse is never offered there.
@@ -168,4 +168,15 @@ test("a sign-in is offered only on the machine whose login stopped the session",
   // A remote runs the laptop's pushed login, unless it is on a fleet store of its own.
   expect(signInFor("remote", [remote])).toBe("mac");
   expect(signInFor("remote", [{ ...remote, online: false, fleet_store: true }])).toBeUndefined();
+});
+
+test("a wait on spent accounts still offers the sign-in when the dead login's own account has room", () => {
+  const spentCopy = rented.profiles[0];
+  const withLogin = (me: object) =>
+    authLane({ ...rented, active_email: "me@x.com", profiles: [{ name: "me", email: "me@x.com", login_expired_at: NOW - H, ...me }, spentCopy] });
+  for (const lane of [withLogin({ usage: room(10) }), withLogin({})]) {
+    expect([lane.state, lane.heldAccounts, lane.resumesOn, lane.signIn?.sessionIds]).toEqual(["wait", ["spent@x.com"], "spent@x.com", ["a"]]);
+  }
+  expect(withLogin({ usage: spent(50) }).signIn).toBeUndefined();
+  expect(withLogin({ usage: room(10), access_refused_at: NOW - H }).signIn).toBeUndefined();
 });
