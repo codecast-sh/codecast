@@ -114,11 +114,13 @@ if(document.body)watch();else document.addEventListener("DOMContentLoaded",watch
 window.addEventListener("load",report);window.addEventListener("resize",report);
 })();`;
 
-const BOOTSTRAP = `<style id="cc-page-theme">${DEFAULT_CSS}</style><script>${BOOT_SCRIPT}</script>`;
+const bootstrap = (css: string) => `<style id="cc-page-theme">${css}</style><script>${BOOT_SCRIPT}</script>`;
 
-/** Insert the theme bootstrap at the start of <head>, so the page's own styles come after it. */
-export function injectPageTheme(html: string): string {
+/** Insert the theme bootstrap at the start of <head>, so the page's own styles come after it. `tokens` are the colours
+ *  it first paints with, when the host already knows them. */
+export function injectPageTheme(html: string, tokens?: PageThemeTokens): string {
   if (html.includes('id="cc-page-theme"')) return html;
+  const BOOTSTRAP = bootstrap(tokens ? `:root{${declarations(tokens)}}` : DEFAULT_CSS);
   const head = /<head(?:\s[^>]*)?>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + BOOTSTRAP + html.slice(head.index + head[0].length);
   const root = /<html(?:\s[^>]*)?>/i.exec(html);

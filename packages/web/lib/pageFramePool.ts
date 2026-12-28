@@ -101,12 +101,24 @@ export function frameKey(src: string, version: number | undefined): string | nul
   return version ? `${src.replace(/&r=v\d+/, "")}#v${version}` : null;
 }
 
-/** A page frame element for `src`. */
-export function makePageFrame(src: string): HTMLIFrameElement {
+/** What a pooled frame holds: a page at an address, or a document of our own making (a live canvas). */
+export type FrameContent = { src: string } | { srcDoc: string };
+
+/** The attributes a frame of either kind is made with, whether React renders it or the pool does. */
+export function frameAttributes(content: FrameContent): { className: string; sandbox: string } {
+  return "src" in content
+    ? { className: "page-embed__frame block h-full w-full", sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox" }
+    : { className: "block h-full w-full border-0", sandbox: "allow-scripts" };
+}
+
+/** A frame element for `content`. */
+export function makePageFrame(content: FrameContent): HTMLIFrameElement {
   const f = document.createElement("iframe");
-  f.className = "page-embed__frame block h-full w-full";
-  f.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
-  f.src = src;
+  const { className, sandbox } = frameAttributes(content);
+  f.className = className;
+  f.setAttribute("sandbox", sandbox);
+  if ("src" in content) f.src = content.src;
+  else f.srcdoc = content.srcDoc;
   return f;
 }
 
@@ -153,7 +165,7 @@ export function preloadFrame(src: string, key: string | null, width: number) {
   if (parkedFor(key)) return;
   for (const e of live.values()) if (e.key === key) return;
   listen();
-  const frame = makePageFrame(src);
+  const frame = makePageFrame({ src });
   const entry = track(frame, key);
   // The width it will show at, so the page lays out once.
   frame.style.width = `${Math.round(width)}px`;
