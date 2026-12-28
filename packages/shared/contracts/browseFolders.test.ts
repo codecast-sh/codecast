@@ -21,6 +21,10 @@ describe("parseBrowseFoldersArgs", () => {
     for (const v of bad) expect(parseBrowseFoldersArgs(typeof v === "object" && v !== null ? JSON.stringify(v) : v), JSON.stringify(v)).toBeNull();
     for (const v of bad) expect(parseBrowseFoldersArgs(v), JSON.stringify(v)).toBeNull();
   });
+  test("a string far beyond what two shapes need is refused unparsed", () => {
+    expect(parseBrowseFoldersArgs(`{"op":"find","q":"a"}${" ".repeat(BROWSE_PATH_MAX + 100)}`)).toBeNull();
+    expect(parseBrowseFoldersArgs(`{"op":"find","q":"a"}   `)).not.toBeNull();
+  });
   test("the limits themselves are accepted", () => {
     expect(parseBrowseFoldersArgs({ op: "dirs", path: "/".repeat(BROWSE_PATH_MAX) })).not.toBeNull();
     expect(parseBrowseFoldersArgs({ op: "find", q: "a".repeat(BROWSE_QUERY_MAX) })).not.toBeNull();
@@ -41,6 +45,11 @@ describe("answers", () => {
     expect(readBrowseListing({ home: "/h", path: "/h", exists: "yes", dirs: [] })).toBeNull();
     expect(readBrowseListing({ home: "/h", path: "/h", exists: true, dirs: [{ name: "a" }] })).toBeNull();
     expect(readBrowseListing({ home: "/h", path: "/h", exists: true })).toBeNull();
+    expect(readBrowseListing({ home: "/h", path: "/h", exists: true, dirs: [{ name: "a", path: "/h/a", repo: "yes" }] })).toBeNull();
+    expect(readBrowseListing({ home: "/h", path: "/h", exists: true, dirs: [{ name: "a", path: "/h/a", repo: false, checkout: 3 }] })).toBeNull();
+    expect(readBrowseListing({ home: 5, path: "/h", exists: true, dirs: [] })).toBeNull();
+    expect(readBrowseListing({ path: "/h", exists: true, dirs: [] })).toBeNull();
+    expect(readBrowseFound({ home: 5, dirs: [] })).toBeNull();
     expect(readBrowseFound({ dirs: [] })).toBeNull();
     expect(readBrowseFound(null)).toBeNull();
   });

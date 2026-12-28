@@ -50,12 +50,16 @@ describe("browse_folders on the daemon", () => {
   });
   test("bad arguments and a relative path are errors that name no path", async () => {
     const secret = "very-private-client-folder";
-    for (const raw of [undefined, "x", JSON.stringify({ op: "mkdir", path: `/${secret}` }), JSON.stringify({ op: "dirs", path: secret }), JSON.stringify({ op: "dirs", path: `/${secret}`, extra: 1 })]) {
+    for (const raw of [undefined, "x", JSON.stringify({ op: "mkdir", path: `/${secret}` }), JSON.stringify({ op: "dirs", path: `/${secret}`, extra: 1 })]) {
       const out = await runBrowseFolders(raw, depsFor(os.tmpdir()));
       expect(out.result).toBeUndefined();
-      expect(out.error).toBeString();
+      expect(out.error).toBe("browse_folders needs op dirs with a path, or op find with a text");
       expect(out.error).not.toContain(secret);
     }
+  });
+  test("a relative path is refused by the listing itself, with a message that names no path", async () => {
+    const out = await runBrowseFolders(JSON.stringify({ op: "dirs", path: "private-relative-name" }), depsFor(os.tmpdir()));
+    expect(out).toEqual({ error: "path must be absolute or ~-relative" });
   });
   test("a listing that throws is an error that carries neither the message nor the path", async () => {
     const out = await runBrowseFolders(JSON.stringify({ op: "dirs", path: "/private/place" }), { home: () => "/h", dirs: async () => { throw new Error("EACCES /private/place"); }, find: async () => [] });

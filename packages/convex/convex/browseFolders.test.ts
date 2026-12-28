@@ -1,6 +1,6 @@
 // The new-session picker listing the folders of another of the viewer's machines. A folder list never reaches the
 // server otherwise and daemon_commands rows are never deleted, so the row is blanked a minute after it was asked.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -9,6 +9,7 @@ import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { presentToken } from "@platform/auth/convex";
 import { BROWSE_ROW_TTL_MS } from "@codecast/shared/contracts/browseFolders";
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 
 setDefaultTimeout(120_000);
 const PATH = "/home/ann/clients/private-name";
@@ -174,5 +175,26 @@ describe("a minute after it was asked", () => {
     await w.t.mutation(internal.users.blankBrowseFolders, { command_id: other });
     expect((await w.rows())[0]).toMatchObject({ args: "{}" });
     expect((await w.rows())[0].executed_at).toBeUndefined();
+  });
+  test("every other kind of command keeps the answer it is given, even a second one and a big one", async () => {
+    const w = await world();
+    const other = await w.t.run(async (ctx) => ctx.db.insert("daemon_commands", { user_id: w.ann, command: "config_read", args: "{}", created_at: 1 } as any));
+    await w.report(other, { result: "x".repeat(300 * 1024) });
+    expect((await w.rows())[0].result).toHaveLength(300 * 1024);
+    await w.report(other, { result: "again" });
+    expect((await w.rows())[0].result).toBe("again");
+  });
+  test("a row nobody blanked is closed without its args by a heartbeat once it is past the command TTL", async () => {
+    const w = await world();
+    const stale = (await ask(w)).command_id;
+    await w.t.run(async (ctx) => { await ctx.db.insert("api_tokens", { user_id: w.ann, token_hash: await hashToken("beat-token"), name: "cli", created_at: 1, last_used_at: 1 } as any); });
+    // Five minutes and more go by without the blanking running or the daemon taking the row.
+    setSystemTime(new Date(Date.now() + DAEMON_COMMAND_TTL_MS + 10_000));
+    try {
+      await w.t.mutation(api.users.daemonHeartbeat, { api_token: "beat-token", version: "1.1.376", platform: "linux", pid: 1, device_id: "here" } as any);
+    } finally { setSystemTime(); }
+    const row = (await w.rows()).find((r) => r._id === stale)!;
+    expect(row.args).toBeUndefined();
+    expect(row.error).toBe("expired_ttl");
   });
 });
