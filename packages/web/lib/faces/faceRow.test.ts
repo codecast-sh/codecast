@@ -581,6 +581,31 @@ describe("the card", () => {
     expect(listening.card.kind).toBe("ring-in");
   });
 
+  test("we call each other at once: once they sit in the room my ring to them is answered, whatever the rows say", () => {
+    const rings = {
+      incoming: [{ from_user: ANN, room_key: DM_ANN, from_name: "Ann" }],
+      outgoing: [{ to_user: ANN, room_key: DM_ANN, to_name: "Ann", status: "ringing" }],
+    };
+    const reports = [
+      { occupancy: { [DM_ANN]: [seat(ANN)] } },
+      { liveRooms: [{ room_key: DM_ANN, members: [seat(ANN)] }] },
+      { roster: [member(ME, "Me"), member(ANN, "Ann", { in_room_key: DM_ANN })] },
+    ];
+    for (const phase of ["ringing_out", "connecting", "connected"]) {
+      for (const seated of reports) {
+        const row = deriveFaceRow(input({ call: call(DM_ANN, { phase }), rings, ...seated }), null);
+        expect(row.card.kind).toBe("live");
+        expect(states(row)[ANN]).toBe("live-with-me");
+      }
+    }
+    // Seated in some other room, they are still being rung into mine.
+    const elsewhere = deriveFaceRow(
+      input({ call: call(DM_ANN), occupancy: { [DM_BOB]: [seat(ANN)] }, rings: { ...rings, incoming: [] } }),
+      null,
+    );
+    expect(elsewhere.card.kind).toBe("ring-out");
+  });
+
   test("ringing from inside the room: the card is the ring out until somebody is seated, then live", () => {
     const alone = { call: call(DM_ANN), occupancy: { [DM_ANN]: [seat(ME)] } };
     const ring = (status: string) => ({ incoming: [], outgoing: [{ to_user: ANN, room_key: DM_ANN, to_name: "Ann", status }] });
