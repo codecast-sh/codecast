@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { compareMachineChips, deviceDisplayName, deviceKindLabel, deviceOwnName, distinctDeviceNames, listedDeviceNames, isCloudAssignedHostname, isRemoteHost } from "./deviceName";
+import { compareMachineChips, deviceDisplayName, deviceKindLabel, deviceOwnName, distinctDeviceNames, listedDeviceNames, machinePools, nextPoolHostName, isCloudAssignedHostname, isRemoteHost } from "./deviceName";
 
 describe("deviceDisplayName", () => {
   it("shows a laptop by its hostname without the OS prefix and .local", () => {
@@ -18,13 +18,15 @@ describe("deviceDisplayName", () => {
   it("shows a name a person set ahead of the cloud host's name and the hostname", () => {
     const host = { label: "Linux - ip-172-31-34-114", platform: "linux", is_remote: true, cloud_host: { name: "union-line-1" } };
     expect(deviceDisplayName({ ...host, display_name: "Work box" })).toBe("Work box");
-    expect(deviceDisplayName({ ...host, display_name: "  " })).toBe("union-line-1");
+    expect(deviceDisplayName({ ...host, display_name: "  " })).toBe("Union Line 1");
     expect(deviceDisplayName({ label: "macOS - MacBook-Pro-4.local", platform: "darwin", display_name: "Desk" })).toBe("Desk");
   });
 
   it("names a cloud host by its own name when its laptop reports one, so eight hosts read apart", () => {
     const host = { label: "Linux - ip-172-31-34-114", platform: "linux", is_remote: true };
-    expect(deviceDisplayName({ ...host, cloud_host: { name: "union-line-1" } })).toBe("union-line-1");
+    expect(deviceDisplayName({ ...host, cloud_host: { name: "union-line-1" } })).toBe("Union Line 1");
+    expect(deviceDisplayName({ ...host, cloud_host: { name: "codecast-ci-2" } })).toBe("Codecast CI 2");
+    expect(deviceDisplayName({ ...host, cloud_host: { name: "codecast-linux-24c732" } })).toBe("codecast-linux-24c732");
     expect(deviceDisplayName({ ...host, cloud_host: { name: "  " } })).toBe("Cloud Linux");
     expect(deviceDisplayName({ ...host, cloud_host: null })).toBe("Cloud Linux");
   });
@@ -131,7 +133,7 @@ describe("deviceOwnName", () => {
   it("a name that is the machine's own comes back as shown", () => {
     expect(deviceOwnName({ label: "macOS - Mac-mini", platform: "darwin", is_remote: true })).toBe("Mac-mini");
     expect(deviceOwnName({ label: "macOS - mini.corp.internal", platform: "darwin", is_remote: true })).toBe("mini");
-    expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux", is_remote: true, cloud_host: { name: "union-line-1" } })).toBe("union-line-1");
+    expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux", is_remote: true, cloud_host: { name: "union-line-1" } })).toBe("Union Line 1");
     expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux", display_name: "Work box" })).toBe("Work box");
   });
 
@@ -139,5 +141,35 @@ describe("deviceOwnName", () => {
     expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux", is_remote: true })).toBeUndefined();
     expect(deviceOwnName({ label: "Linux - ip-10-0-0-9", platform: "linux" })).toBeUndefined();
     expect(deviceOwnName({ label: "macOS - 6f1c2a3b-1234-5678-9abc-def012345678", platform: "darwin", is_remote: true })).toBeUndefined();
+  });
+});
+
+describe("machine pools", () => {
+  const m = (device_id: string, name: string, over: object = {}) => ({ device_id, label: "Linux - ip-10-0-0-9", platform: "linux", is_remote: true, display_name: name, ...over });
+
+  it("numbers the next machine past every known one, in either spelling", () => {
+    expect(nextPoolHostName("codecast-worker", [])).toBe("codecast-worker-1");
+    expect(nextPoolHostName("codecast-worker", ["Codecast Worker 8", "codecast-worker-4", "codecast-browser", "codecast-worker-x", null])).toBe("codecast-worker-9");
+    expect(nextPoolHostName("union-mac", ["Union Mac 1 Intern", "Union Machine 7"])).toBe("union-mac-2");
+  });
+
+  it("files each machine by its numbered name, in number order", () => {
+    const { computers, pools } = machinePools([
+      m("w10", "Codecast Worker 10"), m("w2", "Codecast Worker 2"),
+      m("new", "", { cloud_host: { name: "codecast-worker-11" } }),
+      m("mac", "Ashot Main Mac", { is_remote: false, platform: "darwin", label: "macOS - MacBook-Pro" }),
+      m("i", "Union Mac 1 Intern", { is_remote: false }), m("a", "Union Mac 1 Admin", { is_remote: false }),
+    ]);
+    expect(computers.map((d) => d.device_id)).toEqual(["mac"]);
+    expect(pools.map((p) => [p.name, p.machines.map((d) => d.device_id)])).toEqual([["Codecast Worker", ["w2", "w10", "new"]], ["Union Mac", ["a", "i"]]]);
+  });
+
+  it("a short-lived CI machine joins its repository's pool, and a lone numbered laptop stays a computer", () => {
+    const { computers, pools } = machinePools([
+      m("ci1", "Codecast CI 1", { reserved_for: "ci: acme/app pool (pl-1)" }), m("spot", "", { reserved_for: "ci: acme/app pool" }),
+      m("other", "", { reserved_for: "ci: acme/site pool" }), m("box", ""), m("mbp", "MacBook Pro 2", { is_remote: false, platform: "darwin", label: "macOS - MacBook-Pro-2" }),
+    ]);
+    expect(computers.map((d) => d.device_id)).toEqual(["mbp"]);
+    expect(Object.fromEntries(pools.map((p) => [p.name, p.machines.map((d) => d.device_id).sort()]))).toEqual({ CI: ["other"], Cloud: ["box"], "Codecast CI": ["ci1", "spot"] });
   });
 });

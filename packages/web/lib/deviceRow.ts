@@ -18,6 +18,8 @@ export type Device = {
   is_remote: boolean;
   /** A cloud host running line work (convex ccSwitchAhead.hostsLineWork). */
   line_host?: boolean;
+  /** Shared machines carry their classification without their reservation notes. */
+  infrastructure?: boolean;
   local_project_roots: string[];
   /** Teams this machine is open to (Settings > Machines); teammates there may
    *  start sessions on it. Empty or absent = private. */
@@ -97,6 +99,8 @@ export type Device = {
   cloud_autoscale?: import("@codecast/shared/contracts").CloudAutoscale;
   /** What keeps this machine from reading a cloud agent provider (its heartbeat): it is not connected to that one. */
   cloud_agent_blocks?: import("@codecast/shared/contracts").CloudAgentSetupBlock[];
+  /** The agent CLIs this machine has (AgentClientId). Unset: not known. */
+  agent_clis?: string[];
   tailnet?: import("@codecast/shared/contracts/peerTransport").PeerTailnet;
   direct_links_off?: boolean;
   /** Claude provider profiles this machine reports (ids and models only), and the name, icon and color a person gave each. */

@@ -544,6 +544,21 @@ describe("requestBrowserSync / commandOutcome — a cloud session asks its lapto
   const ask = (db: any, extra: Record<string, any> = {}, who: any = user) =>
     (requestBrowserSync as any)._handler(ctx(db, who), { device_id: "box", cdp_port: 37121, origin: "https://github.com", ...extra });
 
+  test("the host manager wins over a newer unrelated laptop, with explicit override", async () => {
+    const db = fixture([{ _id: "dev_recent", user_id: user, device_id: "recent", is_remote: false, last_seen: Date.now() + 1000 }]);
+    await db.patch("dev_host", { cloud_host: { managed_by: "mac" } });
+    expect((await ask(db)).device_id).toBe("mac");
+    expect(db._inserted[0].doc.target_device_id).toBe("mac");
+    expect((await ask(db, { via_device_id: "recent" })).device_id).toBe("recent");
+  });
+  test("an unavailable or foreign manager never falls back to another account source", async () => {
+    for (const manager of ["missing", "theirs", "box"]) {
+      const db = fixture();
+      await db.patch("dev_host", { cloud_host: { managed_by: manager } });
+      await expect(ask(db)).rejects.toThrow("is not one of your online laptops");
+      expect(db._inserted.length).toBe(0);
+    }
+  });
   test("inserts exactly one targeted row whose args hold only the host id, port, origin and flag", async () => {
     const db = fixture();
     const r = await ask(db);
