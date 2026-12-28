@@ -240,6 +240,15 @@ describe("mobile principal outbox binding", () => {
     expect(authSource).not.toMatch(/lastTrustedSubject\.current !== trustedSubject\) \{\s*\n\s*clearProtectedInboxMemory/);
   });
 
+  // A clear leaves the store reading as still loading. Nothing else marks it
+  // ready before the next launch, so a new account's inbox sat on placeholders.
+  test("persistence starts again for the account that signed in, after the old cache is purged", () => {
+    const purge = authSource.indexOf("purgeLocalCache({ keepPendingInputFor: trustedPrincipalId })");
+    const reboot = authSource.indexOf("if (memoryPrincipal.current === trustedPrincipalId) rebootPersistence({ outbox: false });");
+    expect(purge).toBeGreaterThan(0);
+    expect(reboot).toBeGreaterThan(purge);
+  });
+
   test("surfaces an outbox-open failure with an in-place retry while writes stay gated", () => {
     expect(authSource).toContain("Local storage is unavailable");
     expect(authSource).toContain(

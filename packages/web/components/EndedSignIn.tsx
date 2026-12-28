@@ -4,12 +4,12 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useCodecastSignOut } from "../hooks/useCodecastSignOut";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
-import { endedSignInHref } from "../lib/endedSignIn";
+import { leaveEndedSignIn } from "../lib/endedSignIn";
 
 function Leave() {
   const signOut = useCodecastSignOut();
   useMountEffect(() => {
-    const href = endedSignInHref();
+    const href = leaveEndedSignIn();
     void signOut().then(() => window.location.assign(href));
   });
   return null;

@@ -10,7 +10,7 @@ import { useAuthActions, useAuthToken } from '@convex-dev/auth/react';
 import { ConvexProviderWithAuth, useConvexAuth, useMutation, useQuery } from 'convex/react';
 import { getDevicePushToken } from './devicePushToken';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { clearProtectedInboxMemory, useInboxStore } from '@codecast/web/store/inboxStore';
+import { clearProtectedInboxMemory, rebootPersistence, useInboxStore } from '@codecast/web/store/inboxStore';
 import { purgeLocalCache } from '@codecast/web/store/idbCache';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { parseAccessIdentity } from './cachePrincipal';
@@ -124,8 +124,13 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     // The disk copy belongs to whoever held the store before. The clear above
     // unbound write-through, so nothing of theirs lands after this delete;
     // the new principal's own typed messages stay.
+    // Then persistence starts again for the new principal. Until it has, the
+    // store reads as still loading, and an account with no sessions sat on
+    // placeholder rows until the app was relaunched.
     void purgeLocalCache({ keepPendingInputFor: trustedPrincipalId }).catch((error) => {
       console.error('[auth] failed to purge the previous account\'s cache', error);
+    }).then(() => {
+      if (memoryPrincipal.current === trustedPrincipalId) rebootPersistence({ outbox: false });
     });
   }
   if (lastTrustedSubject.current !== trustedSubject) {

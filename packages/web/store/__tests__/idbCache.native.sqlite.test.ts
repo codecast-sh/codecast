@@ -153,6 +153,25 @@ describe("the phone cache on a real SQLite table", () => {
     }
   });
 
+  it("after an account change the store becomes ready again, without the phone's outbox being replaced", async () => {
+    const { clearProtectedInboxMemory, rebootPersistence, useInboxStore } = await import("../inboxStore");
+    clearProtectedInboxMemory();
+    await purgeLocalCache();
+    expect(useInboxStore.getState().clientStateInitialized).toBe(false);
+    // The phone binds its own outbox per account (mobile lib/auth), so nothing may bind one here.
+    const bound: any[] = [];
+    const setOutbox = (useInboxStore.getState() as any)._setOutbox;
+    useInboxStore.setState({ _setOutbox: (...args: any[]) => { bound.push(args); return setOutbox(...args); } } as any);
+    try {
+      rebootPersistence({ outbox: false });
+      for (let i = 0; i < 200 && !useInboxStore.getState().clientStateInitialized; i++) await new Promise((done) => setTimeout(done, 10));
+      expect(useInboxStore.getState().clientStateInitialized).toBe(true);
+      expect(bound).toEqual([]);
+    } finally {
+      useInboxStore.setState({ _setOutbox: setOutbox } as any);
+    }
+  });
+
   it("a meta value written beside rows comes back with them", async () => {
     const state = { sessions: sessions(3), liveInboxIdList: ["s0", "s2"] };
     writePatchesToIDB([...touch("sessions"), ...touch("liveInboxIdList")], state);

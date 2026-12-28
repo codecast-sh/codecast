@@ -17546,7 +17546,7 @@ function writeHydrationCosts(costs: Record<string, number>): void {
 }
 
 // -- IndexedDB cache: wire patch-driven writes + hydrate on load --
-async function hydrateInboxCacheFromIDB(): Promise<boolean> {
+async function hydrateInboxCacheFromIDB(bindOutbox: boolean): Promise<boolean> {
   if (!PERSISTENCE_AVAILABLE) return false;
   // A clear during this hydration (an account boundary) moves the epoch; from
   // then on every step here is a no-op and the store stays as the clear left it.
@@ -17554,7 +17554,7 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
   const superseded = () => epoch !== hydrationEpoch;
 
   (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(writePatchesToIDB));
-  (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox, updateDispatch);
+  if (bindOutbox) (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox, updateDispatch);
   const setStorageDegraded = (next: InboxStoreState["storageDegraded"]) => {
     if (useInboxStore.getState().storageDegraded === next) return;
     useInboxStore.setState({ storageDegraded: next });
@@ -17874,9 +17874,9 @@ export function whenCacheHydrated(): Promise<void> {
   return cacheHydration;
 }
 
-function bootPersistence(): void {
+function bootPersistence(bindOutbox = true): void {
   if (PERSISTENCE_AVAILABLE) {
-    cacheHydration = hydrateInboxCacheFromIDB().then(() => {}, (error) => {
+    cacheHydration = hydrateInboxCacheFromIDB(bindOutbox).then(() => {}, (error) => {
       console.error("[store] IDB hydration failed; continuing with live-only state", error);
       setHydrating(false);
       useInboxStore.setState({ clientStateInitialized: true, draftsHydrated: true });
@@ -17889,10 +17889,12 @@ function bootPersistence(): void {
 /**
  * Persistence for the account this window now acts for, after a clear
  * unbound it: write-through and the outbox rebound, then hydration, which
- * serves the disk cache only to the account that owns it (idbCache).
+ * serves the disk cache only to the account that owns it (idbCache). The phone
+ * passes `outbox: false`: it binds an outbox of its own per account
+ * (mobile lib/auth), which this must not replace.
  */
-export function rebootPersistence(): void {
-  bootPersistence();
+export function rebootPersistence({ outbox = true }: { outbox?: boolean } = {}): void {
+  bootPersistence(outbox);
 }
 
 // Once per store, not once per module evaluation: after a dev hot swap the

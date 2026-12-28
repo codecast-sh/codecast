@@ -273,7 +273,8 @@ function PromptBody({ popup, leave }: { popup: Extract<Popup, { kind: 'prompt' }
         placeholderTextColor={Theme.textMuted0}
         autoFocus
         autoCorrect={false}
-        autoCapitalize={popup.accepts ? 'characters' : 'sentences'}
+        autoCapitalize={popup.input === 'capitals' ? 'characters' : popup.input === 'email' ? 'none' : 'sentences'}
+        keyboardType={popup.input === 'email' ? 'email-address' : 'default'}
         returnKeyType="done"
         onSubmitEditing={() => { if (ready) leave(confirm.onPress); }}
         style={styles.field}

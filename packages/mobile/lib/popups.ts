@@ -62,6 +62,8 @@ export type Popup =
       destructive?: boolean;
       /** Whether the confirm can be pressed yet; by default, once anything is typed. */
       accepts?: (text: string) => boolean;
+      /** What the keyboard is set up for: an address, or a code or word in capitals. By default, plain text. */
+      input?: 'email' | 'capitals';
       onSubmit: (text: string) => void;
     }
   | { kind: 'date'; title: string; onPick: (until: number) => void };
@@ -123,7 +125,7 @@ export function appPrompt(
   title: string,
   opts: {
     message?: string; placeholder?: string; defaultValue?: string; confirm?: string; destructive?: boolean;
-    accepts?: (text: string) => boolean; onSubmit: (text: string) => void;
+    accepts?: (text: string) => boolean; input?: 'email' | 'capitals'; onSubmit: (text: string) => void;
   },
 ) {
   push({ ...opts, kind: 'prompt', title, confirm: opts.confirm ?? 'OK' });

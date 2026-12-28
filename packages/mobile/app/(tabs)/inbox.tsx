@@ -875,6 +875,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   emptySubtext: {
     fontSize: 14,
     color: Theme.textMuted0,
+    textAlign: 'center',
+    paddingHorizontal: Spacing.xl,
   },
   sectionHeader: {
     flexDirection: 'row',

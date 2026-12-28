@@ -62,6 +62,8 @@ function LoginForm() {
                   ? "Your session expired. Please sign in again."
                   : reason === "connected"
                   ? "Account connected. Sign in the same way once more to open it."
+                  : reason === "account_gone"
+                  ? "You were signed out because that account no longer exists."
                   : reason === "oauth"
                     ? "GitHub sign-in didn't complete. Please try again."
                     : "Sign in to access your conversations"}

@@ -178,6 +178,7 @@ function ProfilePage() {
             confirm: 'Delete account',
             destructive: true,
             accepts: (text) => text.trim().toUpperCase() === 'DELETE',
+            input: 'capitals',
             onSubmit: async () => {
               setIsDeleting(true);
               try {

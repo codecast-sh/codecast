@@ -90,7 +90,7 @@ export function ConnectAccount() {
         aria-label={code ? t("Code") : t("Your account's email")}
         autoComplete={code ? "one-time-code" : "email"}
         autoFocus
-        className={`h-8 min-w-0 flex-1 text-sm ${code ? "font-mono uppercase" : ""}`}
+        className={`h-8 min-w-0 basis-full text-sm sm:flex-1 sm:basis-0 ${code ? "font-mono uppercase" : ""}`}
       />
       <Button type="submit" variant="cyan" size="sm" disabled={!ready || busy}>{code ? t("Connect") : t("Send code")}</Button>
       <Button type="button" variant="ghost" size="sm" onClick={() => go({ at: "closed" })}>{t("Cancel")}</Button>

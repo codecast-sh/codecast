@@ -3,6 +3,7 @@ import { AuthGuard as LocalFirstAuthGuard } from "@platform/auth/web";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { AUTH_REFRESH_TOKEN_STORAGE_KEY, useLocalAuth } from "../lib/localAuth";
 import { noteAuthLeave } from "../lib/authReturn";
+import { endedSignInHref } from "../lib/endedSignIn";
 import { oauthJustFailed } from "../lib/oauthReturn";
 import { AppLoader } from "./AppLoader";
 
@@ -30,6 +31,11 @@ function RedirectUnsignedIn({ to }: { to: string }) {
   useMountEffect(() => {
     if (oauthJustFailed()) {
       router.replace("/login?reason=oauth");
+      return;
+    }
+    const ended = endedSignInHref();
+    if (ended) {
+      router.replace(ended);
       return;
     }
     const started = Date.now();

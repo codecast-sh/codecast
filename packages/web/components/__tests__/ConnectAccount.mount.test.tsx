@@ -71,7 +71,7 @@ test("address, a wrong code, the right one, then the login page", async () => {
   await type("ZZZZZ99999");
   await click("Connect");
   expect(text()).toContain("That code is not right");
-  expect(endedSignInHref()).toBe("/login");
+  expect(endedSignInHref()).toBeNull();
   expect(signedOut).toBe(0);
   right = true;
   await type("ABCDE23456");
