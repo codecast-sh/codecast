@@ -6,7 +6,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import {
+  IDLE_MS,
   MAX_AGE_MS,
+  claudeIdleSince,
   gitDirFromEnviron,
   gitDirFromPsEnv,
   isFsmonitorDaemonCommand,
@@ -39,8 +41,8 @@ function session(daemonAgeMs = 60_000): ProcRow[] {
   ];
 }
 
-const plan = (procs: ProcRow[], dirs: Record<number, string>, exists = true) =>
-  planShadowReap(procs, new Map(Object.entries(dirs).map(([k, v]) => [Number(k), v])), { now: NOW, uid: 501, dirExists: () => exists });
+const plan = (procs: ProcRow[], dirs: Record<number, string>, exists = true, idleSince: (pid: number) => number | null = () => null) =>
+  planShadowReap(procs, new Map(Object.entries(dirs).map(([k, v]) => [Number(k), v])), { now: NOW, uid: 501, dirExists: () => exists, idleSince });
 
 describe("recognising the daemon", () => {
   test("matches only `git ... fsmonitor--daemon run`", () => {
@@ -71,6 +73,18 @@ describe("planShadowReap", () => {
 
   test("stops one past the age limit even while its session lives", () => {
     expect(plan(session(MAX_AGE_MS + 60_000), { 102: SHADOW })[0].reason).toBe("old");
+  });
+
+  test("stops a young one whose session has been idle past the limit, and keeps it while the session works", () => {
+    const idleFor = (ms: number) => (pid: number) => (pid === 100 ? NOW - ms : null);
+    const age = IDLE_MS * 2;
+    expect(plan(session(age), { 102: SHADOW }, true, idleFor(IDLE_MS + 60_000))[0].reason).toBe("idle");
+    expect(plan(session(age), { 102: SHADOW }, true, idleFor(IDLE_MS - 60_000))[0].reason).toBeNull();
+    expect(plan(session(age), { 102: SHADOW })[0].reason).toBeNull();
+  });
+
+  test("a daemon started since its session went idle gets the whole idle limit itself", () => {
+    expect(plan(session(IDLE_MS - 60_000), { 102: SHADOW }, true, () => NOW - 5 * IDLE_MS)[0].reason).toBeNull();
   });
 
   test("stops one whose shadow directory is gone", () => {
@@ -148,6 +162,7 @@ describe("one pass against real processes", () => {
       readTable: table,
       readGitDirs: (rows) => readGitDirs(rows),
       dirExists: (d) => fs.existsSync(d),
+      idleSince: () => null,
       kill: (await import("./processTable.js")).killProcessTree,
       now: () => Date.now(),
       uid: process.getuid?.(),
@@ -160,11 +175,34 @@ describe("one pass against real processes", () => {
   });
 });
 
+describe("claudeIdleSince", () => {
+  test("reads the latest status Claude Code wrote for the process; working, unsaid or unreadable is not idle", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "claude-idle-"));
+    try {
+      const dirs = ["a", "b"].map((d) => path.join(root, d));
+      const write = (dir: string, pid: number, text: string) => {
+        fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "sessions", `${pid}.json`), text);
+      };
+      write(dirs[0], 1, JSON.stringify({ status: "idle", statusUpdatedAt: 500 }));
+      write(dirs[0], 2, JSON.stringify({ status: "busy", statusUpdatedAt: 500 }));
+      write(dirs[0], 3, JSON.stringify({ sessionId: "s" }));
+      write(dirs[0], 4, "{");
+      write(dirs[0], 5, JSON.stringify({ status: "idle", statusUpdatedAt: 500 }));
+      write(dirs[1], 5, JSON.stringify({ status: "busy", statusUpdatedAt: 900 }));
+      expect([1, 2, 3, 4, 5, 6].map((pid) => claudeIdleSince(pid, dirs))).toEqual([500, null, null, null, null, null]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("shadowReapTick", () => {
   const io = (readTable: () => Promise<ProcRow[]>) => ({
     readTable,
     readGitDirs: async () => new Map<number, string>(),
     dirExists: () => true,
+    idleSince: () => null,
     kill: async () => {},
     now: () => NOW,
     uid: 501,
