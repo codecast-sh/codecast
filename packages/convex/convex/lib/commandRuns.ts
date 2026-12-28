@@ -9,14 +9,13 @@ import { RUN_ON_LAPTOP, RUN_OPTION, approvesCommandRun, clipRunOutput, commandLi
 import { decisionAnswerClientId, parseDecisionAnswer } from "@codecast/shared/contracts/decisionAnswers";
 import type { Doc, Id } from "../_generated/dataModel";
 import { isSessionOwner } from "../sessionOwners";
-import { AGENT_TAB_REFUSED, carriedByAgent } from "./answerRoute";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./deviceSelector";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 type Row = { _id: Id<"session_decisions">; conversation_id: Id<"conversations">; options: Array<{ label: string }>; run?: CommandRun };
 type Verdict = { status: string; answer_index?: number };
-type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean; agent_tab?: boolean };
+type By = { kind: string; user_id?: Id<"users">; signed_in?: boolean };
 /** Delivers the answer into the asking session, with the run's result after the tag. */
 export type DeliverRunAnswer = (detail: string) => Promise<void>;
 
@@ -71,15 +70,16 @@ async function mayRun(ctx: Ctx, conversation: Doc<"conversations"> | null, userI
  * Why `by` may not resolve this run decision, or null. Run executes a command
  * in the person's name, so it is the asking session's person's, signed in to
  * the app (never an api token, which the asking agent holds too). A press
- * from a tab an agent drives is refused here (lib/answerRoute.ts), and every
+ * from a tab an agent drives is refused here (`routeRefused`: the caller's
+ * reading of the route, lib/answerRoute.ts, which stays out of this leaf), and every
  * surface that answers it holds the press before that (web
  * hooks/useDecisionAnswer, lib/agentTabGuard). Every answer is one press. With
  * no verdict the answer is taken to run.
  */
-export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Verdict): Promise<string | null> {
+export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, routeRefused: string | null, verdict?: Verdict): Promise<string | null> {
   if (!row.run || (verdict && !approves(row, verdict))) return null;
   if (by.kind !== "user" || !by.signed_in) return `${RUN_OPTION} runs a command in your name: press it on the web or the phone, where you are signed in`;
-  if (carriedByAgent(by)) return AGENT_TAB_REFUSED;
+  if (routeRefused) return routeRefused;
   if (!(await mayRun(ctx, await ctx.db.get(row.conversation_id), by.user_id))) return `Only the person whose session asked can press ${RUN_OPTION}`;
   return null;
 }
