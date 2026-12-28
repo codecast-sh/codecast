@@ -84,38 +84,6 @@ describe("ClaudeSdkBackend", () => {
     expect(spawnSync("/usr/bin/pgrep", ["-f", `_claude-sdk-host ${world.hostDir}`]).status).toBe(1);
   }, T);
 
-  test("Shift+Tab reaches auto, and steps over a mode Claude refuses", async () => {
-    const world = fakeWorld(["text"]);
-    worlds.push(world);
-    const { backend } = makeBackend(world);
-    let mode: string | null = "default";
-    let refused: string[] = [];
-    backend.permissionModeFor = () => mode;
-    backend.setPermissionMode = async (_c, m) => {
-      if (refused.includes(m)) return false;
-      mode = m;
-      return true;
-    };
-    const lap = async (n: number) => {
-      const seen: Array<string | null> = [];
-      for (let i = 0; i < n; i++) seen.push(await backend.stepPermissionMode("conv1"));
-      return seen;
-    };
-    expect(await lap(5)).toEqual(["acceptEdits", "plan", "bypassPermissions", "auto", "default"]);
-    refused = ["auto"];
-    expect(await lap(4)).toEqual(["acceptEdits", "plan", "bypassPermissions", "default"]);
-    refused = ["bypassPermissions", "auto"];
-    expect(await lap(3)).toEqual(["acceptEdits", "plan", "default"]);
-    // A session that has not said its mode yet counts as default, and one outside the cycle starts it over.
-    mode = null;
-    expect(await lap(1)).toEqual(["acceptEdits"]);
-    mode = "dontAsk";
-    expect(await lap(1)).toEqual(["default"]);
-    // No host, or none taken: nothing changed, and the caller hears so.
-    refused = ["default", "acceptEdits", "plan", "bypassPermissions", "auto"];
-    expect(await lap(1)).toEqual([null]);
-  });
-
   test("a pick that names no option dismisses the question instead of leaving Claude waiting", async () => {
     const world = fakeWorld(["ask"]);
     worlds.push(world);

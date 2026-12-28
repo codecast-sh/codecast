@@ -35,6 +35,15 @@ export interface SdkHostClientEvents {
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
+/** What a request came to. `refused` only when the host itself said no: without it a failed request
+ *  got no answer (a timeout, a lost connection), and the host may still have done it. */
+export interface HostReply {
+  ok: boolean;
+  error?: string;
+  data?: unknown;
+  refused?: boolean;
+}
+
 export { isPidAlive as pidAlive };
 
 /**
@@ -73,7 +82,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   private readonly dir: string | undefined;
   private socket: net.Socket | null = null;
   private connecting: Promise<void> | null = null;
-  private waiters = new Map<string, { resolve: (f: Extract<HostFrame, { type: "reply" }>) => void; timer: ReturnType<typeof setTimeout> }>();
+  private waiters = new Map<string, { resolve: (r: HostReply) => void; timer: ReturnType<typeof setTimeout> }>();
   private _state: SdkHostState | null = null;
   private closed = false;
   private goneReported = false;
@@ -146,7 +155,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
         if (!w) return;
         clearTimeout(w.timer);
         this.waiters.delete(frame.id);
-        w.resolve(frame);
+        w.resolve({ ok: frame.ok, error: frame.error, data: frame.data, ...(!frame.ok && { refused: true }) });
         return;
       }
       case "activity":
@@ -182,9 +191,9 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   private onClose(socket: net.Socket): void {
     if (this.socket !== socket) return;
     this.socket = null;
-    for (const [id, w] of this.waiters) {
+    for (const w of this.waiters.values()) {
       clearTimeout(w.timer);
-      w.resolve({ type: "reply", id, ok: false, error: "host connection closed" });
+      w.resolve({ ok: false, error: "host connection closed" });
     }
     this.waiters.clear();
     // Before the first state there is no pid to judge by, and the caller is still retrying the connect.
@@ -213,7 +222,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
   }
 
   /** Send a request and wait for its reply. Never throws; a failed request replies ok:false. */
-  async request(frame: ClientFrame & { id?: string }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<{ ok: boolean; error?: string; data?: unknown }> {
+  async request(frame: ClientFrame & { id?: string }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<HostReply> {
     if (!this.socket || this.socket.destroyed) {
       try {
         await this.connect();
@@ -228,7 +237,7 @@ export class SdkHostClient extends EventEmitter<SdkHostClientEvents> {
         this.waiters.delete(id);
         resolve({ ok: false, error: "host did not reply in time" });
       }, timeoutMs);
-      this.waiters.set(id, { resolve: (f) => resolve({ ok: f.ok, error: f.error, data: f.data }), timer });
+      this.waiters.set(id, { resolve, timer });
       this.socket!.write(encodeFrame(withId));
     });
   }

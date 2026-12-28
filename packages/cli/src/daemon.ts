@@ -8465,11 +8465,10 @@ async function executeRemoteCommand(
         }
         // A Claude SDK session changes mode through its host: no footer to press.
         if (claudeSdkBackend?.owns(conversationId)) {
-          const mode = target ?? await claudeSdkBackend.stepPermissionMode(conversationId);
-          if (mode && (!target || await claudeSdkBackend.setPermissionMode(conversationId, mode))) {
-            result = mode;
-            log(`[REMOTE] set_permission_mode: SDK session for ${conversationId.slice(0, 12)} now ${mode}`);
-          } else error = `The Claude SDK session for ${conversationId} is not running`;
+          const outcome = await claudeSdkBackend.setPermissionMode(conversationId, target);
+          if ("mode" in outcome) result = outcome.mode;
+          else error = outcome.error;
+          log(`[REMOTE] set_permission_mode: SDK session for ${conversationId.slice(0, 12)} ${error ?? `now ${result}`}`);
           break;
         }
         const sessionId = await resolveCommandSessionId(conversationId);
