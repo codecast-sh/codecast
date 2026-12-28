@@ -228,7 +228,8 @@ import type { Commit, CondensedReceipt, ConversationDensity, ConversationViewHan
 import { useConversationFileDrop } from "../hooks/useConversationFileDrop";
 import { useWorkflowLaunch } from "../hooks/useWorkflowLaunch";
 import { usePermissionModeSwitch } from "../hooks/usePermissionModeSwitch";
-import { useForkActions } from "../hooks/useForkActions";
+import { resolveForkDialogTarget, useForkActions, type ForkDialogTarget } from "../hooks/useForkActions";
+import { ForkMessageDialog } from "./conversation/ForkMessageDialog";
 import { useTimelineTurns } from "../hooks/useTimelineTurns";
 import { useSessionMentions } from "../hooks/useSessionMentions";
 import { useNavigatorIndex } from "../hooks/useNavigatorIndex";
@@ -1341,7 +1342,12 @@ const ConversationViewInner = (
     else st.setSessionGoal(goalConversationId, review.objective, `goal-${goalConversationId}-${Date.now().toString(36)}`);
     clearComposerRef.current?.();
   }, [goalReview, goalConversationId]);
-  const { handleForkFromMessage, forkHandler, handleForkFromBranch, handleForkReply, forkTailHandler } = useForkActions({ injectSession, conversation, addOptimisticFork, currentUser, hasMoreAbove, convCommand, timelineRef, populateInputRef, addOptimisticMsg, sendInlineMessage });
+  const { handleForkFromMessage, forkHandler, forkAtAnchor, handleForkFromBranch, handleForkReply, forkTailHandler } = useForkActions({ injectSession, conversation, addOptimisticFork, currentUser, hasMoreAbove, convCommand, timelineRef, populateInputRef, addOptimisticMsg, sendInlineMessage });
+  const [forkDialogTarget, setForkDialogTarget] = useState<ForkDialogTarget | null>(null);
+  const openForkDialog = useCallback((messageUuid: string) => {
+    setForkDialogTarget(resolveForkDialogTarget(timelineRef.current, messageUuid));
+  }, []);
+  const closeForkDialog = useCallback(() => setForkDialogTarget(null), []);
   // Bridge for the quote/comment review UI: lets MessageReview, the selection
   // toolbar, and the review bar push text into the composer without prop-drilling.
   const { dropFilesRef, isDragging, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useConversationFileDrop({ anyFile: true });
@@ -1386,7 +1392,7 @@ const ConversationViewInner = (
   // The map belongs to the session it was opened on: moving to another
   // session closes it, or it would sit over that one listing the last
   // session's messages.
-  useWatchEffect(() => { setTreePopoverOpen(false); }, [stableConvKey]);
+  useWatchEffect(() => { setTreePopoverOpen(false); setForkDialogTarget(null); }, [stableConvKey]);
   const handleOpenNavigator = useCallback(() => {
     if (!isOwner || !conversation?._id) return;
     // Escape pressed again and again to get out closes the map on the first
@@ -4038,6 +4044,8 @@ const ConversationViewInner = (
   }, [offeredFeatures, timeline, momentAwaitsHuman, momentWorking, conversation?.agent_type]);
   const forkHandlerFor = (messageUuid: string | undefined) =>
     forkHandler && (forkAnyMessage || (!!messageUuid && messageUuid === forkTipUuid)) ? forkHandler : undefined;
+  const forkDialogHandlerFor = (messageUuid: string | undefined) =>
+    forkAtAnchor && (forkAnyMessage || (!!messageUuid && messageUuid === forkTipUuid)) ? openForkDialog : undefined;
 
   const renderItem = (item: TimelineItem, index: number) => {
     if (!item || index < 0 || index >= timeline.length) return null;
@@ -4238,7 +4246,7 @@ const ConversationViewInner = (
           // option; the footer carries the question and the way back to the ask.
           const decision = kind.kind === 'decision_answer' ? kind.decision : undefined;
           const forkSeedParent = isForkSeedClientId(msg.client_id) ? conversation?.forked_from : undefined;
-          const userPrompt = <UserPrompt key={msg._id} bubble={foldWorkingTurns} content={kind.kind === 'direct_user' ? kind.body : kind.kind === 'screen_recording' ? kind.recording.caption : decision ? decision.answer : (msg.content || "")} screenRecording={kind.kind === 'screen_recording' ? kind.recording : undefined} decision={decision} images={msg.images} timestamp={msg.timestamp} messageId={msg._id} messageUuid={msg.message_uuid} conversationId={conversation?._id} collapsed={false} userName={userName} avatarUrl={msgSender.image} isHighlighted={highlightedMessageId === msg._id} shareSelectionMode={shareSelectionMode} isSelectedForShare={selectedMessageIds.has(msg._id)} onToggleShareSelection={handleToggleMessageSelection} onStartShareSelection={startShareSelection} onForkFromMessage={forkHandlerFor(msg.message_uuid)} forkChildren={msg.message_uuid ? forkPointMap[msg.message_uuid] : undefined} onBranchSwitch={handleBranchSwitch} activeBranchId={activeBranchId} loadingBranchId={loadingBranchId} isPending={!!msg._isOptimistic} isQueued={!!msg._isQueued} agentStatus={isSessionDisconnected || conversation?.status !== "active" ? undefined : (managedSession?.agent_status as LiveAgentStatus | undefined)} mainLine={msg.message_uuid ? mainLineByAnchor[msg.message_uuid] : undefined} />;
+          const userPrompt = <UserPrompt key={msg._id} bubble={foldWorkingTurns} content={kind.kind === 'direct_user' ? kind.body : kind.kind === 'screen_recording' ? kind.recording.caption : decision ? decision.answer : (msg.content || "")} screenRecording={kind.kind === 'screen_recording' ? kind.recording : undefined} decision={decision} images={msg.images} timestamp={msg.timestamp} messageId={msg._id} messageUuid={msg.message_uuid} conversationId={conversation?._id} collapsed={false} userName={userName} avatarUrl={msgSender.image} isHighlighted={highlightedMessageId === msg._id} shareSelectionMode={shareSelectionMode} isSelectedForShare={selectedMessageIds.has(msg._id)} onToggleShareSelection={handleToggleMessageSelection} onStartShareSelection={startShareSelection} onForkFromMessage={forkDialogHandlerFor(msg.message_uuid)} onRewindFork={forkHandlerFor(msg.message_uuid)} forkChildren={msg.message_uuid ? forkPointMap[msg.message_uuid] : undefined} onBranchSwitch={handleBranchSwitch} activeBranchId={activeBranchId} loadingBranchId={loadingBranchId} isPending={!!msg._isOptimistic} isQueued={!!msg._isQueued} agentStatus={isSessionDisconnected || conversation?.status !== "active" ? undefined : (managedSession?.agent_status as LiveAgentStatus | undefined)} mainLine={msg.message_uuid ? mainLineByAnchor[msg.message_uuid] : undefined} />;
           // A permission ask's answer reads as its one-line record instead.
           const prompt = decision ? <PermissionAnswer key={msg._id} decision={decision}>{userPrompt}</PermissionAnswer> : userPrompt;
           // A clean thread shows the agent took the message while it works on a reply.
@@ -4357,7 +4365,7 @@ const ConversationViewInner = (
           agentType={messageAuthors.get(msg._id)}
           taskSubjectMap={taskSubjectMap}
           taskRecordMap={taskRecordMap}
-          onForkFromMessage={forkHandlerFor(msg.message_uuid)}
+          onForkFromMessage={forkDialogHandlerFor(msg.message_uuid)}
           forkChildren={msg.message_uuid ? forkPointMap[msg.message_uuid] : undefined}
           onBranchSwitch={handleBranchSwitch}
           activeBranchId={activeBranchId}
@@ -5631,6 +5639,21 @@ const ConversationViewInner = (
       )}
       {/* The decision answering this one brings up: its page loads ahead. */}
       {pendingDecisions[1]?.reportSlug && <PreloadPublishedPage slug={pendingDecisions[1].reportSlug} decision={pendingDecisions[1].key.replace(/^decide:/, "")} />}
+
+      {conversation && forkAtAnchor && forkDialogTarget && (
+        <ForkMessageDialog
+          parentConversationId={conversation._id.toString()}
+          target={forkDialogTarget}
+          agentType={conversation.agent_type}
+          mentionTeamId={(conversation as any).team_id ? String((conversation as any).team_id) : undefined}
+          skills={sessionSkills}
+          filePaths={sessionFilePaths}
+          mentionItemsRef={mentionItemsRef}
+          onMentionQuery={handleMentionQuery}
+          onForkAtAnchor={forkAtAnchor}
+          onClose={closeForkDialog}
+        />
+      )}
 
       {showMessageInput && conversation && runLogEnded && workflowRun && <RunLogEndedBar run={workflowRun as any} />}
 

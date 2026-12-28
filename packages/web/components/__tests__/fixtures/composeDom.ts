@@ -9,6 +9,10 @@ import { replaceGlobals } from "../../../test-helpers/globals";
 
 export const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/" });
 export const w = dom.window as any;
+const raf = (cb: any) => setTimeout(cb, 0);
+const caf = (id: any) => clearTimeout(id);
+w.requestAnimationFrame = raf;
+w.cancelAnimationFrame = caf;
 export const restoreGlobals = replaceGlobals({
   window: w,
   document: w.document,
@@ -26,8 +30,8 @@ export const restoreGlobals = replaceGlobals({
   // Radix's dismissable layer dispatches one, and jsdom accepts only its own.
   CustomEvent: w.CustomEvent,
   getComputedStyle: w.getComputedStyle,
-  requestAnimationFrame: (cb: any) => setTimeout(cb, 0),
-  cancelAnimationFrame: (id: any) => clearTimeout(id),
+  requestAnimationFrame: raf,
+  cancelAnimationFrame: caf,
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
   MutationObserver: w.MutationObserver,

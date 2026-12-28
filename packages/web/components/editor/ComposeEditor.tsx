@@ -1,8 +1,11 @@
 import { useRef, useImperativeHandle, forwardRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
+import type { Instance as TippyInstance } from "tippy.js";
 import { BubbleToolbar } from "./BubbleToolbar";
 import { createBaseExtensions, createMentionExtension, type MentionQueryFn } from "./editorExtensions";
+import { useMountEffect } from "../../hooks/useMountEffect";
+import { hasOpenModal } from "../../shortcuts";
 import "./editor.css";
 
 export interface ComposeEditorHandle {
@@ -43,6 +46,32 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     onTextChangeRef.current = onTextChange;
     const submitOnEnterRef = useRef(submitOnEnter);
     submitOnEnterRef.current = submitOnEnter;
+    const containerRef = useRef<HTMLDivElement>(null);
+    const pmSawEscapeRef = useRef<KeyboardEvent | null>(null);
+
+    // Fallback Escape handler for hosts where Radix Dialog prevented default in
+    // capture phase (so ProseMirror skips the keydown) or where Escape is
+    // dispatched outside the editable node. When ProseMirror already saw the
+    // event (mention popup or ComposeKeymap below), stand down.
+    useMountEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        if (pmSawEscapeRef.current === e) return;
+        if (hasOpenModal(containerRef.current)) return;
+        if (document.querySelector("[data-cc-lightbox]")) return;
+        const tippyEl = document.querySelector<HTMLElement & { _tippy?: TippyInstance }>("[data-tippy-root]");
+        if (tippyEl?._tippy?.state.isVisible) {
+          tippyEl._tippy.hide();
+          e.stopPropagation();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        onExitRef.current();
+      };
+      document.addEventListener("keydown", onKeyDown);
+      return () => document.removeEventListener("keydown", onKeyDown);
+    });
 
     const ComposeKeymap = useRef(
       Extension.create({
@@ -68,6 +97,10 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
               onExitRef.current();
               return true;
             },
+            Escape: () => {
+              onExitRef.current();
+              return true;
+            },
           };
         },
       })
@@ -90,6 +123,10 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
       editorProps: {
         attributes: {
           class: "doc-editor-content focus:outline-none",
+        },
+        handleKeyDown: (_view, event) => {
+          if (event.key === "Escape") pmSawEscapeRef.current = event;
+          return false;
         },
         handlePaste: (_view, event) => {
           const items = event.clipboardData?.items;
@@ -138,7 +175,7 @@ export const ComposeEditor = forwardRef<ComposeEditorHandle, ComposeEditorProps>
     if (!editor) return null;
 
     return (
-      <div className="compose-editor doc-editor">
+      <div ref={containerRef} className="compose-editor doc-editor">
         <BubbleToolbar editor={editor} />
         <EditorContent editor={editor} />
       </div>

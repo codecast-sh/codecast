@@ -83,7 +83,7 @@ export function ComposerShell({
               box or the agent changing state never shifts the composer. The
               left side carries the live status (or nothing); the right side
               is the send-options "?" and the permission mode dot. */}
-          {!bare && (
+          {!bare && !(inline && foot) && (
             <div data-cc-composer-meta className={`mx-auto mb-1 min-h-[18px] flex justify-between items-center ${colClass} ${lightboxOpen ? "hidden" : ""}`}>
               <p className="text-meta text-sol-text-muted pl-1">
                 {meta}
@@ -96,12 +96,12 @@ export function ComposerShell({
           )}
           {between}
           <form onSubmit={onSubmit} className={bare ? "w-full" : `mx-auto ${colClass}`}>
-            <div data-composer-field={composeMode ? "" : undefined} data-cc-composer-box={variant} className={`flex flex-col ${bare ? "" : "border"} transition-colors duration-150 ${bare ? "px-2.5 py-0.5 rounded-lg bg-sol-text/[0.04] focus-within:bg-sol-text/[0.07]" : inline ? "border px-3 py-1.5 rounded-xl bg-sol-bg-alt" : hero ? "border px-4 pt-3 pb-1 rounded-2xl shadow-lg bg-sol-bg-alt focus-within:border-sol-cyan/50 [&_textarea]:min-h-[4.5rem]" : `border px-4 py-2 shadow-lg bg-sol-bg-alt ${expanded ? "rounded-2xl" : "rounded-full"}`} ${composeMode ? "min-h-[min(40vh,var(--composer-max-h,40vh))] max-h-[var(--composer-max-h,45vh)]" : ""} ${selectionActive ? "border-sol-cyan/40 ring-1 ring-sol-cyan/20" : composeMode ? "border-sol-cyan/20" : bare ? "" : hero ? "border-sol-border/60" : "border-sol-border"}`}>
+            <div data-composer-field={composeMode ? "" : undefined} data-cc-composer-box={variant} className={`flex flex-col ${bare ? "" : "border"} transition-colors duration-150 ${bare ? "px-2.5 py-0.5 rounded-lg bg-sol-text/[0.04] focus-within:bg-sol-text/[0.07]" : inline ? (foot ? "border px-3.5 pt-2.5 pb-0.5 rounded-xl bg-sol-bg-alt focus-within:border-sol-cyan/40" : "border px-3 py-1.5 rounded-xl bg-sol-bg-alt") : hero ? "border px-4 pt-3 pb-1 rounded-2xl shadow-lg bg-sol-bg-alt focus-within:border-sol-cyan/50 [&_textarea]:min-h-[4.5rem]" : `border px-4 py-2 shadow-lg bg-sol-bg-alt ${expanded ? "rounded-2xl" : "rounded-full"}`} ${composeMode ? "min-h-[min(40vh,var(--composer-max-h,40vh))] max-h-[var(--composer-max-h,45vh)]" : ""} ${selectionActive ? "border-sol-cyan/40 ring-1 ring-sol-cyan/20" : composeMode ? "border-sol-cyan/20" : bare ? "" : hero ? "border-sol-border/60" : "border-sol-border"}`}>
               {fieldTop}
               {children}
-              {hero && foot}
+              {(hero || inline) && foot}
             </div>
-            {!hero && foot}
+            {!hero && !inline && foot}
           </form>
         </div>
       </div>
