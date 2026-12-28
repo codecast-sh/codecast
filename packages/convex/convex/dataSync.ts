@@ -9,7 +9,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { deviceTokenCaller } from "./apiTokens";
-import { bytesInUse, holdFields, holdOf, holdVersion, HOLD_REASON_MAX, keepReplaced, noteHold, refuseRecordsMachine, settleHeld, storedContent } from "./lib/dataSyncHold";
+import { bytesInUse, holdFields, holdOf, holdVersion, HOLD_REASON_MAX, isNewRow, keepReplaced, noteHold, refuseRecordsMachine, settleHeld, storedContent } from "./lib/dataSyncHold";
 import { ownDevice } from "./lib/ownDevice";
 import { storageUrl } from "./lib/storageUrl";
 import {
@@ -85,19 +85,20 @@ export const folders = query({
 /**
  * The caller's changes after `since`, oldest first, at most `n`. A machine's
  * position moves only with the rows it gets, so what a hold keeps back is left
- * out by the index range, never filtered from a page: an empty page that says
- * there is more would make it ask forever.
+ * out before the page is cut, never filtered from a page: an empty page that
+ * says there is more would make it ask forever.
  */
 async function changesAfter(ctx: { db: any }, userId: Id<"users">, since: number, n: number): Promise<any[]> {
   const hold = await holdOf(ctx, userId, await foldersOf(ctx, userId));
-  if (hold.on) return await ctx.db.query("data_files").withIndex("by_user_new", (q: any) => q.eq("user_id", userId).eq("is_new", true).gt("seq", since)).take(n);
+  // New rows only (isNewRow), in order of seq. The database reads past the ones older code rewrote and still fills the page.
+  const newRows = (upTo: number) => ctx.db.query("data_files").withIndex("by_user_new_seq", (q: any) => q.eq("user_id", userId).gt("new_seq", since).lte("new_seq", upTo))
+    .filter((q: any) => q.eq(q.field("new_seq"), q.field("seq"))).take(n);
+  if (hold.on) return await newRows(Number.MAX_SAFE_INTEGER);
   const offSeq = hold.offSeq;
   if (offSeq === undefined) return await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId).gt("seq", since)).take(n);
   // Switched off by hand: the new files from before that moment, then everything written after it. A deletion or a
   // change from before it reaches nobody, not even a machine that asks from an old position.
-  const fresh = since < offSeq
-    ? await ctx.db.query("data_files").withIndex("by_user_new", (q: any) => q.eq("user_id", userId).eq("is_new", true).gt("seq", since).lte("seq", offSeq)).take(n)
-    : [];
+  const fresh = since < offSeq ? await newRows(offSeq) : [];
   if (fresh.length >= n) return fresh;
   return [...fresh, ...await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId).gt("seq", Math.max(since, offSeq))).take(n - fresh.length)];
 }
@@ -185,7 +186,8 @@ export const commit = mutation({
       if (held.dropped) orphaned.set(held.dropped.storage_id, held.dropped.sha256);
       heldFolders.add(folder);
     };
-    // Last before the writes, and once: it may read the person's machines, whose heartbeats write those rows.
+    // For a person without a hold and without an explicit off this reads all their device rows, on every commit, and a
+    // heartbeat that writes one of them meanwhile can make the commit run again.
     const hold = await holdOf(ctx, userId, allFolders);
     if (hold.on && !hold.noted) await noteHold(ctx, allFolders, Date.now());
     for (const c of args.changes) {
@@ -220,16 +222,16 @@ export const commit = mutation({
       }
       // The committing machine may never have been sent this version (keepReplaced). A new file always reaches it first.
       const offSeq = hold.on ? undefined : hold.offSeq;
-      if (prev && !same && !prev.deleted && !prev.is_new && offSeq !== undefined && prev.seq <= offSeq) count(folder, await keepReplaced(ctx, prev, now));
+      if (prev && !same && !prev.deleted && !isNewRow(prev) && offSeq !== undefined && prev.seq <= offSeq) count(folder, await keepReplaced(ctx, prev, now));
       const delta = (c.deleted ? 0 : c.size) - (prev && !prev.deleted ? prev.size : 0);
       if (delta > 0 && userBytes + delta > DATA_SYNC_MAX_USER_BYTES) throw new Error(`synced data is over the ${Math.round(DATA_SYNC_MAX_USER_BYTES / 2 ** 30)} GiB limit`);
       userBytes += delta;
       seq = Math.max(seq + 1, now);
       // New stays new through a second hold, until its content changes or it is deleted.
-      const isNew = !c.deleted && (prev ? same && prev.is_new === true : hold.on || offSeq !== undefined);
+      const isNew = !c.deleted && (prev ? same && isNewRow(prev) : hold.on || offSeq !== undefined);
       const row = {
         sha256: c.sha256, size: c.size, mtime: c.mtime, deleted: c.deleted, storage_id: storageId, device_id: args.device_id, seq,
-        is_new: isNew || undefined, on_hold: onHold || undefined,
+        new_seq: isNew ? seq : undefined, on_hold: onHold || undefined,
       };
       if (prev) {
         if (prev.storage_id && prev.storage_id !== storageId) orphaned.set(prev.storage_id, prev.sha256);
@@ -257,7 +259,9 @@ export const commit = mutation({
  * anything on the list, and asking for the state it already has changes nothing.
  *
  * The order for switching it off. It is a written order, outside the code, and
- * only the owner of the records decision has this used:
+ * only the owner of the records decision has this used. ct-120041 must be live
+ * before step 1: until then a machine that lost its sync state replaces newer
+ * files with its older ones as soon as the hold is off.
  * 1. The reservation is removed.
  * 2. Every machine of the person syncs once, so what is missing or changed on
  *    it goes on the list. That means one finished round, which the server
@@ -275,8 +279,9 @@ export const setHold = mutation({
     const rows = await foldersOf(ctx, userId);
     if (!rows.length) throw new ConvexError("There is no shared folder to hold: no repo of yours has declared one");
     const now = Date.now();
-    // Already so: a second off would move hold_off_seq over changes that are still on their way.
-    if (rows.every((r: any) => args.on ? r.hold_since !== undefined : r.hold_since === undefined && r.hold_off_at !== undefined)) return { on: args.on, changed: false };
+    // Already so. An off for a hold that is not on would put hold_off_seq over changes that are still on their way, and
+    // over every file of a person who never had one. A hold that comes from a reserved machine alone is on.
+    if (args.on ? rows.every((r: any) => r.hold_since !== undefined) : !(await holdOf(ctx, userId, rows)).on) return { on: args.on, changed: false };
     const device = boundDeviceId ?? "unknown";
     const offSeq = args.on ? undefined : await lastSeqOf(ctx, userId);
     for (const r of rows) {
