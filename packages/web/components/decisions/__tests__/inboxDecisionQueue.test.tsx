@@ -89,7 +89,7 @@ describe("the inbox panel's Decisions section", () => {
 
   test("a decision row opens that decision's page", async () => {
     await at("/inbox");
-    expect(rows(container).slice(0, 3).map((r) => r.getAttribute("href"))).toEqual(["/decisions/sd-a1", "/decisions/sd-a2", "/decisions/sd-b1"]);
+    expect(rows(container).slice(0, 3).map((r) => r.getAttribute("href"))).toEqual(["/decisions/sd-a1?in=queue", "/decisions/sd-a2?in=queue", "/decisions/sd-b1?in=queue"]);
   });
 
   // ct-104827: the session's name is the way to its conversation, with the

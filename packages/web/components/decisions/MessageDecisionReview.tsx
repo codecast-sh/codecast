@@ -2,38 +2,21 @@
 
 import { useContext, useMemo, useState } from "react";
 import { useT } from "../../hooks/useI18n";
-import { Layers } from "lucide-react";
-import { useInboxStore, type DecisionDetailItem, type SessionDecisionItem } from "../../store/inboxStore";
+import Link from "next/link";
+import { ArrowUpRight, Layers } from "lucide-react";
+import { useInboxStore } from "../../store/inboxStore";
 import { askedOfOthers, heldByViewer } from "../../lib/decisionQueue";
 import { latestDecisionNamers, messageDecisionRefs } from "../../lib/messageDecisionRefs";
 import { DecisionReviewsContext } from "../../lib/conversationBlockContexts";
 import { DecisionCompactCard } from "./DecisionCompactCard";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { Button } from "../ui/button";
+import { decisionQueueRow, decisionRowOf } from "../../lib/decisions/decisionRef";
+import { decisionSetHref } from "../../lib/decisions/decisionSet";
 
 // Review the open decisions named here in message order. A repeated
 // reference belongs to the last message that names it.
 const REVIEW_MIN = 2;
-
-// Both homes a decision row lives in are keyed by Convex id; a message names short ids.
-const queueIndex = new WeakMap<object, Map<string, SessionDecisionItem>>();
-const detailIndex = new WeakMap<object, Map<string, SessionDecisionItem>>();
-function byShortId<T>(cache: WeakMap<object, Map<string, SessionDecisionItem>>, rows: Record<string, T>, row: (r: T) => SessionDecisionItem | undefined): Map<string, SessionDecisionItem> {
-  let idx = cache.get(rows);
-  if (!idx) {
-    idx = new Map();
-    for (const r of Object.values(rows)) {
-      const d = row(r);
-      if (d?.short_id) idx.set(d.short_id.toLowerCase(), d);
-    }
-    cache.set(rows, idx);
-  }
-  return idx;
-}
-type State = ReturnType<typeof useInboxStore.getState>;
-const queueRow = (s: State, ref: string) => byShortId(queueIndex, s.sessionDecisions, (d) => d).get(ref);
-const detailRow = (s: State, ref: string) => byShortId(detailIndex, s.decisionDetails as Record<string, DecisionDetailItem>, (d) => d?.decision).get(ref);
-const rowOf = (s: State, ref: string) => queueRow(s, ref) ?? detailRow(s, ref);
 
 export function MessageDecisionReview({ content, conversationId, messageId }: { content: string; conversationId?: string; messageId: string }) {
   const named = useMemo(() => messageDecisionRefs(content), [content]);
@@ -70,7 +53,7 @@ function DetailFeed({ id }: { id: string }) {
 }
 
 function InlineDecision({ id }: { id: string }) {
-  const decision = useInboxStore((s) => rowOf(s, id));
+  const decision = useInboxStore((s) => decisionRowOf(s, id));
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const detail = useDecisionDetail(decision?._id);
   return decision ? <DecisionCompactCard decision={decision} askedOf={askedOfOthers(decision, detail, meId)} /> : null;
@@ -82,8 +65,8 @@ function Review({ refs, opened, toggle }: { refs: string[]; opened: readonly str
   // Re-render on the named rows' presence, status and who they wait on only.
   const sig = useInboxStore((s) =>
     refs.map((r) => {
-      const d = rowOf(s, r);
-      return d ? `${queueRow(s, r) ? "q" : "d"}:${d.status}:${heldByViewer(d, meId) ? 1 : 0}` : "-";
+      const d = decisionRowOf(s, r);
+      return d ? `${decisionQueueRow(s, r) ? "q" : "d"}:${d.status}:${heldByViewer(d, meId) ? 1 : 0}` : "-";
     }).join("|"),
   );
   const parts = sig.split("|");
@@ -99,6 +82,8 @@ function Review({ refs, opened, toggle }: { refs: string[]; opened: readonly str
   // A question settled while the review is open keeps its card, which shows the answer.
   const shown = opened ? refs.filter((r) => opened.includes(r) || open.includes(r)) : [];
   const unsettled = refs.filter((_, i) => parts[i] === "-" || parts[i].includes(":pending:"));
+  // The same decisions as a page of their own; once all are settled, all of them.
+  const pageSet = unsettled.length > 0 ? unsettled : refs;
   return (
     <>
       {feeders}
@@ -107,9 +92,14 @@ function Review({ refs, opened, toggle }: { refs: string[]; opened: readonly str
         <span className="font-semibold text-sol-yellow">{t("{count, plural, =0 {No open decisions} one {# open decision} other {# open decisions}}", { count: open.length })}</span>
         {mine.length < open.length && <span className="text-sol-text-dim">{t("{count} asked of you", { count: mine.length })}</span>}
         {answered > 0 && <span className="text-sol-text-dim">{t("{count} answered", { count: answered })}</span>}
-        <Button variant="yellow" size="xs" aria-expanded={!!opened} onClick={() => toggle(unsettled)} className="ml-auto">
-          {opened ? t("Collapse") : t("Go through them")}
-        </Button>
+        <span className="ml-auto flex items-center gap-3">
+          <Link href={decisionSetHref(pageSet[0], pageSet)} className="inline-flex items-center gap-0.5 text-meta text-sol-text-dim no-underline hover:text-sol-text" data-message-decision-page>
+            {t("Open as a page")}<ArrowUpRight className="h-3 w-3" />
+          </Link>
+          <Button variant="yellow" size="xs" aria-expanded={!!opened} onClick={() => toggle(unsettled)}>
+            {opened ? t("Collapse") : t("Go through them")}
+          </Button>
+        </span>
       </div>
       {opened && (
         <div className="not-prose mt-2 grid min-w-0 gap-2">
