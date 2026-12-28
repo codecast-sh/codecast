@@ -1,6 +1,5 @@
 import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
-import { recordOutsideInput } from "./lib/outsideInput";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
@@ -385,7 +384,6 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
-    server_notice?: boolean; // The Vault's own fixed line (ready, declined): it records nobody's input (lib/outsideInput.ts).
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -443,8 +441,6 @@ export async function enqueuePendingMessage(
   // A Run on a `cast decide --run` card reaches the session only from the server, with the output (lib/commandRuns.ts).
   const runRefusal = await clientRunAnswerRefusal(ctx, fields.content, fields.client_id);
   if (runRefusal) throw new Error(runRefusal);
-  // Someone else's words or another session's work entered it: the Vault's tripwire reads this (lib/secretReadGate.ts).
-  if (!fields.server_notice) await recordOutsideInput(ctx, conversation, fromUserId, fields.from_conversation_id);
   if (fields.client_id) {
     const existing = await ctx.db.query("pending_messages")
       .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();

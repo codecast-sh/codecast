@@ -46,14 +46,10 @@ export const vaultAccessTables = {
     .index("by_group_user", ["group_id", "user_id"])
     .index("by_team_user", ["team_id", "user_id"]),
 
-  // A person other than its runner who put input into a session (a send, a
-  // chat mention, an answer, a task), once per session and person, kept for
-  // the life of the session. An agent's read of a restricted secret from a
-  // session holding input from someone without use on it needs a person's
-  // approval (lib/secretReadGate.ts).
+  // Who besides its runner put input into a session. No longer read or written;
+  // rows from before 2026-12-28 stay until the table is dropped.
   session_outside_input: defineTable({
     conversation_id: v.id("conversations"),
-    // The person; a send from another session also records that session's people, copied at the send.
     user_id: v.id("users"),
     at: v.number(),
   }).index("by_conversation_user", ["conversation_id", "user_id"]),

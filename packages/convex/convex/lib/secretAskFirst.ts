@@ -8,7 +8,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { askCore } from "../sessionDecisions";
 import { joinNames } from "@codecast/shared/contracts/keyAccessCard";
 import { redactSecrets } from "../redact";
-import { approvalCard, distinctIds, recordSecretEvent, refreshApprovalDecision } from "./secretApprovals";
+import { approvalCard, recordSecretEvent, refreshApprovalDecision } from "./secretApprovals";
 
 type SecretRow = Doc<"secrets">;
 
@@ -33,20 +33,18 @@ export async function askFirstGate(
   conversationId: Id<"conversations"> | undefined,
   purpose: SecretReadPurpose,
   why: string | undefined,
-  // Restricted rows this session holds input on from people without use (lib/secretReadGate.ts): gated like Ask first.
-  outsideBy: Map<string, Id<"users">[]> = new Map(),
   // Rows a manager's live give already opens for this session (lib/secretReadGate.ts givenFor): a person's
   // yes for this session and the ones it starts, so nothing here asks again or rewrites the give.
   given: ReadonlySet<string> = new Set(),
 ): Promise<SecretNeedsApproval | { error: string } | null> {
-  const gated = rows.filter((r) => !given.has(String(r._id)) && (r.ask_first || outsideBy.has(String(r._id))));
+  const gated = rows.filter((r) => r.ask_first && !given.has(String(r._id)));
   if (!gated.length) return null;
   // The agent's words are kept on the approval: nothing shaped like a credential, and no more than a card could ever use.
   why = why && redactSecrets(why).slice(0, WHY_KEPT_MAX);
   const conversation: any = conversationId ? await ctx.db.get(conversationId) : null;
   // An ended session's approval lends nothing: its id is visible to every other session of the user.
   if (!conversation || !conversation.session_id || String(conversation.user_id) !== String(userId) || conversation.status !== "active") {
-    return { error: `${gated[0].name} ${gated[0].ask_first ? "is Ask first" : "is restricted"}: a person approves each session's use, so read it from inside your own live agent session` };
+    return { error: `${gated[0].name} is Ask first: a person approves each session's use, so read it from inside your own live agent session` };
   }
   const now = Date.now();
   const approvals: { decision: string; secret: string }[] = [];
@@ -56,11 +54,7 @@ export async function askFirstGate(
       .query("secret_approvals")
       .withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id).eq("conversation_id", conversation._id))
       .first();
-    // An approval covers the outside input it named: input from someone new since asks again.
-    const covered = (outsideBy.get(String(row._id)) ?? []).every((p) => existing?.outside?.some((o: Id<"users">) => String(o) === String(p)));
-    if (approvalHolds(existing, conversation, now) && covered) continue;
-    // A live give is never rewritten into a card (a lapsed one is over, and may be).
-    if (existing?.via === "give" && approvalHolds(existing, conversation, now)) continue;
+    if (approvalHolds(existing, conversation, now)) continue;
     const open = existing?.status === "pending" ? await ctx.db.get(existing.decision_id) : null;
     if (open?.status === "pending") {
       // A newer why rewrites the open decision in place; a repeat without one leaves it as asked.
@@ -74,9 +68,7 @@ export async function askFirstGate(
   if (fresh.length) {
     const batch = fresh.map((f) => f.row);
     const names = joinNames(batch.map((r) => r.name));
-    // Everyone whose input made a row ask, named on the card as what is known, never as who asked.
-    const outside = distinctIds(batch.map((r) => outsideBy.get(String(r._id))));
-    const card = await approvalCard(ctx, batch, { purpose, why, outside, conversation });
+    const card = await approvalCard(ctx, batch, { purpose, why, conversation });
     const asked = await askCore(ctx, { userId: conversation.user_id }, {
       session_id: conversation.session_id,
       question: card.question,
@@ -89,8 +81,7 @@ export async function askFirstGate(
     if (asked?.error) return { error: `Could not ask for ${names}: ${asked.error}` };
     if (batch.some((r) => r.touch_id)) await ctx.db.patch(asked.id, { touch_id: true });
     for (const { row, existing } of fresh) {
-      const rowOutside = outsideBy.get(String(row._id));
-      const fields = { decision_id: asked.id, status: "pending" as const, approved_by: undefined, at: now, via: undefined, outside: rowOutside?.length ? rowOutside : undefined, purpose, why };
+      const fields = { decision_id: asked.id, status: "pending" as const, approved_by: undefined, at: now, via: undefined, outside: undefined, purpose, why };
       if (existing) await ctx.db.patch(existing._id, fields);
       else await ctx.db.insert("secret_approvals", { secret_id: row._id, workspace: row.workspace, conversation_id: conversation._id, ...fields });
       await recordSecretEvent(ctx, row, "approval_requested", { actor: userId, conversation_id: conversation._id, purpose, decision_id: asked.id });
@@ -103,7 +94,6 @@ export async function askFirstGate(
   return {
     needs_approval: approvals[0],
     approvals,
-    // Said as what gated it: Ask first, or input in this session from someone without access.
-    message: `${names} ${approvals.length > 1 ? "need" : "needs"} a person's yes for this session (${gated.every((r) => r.ask_first) ? "Ask first" : "it holds input from someone without access"}) in ${ids}. End your turn dormant naming ${ids}; the answer wakes you, then run the same command again.`,
+    message: `${names} ${approvals.length > 1 ? "need" : "needs"} a person's yes for this session (Ask first) in ${ids}. End your turn dormant naming ${ids}; the answer wakes you, then run the same command again.`,
   };
 }

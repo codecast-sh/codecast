@@ -202,7 +202,7 @@ export async function settleAccessAsk(
 async function tell(ctx: Ctx, sessions: Id<"conversations">[], from: Id<"users">, content: string, clientId: string) {
   for (const id of sessions) {
     const conversation = await ctx.db.get(id);
-    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval", server_notice: true });
+    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval" });
   }
 }
 
