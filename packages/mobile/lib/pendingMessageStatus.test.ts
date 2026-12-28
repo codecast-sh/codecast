@@ -63,13 +63,13 @@ describe("mobilePendingStatusKind", () => {
     ).toBe("failed");
   });
 
-  test("held, mid-turn, and queued states resolve in priority order", () => {
+  test("held wins, a mid-turn send shows no line, and a hosted one stays queued", () => {
     expect(
       mobilePendingStatusKind({ isUnconfirmed: false, isFailed: false, isPending: true, isQueued: true, holdReason: "waiting for dialog", hosted: false, agentMidTurn: true }),
     ).toBe("held");
     expect(
       mobilePendingStatusKind({ isUnconfirmed: false, isFailed: false, isPending: true, isQueued: false, holdReason: undefined, hosted: false, agentMidTurn: true }),
-    ).toBe("mid_turn");
+    ).toBeNull();
     expect(
       mobilePendingStatusKind({ isUnconfirmed: false, isFailed: false, isPending: true, isQueued: true, holdReason: undefined, hosted: true, agentMidTurn: true }),
     ).toBe("queued");

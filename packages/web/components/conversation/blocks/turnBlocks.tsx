@@ -189,21 +189,6 @@ function HostedStuckLine({ onRetry, sending, onCancel, cancelling }: { onRetry: 
   );
 }
 
-/** A message sent while the agent is mid-turn: it waits for the agent's next
- *  step, as the terminal shows it queued under its input box. Cancel is
- *  offered only before the daemon types it into the agent's input box; after
- *  that the agent takes it whatever the server row says. The dot holds still:
- *  a line that can stand for a whole turn must not animate. */
-function QueuedForTurnLine({ indent, onCancel, cancelling }: { indent: string; onCancel?: () => void; cancelling?: boolean }) {
-  return (
-    <div className={`flex items-center flex-wrap gap-2 mt-2 ${indent} text-xs text-sol-text-muted`} data-testid="pending-message-in-turn">
-      <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 flex-shrink-0" />
-      <span>Queued · goes in at the agent's next step</span>
-      {onCancel && <CancelPendingButton onClick={onCancel} disabled={cancelling} quiet />}
-    </div>
-  );
-}
-
 /** `quiet`: an ink hover rather than the orange one. */
 function CancelPendingButton({ onClick, disabled, quiet = false }: { onClick: () => void; disabled?: boolean; quiet?: boolean }) {
   return (
@@ -744,11 +729,8 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
 
       {/* Session still coming up (cold boot / resume): the daemon injects the message
           and flips to "working" once the pane is ready, so reassure rather than alarm.
-          While the agent is mid-turn the bubble says it is queued for the agent's next
-          step, both before and after the daemon types it in (see pendingBannerState). */}
-      {isPending && !holdReason && messageReachedSession && bannerState === "in_turn" && !hostedConversation && (
-        <QueuedForTurnLine indent={indent} />
-      )}
+          While the agent is mid-turn ("in_turn") the bubble adds no line: the stripes mark
+          the message until the agent takes it. Cancel is in the right-click menu. */}
       {/* The daemon said why it is holding the message: say that, not "stuck".
           Restarting cannot fix it; the message goes out once the cause clears. */}
       {isPending && holdReason && (
@@ -788,9 +770,6 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           )}
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
-      )}
-      {bannerState === "in_turn" && !hostedConversation && (
-        <QueuedForTurnLine indent={indent} onCancel={handleCancelPending} cancelling={cancelState !== "idle"} />
       )}
       {/* A hosted conversation says its wait once, in the composer's status line. */}
       {bannerState === "queued" && !hostedConversation && (
