@@ -631,7 +631,7 @@ describe("staged continue behind a probe after a limit reset", () => {
     );
     f.tables.conversations.push(...rows);
     const sentIds = () => f.db._inserted.filter((i: any) => i.table === "pending_messages").map((i: any) => i.doc.conversation_id);
-    const tick = () => (throttleContinueCheck as any)._handler({ db: f.db, scheduler: f.scheduler }, { user_id: "users_owner" });
+    const tick = (slot?: boolean) => (throttleContinueCheck as any)._handler({ db: f.db, scheduler: f.scheduler }, { user_id: "users_owner", ...(slot ? { slot } : {}) });
     return { ...f, rows, sentIds, tick };
   };
 
@@ -660,7 +660,10 @@ describe("staged continue behind a probe after a limit reset", () => {
     for (const id of ["conversations_l1", "conversations_l2", "conversations_l3"]) {
       f.rows.find((r) => r._id === id)!.pending_api_error = false;
     }
-    expect(await f.tick()).toMatchObject({ acted: "released", continued: 1, remaining: 0 });
+    // A tick outside the line's times sends nothing; the one it booked does.
+    expect(await f.tick()).toMatchObject({ acted: "in_line", remaining: 1 });
+    expect(f.sentIds()).toHaveLength(4);
+    expect(await f.tick(true)).toMatchObject({ acted: "released", continued: 1, remaining: 0 });
     expect(f.sentIds()).toContain("conversations_l4");
     expect(f.device.cc_auto_switch_state.limit_probe).toBeUndefined();
     expect(f.device.cc_auto_switch_state.throttle_check_at).toBeUndefined();
