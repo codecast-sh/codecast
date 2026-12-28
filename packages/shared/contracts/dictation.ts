@@ -131,7 +131,7 @@ export function spliceDictation(anchor: DictationAnchor, spoken: string): { valu
 
 // ── Languages ─────────────────────────────────────────────────────────────
 
-/** The language menu's choices. `null` is Auto: the device's own languages. */
+/** The caret menu's choices. `null` is Auto: the device's own languages. */
 export const DICTATION_LANGUAGES: readonly { code: string | null; label: string }[] = [
   { code: null, label: "Auto" },
   { code: "en", label: "English" },
@@ -162,7 +162,7 @@ export function dictationLanguages(choice: string | null | undefined): string[] 
   return choice ? [choice] : localTranscribeLanguages();
 }
 
-/** The label the language menu shows for a stored choice (unknown codes read as Auto). */
+/** The label the caret menu shows for a stored choice (unknown codes read as Auto). */
 export function dictationLanguageLabel(choice: string | null | undefined): string {
   return DICTATION_LANGUAGES.find((l) => l.code === (choice ?? null))?.label ?? "Auto";
 }
