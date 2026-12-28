@@ -44,8 +44,9 @@ import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./wo
 import { heldReason, readTreePolicy } from "./workspace/treePolicy.js";
 import { removeAtLowPriority, sayKept, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX, worktreeRoots } from "./workspace/trash.js";
 
+/** Judging a clone never writes its index (GIT_OPTIONAL_LOCKS=0): one that stays is left as it was. */
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
   return String(stdout).trim();
 }
 

@@ -193,8 +193,10 @@ export interface WorktreeGitState {
 // A non-interactive ssh shell reads no profile, so `cast` is often off its
 // PATH ("zsh:1: command not found: cast" once per checkout): FIND_CAST_SH
 // looks in the places a host install puts it.
+// GIT_OPTIONAL_LOCKS=0: a listing changes nothing on the host; a `git status`
+// would otherwise refresh the index of every tree it reads.
 export const REMOTE_WORKSPACE_LIST_SCRIPT =
-  `${FIND_CAST_SH.replace(/\n/g, "; ")}; ` +
+  `export GIT_OPTIONAL_LOCKS=0; ${FIND_CAST_SH.replace(/\n/g, "; ")}; ` +
   'for d in ~/work/*/; do [ -f "$d/.codecast/workspace.toml" ] || continue; ' +
   '(cd "$d" && echo "## $d" && { [ -n "$CAST" ] && "$CAST" ws ls; }); ' +
   'git -C "$d" worktree list --porcelain 2>/dev/null | sed -n "s/^worktree //p" | while IFS= read -r p; do ' +

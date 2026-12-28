@@ -22881,10 +22881,10 @@ async function reportGitStates(
   return dirtyByCwd;
 }
 
-/** One git value from a cwd, or undefined; never throws. */
-async function gitOut(cwd: string, args: string[]): Promise<string | undefined> {
+/** One git value from a cwd, or undefined; never throws, and never writes the checkout's index. */
+export async function gitOut(cwd: string, args: string[]): Promise<string | undefined> {
   try {
-    const { stdout } = await _execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 15_000, maxBuffer: 1024 * 1024 });
+    const { stdout } = await _execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 15_000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
     return stdout.trim() || undefined;
   } catch {
     return undefined;

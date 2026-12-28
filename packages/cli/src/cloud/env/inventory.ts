@@ -123,7 +123,8 @@ export interface InventoryDeps {
 }
 
 function defaultRun(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number } = {}) {
-  const r = spawnSync(cmd, args, { cwd: opts.cwd, encoding: "utf-8", timeout: opts.timeoutMs ?? 30_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(cmd, args, { cwd: opts.cwd, encoding: "utf-8", timeout: opts.timeoutMs ?? 30_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }); // taking stock never writes a checkout's index
   return { status: r.status, stdout: r.stdout ?? "" };
 }
 

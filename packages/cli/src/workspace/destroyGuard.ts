@@ -40,6 +40,7 @@ import { execFileAsync, execFileSync } from "../proc.js";
 import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { procReading } from "../processCwds.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
+import { heldReason } from "./treePolicy.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -709,9 +710,15 @@ async function tellAsker(mark: DestroyMark, body: string): Promise<string> {
   return keptNoticesFile(mark.repoRoot);
 }
 
-/** The kept-tree notices waiting for a person, taken (the file goes) so each prints once. */
-export function takeKeptNotices(repoRoot: string): string | null {
+/**
+ * The kept-tree notices waiting for a person. With `mayTake` they are taken (the file goes), so each prints once; without
+ * it, or while this host's never-touch list covers the file or cannot be read, they are only read and stay for later.
+ */
+export function keptNotices(repoRoot: string, mayTake: boolean): string | null {
   const file = keptNoticesFile(repoRoot);
+  if (!mayTake || heldReason(file)) {
+    try { return fs.readFileSync(file, "utf-8").trim() || null; } catch { return null; }
+  }
   const taken = `${file}.${process.pid}`;
   try {
     fs.renameSync(file, taken);

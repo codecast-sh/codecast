@@ -119,9 +119,9 @@ export function nextLevel(prev: RootState, o: LevelSweepOutcome, now: number): {
 
 const num = (s: string | null | undefined) => (s && /^\d+$/.test(s.trim()) ? Number(s.trim()) : null);
 
-/** The uncommitted paths, repo-relative (renames by their new name). */
+/** The uncommitted paths, repo-relative (renames by their new name). A report: the checkout's index stays as it is. */
 export async function dirtyPaths(root: string): Promise<string[]> {
-  const out = (await gitTry(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"])) ?? "";
+  const out = (await gitTry(root, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal"])) ?? "";
   const parts = out.split("\0").filter(Boolean);
   const paths: string[] = [];
   for (let i = 0; i < parts.length; i++) {

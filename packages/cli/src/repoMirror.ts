@@ -88,6 +88,7 @@ export async function runGit(cwd: string, args: string[], signal?: AbortSignal):
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 32 * 1024 * 1024,
     signal,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, // publishing a checkout never writes its index
   });
   return stdout;
 }

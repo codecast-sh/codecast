@@ -197,7 +197,7 @@ export async function releaseRunWorktree(cwd: string, graph: Pick<WorkflowGraph,
   const branch = `codecast/${slug}`;
   const tree = worktreeOf(repo, branch);
   if (!tree) return null;
-  if (dry) return { slug, committed: !!git(tree, ["status", "--porcelain"]).out };
+  if (dry) return { slug, committed: !!git(tree, ["--no-optional-locks", "status", "--porcelain"]).out };
   const freed = await freeBranch(repo, slug, branch, task, hands);
   return freed ? { slug, ...freed } : null;
 }

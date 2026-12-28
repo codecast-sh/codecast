@@ -24,10 +24,10 @@ export interface FreezeRecord { at: number; head: string; blobs: Record<string, 
 const freezeFile = (gitDir: string) => path.join(gitDir, "codecast", "freeze.json");
 export interface LeftoverReport { root: string; upstream: string; behind: number; ahead: number; since: number; left: Leftover[]; newer: string[] }
 
-/** The paths `git status` lists as changed or untracked (ignored files excluded), relative to the root. */
+/** The paths `git status` lists as changed or untracked (ignored files excluded), relative to the root. Leaves the index as it is. */
 async function changedPaths(root: string): Promise<string[]> {
   // Untrimmed: the first entry's leading status column is often a space (" M path").
-  const out = (await execFileAsync("git", ["-C", root, "status", "--porcelain", "-z", "--untracked-files=all"], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 })).stdout;
+  const out = (await execFileAsync("git", ["-C", root, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 })).stdout;
   const parts = out.split("\0");
   const paths: string[] = [];
   for (let i = 0; i < parts.length; i++) {

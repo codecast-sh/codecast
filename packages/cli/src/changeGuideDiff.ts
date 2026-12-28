@@ -32,7 +32,8 @@ export function guideDiffReader(cwd: string, base?: string): { root: string; bas
   const root = git(cwd, ["rev-parse", "--show-toplevel"])?.trim() || cwd;
   const from = guideDiffBase(root, base);
   const rootDiff = (file: string) => {
-    const tracked = git(root, ["diff", "--no-color", "--no-ext-diff", from, "--", file]);
+    // autoRefreshIndex off: a diff someone reads leaves the checkout's index as it is.
+    const tracked = git(root, ["-c", "diff.autoRefreshIndex=false", "diff", "--no-color", "--no-ext-diff", from, "--", file]);
     if (tracked) return tracked;
     if (!fs.existsSync(path.join(root, file))) return null;
     // Untracked: --no-index exits 1 when the files differ, which is the point.
