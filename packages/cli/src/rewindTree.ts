@@ -38,6 +38,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { TAKEN_AT_TRAILER, snapshotStateDir } from "./treeSnapshot.js";
 import { deepestRealPathSync } from "./realPath.js";
+import { isHeldPath } from "./snapshotFiles.js";
 import { ensureSnapshotLocal, type TurnSnapshotRow } from "./turns.js";
 import { SNAPSHOT_IDENTITY, defaultRemote, git, gitTry, parseSnapshotTrailer } from "./wipSnapshot.js";
 import { REWIND_ROWS_CAP } from "@codecast/shared/contracts";
@@ -349,7 +350,8 @@ export async function planRewind(
     const raw = (await gitTry(root, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", `${trees[i - 1].sha}^{tree}`, `${trees[i].sha}^{tree}`])) ?? "";
     const set = new Set(raw.split("\0").filter(Boolean));
     steps.push(set);
-    for (const p of set) changed.add(p);
+    // A held file's blob here is its commit's, never what was on disk: no rewind writes it back (snapshotFiles.ts).
+    for (const p of set) if (!isHeldPath(p)) changed.add(p);
   }
   // Only edits after the message count; a path the session edited only before it is not part of this rewind.
   // A message delivered mid-turn has no prompt snapshot of its own while the

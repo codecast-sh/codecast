@@ -22,8 +22,8 @@
  *    binaries; unpushed commits ride along as ancestors of its parent. Nothing is
  *    reconstructed from tool calls, so bash-mediated and hand edits are included —
  *    the tree is ground truth, an edit log is a story about it.
- * 3. SECRETS STAY. `git add -A` respects .gitignore, and an .env file git does
- *    not track is left out whether or not anyone ignored it (isEnvFilePath).
+ * 3. SECRETS STAY. `git add -A` respects .gitignore, and a file named like a
+ *    credential goes as its commit has it, or not at all (snapshotFiles.ts).
  *    Nothing is pushed unless the remote asks a stranger to sign in
  *    (remoteReaders.ts). A secret written to another file git does not ignore (`cast vault get x > creds.json`) is caught
  *    before the push instead: knownValuesInPush reads every file the push would
@@ -48,6 +48,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { runWipPush } from "./wipPush.js";
 import { remoteReaders } from "./remoteReaders.js";
+import { heldSpecs, treeWithHeldOf } from "./snapshotFiles.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -71,13 +72,6 @@ export interface WipSnapshot {
   /** Tree hash — cheap identity for "has anything changed since last time". */
   tree: string;
 }
-
-/**
- * An environment file (`.env`, `.env.local`, `.envrc`, …) or something in a
- * folder named like one. A snapshot that may be pushed carries only those HEAD
- * tracks, whether or not anyone ignored the rest.
- */
-export const isEnvFilePath = (rel: string): boolean => /(?:^|\/)\.env[^/]*(?:\/|$)/i.test(rel);
 
 /** Where a session's snapshot lives on the remote. */
 export function wipRef(conversationId: string): string {
@@ -193,7 +187,8 @@ export const SNAPSHOT_IDENTITY = {
  * identity) propagates with git's stderr, so a caller that promised "my
  * checkout" can fail loudly instead of quietly degrading. `opts.exclude` are
  * pathspec excludes applied to the `add -A` (the cloud seed passes
- * CLOUD_SEED_EXCLUDES).
+ * CLOUD_SEED_EXCLUDES). `opts.everything` takes the held files too, for a
+ * backup that stays in this repository.
  *
  * Always creates a commit, even on a clean tree: the destination needs the
  * branch name and any unpushed commits regardless of dirtiness, and a uniform
@@ -201,12 +196,12 @@ export const SNAPSHOT_IDENTITY = {
  * conditional at the restore end. A clean snapshot is cheap — it reuses HEAD's
  * existing tree object.
  */
-export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: string[]; everything?: boolean } = {}): Promise<WipSnapshot | null> {
   const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
   if (!head) return null; // not a repo, or no commits yet
 
   const branch = (await gitTry(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "HEAD";
-  const tree = await snapshotTree(cwd, opts.exclude);
+  const tree = await snapshotTree(cwd, opts.exclude, opts);
   // Dirty is what the SNAPSHOT carries beyond HEAD, not what `git status`
   // lists: untracked content under an excluded dir never reaches the
   // destination, so it must not claim uncommitted work either.
@@ -242,17 +237,18 @@ export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: str
 
 /**
  * The working tree as a tree object: `git add -A` under .gitignore (secrets
- * excluded by git itself) plus pathspec excludes for the named dirs, staged
+ * excluded by git itself) plus pathspec excludes for the named dirs and the
+ * held files, which stay in the index as HEAD has them (snapshotFiles.ts), staged
  * into a temp index so the real .git/index — and any staged-but-uncommitted
  * change in it — is untouched. Writes only the tree (and its blobs), never a
  * commit: the worktree GC compares trees and needs nothing more.
  */
-export async function snapshotTree(cwd: string, exclude: string[] = []): Promise<string> {
+export async function snapshotTree(cwd: string, exclude: string[] = [], opts: { everything?: boolean } = {}): Promise<string> {
   const indexDir = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-wip-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(indexDir, "index") };
     await git(cwd, ["read-tree", "HEAD"], env);
-    const pathspecs = [".", ...exclude.map((p) => `:(exclude)${p}`)];
+    const pathspecs = [".", ...exclude.map((p) => `:(exclude)${p}`), ...(opts.everything ? [] : heldSpecs({ exclude: true }))];
     await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env);
     const { stdout: others } = await execFileAsync("git", ["-C", cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", ...pathspecs], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     // Without --directory the only entries ending in "/" are directories
@@ -278,7 +274,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
  * null (the caller keeps the plain clone). See createWipSnapshotStrict for
  * the recipe and its properties.
  */
-export async function createWipSnapshot(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshot(cwd: string, opts: { exclude?: string[]; everything?: boolean } = {}): Promise<WipSnapshot | null> {
   try {
     return await createWipSnapshotStrict(cwd, opts);
   } catch {
@@ -584,14 +580,15 @@ export async function defaultRemote(cwd: string): Promise<string | null> {
 /**
  * snapshotTree in shell: the working tree as a tree id, staged into the index
  * file `index` (a shell word), printed on stdout. The whole checkout whatever
- * folder of it the shell is in, under .gitignore, minus the `exclude` dirs.
+ * folder of it the shell is in, under .gitignore, minus the `exclude` dirs and
+ * with the held files as HEAD has them.
  * Tracked files and untracked ones are staged apart for the same reason as
  * there: `git add -A` with an exclude pathspec that names an ignored folder
  * refuses with "paths are ignored" (git 2.43).
  */
 export function snapshotTreeShell(index: string, exclude: readonly string[] = []): string {
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  const spec = [":/", ...exclude.map((p) => q(`:(top,exclude)${p}`))].join(" ");
+  const spec = [":/", ...[...exclude.map((p) => `:(top,exclude)${p}`), ...heldSpecs({ exclude: true })].map(q)].join(" ");
   const env = `GIT_INDEX_FILE="${index}"`;
   // An empty list must add nothing: `git add --pathspec-from-file` given no paths adds everything.
   return `${env} git read-tree HEAD && ${env} git add -u -- ${spec} && L=$(mktemp) && ${env} git ls-files -z --others --exclude-standard -- ${spec} > "$L"` +
@@ -641,6 +638,8 @@ export const isWipSnapshotMessage = (message: string) => message.startsWith(WIP_
  *  - The change is applied with a three-way merge onto the working tree as it is
  *    now. Overlapping edits are left as conflict markers and named in
  *    `conflicts`; nothing is reset, and the branch never lands on a wip snapshot.
+ *  - A held file (snapshotFiles.ts) changes only as the host's commits change
+ *    it: one that only `start` holds is not a file the host deleted.
  */
 export async function applySnapshotFastForward(
   cwd: string,
@@ -669,6 +668,10 @@ export async function applySnapshotFastForward(
   if (!startIsWip && hostHead !== start && head === start
     && (await gitTry(cwd, ["merge", "--ff-only", "-q", hostHead])) !== null) {
     from = hostHead;
+  }
+  const base = from;
+  if (startIsWip) {
+    try { from = await treeWithHeldOf(cwd, start, `${start}^`); } catch { return { ok: false, reason: "the start of the host's work could not be read; nothing was changed here" }; }
   }
 
   // A file the host created that this folder already has (ignored or untracked
@@ -700,12 +703,12 @@ export async function applySnapshotFastForward(
   const patch = await execFileAsync("git", ["-C", cwd, "diff", ...PATCH_FLAGS, "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)], { encoding: "buffer", maxBuffer: 1024 * 1024 * 1024 })
     .then((r) => r.stdout as Buffer, () => null);
   if (!patch) return { ok: false, reason: "the host's changes could not be read; nothing was changed here" };
-  if (!patch.length) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
+  if (!patch.length) return { ok: true, base, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
   const file = path.join(os.tmpdir(), `codecast-back-${process.pid}-${Date.now()}.patch`);
   fs.writeFileSync(file, patch);
   try {
     if ((await gitTry(cwd, ["apply", "--whitespace=nowarn", file])) !== null) {
-      return { ok: true, base: from, branch, appliedWork: true, conflicts: await mergeDiffering() };
+      return { ok: true, base, branch, appliedWork: true, conflicts: await mergeDiffering() };
     }
     // Overlaps with what changed here meanwhile: merge them. --3way works through
     // the index, so the touched paths are unstaged again afterwards.
@@ -721,7 +724,7 @@ export async function applySnapshotFastForward(
     if (!threeWay && conflicts.length === 0) {
       return { ok: false, reason: "the host's changes do not apply to this folder as it is now; nothing was changed here" };
     }
-    return { ok: true, base: from, branch, appliedWork: true, conflicts: [...(await mergeDiffering()), ...conflicts] };
+    return { ok: true, base, branch, appliedWork: true, conflicts: [...(await mergeDiffering()), ...conflicts] };
   } finally {
     fs.rmSync(file, { force: true });
   }

@@ -8,7 +8,7 @@ import type { TouchLedger } from "./ledger.js";
 import { INSTALLABLE_CLIENTS } from "../../remote/agentAuth.js";
 import { GH_WRAPPER_REL } from "../ghWrapper.js";
 import { MAX_MIRROR_BODY_BYTES } from "./bundle.js";
-import { isCredentialFilePath } from "../../secretPatterns.js";
+import { CREDENTIAL_NAME_PATTERNS, isCredentialFilePath } from "../../secretPatterns.js";
 import { executeContextAsync, executeContextSync, type ContextOperation, type ContextSteps } from "./contextOps.js";
 import { credentialContentReason, homeRelative, isActiveConfig, kindForPath, parseJsonLoose, portableText, transformByKind, type MirrorKind } from "./transform.js";
 export { isActiveConfig } from "./transform.js";
@@ -142,11 +142,7 @@ export function homeLoginReason(homeRel: string): string | null {
 
 // Keys, token files and stores, at any depth: the mirror and a fetch from outside a repo never carry one, and a
 // cloud start leaves an untracked one behind unless the project names it.
-export const CREDENTIAL_FILE_NAMES: readonly string[] = [
-  ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".pgpass", ".git-credentials", ".credentials.json", "auth.json", "oauth_creds.json", "hosts.yml",
-  ".env*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",
-  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk", "credentials*.json", "auth.json.*", "pass.txt", "passwords.txt", "passwords.csv", "*.1password",
-];
+export const CREDENTIAL_FILE_NAMES = CREDENTIAL_NAME_PATTERNS;
 
 export const CONTEXT_DENYLIST: readonly string[] = [
   ".claude/.credentials.json", ".claude.json", ".claude/history.jsonl",
