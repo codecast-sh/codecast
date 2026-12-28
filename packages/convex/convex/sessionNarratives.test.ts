@@ -21,7 +21,7 @@ const realFetch = globalThis.fetch;
 const realKey = process.env.ANTHROPIC_API_KEY;
 let prompts: string[] = [];
 let overview: Record<string, unknown> | null = {};
-const OVERVIEW = { working: "", goal: "Add a mute button.", steps: [{ ask: "Add a mute button", ask_n: 1, outcome: "The button works.", outcome_n: 2, end: "done" }], headline: "The mute button works.", detail: "", needs: "", now_n: 2 };
+const OVERVIEW = { working: "", about: "A mute button for the player.", steps: [{ ask: "Add a mute button", ask_n: 1, story: [{ text: "The player had none.", n: 1 }, { text: "The button works.", n: 2 }], end: "done" }], left: [{ text: "Put it live.", n: 2 }], headline: "The mute button works.", detail: "", needs: "", now_n: 2 };
 
 beforeEach(() => {
   prompts = [];
@@ -104,6 +104,9 @@ describe("session overview", () => {
     expect(seen).toEqual(await s.read(s.owner));
     expect(seen.narrative.headline).toBe("The mute button works.");
     expect(seen.narrative.steps[0]).toMatchObject({ asked: { message_id: s.messages[0], at: S0, from: "person", by: s.mate }, shown: { message_id: s.messages[1] }, image: "https://example.com/a.png" });
+    expect(seen.narrative.steps[0].story).toEqual([{ text: "The player had none.", message_id: s.messages[0], at: S0 }, { text: "The button works.", message_id: s.messages[1], at: S0 + 1 }]);
+    expect(seen.narrative.steps[0].outcome).toBe("The player had none. The button works.");
+    expect(seen.narrative.left).toEqual([{ text: "Put it live.", message_id: s.messages[1], at: S0 + 1 }]);
     expect(await s.read(s.stranger)).toBeNull();
     expect(await s.touch(s.stranger)).toEqual({ ok: false });
   });
@@ -123,6 +126,19 @@ describe("session overview", () => {
     expect((await s.settled()).narrative?.headline).toBe("The button is red.");
     expect(prompts[1]).toContain("Make it red.");
     expect(prompts[1]).toContain("The mute button works.");
+  });
+
+  test("an overview from before the story was told is written again at the next look, though nothing new was said", async () => {
+    const s = await seed();
+    await s.touch(s.owner);
+    const { narrative } = await s.settled();
+    await s.patchRow({ narrative: { ...narrative, left: undefined, steps: narrative!.steps.map(({ story: _story, ...step }) => step) } });
+    await s.touch(s.owner);
+    expect((await s.settled()).narrative?.steps[0].story).toHaveLength(2);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).not.toContain("<previous>");
+    await s.touch(s.owner);
+    expect(prompts).toHaveLength(2);
   });
 
   test("a session nobody has open any more is left alone", async () => {

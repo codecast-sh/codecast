@@ -1,6 +1,7 @@
 // What the session overview shows while no overview is written: what people
 // asked, from the messages the window already holds. Requests only. What came
 // of them is the written overview's to say.
+import { parseDecisionAnswer } from "@codecast/shared/contracts/decisionAnswers";
 import { buildNavigatorRows, mergeNavigatorSources, stripInvisible } from "./messageNavigator";
 import { clipAsk, type NarrativeStep } from "./overviewView";
 
@@ -15,7 +16,9 @@ export type FirstLook = { asks: FirstLookAsk[]; between: number };
 const LATEST = 3;
 
 export function firstLook(cached: Cached, loaded: Loaded, launched: boolean): FirstLook {
-  const rows = buildNavigatorRows(mergeNavigatorSources(cached, loaded)).filter((r) => r.kind === "user" && stripInvisible(r.display).trim());
+  // A tap on a card answers a request someone else made.
+  const written = mergeNavigatorSources(cached, loaded).filter((m) => { const a = parseDecisionAnswer(m.content); return !a || !!a.detail; });
+  const rows = buildNavigatorRows(written).filter((r) => r.kind === "user" && stripInvisible(r.display).trim());
   const kept = rows.length <= LATEST + 1 ? rows : [rows[0], ...rows.slice(-LATEST)];
   return {
     between: rows.length - kept.length,
