@@ -527,3 +527,14 @@ describe("the personal pool: every account on every one of the owner's machines"
     expect(db._tables.account_shares[0].holder_device_id).toBe("ashot-laptop2");
   });
 });
+
+describe("the cloud label", () => {
+  test("opens a teammate's cloud hosts, which a plain team share does not", async () => {
+    const db = fixture();
+    await db.insert("devices", { user_id: JASON, device_id: "jason-cloud", is_remote: true, last_seen: NOW, provider_key_pubkey: "pk-jcloud" });
+    await share(db);
+    expect(await targetsOf(db)).toEqual(["ashot-host", "jason-laptop"]);
+    await share(db, [TEAM], "claude4@x.com", { [TEAM]: ["cloud"] });
+    expect(await targetsOf(db)).toEqual(["ashot-host", "jason-cloud", "jason-laptop", "jason-line"]);
+  });
+});

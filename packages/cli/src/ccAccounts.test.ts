@@ -1659,6 +1659,28 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
     expect(retry.tokenPosts).toEqual(["rt-at-c"]);
   });
 
+  it("reads the machine's own signed-in account through its setup token once that login is refused", async () => {
+    // 2026-12-28: the Mac's own login died and its account's meter froze for
+    // 13 hours, though its setup token still answered.
+    fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), credFor("at-active", NOW - 1000));
+    const token = `sk-ant-oat01-${"y".repeat(60)}`;
+    writeAccountToken("a", token);
+    invalidateAccountsCache();
+    const asked: string[] = [];
+    const fetchImpl = (async (url: any, init: any) => {
+      if (String(url).includes("/oauth/token")) return new Response('{"error":"invalid_grant"}', { status: 400 });
+      if (String(url).includes("/v1/messages")) {
+        asked.push(String(init?.headers?.Authorization ?? init?.headers?.authorization ?? ""));
+        return new Response("{}", { status: 200, headers: { "anthropic-ratelimit-unified-5h-utilization": "1", "anthropic-ratelimit-unified-5h-reset": String(SESSION_RESET_S) } });
+      }
+      return usageFetch([])(url, init);
+    }) as any;
+    const res = await refreshUsageSnapshots({ now: NOW, fetchImpl });
+    expect(res.probed).toContain("a");
+    expect(asked.some((h) => h.includes(token))).toBe(true);
+    expect(readUsageCache().accounts["uuid-a"].session).toEqual({ percent: 100, resets_at: SESSION_RESET_S * 1000 });
+  });
+
   it("reads a dead login's windows through its setup token, including a spent Fable window", async () => {
     // 2026-09-23: claude@'s login was dead, so only its running sessions fed
     // its meter, and they never carry the Fable window. It read 55% from a

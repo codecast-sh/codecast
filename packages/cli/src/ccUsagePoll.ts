@@ -156,8 +156,11 @@ export async function refreshUsageSnapshots(
     // The live grant was already judged above. A stale snapshot of the same
     // account must not get its own refresh, or a 401 on the spent copy stamps
     // the signed-in login dead.
+    // Its setup token still reads the windows: without that, the meter of a
+    // machine's own signed-out login froze, and every machine ranked the
+    // account on that old number (2026-12-28).
     if (key === activeKey && activeKeySettled) {
-      summary.skipped.push(name);
+      if (!viaSetupToken(key, name)) summary.skipped.push(name);
       continue;
     }
     if (meta.login_expired_at) {
