@@ -58,6 +58,9 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   apply_snippet: NOTHING, set_provider_key: NOTHING, cloud_agent_login: NOTHING, agent_tool_setup: NOTHING, cloud_host_action: NOTHING, start_login: NOTHING,
   rehearse_moves: NOTHING, migrate_sessions: NOTHING, team_host_member: NOTHING, run_workflow: NOTHING,
   vault_capture_signin: NOTHING, vault_check_signin: NOTHING,
+  // Lists directory names under a path (or folders by name) for the person's own picker. The handler asks the rules itself
+  // (fs/browseCommand.ts): a refusal from here names the folder, and is logged and reported.
+  browse_folders: NOTHING,
   // Publishes an item looked up by name in this machine's own folders, or the section of the file `instructions` names.
   cap_publish: { files: ["instructions"] },
   // Carries this laptop's browser login into a cloud host for one conversation.

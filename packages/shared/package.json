@@ -21,6 +21,7 @@
     "./contracts/ingestEndpoint": "./contracts/ingestEndpoint.ts",
     "./contracts/convexSite": "./contracts/convexSite.ts",
     "./contracts/closeCascade": "./contracts/closeCascade.ts",
+    "./contracts/browseFolders": "./contracts/browseFolders.ts",
     "./contracts/prClearSetting": "./contracts/prClearSetting.ts",
     "./contracts/githubScopes": "./contracts/githubScopes.ts",
     "./contracts/runsInParent": "./contracts/runsInParent.ts",
