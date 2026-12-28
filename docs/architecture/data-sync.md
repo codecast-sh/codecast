@@ -37,8 +37,8 @@ A backend without this code would end the hold, so `deploy.sh` and the dev watch
 
 These can still take the hold off:
 
-- a dev watcher started before that check (bf4a3af0e, Dec 28, 2026), or one in an older checkout that cannot fetch main; an older checkout's `deploy.sh` refuses, because the checkout is behind main
-- a raw convex command
+- a dev watcher that runs code from before that check (bf4a3af0e, Dec 28, 2026): one started earlier, or one from an older checkout that cannot fetch main. A current watcher pushes nothing while `git fetch` fails, and an older checkout's `deploy.sh` refuses, because the checkout is behind main
+- a raw convex command, or `run.sh --push` from an older checkout; a current `run.sh` refuses `--push`
 
 The push record then lists `fn:dataSync:heldTotals`, `fn:dataSync:heldChanges`, `fn:dataSync:setHold` and `table:data_sync_held` as dropped. To repair it, run `packages/convex/deploy.sh` from current main. What reached other machines in between stays there.
 
