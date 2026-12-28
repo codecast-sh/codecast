@@ -8,13 +8,16 @@
 // The session row is read first. It is there for a live sign-in and is hardly
 // ever written, so a live call never reads the user row, which every heartbeat
 // writes, and gains no write conflicts from this.
-import type { mutation as rawMutation } from "../_generated/server";
+import type { Id } from "../_generated/dataModel";
+import type { mutation as rawMutation, QueryCtx } from "../_generated/server";
 
 /** What a token's subject holds: "<user id>|<session id>" (Convex Auth). */
 const DIVIDER = "|";
 
-export async function subjectEnded(db: { get: (id: any) => Promise<unknown> }, subject: string): Promise<boolean> {
-  const [userId, sessionId] = subject.split(DIVIDER);
+export async function subjectEnded(db: Pick<QueryCtx["db"], "get" | "normalizeId">, subject: string): Promise<boolean> {
+  const [userId, session] = subject.split(DIVIDER) as [Id<"users">, string | undefined];
+  const sessionId = session ? db.normalizeId("authSessions", session) : null;
+  // Not a sign-in this deployment opened, so there is nothing to call ended.
   if (!sessionId) return false;
   return (await db.get(sessionId)) === null && (await db.get(userId)) === null;
 }

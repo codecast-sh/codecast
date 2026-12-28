@@ -38,10 +38,11 @@ const render = () => act(async () => root.render(<><ConnectAccount /><EndedSignI
 const text = () => document.body.textContent ?? "";
 const button = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
 const click = (label: string) => act(async () => { button(label)!.click(); await new Promise((r) => setTimeout(r, 0)); });
+// Through React's own handler: a file that ran earlier may have loaded react-dom
+// with no DOM, and then it never listens for "input".
 const type = (value: string) => act(async () => {
-  const input = document.querySelector("input")!;
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
-  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  const input = document.querySelector("input")! as any;
+  input[Object.keys(input).find((key) => key.startsWith("__reactProps"))!].onChange({ target: { value } });
 });
 
 beforeEach(() => {
