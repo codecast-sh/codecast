@@ -439,6 +439,16 @@ export async function enqueueStartSession(
   // online) or re-home it to a laptop while cloud_placement stays pending.
   if (conv?.cloud_placement === "pending") return null;
 
+  // Refused as thrown, or as this row's session_error for an automatic start (refusalAsSessionError).
+  const refused = async (device: string | null | undefined): Promise<boolean> => {
+    const refusal = await recordsRefusalOn(ctx, userId, device);
+    if (!refusal) return false;
+    if (!opts.onRefusal || !conv) throw new RecordsRefusal(refusal);
+    await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
+    opts.onRefusal(refusal);
+    return true;
+  };
+
   // The one place a dropdown-targeted launch from ANY client (mobile, `cast
   // spawn --device "Cloud Linux"`, the composer's reconfigure) is upgraded to
   // cloud placement: the runner's own wake-on-use host, a laptop folder, the
@@ -454,19 +464,12 @@ export async function enqueueStartSession(
       paths: [gitRoot, projectPath],
     });
     if (cloudTarget && conv) {
+      // Asked here first: parkOnCloudHost refuses by throwing, which would take back an automatic start's whole mutation.
+      if (cloudTarget.device_id !== conv.owner_device_id && await refused(cloudTarget.device_id)) return null;
       return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot });
     }
   }
 
-  // Refused as thrown, or as this row's session_error for an automatic start (refusalAsSessionError).
-  const refused = async (device: string | null | undefined): Promise<boolean> => {
-    const refusal = await recordsRefusalOn(ctx, userId, device);
-    if (!refusal) return false;
-    if (!opts.onRefusal || !conv) throw new RecordsRefusal(refusal);
-    await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
-    opts.onRefusal(refusal);
-    return true;
-  };
   // A start that names the machine is refused before it joins the queue; a default may queue, and the queue picks another.
   if (opts.targetDeviceId && !opts.targetIsDefault && opts.targetDeviceId !== conv?.owner_device_id && opts.targetDeviceId !== opts.stationOfRunOn && await refused(opts.targetDeviceId)) return null;
   // A default that is such a machine is left out of a start that queues, so the queue routes it as usual.

@@ -1,6 +1,6 @@
 import { mutation } from "./functions";
 import { runMachine } from "./lib/runMachine";
-import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
+import { liveRunOfSession } from "./lib/parkedWake";
 import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { v } from "convex/values";
 import { boundSessionsOf } from "./lib/taskOwner";
@@ -292,7 +292,7 @@ export async function spawnSessionCore(
     const { queued } = await admitSubagent(ctx, conversationId, runnerUserId, {
       device: opts.targetDeviceId ?? opts.fleet.device,
       caps: spawnedCaps(opts.fleet.caps, { device: opts.targetDeviceId ?? opts.fleet.device, spawnDevice: opts.fleet.device }),
-      start: { ...start, queueable },
+      start: { ...start, queueable, ...(opts.stationOfRunOn ? { stationOfRunOn: opts.stationOfRunOn } : {}) },
     });
     return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
@@ -696,10 +696,8 @@ async function runSpawnerOf(ctx: { db: any }, userId: Id<"users">, parentId: Id<
 
 /** The machine the live run whose session is `parentId` runs on, or undefined: no such run, or it has ended. */
 async function liveRunMachineOf(ctx: { db: any }, parentId: Id<"conversations"> | undefined): Promise<string | undefined> {
-  const parent = parentId ? await ctx.db.get(parentId) : null;
-  const run = parent?.workflow_run_id ? await ctx.db.get(parent.workflow_run_id) : null;
-  if (!run || !(LIVE_RUN_STATUSES as readonly string[]).includes(run.status)) return undefined;
-  return runMachine(ctx, run);
+  const run = await liveRunOfSession(ctx, parentId);
+  return run ? runMachine(ctx, run) : undefined;
 }
 
 /**

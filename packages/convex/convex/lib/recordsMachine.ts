@@ -6,6 +6,7 @@
 import { isRecordsReservation } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
 import { ownDevice } from "./ownDevice";
+import { clearHasPendingIfQuiet } from "./queueWait";
 
 type Ctx = { db: any };
 type DeviceRow = { device_id?: string; label?: string | null; reserved_for?: string | null } | null | undefined;
@@ -76,6 +77,5 @@ export async function keepRefusedWords(ctx: Ctx, conversationId: Id<"conversatio
   if (first?.content) {
     await ctx.db.insert("pending_messages", { conversation_id: conversationId, from_user_id: first.author, content: first.content, status: "undeliverable", created_at: Date.now(), retry_count: 0 });
   }
-  const { clearHasPendingIfQuiet } = await import("../pendingMessages");
   await clearHasPendingIfQuiet(ctx, conversationId);
 }
