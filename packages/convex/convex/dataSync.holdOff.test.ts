@@ -52,7 +52,7 @@ describe("after the hold is switched off", () => {
       const row = (seq: number, more: object) => ctx.db.insert("data_files", { user_id: ana.user, folder: FOLDER, rel: `r/${seq}`, sha256: sha(`${seq}`), size: 1, mtime: 1, deleted: false, seq, ...more });
       for (let i = 1; i <= DATA_SYNC_PAGE * 3; i++) {
         const isNew = i % 2 === 0;
-        await row(offSeq - i, isNew ? { is_new: true } : { deleted: i % 3 === 0 });
+        await row(offSeq - i, isNew ? { new_seq: offSeq - i } : { deleted: i % 3 === 0 });
         await row(offSeq + i, { deleted: i % 3 === 0 });
         if (isNew) due.push(offSeq - i);
         due.push(offSeq + i);
@@ -216,6 +216,20 @@ describe("after the hold is switched off", () => {
 });
 
 describe("everyone else", () => {
+  test("28. an off for a hold that was never on changes nothing: a machine that joins later gets every file", async () => {
+    const { ana, machine } = await level({ "x.txt": "one", "y.txt": "two" }, null);
+    const before = await ana.folders();
+    expect(await ana.hold(false)).toEqual({ on: false, changed: false });
+    expect(await ana.folders()).toEqual(before);
+    const c = machine(ana.plain, "c");
+    expect(await c.sync()).toMatchObject({ pulled: 2 });
+    // A hold that comes from a reserved machine alone, noted on no folder, is one that can be switched off.
+    await ana.reserve("kept", LABEL);
+    expect((await ana.folders())[0].hold_since).toBeUndefined();
+    expect(await ana.hold(false)).toEqual({ on: false, changed: true });
+    expect((await ana.folders())[0].hold_off_seq).toBeGreaterThan(0);
+  });
+
   test("14. a person without such a machine syncs exactly as before, also beside one who has it", async () => {
     const w = await level({ "x.txt": "ana" });
     await w.ana.declare();

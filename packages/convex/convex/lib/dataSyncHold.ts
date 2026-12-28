@@ -39,6 +39,9 @@ export async function holdOf(ctx: Ctx, userId: Id<"users">, folders: any[]): Pro
   return devices.some(isRecordsReservation) ? { on: true, noted: false } : { on: false };
 }
 
+/** Whether a hold still passes this row on: it is new, and nothing has rewritten it since (data_files.new_seq). */
+export const isNewRow = (row: any): boolean => row.new_seq !== undefined && row.new_seq === row.seq;
+
 /** Writes a hold that is on onto every folder row, so removing the reservation or the machine does not end it. */
 export async function noteHold(ctx: Ctx, folders: any[], now: number): Promise<void> {
   const since = folders.find((f) => f.hold_since !== undefined)?.hold_since ?? now;
@@ -72,7 +75,8 @@ type Version = { sha256: string; size: number; mtime: number; storage_id?: Id<"_
 type Held = { entries: number; bytes: number; dropped?: { storage_id: Id<"_storage">; sha256: string } };
 
 /**
- * Puts a deletion or a changed file on the list. Every deletion stays, and so
+ * Puts a deletion or a changed file on the list. Every deletion stays, once: a
+ * commit sent again names one that is still open, and adds nothing. So
  * does the first changed version of each file and machine; after it a machine
  * keeps one version an hour, the newest: a change less than an hour after the
  * newest entry was made takes that entry's place. The hour runs from
@@ -80,9 +84,12 @@ type Held = { entries: number; bytes: number; dropped?: { storage_id: Id<"_stora
  * leaves one version per hour.
  */
 export async function holdVersion(ctx: Ctx, userId: Id<"users">, folder: string, rel: string, deviceId: string | undefined, kind: "deleted" | "changed", version: Version, now: number): Promise<Held> {
-  if (kind === "changed") {
-    const own = (k: "deleted" | "changed") => ctx.db.query("data_sync_held").withIndex("by_user_path_device", (q: any) =>
-      q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("device_id", deviceId).eq("kind", k));
+  const own = (k: "deleted" | "changed") => ctx.db.query("data_sync_held").withIndex("by_user_path_device", (q: any) =>
+    q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("device_id", deviceId).eq("kind", k));
+  if (kind === "deleted") {
+    const last = await own("deleted").order("desc").first();
+    if (last && last.lapsed_at === undefined && last.sha256 === version.sha256) return { entries: 0, bytes: 0 };
+  } else {
     const newest = await own("changed").order("desc").first();
     if (newest && now - newest.window_at < HELD_VERSION_WINDOW_MS) {
       const first = await own("changed").first();
