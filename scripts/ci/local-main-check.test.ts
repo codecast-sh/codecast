@@ -391,8 +391,10 @@ describe("check before a red goes to the session (--tree)", () => {
       put("packages/p/mine.txt", "bad");
       run(["git", "commit", "-qam", "the change"]);
       mkdirSync(join(root, "bin"));
-      // ws acquire <name> --branch <b> --start-point <sha>, ws path, ws destroy; every other verb fails, as offline.
-      writeFileSync(join(root, "bin/cast"), `#!/bin/bash\n[ "$1" = ws ] || exit 1\ncase "$2" in acquire) git worktree add -q -b "$5" "${root}/main" "$7" ;; path) echo "${root}/main" ;; destroy) git worktree remove --force "${root}/main" ;; esac\n`);
+      // The scratch workspace local_ci.sh prepares; every cast verb fails, as offline.
+      const main = join(root, "main");
+      run(["git", "worktree", "add", "-q", "--detach", main, "origin/main"]);
+      writeFileSync(join(root, "bin/cast"), "#!/bin/bash\nexit 1\n");
       chmodSync(join(root, "bin/cast"), 0o755);
       const json = join(root, "local-ci.json");
       const failing = ["load", "both", "mine"].map((n) => fail(`packages/p/${n}.test.ts`));
@@ -400,11 +402,12 @@ describe("check before a red goes to the session (--tree)", () => {
       writeFileSync(join(root, "bin/bun"), `#!/bin/bash\nexport ON_OWN_BUN=1\nexec "${process.execPath}" "$@"\n`);
       writeFileSync(join(root, "bin/bunx"), `#!/bin/bash\necho "${process.execPath}"\n`);
       for (const f of ["bin/bun", "bin/bunx"]) chmodSync(join(root, f), 0o755);
-      const ask = (files: CiFailure[], ...more: string[]) => {
+      const asked = (from: string[], files: CiFailure[], ...more: string[]) => {
         writeFileSync(json, JSON.stringify({ green: false, failing: files }));
-        const r = run([process.execPath, join(import.meta.dir, "local-main-check.ts"), "--json", json, "--onto", "origin/main", "--scratch", "s", "--tree", repo, ...more]);
+        const r = run([process.execPath, join(import.meta.dir, "local-main-check.ts"), "--json", json, "--onto", "origin/main", ...from, "--tree", repo, ...more]);
         return { ...r, json: JSON.parse(readFileSync(json, "utf8")) };
       };
+      const ask = (files: CiFailure[], ...more: string[]) => asked(["--main-tree", main], files, ...more);
       const all = ask(failing);
       expect(all.out).toContain("Local CI's reds: 1 flaky under load, 1 failing on main too, 0 not judged, 1 for the session.");
       expect(all.code).toBe(1);
@@ -416,7 +419,14 @@ describe("check before a red goes to the session (--tree)", () => {
       const late = ask(failing.slice(0, 1), "--until", String(Math.floor(Date.now() / 1000)));
       expect(late.code).toBe(1);
       expect(late.out).toContain("time ran out before it was run again");
-      expect(run(["git", "worktree", "list"]).out).not.toContain(`${root}/main`);
+      // With no scratch, or one at another commit than main, nothing is run and the red stands.
+      const none = asked(["--main-problem", "the disk is short of room"], failing.slice(0, 1));
+      expect([none.code, none.out.includes("the disk is short of room")]).toEqual([1, true]);
+      run(["git", "checkout", "-q", "--detach", "main"], main);
+      const moved = ask(failing.slice(0, 1));
+      expect([moved.code, moved.out.includes("and not at main")]).toEqual([1, true]);
+      // The workspace is the station's: the check leaves it there.
+      expect(existsSync(join(main, "packages/p/both.txt"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

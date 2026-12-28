@@ -34,10 +34,170 @@ main_head="$(git rev-parse "origin/$default_branch" 2>/dev/null)"
 # is the change's own copy and may be older. A run that finished with no verdict wrote its file, and is still carried.
 # The error is caught because `bun -e` exits 0 when code that uses require() throws (bun 1.3.14).
 judged() { LAST="$run_dir/local-ci.json" bun -e 'let ok = false; try { ok = Array.isArray(JSON.parse(require("node:fs").readFileSync(process.env.LAST, "utf8")).failing) } catch {} process.exit(ok ? 0 : 1)' 2>/dev/null; }
+# Local CI's scratch workspaces: one name per change and kind, numbered when it is taken, so a machine that keeps every
+# workspace holds one of each and not one per round (ct-120026). One left in place is used again only by the rule in
+# open_scratch. Nothing here uses --force.
+scratch=""
+scratch_at=""
+scratch_reuse=""
+scratch_lock=""
+scratch_made=""
+tree=""
+scratch_log="$run_dir/local-ci-tree.log"
+# Kept beside the repository and not in the scratch: the commit Local CI left each one at, and who uses it now.
+scratch_records="$(git rev-parse --path-format=absolute --git-common-dir)/codecast/local-ci-scratch"
+record_scratch() { git -C "${tree}" rev-parse HEAD > "${scratch_records}/${scratch}.head"; }
+# One round at a time uses a name. A round that was killed leaves its lock behind; the next takes it over once that
+# process is gone, and only one can, since making a folder succeeds once.
+lock_scratch() {
+  mkdir -p "${scratch_records}"
+  scratch_lock="${scratch_records}/${scratch}.lock"
+  if ! mkdir "${scratch_lock}" 2>/dev/null; then
+    owner="$(cat "${scratch_lock}/pid" 2>/dev/null)"
+    if [ -z "${owner}" ] || ps -p "${owner}" >/dev/null 2>&1 || ! mkdir "${scratch_lock}/after-${owner}" 2>/dev/null \
+      || [ "$(cat "${scratch_lock}/pid" 2>/dev/null)" != "${owner}" ]; then scratch_lock=""; return 1; fi
+  fi
+  echo "$$" > "${scratch_lock}/pid"
+}
+unlock_scratch() { [ -z "${scratch_lock}" ] || rm -r "${scratch_lock}"; scratch_lock=""; }
+# Whether a process has its working folder in the tree: a killed round's test may still write there. True too when the
+# processes cannot be read.
+tree_in_use() {
+  real="$(cd "${tree}" && pwd -P)"
+  if [ -d /proc/self/cwd ]; then readlink /proc/[0-9]*/cwd 2>/dev/null
+  else lsof -w -a -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'; fi | {
+    read_any=""
+    while IFS= read -r at; do
+      read_any=1
+      if [ "${at}" = "${real}" ] || [ "${at#"${real}/"}" != "${at}" ]; then exit 0; fi
+    done
+    [ -z "${read_any}" ]
+  }
+}
+# open_scratch <name> <commit> [more for cast ws acquire]: a workspace with that commit checked out, off any branch: the
+# first of <name>, <name>-2, <name>-3 that does not exist, or that Local CI left clean at the commit it recorded with
+# nobody at work in it. Any other is left alone and named: nobody can say from here what it holds. A name is free only
+# where cast says there is no such workspace, and one is this round's only where cast says it made it: acquire attaches
+# to one that exists. Returns 3 when the disk is short of room, 1 when there is none.
+open_scratch() {
+  base="$1"
+  scratch_at="$2"
+  shift 2
+  for n in "" -2 -3; do
+    scratch="${base}${n}"
+    scratch_reuse=""
+    lock_scratch || { echo "Local CI left ${scratch} alone: another round uses it."; continue; }
+    if tree="$(cast ws path "${scratch}" 2>/dev/null)"; then
+      if [ -z "${tree}" ] || [ ! -d "${tree}" ]; then why="cast names no folder for it"
+      elif [ -n "$(git -C "${tree}" status --porcelain 2>&1)" ]; then why="it holds files that are not committed"
+      elif ! [ -s "${scratch_records}/${scratch}.head" ]; then why="Local CI has no record of it"
+      elif [ "$(git -C "${tree}" rev-parse HEAD 2>/dev/null)" != "$(cat "${scratch_records}/${scratch}.head")" ]; then why="it is not at the commit Local CI left it at"
+      elif tree_in_use; then why="a process still works in it"
+      elif ! git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${scratch_at}" >> "${scratch_log}" 2>&1; then why="git could not move it (${scratch_log})"
+      else
+        scratch_reuse=1
+        scratch_made=1
+        record_scratch
+        return 0
+      fi
+    elif ! cast ws path "${scratch}" 2>&1 | grep -qF "Workspace '${scratch}' not found"; then why="cast could not say whether it exists"
+    elif git show-ref -q --verify "refs/heads/codecast/${scratch}"; then why="its branch exists"
+    else
+      made="$(cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports "$@" 2>&1)"
+      acquired=$?
+      printf '%s\n' "${made}" >> "${scratch_log}"
+      [ "${acquired}" -eq 3 ] && return 3
+      if printf '%s\n' "${made}" | grep -qxF "attached: ${scratch}"; then why="somebody else made it meanwhile"
+      else
+        printf '%s\n' "${made}" | grep -qxF "created: ${scratch}" || return 1
+        tree="$(cast ws path "${scratch}" 2>/dev/null)" && [ -d "${tree}" ] || return 1
+        scratch_made=1
+        record_scratch
+        [ "${acquired}" -eq 0 ] || return 1
+        git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${scratch_at}" >> "${scratch_log}" 2>&1 || return 1
+        record_scratch
+        return 0
+      fi
+    fi
+    echo "Local CI left its scratch workspace ${scratch} alone: ${why}."
+    unlock_scratch
+  done
+  scratch=""
+  return 1
+}
+# Brings the packages of a scratch that was moved to its commit, and proves it: tests on the packages of another commit
+# let a red change through, or fail on main too. The repository's own install step runs (cast ws install, which waits until
+# it is done), since bun never refreshes its copies of the file: packages (@platform) by itself; then each copy is
+# compared with its folder.
+refresh_packages() {
+  (cd "${tree}" && cast ws install) >> "${scratch_log}" 2>&1 || return 1
+  [ -f "${tree}/bun.lock" ] || return 0
+  grep -oE '"[^" ]+@file:[^"]+"' "${tree}/bun.lock" | tr -d '"' | sort -u | while IFS= read -r dep; do
+    name="${dep%%@file:*}"
+    found=""
+    for copy in "${tree}"/node_modules/.bun/"${name//\//+}"@file+*/node_modules/"${name}"; do
+      [ -d "${copy}" ] || continue
+      found=1
+      diff -rq -x node_modules "${tree}/${dep#*@file:}" "${copy}" >> "${scratch_log}" 2>&1 || exit 1
+    done
+    [ -n "${found}" ] || { echo "no copy of ${dep}" >> "${scratch_log}"; exit 1; }
+  done
+}
+# Removes this round's scratch only while it holds nothing that exists nowhere else: no file that is not committed, no
+# commit but the ones this script made. Looked at here and not only by cast ws destroy, since an older cast removes
+# without looking. Moved back to the commit it was opened at, which origin or the change's own branch has, it needs no
+# --force. Its branch goes only once the scratch is gone: where a hold on the machine refuses the removal both stay, and
+# the next round uses them again. What stays is named.
+drop_scratch() {
+  cd "${wt}" || return 0
+  [ -n "${scratch_made}" ] || return 0
+  scratch_made=""
+  if [ -n "$(git -C "${tree}" status --porcelain 2>&1)" ]; then kept="it holds files that are not committed"
+  elif [ "$(git -C "${tree}" rev-parse HEAD 2>/dev/null)" != "$(cat "${scratch_records}/${scratch}.head" 2>/dev/null)" ]; then kept="it holds a commit Local CI did not make"
+  elif ! git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${scratch_at}" >> "${scratch_log}" 2>&1; then kept="its removal was refused (${scratch_log})"
+  else
+    record_scratch
+    kept=""
+    cast ws destroy "${scratch}" >> "${scratch_log}" 2>&1 || kept="its removal was refused (${scratch_log})"
+  fi
+  if [ -n "${kept}" ]; then echo "Local CI left its scratch workspace ${scratch} in place: ${kept}."; return 0; fi
+  rm -f "${scratch_records}/${scratch}.head"
+  git show-ref -q --verify "refs/heads/codecast/${scratch}" || return 0
+  if [ -n "$(git log -1 --format=%h "codecast/${scratch}" --not --remotes=origin "${scratch_at}" 2>&1)" ]; then
+    echo "Local CI left its scratch branch codecast/${scratch} in place: it holds a commit that is nowhere else."
+  else git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1; fi
+}
+trap 'drop_scratch; unlock_scratch' EXIT
+trap 'exit 143' TERM INT
+# main_check [more for the check]: whose the failing files are, run alone on main in a scratch of their own. In a shell
+# of its own, so this round's own scratch and lock stay as they are.
+main_check() (
+  scratch_lock=""
+  scratch_made=""
+  trap 'drop_scratch; unlock_scratch' EXIT
+  trap 'exit 143' TERM INT
+  here="$(pwd)"
+  main_at="$(git rev-parse "origin/$default_branch")"
+  cd "${wt}" || exit 2
+  open_scratch "local-main-${wt##*/}" "${main_at}" --start-point "${main_at}"
+  opened=$?
+  cd "${here}" || exit 2
+  problem=""
+  if [ "${opened}" -eq 3 ]; then problem="the disk is short of room for a scratch workspace"
+  elif [ "${opened}" -ne 0 ]; then problem="no scratch workspace could be made at main (${scratch_log})"
+  elif [ -n "${scratch_reuse}" ]; then
+    echo "The check against main uses its scratch workspace ${scratch} again, with what git ignores there from an earlier round."
+    if ! refresh_packages; then
+      problem="the packages of its scratch workspace ${scratch} could not be brought to main's (${scratch_log})"
+    fi
+  fi
+  if [ -n "${problem}" ]; then set -- --main-problem "${problem}" "$@"; else set -- --main-tree "${tree}" "$@"; fi
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "${main_at}" --task "$task_id" "$@" --until "$(( $(date +%s) + 2340 - SECONDS ))"
+)
 if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
   && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ] && judged; then
-  [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
-  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id" --until "$(( $(date +%s) + 2340 - SECONDS ))"
+  grep -q -- '"--main-tree"' scripts/ci/local-main-check.ts 2>/dev/null || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
+  main_check
   checked=$?
   [ "${checked}" -eq 0 ] && carry ""
   [ "${checked}" -eq 1 ] && [ "$(cat "$run_dir/local-ci.main" 2>/dev/null)" = "${main_head}" ] && exit 1
@@ -51,46 +211,33 @@ echo "${main_head}" > "$run_dir/local-ci.main"
 base=$diff_base
 onto="${base:-origin/$default_branch}"
 
-# One scratch name per change, so a tree a killed run left behind is cleared by the next run.
-scratch="localci-${wt##*/}"
-scratch_log="$run_dir/local-ci-tree.log"
-drop_scratch() {
-  cd "${wt}" || return 0
-  # The scratch is Local CI's own (a detached rebase, its output untracked): --force, and plain for a cast without the flag.
-  cast ws destroy --force "${scratch}" >> "${scratch_log}" 2>&1 || cast ws destroy "${scratch}" >> "${scratch_log}" 2>&1
-  git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1
-  return 0
-}
 if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
   head_sha="$(git rev-parse HEAD)"
   : > "${scratch_log}"
-  drop_scratch
-  cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1
-  acquired=$?
+  open_scratch "local-ci-${wt##*/}" "${head_sha}"
+  opened=$?
   # Exit 3: the disk is short of room and refused the tree (diskFull.ts). Run as committed instead, the change would be
   # tested on its older base, on a disk that cannot hold the run either, so Local CI gives no verdict and says why.
-  [ "${acquired}" -eq 3 ] && carry "Local CI did not run: $(grep -m1 -o 'no new worktree.*' "${scratch_log}"). CI on main judges the change once it lands."
-  if [ "${acquired}" -eq 0 ] \
-    && scratch_dir="$(cast ws path "${scratch}" 2>/dev/null)" && [ -n "${scratch_dir}" ] && cd "${scratch_dir}"; then
-    trap drop_scratch EXIT
-    trap 'exit 143' TERM INT
-    # Detached at the change's head, the workspace branch goes at once; no hook of the repo runs on these moves.
-    if git -c core.hooksPath=/dev/null checkout -q --detach "${head_sha}" >> "${scratch_log}" 2>&1 \
-      && git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1 \
-      && git -c core.hooksPath=/dev/null rebase -q "${onto}" >> "${scratch_log}" 2>&1; then
-      { bun install --frozen-lockfile || bun install; } >> "${scratch_log}" 2>&1
-      echo "Local CI ran on this change rebased onto ${onto} ($(git rev-parse --short HEAD)), the tree Land pushes."
-    else
-      git -c core.hooksPath=/dev/null rebase --abort >> "${scratch_log}" 2>&1
-      cd "${wt}" || exit 2
-      drop_scratch
-      trap - EXIT
-      echo "Local CI ran on this change as committed, on its older base: it does not rebase cleanly onto ${onto}, so a failure ${onto} has fixed since can show here."
+  [ "${opened}" -eq 3 ] && carry "Local CI did not run: $(grep -m1 -o 'no new worktree.*' "${scratch_log}"). CI on main judges the change once it lands."
+  older=""
+  if [ "${opened}" -ne 0 ] || ! cd "${tree}"; then older="no scratch workspace could be made (${scratch_log})"
+  # No hook of the repo runs on these moves.
+  elif ! git -c core.hooksPath=/dev/null rebase -q "${onto}" >> "${scratch_log}" 2>&1; then
+    git -c core.hooksPath=/dev/null rebase --abort >> "${scratch_log}" 2>&1
+    older="it does not rebase cleanly onto ${onto}"
+  else
+    record_scratch
+    if ! refresh_packages; then
+      older="the packages of its scratch workspace ${scratch} could not be brought to its commit (${scratch_log})"
     fi
+  fi
+  if [ -z "${older}" ]; then
+    echo "Local CI ran on this change rebased onto ${onto} ($(git rev-parse --short HEAD)), the tree Land pushes."
+    [ -z "${scratch_reuse}" ] || echo "It used its scratch workspace ${scratch} again, with what git ignores there from an earlier round."
   else
     cd "${wt}" || exit 2
     drop_scratch
-    echo "Local CI ran on this change as committed, on its older base: no scratch workspace could be made (${scratch_log}), so a failure ${onto} has fixed since can show here."
+    echo "Local CI ran on this change as committed, on its older base: ${older}, so a failure ${onto} has fixed since can show here."
   fi
 fi
 
@@ -99,10 +246,9 @@ budget=$(( SECONDS < 900 ? 20 - SECONDS / 60 : 5 ))
 bun scripts/ci/local.ts --no-typecheck --committed --base "${onto}" --budget "${budget}" --json "$run_dir/local-ci.json"
 code=$?
 [ "$code" -eq 1 ] && [ ! -s "$run_dir/local-ci.json" ] && code=2
-# A tree that predates --tree would read the check as the one after an unchanged fix, which lets more through.
-if [ "$code" -eq 1 ] && grep -q -- '"--tree"' scripts/ci/local-main-check.ts 2>/dev/null; then
-  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id" --tree "$(pwd)" --until "$(( $(date +%s) + 2340 - SECONDS ))"
-  [ $? -eq 0 ] && carry ""
+# A check that predates --main-tree would make a scratch of its own and remove it by force, so the red stands.
+if [ "$code" -eq 1 ] && grep -q -- '"--main-tree"' scripts/ci/local-main-check.ts 2>/dev/null; then
+  main_check --tree "$(pwd)" && carry ""
 fi
 [ "$code" -eq 2 ] && carry "Local CI did not finish (a step hung, timed out or crashed) and found no failing test, so the change goes on; CI judges it in full before it lands."
 exit "$code"

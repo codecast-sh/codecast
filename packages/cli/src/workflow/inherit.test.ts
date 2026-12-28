@@ -198,7 +198,7 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     const wt = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "local-ci-trigger-")));
     const bin = path.join(wt, "bin");
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/sh\n[ "$1 $2" = "ws path" ] && echo "${wt}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/sh\n[ "$1 $2 $3" = "ws path w" ] && { echo "${wt}"; exit 0; }\n[ "$1 $2" = "ws path" ] && echo "Workspace '$3' not found in 1 checkout" >&2\nexit 1\n`, { mode: 0o755 });
     // The script calls `bun` by name; the running bun may be installed under another one (bunx's bun.exe).
     fs.symlinkSync(process.execPath, path.join(bin, "bun"));
     const checkFile = path.join(wt, "scripts/ci/local-main-check.ts");
@@ -232,11 +232,11 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     };
     try {
       const unmoved = { sent_back_from: "checks_fix", "checks_fix.moved": "false" };
-      fs.writeFileSync(checkFile, `console.log(process.argv.slice(2).join(" ")); process.exit(Number(process.env.CHECK_EXIT));\n`);
-      const args = `--json ${runDir}/local-ci.json --onto origin/main --scratch localci-main-${path.basename(wt)} --task ct-1 --until <deadline>`;
-      expect(run(unmoved, 1)).toEqual({ status: 1, out: args, carried: false });
-      expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
-      expect(run(unmoved, 2)).toEqual({ status: 0, out: `${args}\nThe check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands.`, carried: true });
+      fs.writeFileSync(checkFile, `console.log(process.argv.slice(2).join(" ")); process.exit(Number(process.env.CHECK_EXIT)); // "--main-tree"\n`);
+      const args = () => `--json ${runDir}/local-ci.json --onto ${git("rev-parse", "origin/main")} --task ct-1 --main-problem no scratch workspace could be made at main (${runDir}/local-ci-tree.log) --until <deadline>`;
+      expect(run(unmoved, 1)).toEqual({ status: 1, out: args(), carried: false });
+      expect(run(unmoved, 0)).toEqual({ status: 0, out: args(), carried: true });
+      expect(run(unmoved, 2)).toEqual({ status: 0, out: `${args()}\nThe check against main gave no verdict, so Local CI does not hold the change, and CI on main judges it once it lands.`, carried: true });
       // The round froze the change again onto a newer main: a new commit, the same change, still judged against main.
       // What main fails too carries it on; a file that passes on the newer main may be one main fixed since that
       // round, so rather than red, Local CI runs again in full there.
@@ -246,8 +246,8 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
       git("update-ref", "refs/remotes/origin/main", "HEAD");
       git("cherry-pick", change);
       expect(git("rev-parse", "HEAD")).not.toBe(change);
-      expect(run(unmoved, 0)).toEqual({ status: 0, out: args, carried: true });
-      expect(run(unmoved, 1)).toEqual({ status: 0, out: `${args}\nMain moved since the round that found these failures, so Local CI runs again in full on the newest main.\nLocal CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.`, carried: true });
+      expect(run(unmoved, 0)).toEqual({ status: 0, out: args(), carried: true });
+      expect(run(unmoved, 1)).toEqual({ status: 0, out: `${args()}\nMain moved since the round that found these failures, so Local CI runs again in full on the newest main.\nLocal CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.`, carried: true });
       for (const ctx of [{ sent_back_from: "checks_fix", "checks_fix.moved": "true" }, { sent_back_from: "fix_conflict", "checks_fix.moved": "false" }, {}] as Array<Record<string, string>>) {
         expect(run(ctx).out).toBe("Local CI did not run: this change's tree has no scripts/ci/local.ts. CI on main judges the change once it lands.");
       }

@@ -26,7 +26,9 @@
 // finish, given a longer second run when there is time for one: out of time is no failure, and CI runs it before the change lands (`not_judged`).
 // Here the doubt falls the other way: a file main passes or lacks, one never run again, a failure no test run can
 // judge, and more than MAX_MAIN_RUNS files all go to the session. --until <epoch seconds>: no file starts later than leaves it time to finish.
-//   bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <workspace name> [--task ct-N] [--tree <dir>] [--until <epoch s>]
+//   bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> (--main-tree <dir> | --main-problem <why>) [--task ct-N] [--tree <dir>] [--until <epoch s>]
+// The scratch workspace is local_ci.sh's: it makes, uses again and removes it (open_scratch, ct-120026). This only runs
+// tests in --main-tree, once that is at --onto; --main-problem says why there is none.
 import { closeSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join } from "node:path";
@@ -280,21 +282,15 @@ export async function runAlone(files: string[], o: Runs): Promise<{ results: Map
 }
 
 /**
- * Each file alone on main, in a scratch workspace made at `sha` and destroyed after; a failed file runs up to `reruns`
+ * Each file alone on main, in `main`'s workspace, which must be at `sha`; a failed file runs up to `reruns`
  * more times. With `tree`, the change's own, a file runs there first, and one that passes never runs on main. Nothing
  * starts that `until` (epoch ms) leaves no time for.
  */
-async function runOnMain(files: string[], sha: string, reruns: number, scratch: string, logDir: string, tree?: string, until = Infinity): Promise<{ results: Map<string, OnMain>; tallies: Map<string, Tally>; problem?: string }> {
-  const wsLog = join(logDir, "workspace.log");
-  // The scratch is this check's own, its test output untracked: --force, and plain for a cast that predates the flag.
-  const drop = () => { if (cast(["ws", "destroy", "--force", scratch], wsLog) === null) cast(["ws", "destroy", scratch], wsLog); git(["branch", "-D", `codecast/${scratch}`]); };
-  drop();
-  const made = cast(["ws", "acquire", scratch, "--branch", `codecast/${scratch}`, "--start-point", sha, "--no-ports"], wsLog);
-  const dir = made === null ? null : cast(["ws", "path", scratch], wsLog);
-  if (!dir) {
-    drop();
-    return { results: new Map(), tallies: new Map(), problem: `no scratch workspace could be made at main (${wsLog})` };
-  }
+async function runOnMain(files: string[], sha: string, reruns: number, main: { tree?: string; problem?: string }, logDir: string, tree?: string, until = Infinity): Promise<{ results: Map<string, OnMain>; tallies: Map<string, Tally>; problem?: string }> {
+  const at = main.tree && git(["-C", main.tree, "rev-parse", "HEAD"])?.trim();
+  const problem = main.problem ?? (at === sha ? undefined : `its scratch workspace is at ${at ? short(at) : "no commit"} and not at main`);
+  if (problem || !main.tree) return { results: new Map(), tallies: new Map(), problem };
+  const dir = main.tree;
   // The bun Local CI's steps ran on: a test can pass on this machine's own bun and fail on CI's.
   const bunDir = ciBun(logDir)?.dir;
   const bun = bunDir ? join(bunDir, "bun") : process.execPath;
@@ -315,12 +311,8 @@ async function runOnMain(files: string[], sha: string, reruns: number, scratch: 
     if (verdict === "fail" && where === "main") lastFailureLog.set(file, logPath);
     return verdict;
   };
-  try {
-    const ran = await runAlone(files, { onChange: !!tree, inMain: (file) => existsSync(join(dir, file)), reruns, run, late, load: () => loadavg()[0] / cpus().length });
-    return { ...ran, problem: files.some((f) => !ran.results.has(f)) ? "Local CI's time ran out before it was run again" : undefined };
-  } finally {
-    drop();
-  }
+  const ran = await runAlone(files, { onChange: !!tree, inMain: (file) => existsSync(join(dir, file)), reruns, run, late, load: () => loadavg()[0] / cpus().length });
+  return { ...ran, problem: files.some((f) => !ran.results.has(f)) ? "Local CI's time ran out before it was run again" : undefined };
 }
 
 /** Each file's last failing run's log, for what the Release Captain is told. */
@@ -451,9 +443,9 @@ const argValue = (args: string[], name: string) => {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const [json, onto, scratch, task, tree, until] = ["--json", "--onto", "--scratch", "--task", "--tree", "--until"].map((n) => argValue(args, n));
-  if (!json || !onto || !scratch) {
-    console.log("usage: bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <name> [--task ct-N] [--tree <dir>] [--until <epoch s>]");
+  const [json, onto, mainTree, mainProblem, task, tree, until] = ["--json", "--onto", "--main-tree", "--main-problem", "--task", "--tree", "--until"].map((n) => argValue(args, n));
+  if (!json || !onto || !(mainTree || mainProblem)) {
+    console.log("usage: bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> (--main-tree <dir> | --main-problem <why>) [--task ct-N] [--tree <dir>] [--until <epoch s>]");
     process.exit(2);
   }
   const logDir = join(dirname(json), "local-main");
@@ -463,7 +455,7 @@ if (import.meta.main) {
   check(last, onto, {
     revList: (ref, n) => git(["rev-list", "-n", String(n), ref])?.split("\n").filter(Boolean) ?? [],
     ciShow: (sha) => { const out = cast(["ci", "show", sha, "--json"], join(logDir, "ci-show.log")); try { return out ? JSON.parse(out) : null; } catch { return null; } },
-    runOnMain: (files, sha, reruns) => runOnMain(files, sha, reruns, scratch, logDir, tree, until ? Number(until) * 1000 : undefined),
+    runOnMain: (files, sha, reruns) => runOnMain(files, sha, reruns, { tree: mainTree, problem: mainProblem }, logDir, tree, until ? Number(until) * 1000 : undefined),
     tell: (j, sha) => tell(j, sha, task, logDir),
     log: (line) => console.log(line),
     settle: tree ? (s) => writeFileSync(json, `${JSON.stringify({ ...last, ...s, flaky: [...(last.flaky ?? []), ...s.flaky] }, null, 2)}\n`) : undefined,
