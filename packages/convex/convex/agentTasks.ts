@@ -8,7 +8,7 @@ import { internal } from "./_generated/api";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Doc, Id } from "./_generated/dataModel";
-import { extractTitleJson } from "./lib/titleText";
+import { extractTitleJson, NAME_WORK_NOT_IDS } from "./lib/titleText";
 import { callModel } from "./lib/anthropic";
 import { isRefusalProse } from "./lib/summaryProse";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
@@ -23,7 +23,7 @@ import { canAccessChannel } from "./chatAccess";
 import { mailFilterAdmits } from "./lib/whiskEvents";
 import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
-import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
+import { staysHiddenOnStall, resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, watchPrecheckDue, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
@@ -1344,7 +1344,7 @@ export const failTaskRun = mutation({
       // failures above stay quiet: the retry is still progress.
       if (spent.notice === "stopped" && task.originating_conversation_id) {
         const home = await ctx.db.get(task.originating_conversation_id);
-        if (home) await restoreToInbox(ctx, home);
+        if (home && !staysHiddenOnStall(home, false)) await restoreToInbox(ctx, home);
       }
       // A fresh run's death is its owner's to act on: the run is nested under
       // it and out of the inbox, so the owner is told, not the human.
@@ -2768,7 +2768,7 @@ export function isPromptDerivedTitle(title: string, prompt: string): boolean {
 export function buildTaskSummaryPrompt(input: { prompt: string; scheduleLine: string }): string {
   return `A user scheduled a recurring/automated agent task. Distill its instruction prompt so a dashboard row is readable at a glance.
 
-Title: 2-5 words naming what the task does. Short noun/verb phrase, like a git branch name but readable. No trailing period.
+Title: 2-5 words naming what the task does. Short noun/verb phrase, like a git branch name but readable. No trailing period. ${NAME_WORK_NOT_IDS}
 Examples: "Growth blocker sweep", "CI health check", "PR comment triage"
 
 Subtitle: ONE plain-English sentence (max ~160 chars) saying what the agent does each run and what it escalates to a human, in ordinary words. Do NOT restate the timing/cadence (shown separately: ${input.scheduleLine}). Avoid jargon from the prompt that a reader outside the project can't parse — say the plain thing.

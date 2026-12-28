@@ -385,9 +385,12 @@ describe("isSessionIdle", () => {
     ).toBe(true);
   });
 
-  test("no daemon status: defers to liveness + recency", () => {
+  test("no daemon status: a live process is not idle; a dead one follows recency", () => {
+    // Grok stamps status only when a transcript line syncs. A quiet minute
+    // mid-turn used to read as idle and land in Needs You.
     expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: true, recentlyUpdated: true }))).toBe(false);
-    expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: true, recentlyUpdated: false }))).toBe(true);
+    expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: true, recentlyUpdated: false }))).toBe(false);
+    expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: false, recentlyUpdated: true }))).toBe(false);
     // Dead daemon, not recently updated → idle (needs user attention).
     expect(isSessionIdle(idleInput({ agentStatus: undefined, daemonAlive: false, recentlyUpdated: false }))).toBe(true);
   });
@@ -822,6 +825,13 @@ describe("classifyWorkState", () => {
     expect(classifyWorkState(wsi({ agentStatus: "done", isIdle: true, isUnresponsive: true, armedOnceTriggerHome: true }))).toBe("needs_input");
     // …and a wake in flight is working, same as standing homes.
     expect(classifyWorkState(wsi({ isIdle: false, hasPending: true, armedOnceTriggerHome: true }))).toBe("working");
+  });
+
+  test("a live process with no status stays working; a blocked pin still needs you", () => {
+    expect(classifyWorkState(wsi({ isIdle: false }))).toBe("working");
+    expect(classifyWorkState(wsi({ isIdle: false, declaredStatus: "blocked" }))).toBe("needs_input");
+    // An active status is producing, so the old pin does not pull it back.
+    expect(classifyWorkState(wsi({ isIdle: false, agentStatus: "working", declaredStatus: "blocked" }))).toBe("working");
   });
 
   test("a blocked pin outranks the classifier's soft verdict", () => {

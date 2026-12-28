@@ -25,6 +25,21 @@ function world(conv: Record<string, any>) {
 }
 
 describe("stash wake rules at enqueue", () => {
+  test("Done rejects machine wakes until a person reopens the session", async () => {
+    const { ctx, conv, tables } = world({ inbox_done_at: 60, inbox_killed_at: 60, inbox_dismissed_at: 50, status: "completed" });
+    for (const fields of [{ origin: "scheduler" as const }, { quiet: true }, { client_id: "acct-switch-cmd1-conv1" }]) {
+      await enqueuePendingMessage(ctx as any, conv, "u1" as any, { content: "tick", ...fields });
+      expect(conv.status).toBe("completed");
+      expect(conv.inbox_killed_at).toBe(60);
+      expect(tables.pending_messages.at(-1).status).toBe("cancelled");
+    }
+    await enqueuePendingMessage(ctx as any, conv, "u2" as any, { content: "ping", human: true });
+    expect(conv.status).toBe("completed");
+    await enqueuePendingMessage(ctx as any, conv, "u1" as any, { content: "resume", human: true });
+    expect(conv.status).toBe("active");
+    expect(conv.inbox_killed_at).toBeUndefined();
+  });
+
   test("a trigger wake clears a plain stash — the row pops back", async () => {
     const { ctx, conv } = world({ inbox_stashed_at: 100 });
     await enqueuePendingMessage(ctx as any, conv, "u1" as any, { content: "tick", origin: "scheduler" });
