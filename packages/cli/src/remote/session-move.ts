@@ -1233,10 +1233,11 @@ export async function pullSession(
   sessionId: string,
   host: RemoteHost,
   move: MoveResult,
-  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean } = {},
+  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean; say?: (stage: string) => Promise<void> } = {},
 ): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[]; hostKept?: string; hostCleared?: boolean }> {
   // A refusal to touch the folder comes before anything is copied back.
   if (!opts.leaveFiles && !isWorktree(move.localCwd) && !homeFolderKept(move, { remote: remoteHome(host), local: laptopHome() })) leftBehindInFolder(move.localCwd);
+  await opts.say?.("copying the conversation");
   // transcript back (rsync into the project dir)
   const remoteJsonl = path.posix.join(move.remoteProjectDir, `${sessionId}.jsonl`);
   const localProjectDir = path.join(CLAUDE_PROJECTS, claudeProjectDirName(move.localCwd));
@@ -1264,6 +1265,7 @@ export async function pullSession(
   // over a checkout here would replace that checkout's files with the host's
   // loose copies: its files stay on the host.
   if (opts.hostFolderInRepo === false && isWorktree(move.localCwd)) return { ff: true, hostKept: "the host folder is not a git repository" };
+  await opts.say?.("copying the files");
   if (isWorktree(move.localCwd)) {
     // Where the host's work began: the commit this move pushed, else the one the host was at when the session landed.
     // Whole checkout to whole checkout: the session's own folder in it is only where it runs.
