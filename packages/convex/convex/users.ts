@@ -34,7 +34,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { BLANKED_WHEN_CLOSED, blankBrowseRow, commandAnswer, commandMasksFor, dropBrowseAnswer, enqueueBrowseFolders, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
+import { BLANKED_WHEN_CLOSED, blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -47,7 +47,6 @@ import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDe
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
 import { noteStopDone } from "./lib/seatKill";
-import { BROWSE_ROW_TTL_MS } from "@codecast/shared/contracts/browseFolders";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
 import { normalizeCcAccounts } from "./ccAccountsShared";
@@ -1035,9 +1034,9 @@ export const requestBrowseFolders = mutation({
     if (!userId) throw new Error("Not authenticated");
     const now = Date.now();
     const { device_id, ...request } = args;
-    const { args: argsJson } = await enqueueBrowseFolders(ctx, userId, device_id, request, now, DEVICE_ONLINE_MS);
+    const { args: argsJson } = await checkBrowseRequest(ctx, userId, device_id, request, now, DEVICE_ONLINE_MS);
     const commandId = await ctx.db.insert("daemon_commands", { user_id: userId, command: "browse_folders" as const, args: argsJson, created_at: now, target_device_id: device_id });
-    await ctx.scheduler.runAfter(BROWSE_ROW_TTL_MS, internal.users.blankBrowseFolders, { command_id: commandId });
+    await ensureBrowseRowBlanked(ctx, internal.users.blankBrowseFolders, commandId);
     return { command_id: commandId };
   },
 });

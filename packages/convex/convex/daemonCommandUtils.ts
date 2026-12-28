@@ -489,15 +489,15 @@ const MAX_WAITING = 8;
 
 type Db = { db: any };
 
-/** Queue one listing for one of the viewer's live machines, and return the row's id. Throws for a machine that is not theirs or not live, and for a request that is not one of the two shapes. */
-export async function enqueueBrowseFolders(
+/** Check a listing request for one of the viewer's live machines and return the args to store. Throws for a machine that is not theirs or not live, and for a request that is not one of the two shapes. */
+export async function checkBrowseRequest(
   ctx: Db,
   userId: Id<"users">,
   deviceId: string,
   request: unknown,
   now: number,
   deviceOnlineMs: number,
-): Promise<{ args: string; waiting: number }> {
+): Promise<{ args: string }> {
   const parsed = parseBrowseFoldersArgs(request);
   if (!parsed) throw new ConvexError("That is not a folder request");
   const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
@@ -506,7 +506,12 @@ export async function enqueueBrowseFolders(
   const queued = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined)).take(200);
   const waiting = queued.filter((c: any) => c.command === "browse_folders" && c.target_device_id === deviceId).length;
   if (waiting >= MAX_WAITING) throw new ConvexError("Too many folder requests are waiting on that machine");
-  return { args: JSON.stringify(parsed), waiting };
+  return { args: JSON.stringify(parsed) };
+}
+
+/** Have the row blanked BROWSE_ROW_TTL_MS from now, answered or not (`blank` is users.blankBrowseFolders). */
+export async function ensureBrowseRowBlanked(ctx: { scheduler: { runAfter: (ms: number, ref: any, args: any) => Promise<unknown> } }, blank: unknown, commandId: Id<"daemon_commands">): Promise<void> {
+  await ctx.scheduler.runAfter(BROWSE_ROW_TTL_MS, blank, { command_id: commandId });
 }
 
 /** Take the typed text and the folder names off a row, and close it when nobody answered. Idempotent. */
