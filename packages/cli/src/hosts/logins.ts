@@ -6,7 +6,7 @@
  */
 import type { Command } from "commander";
 import { fmt, icons } from "../colors.js";
-import { hostReservations, ownerOnlyHost, patchHost, reachableRemoteHosts, resolveCloudHost, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, patchHost, reachableRemoteHosts, resolveCloudHost, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import { execFileAsync } from "../proc.js";
 import { describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, hostLoginTravels, laptopHome, OPT_IN_LOGINS, readHostAwsProfiles, readLocalAwsProfileNames } from "../remote/agentAuth.js";
 import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileSetting } from "../remote/awsProfiles.js";
@@ -115,7 +115,7 @@ export function registerHostLoginsCommand(hosts: Command, deps: HostLoginsDeps =
         const { why } = copiesToEntry(now);
         const sayHeldBack = (logins: CloudHost["logins"]) => {
           const held = [...OPT_IN_LOGINS].filter((n) => hostLoginTravels(logins, n));
-          if (held.length && !ownerOnlyHost(now)) console.log(`${held.join(", ")} is not sent to ${h.id}: it is open to other people, or codecast could not confirm that it is not`);
+          if (held.length && !takesOptInLogins(now)) console.log(`${held.join(", ")} is not sent to ${h.id}: it is open to other people or kept for its records, or codecast could not confirm that it is neither`);
         };
         let next = hostLoginSetting(h.logins, o);
         if (o.awsProfile !== undefined) {
