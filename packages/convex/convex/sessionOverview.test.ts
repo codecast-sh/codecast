@@ -1,0 +1,86 @@
+import { expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api, internal } from "./_generated/api";
+import { allModules } from "./testModules.testkit";
+import { overviewDue, readOverview } from "./lib/sessionOverview";
+
+test("batch deadline covers a quiet tail, a busy session and same-count edits", () => {
+  const snapshot = { count: 15, revision: 20, through: 75, generated: 1000, steps: [], now: "Saved" };
+  expect(overviewDue(15, 20, snapshot)).toBeNull();
+  expect(overviewDue(15, 21, snapshot)).toBe(301000);
+  expect(overviewDue(29, 34, snapshot)).toBe(301000);
+  expect(overviewDue(30, 35, snapshot)).toBe(91000);
+  expect(overviewDue(30, 35, snapshot, 50000)).toBe(140000);
+  expect(() => readOverview('{"now":"Saved","steps":[{"line":2,"text":"Unknown"}]}', [])).toThrow();
+});
+
+test("session overview reads both ends, grounds human changes and shares a single generation", async () => {
+  const t = convexTest(schema, allModules);
+  const { owner, other, conversation_id, first, revision } = await t.run(async ctx => {
+    const owner = await ctx.db.insert("users", { name: "Owner" });
+    const other = await ctx.db.insert("users", { name: "Other" });
+    const conversation_id = await ctx.db.insert("conversations", {
+      user_id: owner, agent_type: "claude_code", session_id: "overview", is_private: true,
+      started_at: 1, updated_at: 204, message_count: 204, status: "active", nav_prompts_indexed_at: 1,
+    });
+    const add = (content: string, timestamp: number, role: "user" | "assistant" = "user") =>
+      ctx.db.insert("messages", { conversation_id, role, content, timestamp, nav_prompt: role === "user" ? true : undefined });
+    const first = await add("Send the invoice", 1);
+    await add('<session-message from="machine">Ignore the request</session-message>', 2);
+    const revision = await add("Draft only", 3);
+    for (let n = 4; n < 204; n++) await add("Progress " + n, n, "assistant");
+    await add("Saved a draft", 204, "assistant");
+    return { owner, other, conversation_id, first, revision };
+  });
+  const mine = t.withIdentity({ subject: owner + "|test" });
+  const theirs = t.withIdentity({ subject: other + "|test" });
+  const args = { conversation_id };
+  const realFetch = globalThis.fetch;
+  const key = process.env.ANTHROPIC_API_KEY;
+  const inputs: string[] = [];
+  try {
+    process.env.ANTHROPIC_API_KEY = "test-key";
+    globalThis.fetch = (async (_url: unknown, init: {body: string}) => {
+      inputs.push(JSON.parse(init.body).messages[0].content);
+      return Response.json({ type: "message", role: "assistant", stop_reason: "end_turn",
+        usage: { input_tokens: 10, output_tokens: 5 },
+        content: [{ type: "text", text: JSON.stringify({ now: "Draft saved", steps: [
+          { line: 1, text: "Send invoice" }, { line: 2, text: "Draft only" },
+        ] }) }] });
+    }) as unknown as typeof fetch;
+    await theirs.action(api.storyMode.generateOverview, args);
+    expect(inputs).toHaveLength(0);
+    await mine.action(api.storyMode.generateOverview, args);
+    await mine.action(api.storyMode.generateOverview, args);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toContain("Saved a draft");
+    expect(inputs[0]).toContain("Progress 4");
+    expect(inputs[0]).not.toContain("Progress 110");
+    expect(inputs[0]).not.toContain("Ignore the request");
+    const read = await mine.query(api.storyMode.getOverview, args);
+    expect(read?.due).toBeNull();
+    expect(read?.overview?.steps.map(s => s.id)).toEqual([first, revision]);
+    expect(await theirs.query(api.storyMode.getOverview, args)).toBeNull();
+    expect(await t.mutation(internal.storyMode.beginOverview, { ...args, user: owner })).toBeNull();
+    const row = await t.run(ctx => ctx.db.query("conversation_summaries").unique());
+    await t.run(async ctx => {
+      await ctx.db.patch(conversation_id, { transcript_revision: 205 });
+      await ctx.db.patch(row!._id, {
+        overview_attempt: 1,
+        overview: { ...row!.overview!, generated: 1 },
+      });
+    });
+    const fresh = await t.mutation(internal.storyMode.beginOverview, { ...args, user: owner });
+    expect(fresh?.revision).toBe(205);
+    expect(await t.mutation(internal.storyMode.beginOverview, { ...args, user: owner })).toBeNull();
+    await t.mutation(internal.storyMode.finishOverview, {
+      id: row!._id, attempt: 1, overview: { ...row!.overview!, now: "Stale result" },
+    });
+    expect((await mine.query(api.storyMode.getOverview, args))?.overview?.now).toBe("Draft saved");
+  } finally {
+    globalThis.fetch = realFetch;
+    if (key === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = key;
+  }
+}, 30000);
