@@ -16,7 +16,7 @@ import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey, getAc
 import { buildCanvasShell } from '@/lib/canvasShell';
 import { CONVEX_ORIGIN } from '@/lib/convex';
 import { useClosedPictures } from '@codecast/web/hooks/useClosedPicture';
-import { closedPicturesDrawn, fillClosedPictures } from '@codecast/web/lib/canvasClosedPictures';
+import { closedPicturesDrawn, coverClosedPictures, fillClosedPictures } from '@codecast/web/lib/canvasClosedPictures';
 import { MEDIA_ORIGIN } from '@codecast/shared/contracts/castPlayer';
 import { buildLiveCanvas } from '@codecast/shared/render/liveCanvas';
 import { isLiveCanvas } from '@codecast/shared/render/isLiveCanvas';
@@ -106,7 +106,9 @@ export function CastCanvas({ code, live = false }: { code: string; live?: boolea
   const excerpt = useMemo(() => extractExcerpt(code), [code]);
   // The canvas document may load nothing but inline and stored images, so a
   // closed picture goes in as the bytes fetched with the reader's sign-in.
-  const closed = useMemo(() => (fullscreen ? closedPicturesDrawn(code) : []), [fullscreen, code]);
+  // One with a script gets none: its code could read them and carry them out in a link.
+  const runs = live && isLiveCanvas(code);
+  const closed = useMemo(() => (fullscreen && !runs ? closedPicturesDrawn(code) : []), [fullscreen, runs, code]);
   const pictures = useClosedPictures(closed);
   const drawn = fillClosedPictures(code, closed, pictures, { surface: Theme.bgAlt, text: Theme.textMuted });
   // Build the document only when the modal opens; it bakes the palette's
@@ -114,10 +116,10 @@ export function CastCanvas({ code, live = false }: { code: string; live?: boolea
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const shell = useMemo(() => {
     if (!fullscreen) return null;
-    if (!live || !isLiveCanvas(code)) return buildCanvasShell(drawn, solTokensCss(), CONVEX_ORIGIN);
+    if (!runs) return buildCanvasShell(drawn, solTokensCss(), CONVEX_ORIGIN);
     const tokens = Object.fromEntries(Object.entries(solTokens(Theme)).map(([k, v]) => [k.replace(/^--/, ''), v])) as PageThemeTokens;
-    return buildLiveCanvas(drawn, { tokens, theme: getActiveScheme(), imageOrigins: [CONVEX_ORIGIN, MEDIA_ORIGIN] });
-  }, [fullscreen, live, code, drawn, appearance]);
+    return buildLiveCanvas(coverClosedPictures(code, { surface: Theme.bgAlt, text: Theme.textMuted }), { tokens, theme: getActiveScheme(), imageOrigins: [CONVEX_ORIGIN, MEDIA_ORIGIN] });
+  }, [fullscreen, runs, code, drawn, appearance]);
 
   if (!code.trim() || !WebViewComp) return null;
 
