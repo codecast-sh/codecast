@@ -38,6 +38,7 @@ export function SignInCta({
   device: { device_id: string; label?: string; active_email?: string; login_flow?: LoginFlowState };
   /** The saved login to sign the machine in as, when not the one it names. */
   signInAs?: string;
+  /** The sessions the sign-in restarts; none when all it does is give the others an account to continue on. */
   authSessionIds: string[];
   disabled: boolean;
 }) {
@@ -98,7 +99,7 @@ export function SignInCta({
         <div className="min-w-0 text-meta leading-snug">
           <div className="font-semibold text-sol-text">Finish signing in as {flowWho} in your browser</div>
           <div className="text-sol-text-dim">
-            The sign-in page opened on {device.label || "your machine"} — the blocked sessions restart on their own once it completes.
+            The sign-in page opened on {device.label || "your machine"} — {authSessionIds.length > 0 ? "the blocked sessions restart on their own once it completes." : "the blocked sessions can continue once it completes."}
           </div>
           <button
             onClick={() => handleClick(true)}
@@ -126,7 +127,7 @@ export function SignInCta({
           <div className="text-sol-text-dim">
             {revived > 0
               ? `Restarting ${revived} blocked session${revived === 1 ? "" : "s"} on the fresh login.`
-              : "The blocked sessions restart on their own."}
+              : "The blocked sessions can continue on it."}
           </div>
         </div>
       </div>
@@ -158,7 +159,9 @@ export function SignInCta({
           {rejectedRecent ? `Try signing in as ${who} again` : `Sign in as ${who}`}
         </Button>
         <span className="text-meta leading-snug text-sol-text-dim">
-          Opens your browser to re-authenticate, then restarts the signed-out session{authSessionIds.length === 1 ? "" : "s"} automatically.
+          {authSessionIds.length > 0
+            ? `Opens your browser to re-authenticate, then restarts the signed-out session${authSessionIds.length === 1 ? "" : "s"} automatically.`
+            : "Opens your browser to re-authenticate. The blocked sessions can then continue on this account."}
         </span>
       </div>
     </div>

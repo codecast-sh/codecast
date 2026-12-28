@@ -46,6 +46,18 @@ test("an account with room that is kept off a spent machine is one the person ca
   expect(blockedForPerson([parked("here", "limit", 180)], [mac], [], now).atReset).toBe(false);
 });
 
+test("a park on a signed-out machine is the person's at once while a login saved there has room", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const signedOut = (percent: number) => machine("rented", { current: 100, other: 100 }, {
+    fleet_store: undefined, launch_profile: undefined, active_email: undefined,
+    profiles: [{ name: "me", email: "me@example.com", login_expired_at: now - 1000, usage: usage(percent) }, { name: "pool", email: "pool@example.com", pool_share_id: "s1", setup_token: { expires_at: now + 86_400_000 }, usage: usage(100) }],
+  });
+  const rows = [parked("a", "limit", 1, "rented")];
+  expect(asked(rows, [mac, signedOut(10)])).toEqual(["a"]);
+  // Its account is spent too, so signing in would end nothing.
+  expect(asked(rows, [mac, signedOut(100)])).toEqual([]);
+});
+
 test("a Codex park is judged on the ChatGPT login it runs on, never on Claude's meters", () => {
   const codex = { ...parked("c", "limit", 180), agent_type: "codex" };
   const login = (percent: number, name = "chatgpt") => ({ name, email: `${name}@example.com`, usage: usage(percent) });

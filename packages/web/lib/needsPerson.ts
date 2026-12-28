@@ -2,13 +2,15 @@
 // they act, so it lists only what a press of theirs ends. Work codecast is
 // already bringing back stays on its own card and behind the header pill:
 //   - a session parked on a usage limit while recovery switches accounts by
-//     itself, until recovery has had its time and an account has room;
+//     itself, until recovery has had its time and an account has room. A
+//     signed-out machine whose own login has room waits for a sign-in, which
+//     recovery cannot do, so its parks are listed at once;
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 import type { MachineWait } from "@codecast/shared/contracts";
 import { recoveryModeOf } from "@codecast/shared/contracts";
 import { runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
-import { blockedLanes, type LaneDevice, type LanePoolRow } from "./blockedLanes";
+import { blockedLanes, loginMachine, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
 import { machineWaitReason } from "./machineWait";
 
@@ -61,9 +63,10 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   if (!accounts || !person || limited.length === 0) return { rows: blocked, atReset: false };
   if (recoveryModeOf({ cc_auto_switch: person.auto_switch, cc_recovery_ask: person.ask_first, cc_auto_continue: person.auto_continue }) !== "auto") return { rows: blocked, atReset: false };
   const executorFor = laneExecutor(accounts);
-  const waiting = blockedLanes({ sessions: limited, executorFor: (s) => executorFor(s as S), pool, now }).filter((lane) => lane.state === "wait");
+  const waiting = blockedLanes({ sessions: limited, executorFor, loginMachineFor: loginMachine(accounts), pool, now }).filter((lane) => lane.state === "wait");
   const spent = new Set(waiting.filter((lane) => lane.keptOff.length === 0).flatMap((lane) => lane.sessionIds));
-  const rows = blocked.filter((s) => s.pending_api_error_kind !== "limit"
+  const signInEnds = new Set(waiting.filter((lane) => lane.signIn).flatMap((lane) => lane.sessionIds));
+  const rows = blocked.filter((s) => s.pending_api_error_kind !== "limit" || signInEnds.has(s._id)
     || (!spent.has(s._id) && now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS));
   return { rows, atReset: waiting.length > 0 };
 }

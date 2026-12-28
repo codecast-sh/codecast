@@ -242,7 +242,12 @@ export function BlockedSessionsBanner({
   // line hosts wait for their own pool to reset.
   const lanes = blockedLanes({ sessions: revivable, executorFor, loginMachineFor: loginMachine(devices), pool: accountPool, now });
   const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
-  const signIn = lanes.find((lane) => lane.signIn)?.signIn;
+  // Where every session stopped on login, the sign-in is the remedy. In a mixed
+  // fleet the banner leads with continue or switch, and a loud sign-in under
+  // "usage limits" reads as the wrong fix, except for a lane that waits: it has
+  // neither, and signing in is all that ends its wait before the reset.
+  const loginOnly = authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0;
+  const signIn = lanes.find((lane) => lane.signIn && (loginOnly || lane.state === "wait"))?.signIn;
   const signInDevice = signIn && deviceById.get(signIn.device.device_id);
   const signInIds = acted.filter((sess) => signIn?.sessionIds.includes(sess._id)).map((sess) => sess._id);
   // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
@@ -589,12 +594,7 @@ export function BlockedSessionsBanner({
         />
       )}
 
-      {/* The big sign-in CTA belongs only to a LOGIN incident — the same
-          condition that makes the headline read "blocked on login". In a mixed
-          fleet (limits + a few signed out) the remedy the banner leads with is
-          continue/switch; a loud sign-in button under "usage limits" reads as
-          the wrong fix. */}
-      {hasBlocked && authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && signInDevice && signInIds.length > 0 && (
+      {signInDevice && (
         <div className="border-t border-sol-border/35 px-2.5 py-2">
           <SignInCta device={signInDevice} signInAs={signIn?.email} authSessionIds={signInIds} disabled={busy} />
         </div>

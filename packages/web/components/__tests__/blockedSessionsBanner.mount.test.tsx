@@ -156,6 +156,27 @@ test("a session signed out on another Mac continues on an account that Mac holds
     expect(host.textContent).toContain("Sign in as me@example.com");
     expect(host.textContent).toContain("bea used up");
   });
+  // Other sessions stopped on something else, there or on another machine: that lane still has only the sign-in.
+  const loggedOut = { ...rented, profiles: [dead, { ...spentCopy, pool_share_id: "s1" }] };
+  const onLogin = parked("s1", "Rented", { pending_api_error_kind: "auth" });
+  const mixes = [
+    [onLogin, parked("s2", "Rented", { pending_api_error_kind: "limit" })],
+    [onLogin, parked("s2", "Rented", { pending_api_error_kind: "connection" })],
+    [onLogin, parked("s2", "Laptop", { pending_api_error_kind: "limit" })],
+    [parked("s2", "Rented", { pending_api_error_kind: "limit" })],
+  ];
+  for (const mix of mixes) {
+    await withBanner([laptop, loggedOut], mix, (host) => {
+      expect(host.textContent).toContain("Sign in as me@example.com");
+      // It promises a restart only when a session stopped on login.
+      expect(host.textContent!.includes("restarts the signed-out session")).toBe(mix.includes(onLogin));
+    });
+  }
+  // A lane that can continue still leads a mixed banner, with no sign-in.
+  await withBanner([{ ...laptop, active_email: "me@example.com", launch_profile: undefined, fleet_store: undefined, profiles: [dead] }], [parked("s1", "Laptop", { pending_api_error_kind: "auth" }), parked("s2", "Laptop", { pending_api_error_kind: "limit" })], (host) => {
+    expect(host.textContent).toContain("Continue 2");
+    expect(host.textContent).not.toContain("Sign in as");
+  });
   // Its config still names another saved login, a spent one: the sign-in is for the one with room.
   const spentLogin = { ...dead, name: "x", email: "x@example.com", usage: spentCopy.usage };
   await withBanner([laptop, { ...rented, active_email: "x@example.com", profiles: [dead, spentLogin, { ...spentCopy, pool_share_id: "s1" }] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {

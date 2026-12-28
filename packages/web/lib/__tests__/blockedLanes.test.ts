@@ -217,3 +217,20 @@ test("a Codex session stopped on its ChatGPT login is offered no Claude sign-in"
     blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", agent_type, pending_api_error_kind: "auth" }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac]), pool: [], now: NOW })[0];
   expect([lane("claude_code").signIn?.device.device_id, lane("codex").signIn]).toEqual(["rented", undefined]);
 });
+
+test("a waiting signed-out machine carries the sign-in whatever stopped its sessions, and they continue once it is done", () => {
+  const me = { name: "me", email: "me@x.com", login_expired_at: NOW - H, usage: room(10) };
+  const spentCopy = { ...rented.profiles[0], pool_share_id: "s1" };
+  const mac: LaneDevice = { ...rented, profiles: [me, spentCopy] };
+  const lane = (device: LaneDevice, ...kinds: string[]) =>
+    blockedLanes({ sessions: kinds.map((kind, i) => ({ _id: `${kind}${i}`, owner_device_id: "rented", pending_api_error_kind: kind })), executorFor: laneExecutor([device]), loginMachineFor: loginMachine([device]), pool: [], now: NOW })[0];
+  // Only the sessions stopped on login are the ones the sign-in restarts by itself.
+  for (const [kinds, restarted] of [[["limit"], []], [["connection"], []], [["limit", "auth"], ["auth1"]]] as const) {
+    const waiting = lane(mac, ...kinds);
+    expect([waiting.state, waiting.signIn?.email, waiting.signIn?.sessionIds]).toEqual(["wait", "me@x.com", [...restarted]]);
+  }
+  const signedIn = lane({ ...mac, active_email: "me@x.com", profiles: [{ ...me, login_expired_at: undefined }, spentCopy] }, "limit");
+  expect([signedIn.state, signedIn.fleetEmails, signedIn.signIn]).toEqual(["continue", ["me@x.com"], undefined]);
+  // A machine that is signed in and spent has nothing to sign in to.
+  expect(lane({ ...mac, active_email: "spent@x.com" }, "limit").signIn).toBeUndefined();
+});
