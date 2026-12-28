@@ -40,7 +40,7 @@ const result = checkRatchet({
   exempt: (rel) => /\.test\.tsx?$/.test(rel) || PRIMITIVES.has(rel),
   count,
   allowlist: ALLOWLIST,
-  fix: "Read the store and feed it from a hook in hooks/, or read the query through useStoredQuery (hooks/useStoredQuery.ts).",
+  fix: "An answer with no collection of its own: change the call to useStoredQuery(query, args) (hooks/useStoredQuery.ts), same arguments, and act on it only when `live`. Rows of a collection: feed them from a hook in hooks/ (useSyncCollection) and read the store. Only where a held answer would be wrong (presence, a preview of a consequential act, secrets, search) does the call stay, with a line here that says which. See Local-first in packages/web/store/AGENTS.md.",
   pruneCommand: "cd packages/web && RATCHET_WRITE=prune bun test lib/__tests__/directSubscription.ratchet.test.ts",
   minScanned: 1200,
   shrinkFloor: 1,
