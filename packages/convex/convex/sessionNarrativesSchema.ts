@@ -7,6 +7,7 @@ import { v } from "convex/values";
  * access. Rows go with their conversation (lib/conversationRows).
  */
 const messageRef = { message_id: v.string(), at: v.number() };
+const line = v.object({ text: v.string(), ...messageRef });
 const sender = { from: v.union(v.literal("person"), v.literal("session"), v.literal("trigger"), v.literal("agent"), v.literal("summary")), by: v.optional(v.string()) };
 
 /** One thing an older stretch showed (lib/sessionNarrative ChapterNote). */
@@ -19,17 +20,23 @@ export const recordLineFields = v.object({ n: v.number(), id: v.string(), at: v.
 export const skippedFields = v.object({ from: v.number(), to: v.number() });
 
 export const narrativeFields = v.object({
+  /** What the session is about. */
   goal: v.string(),
   steps: v.array(v.object({
     ask: v.string(),
     /** Where it was asked, and who by: the record says, never the model. */
     asked: v.object({ ...messageRef, ...sender }),
+    /** What happened, each sentence with the message it rests on. Overviews from before Dec 28, 2026 have only `outcome`, and are written again at the next look. */
+    story: v.optional(v.array(line)),
+    /** The story as one text and the message it ends on, for app versions that draw no story. */
     outcome: v.string(),
     shown: v.object(messageRef),
     end: v.union(v.literal("done"), v.literal("open"), v.literal("replaced")),
     /** A picture in the message the outcome rests on. */
     image: v.optional(v.string()),
   })),
+  /** What is still to come. */
+  left: v.optional(v.array(line)),
   headline: v.string(),
   detail: v.string(),
   needs: v.string(),

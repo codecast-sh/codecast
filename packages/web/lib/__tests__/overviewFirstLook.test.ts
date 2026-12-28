@@ -25,6 +25,10 @@ describe("firstLook", () => {
     expect(asks.map((a) => a.id)).toEqual(["m1", "m6"]);
     expect(asks[1].text.length).toBeLessThanOrEqual(160);
   });
+  test("a tap on a card is an answer, not a request, unless it says more", () => {
+    const tap = (more = "") => `Decision: Approve for this session\n<cast-decision id="d1" question="Run it?"/>${more}`;
+    expect(firstLook([ask(1), ask(2, { content: "Decision: Approve for this session" }), ask(3, { content: tap() }), ask(4, { content: tap("\n\nand then rename it") })], undefined, false).asks.map((a) => a.id)).toEqual(["m1", "m4"]);
+  });
   test("the brief a program opened a session with is not a person's, and a sender keeps their id", () => {
     const { asks } = firstLook([ask(1), ask(2, { from_user_id: "sam" })], undefined, true);
     expect(asks.map((a) => [a.asked.from, a.asked.by])).toEqual([["session", undefined], ["person", "sam"]]);

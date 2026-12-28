@@ -4,7 +4,7 @@ import { Fragment, type ReactNode } from "react";
 import { Check, CornerDownRight } from "lucide-react";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useLocale, useT } from "../../hooks/useI18n";
-import { askerLabel, stepTime, type NarrativeStep, type OverviewView } from "../../lib/overviewView";
+import { askerLabel, stepTime, type NarrativeLine, type OverviewView } from "../../lib/overviewView";
 import type { FirstLook } from "../../lib/overviewFirstLook";
 import { messageTime } from "../../lib/recapTileView";
 import { SessionStatusLabel } from "../inbox/SessionStatusMark";
@@ -13,9 +13,9 @@ type Who = Parameters<typeof askerLabel>[1];
 type Jump = (messageId: string, at: number) => void;
 
 /**
- * The overview's body: where the session stands, large, then what was asked
- * for and what came of each, oldest first. Every line opens the message it
- * rests on. Draws only what it is given (lib/overviewView decides). Until
+ * The overview's body: where the session stands, large, then what it is
+ * about, the story told through what was asked, oldest first, and what is
+ * still to come. Every sentence opens the message it rests on. Draws only what it is given (lib/overviewView decides). Until
  * an overview is written, `first` holds the session's pinned line and what
  * people asked, with nothing said about what came of it.
  */
@@ -48,16 +48,16 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
           </button>
         )}
       </section>
-      {view.goal && (
-        <section className="cc-overview-goal">
-          <h3>{t("Goal")}</h3>
-          <p>{view.goal}</p>
+      {view.about && (
+        <section className="cc-overview-part">
+          <h3>{t("About")}</h3>
+          <p>{view.about}</p>
         </section>
       )}
       {view.body !== "ready" && (
         <>
           {first.asks.length > 0 && (
-            <section className="cc-overview-goal">
+            <section className="cc-overview-part">
               <h3>{t("Requests")}</h3>
               <ol className="cc-overview-steps">
                 {first.asks.map((a, i) => (
@@ -100,8 +100,21 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
           ))}
         </ol>
       )}
+      {view.left.length > 0 && (
+        <section className="cc-overview-part">
+          <h3>{t("Still to do")}</h3>
+          <ul className="cc-overview-left">
+            {view.left.map((l) => <li key={l.text}><Sentence line={l} onJump={onJump} /></li>)}
+          </ul>
+        </section>
+      )}
     </div>
   );
+}
+
+/** One sentence of the overview. A link and not a button, so a story wraps as one passage. */
+function Sentence({ line, onJump }: { line: NarrativeLine; onJump: Jump }) {
+  return <a href={`#msg-${line.message_id}`} className="cc-overview-line" onClick={(e) => { e.preventDefault(); onJump(line.message_id, line.at); }}>{line.text}</a>;
 }
 
 /** When a line was asked, after who asked it when that was not the reader. */
@@ -110,7 +123,7 @@ function askedBy(t: ReturnType<typeof useT>, name: string | undefined, asker: Re
   return from ? `${from}, ${time}` : time;
 }
 
-function Step({ step, time, who, onJump }: { step: NarrativeStep; time: string; who: Who; onJump: Jump }) {
+function Step({ step, time, who, onJump }: { step: OverviewView["steps"][number]; time: string; who: Who; onJump: Jump }) {
   const t = useT();
   const end = step.end === "done" ? t("Done") : step.end === "replaced" ? t("Replaced") : t("Not finished");
   return (
@@ -120,7 +133,7 @@ function Step({ step, time, who, onJump }: { step: NarrativeStep; time: string; 
         <span className="cc-overview-when">{askedBy(t, undefined, askerLabel(step.asked, who), time)}</span>
         {step.ask}
       </button>
-      {step.outcome && <button type="button" className="cc-overview-outcome" onClick={() => onJump(step.shown.message_id, step.shown.at)}>{step.outcome}</button>}
+      {step.story.length > 0 && <p className="cc-overview-story">{step.story.map((l, i) => <Fragment key={i}>{i > 0 && " "}<Sentence line={l} onJump={onJump} /></Fragment>)}</p>}
       {step.image && (
         <button type="button" className="cc-overview-image" onClick={() => onJump(step.shown.message_id, step.shown.at)} aria-label={t("Open the picture's message")}>
           <img src={step.image} alt="" loading="lazy" />

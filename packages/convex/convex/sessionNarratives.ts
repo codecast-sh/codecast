@@ -20,7 +20,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { canAccessConversation } from "./lib/access";
 import { bumpWindow } from "./ipRateLimit";
-import { narrativeDueAt, readNarrativeRow, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
+import { narrativeDueAt, readNarrativeRow, toldInFull, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { chapterNoteFields, narrativeFields, recordLineFields, skippedFields } from "./sessionNarrativesSchema";
 
@@ -61,10 +61,11 @@ export async function writeWhenDue(ctx: MutationCtx, conversation: Doc<"conversa
   const now = Date.now();
   if (row.status === "failed" && now - row.asked_at < RETRY_AFTER_MS) return;
   const live = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation._id)).order("desc").first();
+  const written = !row.narrative || toldInFull(row.narrative) ? row : undefined;
   const at = narrativeDueAt({
     count: conversation.message_count,
-    writtenCount: row.written_count,
-    writtenAt: row.written_at,
+    writtenCount: written?.written_count,
+    writtenAt: written?.written_at,
     working: ACTIVE_AGENT_STATUSES.has(live?.agent_status ?? ""),
     quietSince: conversation.updated_at,
   });
