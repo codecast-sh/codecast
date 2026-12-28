@@ -121,13 +121,13 @@ open_scratch() {
       # and a copy that holds them is not Local CI's to remove.
       inputs="${scratch_records}/${scratch}.input"
       mkdir -p "${inputs}/.codecast"
-      git show "${scratch_at}:.codecast/workspace.toml" > "${inputs}/.codecast/workspace.toml" 2>/dev/null || { rm -r "${inputs}"; inputs=""; }
+      git show "${scratch_at}:.codecast/workspace.toml" > "${inputs}/.codecast/workspace.toml" 2>/dev/null || { forget_inputs; inputs=""; }
       made="$(cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports ${inputs:+--input-root "${inputs}"} 2>&1)"
       acquired=$?
       printf '%s\n' "${made}" >> "${scratch_log}"
       # Nothing was made with it, so it goes again, as long as nobody moved it or has it checked out.
       if ! printf '%s\n' "${made}" | grep -qxE "(created|attached): ${scratch}" \
-        && ! git worktree list --porcelain | grep -qxF "branch refs/heads/codecast/${scratch}"; then
+        && trees="$(git worktree list --porcelain)" && ! printf '%s\n' "${trees}" | grep -qxF "branch refs/heads/codecast/${scratch}"; then
         git update-ref -d "refs/heads/codecast/${scratch}" "${scratch_at}" 2>> "${scratch_log}"
       fi
       [ "${acquired}" -eq 3 ] && return 3
@@ -196,7 +196,8 @@ drop_scratch() {
       # the run left it.
       if [ -z "${stopped}" ] && printf '%s\n' "${refused}" | grep -qF "${scratch} is kept: on this host's never-touch list" \
         && git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${last}" >> "${scratch_log}" 2>&1; then
-        record_scratch
+        # Without its record no later round uses this copy again, so one whose removal is killed halfway is left alone.
+        rm -f "${scratch_records}/${scratch}.head"
         own="$(own_copy remove --run "${own_run}" 2>&1)"
         removed=$?
         if [ "${removed}" -eq 0 ] || [ "${removed}" -eq 3 ]; then
@@ -205,7 +206,10 @@ drop_scratch() {
           [ "${removed}" -eq 3 ] || forget_inputs
           return 0
         fi
-        kept="${kept}, and the run may not remove it itself: ${own}"
+        if [ "${removed}" -eq 1 ]; then
+          record_scratch
+          kept="${kept}, and the run may not remove it itself: ${own}"
+        else kept="${kept}, and the run's own removal was cut short (exit ${removed}), so no round uses it again"; fi
       fi
     fi
   fi

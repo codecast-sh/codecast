@@ -47,7 +47,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const BUILT_DIRS = new Set(["node_modules", "dist", "dist-ssr", ".turbo"]);
 const BUILT_FILES = /\.(bun-build|tsbuildinfo)$/;
 /** What somebody could have written into a build folder. */
-const WRITTEN = /^\.env|\.(log|err|jsonl|md|txt|swp|csv|patch|diff|sqlite|sqlite3|db|key|pem)$/i;
+const WRITTEN = /^\.env|\.(log|err|jsonl|md|txt|swp|csv|patch|diff|tar|t?gz|zip|sqlite|sqlite3|db|key|pem)$/i;
 const SETUP_LOGS = ".codecast/logs/";
 
 export interface CopyMarker {
@@ -64,6 +64,8 @@ export interface CopyMarker {
 }
 
 const home = () => process.env.HOME || os.homedir();
+/** cast's own folder, found as cast finds it (config/configDir.ts). */
+const castFile = (name: string) => path.join(process.env.CODECAST_DIR || path.join(home(), ".codecast"), name);
 
 class Stays extends Error {}
 const stays = (why: string): never => { throw new Stays(why); };
@@ -114,7 +116,7 @@ export function noteOwnCommits(record: string, runId: string, commits: string[])
 /** This machine's device id as cast recorded it (remote/device.ts), or null where that does not name this hardware. */
 function thisMachine(): string | null {
   if (process.platform !== "linux") return null;
-  const binding = JSON.parse(fs.readFileSync(path.join(home(), ".codecast", ".device_binding.json"), "utf-8")) as { hw?: string; id?: string };
+  const binding = JSON.parse(fs.readFileSync(castFile(".device_binding.json"), "utf-8")) as { hw?: string; id?: string };
   return binding.hw && binding.hw === fs.readFileSync("/etc/machine-id", "utf-8").trim() ? binding.id ?? null : null;
 }
 
@@ -132,17 +134,21 @@ function requireOwn(marker: CopyMarker, runId: string): string {
 
 /** The machine's hold list (treePolicy.ts, which this file cannot import): one that names the copy, or anything around or inside it, stands. */
 function requireNoHoldOnIt(tree: string): void {
-  const file = path.join(home(), ".codecast", "host-trees.json");
-  if (!fs.existsSync(file)) return;
   const only = (v: unknown, keys: string[]) => (v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k)) ? v as Record<string, unknown> : stays("the machine's hold list cannot be read"));
-  const paths = only(only(JSON.parse(fs.readFileSync(file, "utf-8")), ["archive", "hold"]).hold ?? {}, ["host", "paths"]).paths ?? [];
+  // cast refused because of this list, so one that is missing or holds no machine is not the list cast read.
+  const hold = only(only(JSON.parse(fs.readFileSync(castFile("host-trees.json"), "utf-8")), ["archive", "hold"]).hold ?? {}, ["host", "paths"]);
+  if (hold.host !== true && !(typeof hold.host === "string" && hold.host.trim())) stays("the machine's hold list does not hold the machine");
+  const paths = hold.paths ?? [];
   if (!Array.isArray(paths)) return stays("the machine's hold list cannot be read");
   for (const entry of paths) {
     const at = typeof entry === "string" ? entry : only(entry, ["path", "reason"]).path;
     if (typeof at !== "string") return stays("the machine's hold list cannot be read");
     const full = path.resolve(at.replace(/^~(?=\/|$)/, home()));
     const within = (a: string, b: string) => a === b || a.startsWith(b === "/" ? b : `${b}/`);
-    for (const held of [full, fs.existsSync(full) ? fs.realpathSync(full) : full]) if (within(tree, held) || within(held, tree)) stays("the machine's hold list names it");
+    // With the links of whatever part of it exists resolved, as treePolicy.ts does.
+    let there = full;
+    while (!fs.existsSync(there)) there = path.dirname(there);
+    for (const held of [full, path.join(fs.realpathSync(there), path.relative(there, full))]) if (within(tree, held) || within(held, tree)) stays("the machine's hold list names it");
   }
 }
 
@@ -161,10 +167,14 @@ function requireNothingWritten(tree: string): string[] {
   // git says no more than the folder's name for a repository that somebody made in an ignored one.
   if (run("find", [tree, "-mindepth", "2", "-name", ".git", "-print", "-quit"]).stdout) stays("another repository lies in it");
   const logs: string[] = [];
+  // Packages are folders and links. A file beside them is no package's.
+  const packages = (rel: string): void => {
+    if (fs.readdirSync(path.join(tree, rel), { withFileTypes: true }).some((e) => e.isFile() && !/^\.(package-lock\.json|modules\.yaml|yarn-integrity)$/.test(e.name))) stays(`a file lies loose in ${rel}`);
+  };
   const walk = (rel: string): void => {
     for (const e of fs.readdirSync(path.join(tree, rel), { withFileTypes: true })) {
       if (WRITTEN.test(e.name) || (e.isFile() && !e.name.includes("."))) stays(`${rel}/${e.name} may be somebody's`);
-      if (e.isDirectory() && e.name !== "node_modules") walk(`${rel}/${e.name}`);
+      if (e.isDirectory()) (e.name === "node_modules" ? packages : walk)(`${rel}/${e.name}`);
     }
   };
   for (const entry of git(tree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching").split("\0").filter(Boolean)) {
@@ -177,9 +187,7 @@ function requireNothingWritten(tree: string): string[] {
       if (found.some((f) => !/^setup-[^/]*\.log$/.test(f.slice(SETUP_LOGS.length)))) stays(`it holds ${rel}`);
       logs.push(...found);
     } else if (isDir ? !BUILT_DIRS.has(name) : !BUILT_FILES.test(name)) stays(`it holds ${rel}, which git ignores`);
-    else if (name !== "node_modules") { if (isDir) walk(rel); }
-    // Packages are folders and links. A file beside them is no package's.
-    else if (fs.readdirSync(path.join(tree, rel), { withFileTypes: true }).some((e) => e.isFile() && !/^\.(package-lock\.json|modules\.yaml|yarn-integrity)$/.test(e.name))) stays(`a file lies loose in ${rel}`);
+    else if (isDir) (name === "node_modules" ? packages : walk)(rel);
   }
   return logs;
 }
@@ -285,7 +293,9 @@ export function removeOwnCopy(record: string, runId: string, deps: { machine?: (
       requireNoHoldOnIt(tree);
       requireNoSession(tree);
       const logs = requireNothingWritten(tree);
-      return { admin, logs, head: line(tree, "rev-parse", "--verify", "HEAD^{commit}"), stood: fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8") };
+      const runBranchAt = marker.runBranch ? line(repo, "rev-parse", "--verify", `refs/heads/${marker.runBranch}`) : "";
+      if (fs.readFileSync(record, "utf-8") !== JSON.stringify(marker)) stays("its marker changed meanwhile");
+      return { admin, logs, runBranchAt, head: line(tree, "rev-parse", "--verify", "HEAD^{commit}"), stood: fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8") };
     };
     const first = look();
     const { head } = first;
@@ -301,21 +311,27 @@ export function removeOwnCopy(record: string, runId: string, deps: { machine?: (
     fs.mkdirSync(beside, { recursive: true });
     for (const log of first.logs) fs.copyFileSync(path.join(tree, log), path.join(beside, path.basename(log)));
 
-    if (deps.nothingOpen) deps.nothingOpen(tree);
-    else requireNothingOpen(tree, deps.passOver ?? ((p) => mayPassOver(p, os.userInfo().uid)));
+    const nothingOpen = deps.nothingOpen ?? ((at: string) => requireNothingOpen(at, deps.passOver ?? ((p) => mayPassOver(p, os.userInfo().uid))));
+    nothingOpen(tree);
     // Again, since something that ended meanwhile may have written there: git refuses for a changed or untracked file,
     // but an ignored one would go without a word.
     const last = look();
-    if (last.head !== head || last.stood !== first.stood) stays("its commit changed meanwhile");
-    if (last.logs.join() !== first.logs.join()) stays("its setup log changed meanwhile");
+    if (last.head !== head || last.stood !== first.stood || last.runBranchAt !== first.runBranchAt) stays("its commit changed meanwhile");
+    if (last.logs.join() !== first.logs.join() || last.logs.some((log) => !fs.readFileSync(path.join(tree, log)).equals(fs.readFileSync(path.join(beside, path.basename(log)))))) stays("its setup log changed meanwhile");
+    // That look took a while, and this one is short.
+    nothingOpen(tree);
+    // Nothing cuts this short: half a copy is worse than a slow one. git refuses with 128 before it removes anything;
+    // whatever else it ends with, it had begun.
+    let how: string;
     try {
-      // Nothing cuts this short: half a copy is worse than a slow one.
-      run("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "worktree", "remove", tree], { timeout: 0 });
+      const r = run("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "worktree", "remove", tree], { timeout: 0, ok: Array.from({ length: 256 }, (_, n) => n) });
+      how = r.status === 0 ? "" : r.stderr.trim().split("\n").pop() || `git ended with ${r.status}`;
+      if (r.status === 128) stays(`git refused: ${how}`);
     } catch (err) {
-      const whole = fs.existsSync(path.join(tree, ".git")) && fs.existsSync(first.admin) && !lines(git(tree, "status", "--porcelain")).length;
-      if (whole) throw err;
-      return { removed: false, partly: true, why: `Only part of the run's own copy ${tree} at ${head} is removed: ${(err as Error).message}. Its commit is kept as ${kept}.` };
+      if (err instanceof Stays && err.message.startsWith("git refused")) throw err;
+      how = (err as Error).message;
     }
+    if (how) return { removed: false, partly: true, why: `The removal of the run's own copy ${tree} at ${head} began and did not finish: ${how}. Its commit is kept as ${kept}.` };
     // The copy is gone: whatever fails from here on is said beside that, never instead of it.
     let left = "";
     try {

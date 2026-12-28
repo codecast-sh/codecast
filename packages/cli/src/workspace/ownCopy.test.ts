@@ -18,6 +18,7 @@ const git = (cwd: string, ...args: string[]) => {
   return r.stdout.trim();
 };
 
+const HELD = '{"archive":{"on":false},"hold":{"host":"records","paths":[]}}';
 let root = "";
 let saved: Record<string, string | undefined> = {};
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "own-copy-"))); });
@@ -35,7 +36,7 @@ function setup(kind: "main" | "change" = "main") {
   const { env, bare } = fakeGithub(root, repo);
   const home = path.join(root, "home");
   fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
-  for (const [k, v] of Object.entries({ ...env, HOME: home })) { saved[k] = process.env[k]; process.env[k] = v; }
+  for (const [k, v] of Object.entries({ ...env, HOME: home, CODECAST_DIR: "" })) { saved[k] = process.env[k]; process.env[k] = v; }
   fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n.env*\n*.log\nnotes/\n.codecast/\n*.tsbuildinfo\n");
   fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
   git(repo, "add", "-A");
@@ -58,6 +59,7 @@ function setup(kind: "main" | "change" = "main") {
   fs.mkdirSync(cast, { recursive: true });
   fs.writeFileSync(path.join(cast, "state.json"), "{}");
   const holds = (text: string) => fs.writeFileSync(path.join(home, ".codecast/host-trees.json"), text);
+  holds(HELD);
   return { repo, bare, holds, tree, record, name, write, cast, branch: `codecast/${name}` };
 }
 type Copy = ReturnType<typeof setup>;
@@ -162,6 +164,8 @@ describe("a run's own copy stays", () => {
     ["a log beside the setup log", (c: Copy) => c.write(".codecast/logs/mine.log"), "it holds .codecast/logs"],
     ["a copy inside it", (c: Copy) => c.write(".codecast/worktrees/other/a"), "it holds .codecast/worktrees, which git ignores"],
     ["a table in a build folder", (c: Copy) => c.write("dist/a/results.csv"), "dist/a/results.csv may be somebody's"],
+    ["an archive in a build folder", (c: Copy) => c.write("dist/backup.tar.gz"), "dist/backup.tar.gz may be somebody's"],
+    ["a file beside packages in a build folder", (c: Copy) => c.write("dist/node_modules/.env", "KEY=1"), "a file lies loose in dist/node_modules"],
     ["a file without an ending in a build folder", (c: Copy) => c.write("dist/notes"), "dist/notes may be somebody's"],
     ["a repository in a build folder", (c: Copy) => { c.write("dist/own/a"); git(path.join(c.tree, "dist/own"), "init", "-q"); }, "another repository lies in it"],
     ["a file beside the packages", (c: Copy) => c.write("node_modules/note.txt"), "a file lies loose in node_modules"],
@@ -198,6 +202,10 @@ describe("a run's own copy stays", () => {
     noteOwnCommits(c.record, "run-2", [git(c.tree, "rev-parse", "HEAD")]);
     expectStays(c, /is nowhere else$/);
   });
+  test("the run's branch moves while it is judged", () => {
+    const c = setup("change");
+    expect(remove(c, "run-1", LINUX_B, () => { git(c.repo, "reset", "-q", "--hard", "main"); })).toEqual({ removed: false, why: "its commit changed meanwhile" });
+  });
   test("the change is no longer on the run's branch", () => {
     const c = setup("change");
     git(c.repo, "reset", "-q", "--hard", "main");
@@ -233,6 +241,8 @@ describe("a run's own copy stays", () => {
     ["an untracked file", (c: Copy) => c.write("late.txt"), "it holds files that are not committed"],
     ["an ignored file", (c: Copy) => c.write(".env.local", "KEY=1"), "it holds .env.local, which git ignores"],
     ["a commit, made and left again", (c: Copy) => { git(c.tree, "commit", "-q", "--allow-empty", "-m", "own"); git(c.tree, "reset", "-q", "--hard", "HEAD~1"); }, "its commit changed meanwhile"],
+    ["more in its setup log", (c: Copy) => fs.appendFileSync(path.join(c.tree, ".codecast/logs/setup-1.log"), " more"), "its setup log changed meanwhile"],
+    ["another commit in its marker", (c: Copy) => noteOwnCommits(c.record, "run-1", ["a".repeat(40)]), "its marker changed meanwhile"],
     ["a session's start", (c: Copy) => fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}'), "a session worked in it"],
   ] as Array<[string, (c: Copy) => void, string]>) {
     test(`${what} while it is judged`, () => {
@@ -253,12 +263,41 @@ describe("a run's own copy stays", () => {
   });
   test("a hold list that cannot be read, or says something unknown", () => {
     const c = setup();
-    for (const text of ['{"hold":{"host":true,"until":"x"}}', '{"hold":{"paths":"/a"}}', '{"hold":{"paths":[{"path":"/a","by":"x"}]}}', '{"hold":{"paths":[1]}}', '{"other":1}', "[]"]) {
+    for (const text of ['{"hold":{"host":true,"until":"x"}}', '{"hold":{"host":true,"paths":"/a"}}', '{"hold":{"host":true,"paths":[{"path":"/a","by":"x"}]}}', '{"hold":{"host":true,"paths":[1]}}', '{"other":1}', "[]"]) {
       c.holds(text);
       expectStays(c, "the machine's hold list cannot be read");
     }
     c.holds("{ half");
     expectStays(c, /JSON|parse/i);
+  });
+  test("a hold list that is missing, or holds no machine, is not the one cast refused by", () => {
+    const c = setup();
+    for (const text of ['{"hold":{"host":false}}', '{"hold":{"host":" "}}', "{}"]) {
+      c.holds(text);
+      expectStays(c, "the machine's hold list does not hold the machine");
+    }
+    fs.rmSync(path.join(root, "home/.codecast/host-trees.json"));
+    expectStays(c, /ENOENT/);
+  });
+  test("a hold through a link, on something that is not there yet", () => {
+    const c = setup();
+    fs.symlinkSync(c.tree, path.join(root, "link"));
+    c.holds(JSON.stringify({ hold: { host: true, paths: [path.join(root, "link/later/notes")] } }));
+    expectStays(c, "the machine's hold list names it");
+  });
+  test("the hold list is read where cast has its folder", () => {
+    const c = setup();
+    const other = path.join(root, "cast-dir");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, "host-trees.json"), JSON.stringify({ hold: { host: true, paths: [c.tree] } }));
+    process.env.CODECAST_DIR = other;
+    expectStays(c, "the machine's hold list names it");
+  });
+  test("something opened while its files were read again", () => {
+    const c = setup();
+    let looks = 0;
+    expectStays(c, "a process has it open", () => remove(c, "run-1", LINUX_B, () => { if (++looks === 2) throw new Error("a process has it open"); }));
+    expect(looks).toBe(2);
   });
   test("a hold on the whole machine, or on another folder, is not on the copy", () => {
     const c = setup();
@@ -274,7 +313,7 @@ describe("a run's own copy stays", () => {
     try {
       const r = remove(c);
       expect(r).toMatchObject({ removed: false, partly: true });
-      expect((r as { why: string }).why).toStartWith(`Only part of the run's own copy ${c.tree} at ${head} is removed: `);
+      expect((r as { why: string }).why).toStartWith(`The removal of the run's own copy ${c.tree} at ${head} began and did not finish: `);
       expect(kept(c)).toEqual([head]);
       expect(fs.existsSync(c.record)).toBe(true);
     } finally { fs.chmodSync(stuck, 0o755); }

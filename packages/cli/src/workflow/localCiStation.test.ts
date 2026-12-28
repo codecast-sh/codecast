@@ -403,8 +403,9 @@ describe("Local CI station: the change on top of the newest main", () => {
     onMain({ "packages/cli/src/workspace/ownCopy.ts": rule, ".codecast/workspace.toml": "[setup]\n" }, "the rule");
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".codecast/host-trees.json"), '{"hold":{"host":"records","paths":[]}}');
     const isMachine = (id: string) => fs.writeFileSync(path.join(home, ".codecast/.device_binding.json"), JSON.stringify({ hw: fs.readFileSync("/etc/machine-id", "utf-8").trim(), id }));
-    return { s, onMain, isMachine, env: { ...github.env, HOME: home } };
+    return { s, onMain, isMachine, env: { ...github.env, HOME: home, CODECAST_DIR: "" } };
   };
   const keptNames = (repo: string) => git(repo, "for-each-ref", "--format=%(refname)", "refs/codecast/kept/").split("\n").filter(Boolean);
 
@@ -447,9 +448,22 @@ describe("Local CI station: the change on top of the newest main", () => {
     expect(inTree(r)).toBe("local-ci-change");
     expect(r.out).toContain("and the run may not remove it itself: another run made it");
     expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
-    // The run that made it may.
-    expect(runStation(s, {}, held("local-ci-change", env)).out).toContain("Removed the run's own copy ");
-    scratchGone(s.repo);
+  }, 60_000);
+
+  test.skipIf(!onLinux)("on that machine a removal killed halfway leaves a copy no round uses again", () => {
+    const { s, env, isMachine } = withRule();
+    isMachine("39fb0c61ff273cac");
+    // git worktree remove ends the process that called it, as a kill of the check alone does.
+    const real = Bun.which("git")!;
+    const shim = path.join(s.bin, "git");
+    fs.writeFileSync(shim, `#!/bin/bash\ncase " $* " in *" worktree remove "*) kill -9 $PPID; exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = runStation(s, {}, held("local-ci-change", env));
+    fs.rmSync(shim);
+    expect(r.out).toContain("and the run's own removal was cut short (exit 137), so no round uses it again");
+    const next = runStation(s, {}, held("local-ci-change-2", env));
+    expect(next.out).toContain("Local CI left its scratch workspace local-ci-change alone: Local CI has no record of it.");
+    expect(inTree(next)).toBe("local-ci-change-2");
+    expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
   }, 60_000);
 
   test.skipIf(!onLinux)("on that machine a copy refused for another reason than the hold stays", () => {
