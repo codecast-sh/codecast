@@ -1,8 +1,8 @@
 import React from 'react';
 import { StyleSheet } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
-import { api } from '@codecast/convex/convex/_generated/api';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
+import { entityRead, ID_TYPE_QUERY } from '@codecast/web/lib/entityReads';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { findEntityInStore, entityTypeInStore } from '@codecast/web/lib/liveEntities';
 import { useSyncOrgProposal } from '@codecast/web/hooks/useSyncOrgProposals';
@@ -73,18 +73,6 @@ export const toneColor = (t: Palette, tone: DeployTone) =>
   ({ green: t.green, yellow: t.yellow, red: t.red, orange: t.orange, muted: t.textMuted, dim: t.textDim })[tone];
 
 /**
- * Pick the right `webGet` argument for an id: a full Convex id resolves by
- * `{ id }`, a short id by `{ short_id }`. Sessions store a 7-char short id.
- * (Mirror of web EntityIdPill.entityQueryArgs.)
- */
-function entityQueryArgs(type: EntityType, id: string): { short_id?: string; id?: string } {
-  if (isConvexId(id)) return { id };
-  if (type === 'session') return { short_id: id.slice(0, 7).toLowerCase() };
-  if (type === 'task' || type === 'plan' || type === 'trigger') return { short_id: id.toLowerCase() };
-  return { id };
-}
-
-/**
  * Mobile twin of web's EntityIdPill: an object reference (jx… session, ct- task,
  * pl- plan, doc convex id) rendered as a colored, tappable pill. Sessions and
  * docs resolve their title server-side so the pill reads as the object's name,
@@ -116,7 +104,7 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
     () => (!typeProp && looksConvex ? entityTypeInStore(useInboxStore.getState(), rawId) : undefined),
     [typeProp, looksConvex, rawId],
   );
-  const resolvedType = useQueryNoThrow(api.entities.resolveIdType, !typeProp && looksConvex && !storeType ? { id: rawId } : 'skip').data;
+  const resolvedType = useStoredQuery(ID_TYPE_QUERY, !typeProp && looksConvex && !storeType ? { id: rawId } : 'skip').data;
   const type: EntityType | null = typeProp ?? (looksConvex ? storeType ?? resolvedType ?? null : entityTypeFromId(rawId));
   const isSession = type === 'session';
   const prefs = useIdentityPrefs();
@@ -133,25 +121,14 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
     [type, rawId],
   ) as any;
   const named = !!(seed && (seed.title || seed.display_title || seed.name));
-  const queryArgs = type && !named ? entityQueryArgs(type, rawId) : null;
-  const task = useQueryNoThrow(api.tasks.webGet, type === 'task' && queryArgs ? queryArgs : 'skip').data;
-  const plan = useQueryNoThrow(api.plans.webGet, type === 'plan' && queryArgs ? queryArgs : 'skip').data;
-  const session = useQueryNoThrow(api.conversations.webGet, isSession && queryArgs ? queryArgs : 'skip').data;
-  const trigger = useQueryNoThrow(api.agentTasks.webGet, type === 'trigger' && queryArgs ? queryArgs : 'skip').data;
-  const doc = useQueryNoThrow(api.docs.webGet, type === 'doc' && looksConvex && !named ? { id: rawId } : 'skip').data;
-  // A call names its title; a stretch of one (`cl-42:15-25`) adds the lines,
-  // a moment (`cl-42@2:30`) the time, the way the web pill labels them.
+  // One query per reference, the same one web asks (web/lib/entityReads); its
+  // answer is kept in the store, so a reference this phone resolved once
+  // paints its name on the first frame from then on. A deploy's state is the
+  // point of its pill, so it reads live whatever the store holds.
   const callRef = type === 'call' ? parseCallRef(rawId) : null;
-  const call = useQueryNoThrow(api.transcripts.webGetCallRef, callRef && !named ? { ref: callRef.call } : 'skip').data;
-  const source = useQueryNoThrow(api.ingest.webGetSource, type === 'source' && !named ? { ref: rawId } : 'skip').data;
-  // A replay, or a moment of it (`rp-12@1:23`): the replay is the row, the time rides the label.
   const replayRef = type === 'replay' ? parseReplayRef(rawId) : null;
-  const replay = useQueryNoThrow(api.replays.webGetReplay, type === 'replay' && !named ? { ref: replayRef?.replay ?? rawId } : 'skip').data;
-  // An Ops issue (`eg-N`) and a metric watch (`mw-N`), named by their title and name.
-  const issue = useQueryNoThrow(api.ingest.webGetGroup, type === 'issue' && !named ? { ref: rawId } : 'skip').data;
-  const metric = useQueryNoThrow(api.metrics.webGetWatch, type === 'metric' && !named ? { ref: rawId } : 'skip').data;
-  // A deploy's state is the point of its pill, so it reads live whatever the store holds (`dp-N`, or its Actions run).
-  const deploy = useQueryNoThrow(api.deploys.get, type === 'deploy' ? { ref: rawId } : 'skip').data;
+  const read = type && (!named || type === 'deploy') ? entityRead(type, rawId) : null;
+  const answer = useStoredQuery(read?.query ?? ID_TYPE_QUERY, (read?.args ?? 'skip') as any, { keep: !seed });
 
   // A proposal (`op-N`, or one change `op-N#k`) is store-fed, as on the web:
   // the feeder syncs its row and changes, and the pill reads the row's title back.
@@ -167,7 +144,7 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
   const priorityRefused = type === 'priority' && priorityFeed.refused;
   const priority = priorityRefused ? null : priorityRow;
 
-  const served: any = type === 'priority' ? priority : type === 'proposal' ? proposal : type === 'task' ? task : type === 'plan' ? plan : isSession ? session : type === 'trigger' ? trigger : type === 'doc' ? doc : type === 'call' ? call : type === 'source' ? source : type === 'replay' ? replay : type === 'issue' ? issue : type === 'metric' ? metric : type === 'deploy' ? deploy : undefined;
+  const served: any = type === 'priority' ? priority : type === 'proposal' ? proposal : read ? (answer.live ? answer.data : seed ?? answer.data) : undefined;
 
   const entity: any = priorityRefused ? null : served ?? seed;
   const deployState = type === 'deploy' && entity ? deployPillState(entity) : null;

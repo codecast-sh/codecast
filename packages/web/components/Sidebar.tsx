@@ -6,7 +6,6 @@ import { Suspense, useState, useMemo, useCallback, useRef, memo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { railFocused, railFocusOffered } from "../lib/railFocus";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { AvatarImg } from "../lib/avatarCache";
 import { useConvex } from "convex/react";
 import { useAuthToken } from "@convex-dev/auth/react";
@@ -24,7 +23,7 @@ import { useDecisionQueue } from "../hooks/useDecisionQueue";
 import { useThreadUnread } from "../hooks/useThreadsSync";
 import { sidebarFolders } from "../lib/sidebarFolders";
 import { readPins, togglePin } from "../lib/sidebarPins";
-import { useConvexSync } from "../hooks/useConvexSync";
+import { useSyncFavorites } from "../hooks/useSyncFavorites";
 import { useSyncProjects } from "../hooks/useSyncProjects";
 import { useSyncSavedViews } from "../hooks/useSyncSavedViews";
 import { ModSidebarSections } from "./mods/ModSidebarSections";
@@ -206,7 +205,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const nativeApp = nativeAppOffer();
   const offerNativeApp = nativeApp !== null && !(nativeApp === "mac" && hasUsedDesktop);
 
-  const favoritesQuery = useQueryNoThrow(api.conversations.listFavorites, {}).data;
+  useSyncFavorites();
   // Read bookmarks straight from the store (synced globally in useSyncInboxSessions)
   // so an optimistic add/remove shows here instantly, with no round-trip.
   const bookmarks = useInboxStore((s) => s.bookmarks);
@@ -388,7 +387,6 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   // Pinned projects read their title from the store (PinnedRail).
   useSyncProjects();
 
-  useConvexSync(favoritesQuery, useCallback((d: any) => useInboxStore.getState().syncTable("favorites", d), []));
   // Local-first: the workspace/directory rail derives from the viewer's own
   // sessions already in the store (the inbox sync + persisted cache), not a
   // second listConversations subscription — which painted the rail silently

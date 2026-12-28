@@ -29,7 +29,7 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useDeferUntilSettled } from "../hooks/useDeferUntilSettled";
 import { msUntilInputQuiet, TYPING_QUIET_MS } from "../lib/inputQuiet";
 import { useShortcutContext, usePaneShortcutAction, isMac, hasOpenModal, withShortcut } from "../shortcuts";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { composerAgentStatus, useManagedSessionFields, useSessionEscape } from "../hooks/useSessionComposerControls";
 import { useSessionStopControls } from "../hooks/useSessionStopControls";
 import { StopMenuItems } from "./conversation/StopMenuItems";
@@ -409,7 +409,7 @@ const ConversationViewInner = (
   // Defer non-critical Convex queries one macrotask past a conversation switch so the
   // message list paints before the cascade fires.
   const deferredQueriesEnabled = useDeferUntilSettled(conversation?._id);
-  const gitDiffData = useQueryNoThrow(
+  const gitDiffData = useStoredQuery(
     api.conversations.getConversationGitDiff,
     deferredQueriesEnabled && diffExpanded && convexConvId
       ? { conversation_id: convexConvId, ...shareTokenArg(convexConvId) }

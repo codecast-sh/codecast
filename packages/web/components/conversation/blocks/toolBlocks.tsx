@@ -1,5 +1,5 @@
 import { sessionRepository } from "../../../lib/repoNavigation";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { commandLeavesCheckout, gitToolOutcome } from "../../../lib/gitToolOutcome";
 import Link from "next/link";
 import { canOpenBeside, openBeside, openBrowserPane } from "../../../lib/stage";
@@ -302,7 +302,7 @@ export function WorkflowToolBlock({ tool, result, conversationId }: { tool: Tool
   const summary = meta.description || launch.summary || "";
   const externalRunId = launch.runId || stillRunningId || resumeFromRunId;
 
-  const run = useQueryNoThrow(
+  const run = useStoredQuery(
     api.workflow_runs.getByExternalRunForUser,
     externalRunId ? { external_run_id: externalRunId } : "skip"
   ).data;

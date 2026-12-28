@@ -3,7 +3,7 @@
 // feed page, its board counts and its brief belong to the page that shows them,
 // like org.sessionsUnder. Hooks live here so the page never names a query.
 import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { isMissingFunctionError } from "./useSyncOrgTree";
 import type { FeedKind, FeedPage, RoleBrief, ScopeSummary } from "../components/org/scope/scopeTypes";
 
@@ -13,17 +13,17 @@ const api = _api as any;
 export type ScopeRef = { role_id: string } | { scope: { project_ids: string[]; plan_ids: string[]; initiative_ids?: string[] }; team_id?: string };
 
 export function useScopeFeedPage(args: (ScopeRef & { cursor?: string; limit?: number; kinds?: FeedKind[] }) | "skip"): { data: FeedPage | undefined; error?: Error; missing: boolean } {
-  const { data, error } = useQueryNoThrow(api.org.scopeFeed, args);
+  const { data, error } = useStoredQuery(api.org.scopeFeed, args);
   return { data: data as FeedPage | undefined, error, missing: isMissingFunctionError(error) };
 }
 
 export function useScopeSummary(args: ScopeRef | "skip"): { data: ScopeSummary | null | undefined; error?: Error; missing: boolean } {
-  const { data, error } = useQueryNoThrow(api.org.scopeSummary, args);
+  const { data, error } = useStoredQuery(api.org.scopeSummary, args);
   return { data: data as ScopeSummary | null | undefined, error, missing: isMissingFunctionError(error) };
 }
 
 
 export function useRoleBrief(roleId: string | null): { data: RoleBrief | null | undefined; error?: Error; missing: boolean } {
-  const { data, error } = useQueryNoThrow(api.org.brief, roleId ? { role_id: roleId } : "skip");
+  const { data, error } = useStoredQuery(api.org.brief, roleId ? { role_id: roleId } : "skip");
   return { data: data as RoleBrief | null | undefined, error, missing: isMissingFunctionError(error) };
 }

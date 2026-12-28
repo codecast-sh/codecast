@@ -10,7 +10,7 @@ import { ARMED_STATUSES, foreignTriggerConvIds, mergeTriggerRosters, type TaskRo
 import { makeCollectionSig } from "../store/wakeSig";
 import { useSyncCollection, keyRowsBy } from "./useSyncCollection";
 import { useCollectionRows } from "./useCollectionRows";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 
 const api = _api as any;
 
@@ -169,7 +169,7 @@ export function useTriggers(): { tasks: any[]; ready: boolean } {
  */
 export function useSeatTriggers(conversationId: string | null | undefined): TaskRow[] {
   const { tasks: own } = useTriggers();
-  const { data: foreign } = useQueryNoThrow(api.agentTasks.webListForConversation, conversationId && isConvexId(conversationId) ? { conversation_id: conversationId } : "skip");
+  const { data: foreign } = useStoredQuery(api.agentTasks.webListForConversation, conversationId && isConvexId(conversationId) ? { conversation_id: conversationId } : "skip");
   return useMemo<TaskRow[]>(() => {
     if (!conversationId) return [];
     const seen = new Set<string>();

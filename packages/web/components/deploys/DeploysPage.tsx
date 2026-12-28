@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, CircleDashed, Loader2, Pause, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { activeWorkspaceKeyOf, strictWorkspaceKey } from "../../lib/workspaceScope";
 import { teamHasFeature } from "../../lib/teamFeatureRule";
 import { useDeployTargets } from "../../hooks/useSyncDeployTargets";
@@ -49,7 +49,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   const namedReach = useDeployReach(initialRepo ? focusRef(initialFocus ?? null, initialRepo) : null) ?? null;
   // A deploy named in the address (a dp-N pill), or one the named change's reach names, opens on its own team, wherever the viewer was.
   const whereRef = initialDeploy ?? reachAnyDeploy(namedReach);
-  const where = useQueryNoThrow((api as any).deployRefs.whereIs, whereRef ? { ref: whereRef } : "skip").data as { team_id: string | null; target: string; repository: string | null } | null | undefined;
+  const where = useStoredQuery((api as any).deployRefs.whereIs, whereRef ? { ref: whereRef } : "skip").data as { team_id: string | null; target: string; repository: string | null } | null | undefined;
   const activeSpace = useInboxStore(activeWorkspaceKeyOf);
   const teams = useInboxStore((s) => (s.teams ?? []) as Array<{ _id: string; name: string }>);
   const me = useInboxStore((s) => (s.currentUser as { _id?: string } | null)?._id ?? null);

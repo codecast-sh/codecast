@@ -1,8 +1,8 @@
 "use client";
 import { useMemo, useState } from "react";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { ShortId } from "../../../components/ShortId";
-import { useQuery, usePaginatedQuery } from "convex/react";
+import { usePaginatedQuery } from "convex/react";
 import { AppLoader } from "../../../components/AppLoader";
 import { AvatarImg } from "../../../lib/avatarCache";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -72,11 +72,11 @@ function UserProfileContent() {
   // The "All" segment re-adds automated activity: tasks, docs, commits, PRs.
   const [showAll, setShowAll] = useState(false);
 
-  const profileUser = useQuery(api.users.getUserByUsername, { username });
-  const currentUser = useQuery(api.users.getCurrentUser);
+  const profileUser = useStoredQuery(api.users.getUserByUsername, { username }).data;
+  const currentUser = useInboxStore((s) => s.currentUser);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id) as Id<"teams"> | undefined;
   const teamId = activeTeamId || currentUser?.active_team_id || currentUser?.team_id;
-  const myTeams = useQueryNoThrow(api.teams.getUserTeams, {}).data;
+  const myTeams = useInboxStore((s) => s.teams);
 
   // Own profile shows everything across teams; a teammate's profile is scoped
   // to the current workspace so you see their contribution to *this* team.
@@ -91,10 +91,10 @@ function UserProfileContent() {
         ? undefined
         : (teamScope as Id<"teams">);
 
-  const aa = useQuery(
+  const aa = useStoredQuery(
     api.users.getUserAbstractActivity,
     profileUser?._id ? { user_id: profileUser._id, team_id: scopeTeamId } : "skip"
-  );
+  ).data;
 
   // Stable args identity so usePaginatedQuery doesn't reset to page 1 on every
   // re-render (incl. unrelated HMR churn) and lose accumulated "load more" pages.
@@ -110,14 +110,14 @@ function UserProfileContent() {
 
   // Work-tab data loads only when that tab is open — the default Feed paint
   // shouldn't pay for queries whose results aren't on screen.
-  const userTasks = useQuery(
+  const userTasks = useStoredQuery(
     api.users.getUserTasks,
     profileUser?._id && view === "work" ? { user_id: profileUser._id, team_id: scopeTeamId, limit: 30 } : "skip"
-  );
-  const userDocs = useQuery(
+  ).data;
+  const userDocs = useStoredQuery(
     api.users.getUserDocs,
     profileUser?._id && view === "work" ? { user_id: profileUser._id, team_id: scopeTeamId, limit: 20 } : "skip"
-  );
+  ).data;
 
   const filtered = useMemo(() => {
     return feed
@@ -131,10 +131,10 @@ function UserProfileContent() {
   const days = useMemo(() => groupByDay(filtered), [filtered]);
   const groupedDays = useMemo(() => days.map(([date, items]) => [date, groupItemsBySessions(items)] as const), [days]);
 
-  const heatmap = useQuery(
+  const heatmap = useStoredQuery(
     api.users.getUserActivityHeatmap,
     profileUser?._id ? { user_id: profileUser._id, days: 371, team_id: scopeTeamId } : "skip"
-  );
+  ).data;
 
   const heatmapData = useMemo(() => heatmap || null, [heatmap]);
 
@@ -328,12 +328,12 @@ function TimelineSection({ userId, teamId }: { userId: Id<"users">; teamId: Id<"
   // Hour-of-day cells only mean something in the viewer's local clock, so the
   // server buckets with our tz offset (one offset for the whole range).
   const tzOffset = useMemo(() => new Date().getTimezoneOffset(), []);
-  const punchcard = useQuery(api.users.getUserActivityPunchcard, {
+  const punchcard = useStoredQuery(api.users.getUserActivityPunchcard, {
     user_id: userId,
     team_id: teamId,
     days: 371,
     tz_offset_minutes: tzOffset,
-  }) as PunchRow[] | undefined;
+  }).data as PunchRow[] | undefined;
   return <TimelineCharts punchcard={punchcard} />;
 }
 

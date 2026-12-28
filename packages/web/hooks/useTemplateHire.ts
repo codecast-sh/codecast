@@ -6,7 +6,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useCallback } from "react";
 import { fnv1a32 } from "@codecast/shared/contracts";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { useSyncCollection } from "./useSyncCollection";
 import { useCollectionRows } from "./useCollectionRows";
 import { useInboxStore } from "../store/inboxStore";
@@ -26,7 +26,7 @@ function fixture(): { catalog?: any[]; instance?: any } | null {
 
 /** The templates this workspace may hire: its own and Codecast's (H1). */
 export function useTemplateCatalog(teamId: string | undefined) {
-  const { data, error } = useQueryNoThrow(api.orgTemplates.catalog, teamId === undefined ? {} : { team_id: teamId as Id<"teams"> });
+  const { data, error } = useStoredQuery(api.orgTemplates.catalog, teamId === undefined ? {} : { team_id: teamId as Id<"teams"> });
   const fx = fixture();
   if (fx?.catalog) return { templates: visibleCatalog(fx.catalog), ready: true, error: undefined };
   return { templates: visibleCatalog((data ?? []) as CatalogTemplate[]), ready: data !== undefined, error };
@@ -54,7 +54,7 @@ export function useTemplateInstance(roleId: string | undefined) {
 
 /** The workspace's choice to let Codecast learn from its template roles (H12): its state and whether this person may change it. */
 export function useTemplateLearning(teamId: string | undefined) {
-  const { data } = useQueryNoThrow(api.orgTemplateLearning.learning, teamId === undefined ? {} : { team_id: teamId as Id<"teams"> });
+  const { data } = useStoredQuery(api.orgTemplateLearning.learning, teamId === undefined ? {} : { team_id: teamId as Id<"teams"> });
   const fx = fixture() as any;
   if (fx?.learning) return { learning: fx.learning as { enabled: boolean; can_change: boolean; changed_by: string | null }, ready: true };
   return { learning: data as { enabled: boolean; can_change: boolean; changed_by: string | null } | undefined, ready: data !== undefined };
@@ -62,7 +62,7 @@ export function useTemplateLearning(teamId: string | undefined) {
 
 /** The lessons that left this instance's workspace (H9, H12) and where each stands with the publisher. */
 export function useInstanceLessons(instanceKey: string | undefined) {
-  const { data } = useQueryNoThrow(api.orgTemplates.listLessons, instanceKey ? { instance_key: instanceKey } : "skip");
+  const { data } = useStoredQuery(api.orgTemplates.listLessons, instanceKey ? { instance_key: instanceKey } : "skip");
   const fx = fixture() as any;
   if (fx?.lessons) return { lessons: fx.lessons as any[], ready: true };
   return { lessons: (data ?? []) as any[], ready: data !== undefined };

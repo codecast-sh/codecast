@@ -14,7 +14,7 @@ export function PinnedLead({ children, share = 0.55, ...data }: { children: Reac
   return (
     <div
       ref={ref}
-      className="overflow-y-auto px-4 pb-3 pt-3"
+      className="overflow-y-auto px-4 pb-3 pt-3 empty:hidden"
       style={{ maxHeight: `calc(var(--org-panel-h, 100vh) * ${share})`, background: "color-mix(in srgb, var(--sol-bg-alt) 70%, transparent)", ...(edges.bottom ? { maskImage: FADE, WebkitMaskImage: FADE } : {}) }}
       data-pinned-more={edges.bottom || undefined}
       {...data}

@@ -28,7 +28,7 @@ import { useShortcuts, isMac, formatAcceleratorParts, type ShortcutAction } from
 import { useTheme } from "./ThemeProvider";
 import { KeyCap, MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useRouter, usePathname } from "next/navigation";
-import { useQuery, useConvex } from "convex/react";
+import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { Command as CommandPrimitive } from "cmdk";
 import { ModPaletteGroup } from "./mods/ModPaletteGroup";
@@ -79,7 +79,7 @@ const NO_MEMBERS: any[] = [];
 import { compactDuration, teammateWhereabouts, type TeammateWhereabouts } from "./presence/memberPresence";
 import { MemberFace } from "./presence/MemberFace";
 import { useMissingSessionRow } from "../hooks/useMissingSessionRow";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useSessionQuerySuggestions } from "../hooks/useSessionQuerySuggestions";
 import { SessionQuerySuggestionRow } from "./SessionQuerySuggestList";
 import { applySessionQueryCompletion, parseSessionQuery, sessionQuerySearches } from "@codecast/shared/search";
@@ -1716,10 +1716,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // Server recents: gate on open AND "not yet frozen" so the query unsubscribes
   // after its first result — heartbeat pushes then stop re-rendering the palette.
   const recentFrozenRef = useRef(false);
-  const recentConversations = useQuery(
+  const recentConversations = useStoredQuery(
     api.conversations.listRecentSessions,
     open && !recentFrozenRef.current ? {} : "skip",
-  );
+  ).data;
 
   // Globally-synced lightweight index of tasks/docs/plans (title + short_id +
   // status), populated by DashboardLayout's useSyncMention* hooks, with the

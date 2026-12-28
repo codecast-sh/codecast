@@ -14,6 +14,7 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { isMac, hasOpenModal, altChordDirection } from "../shortcuts";
 import { armJointSend, disarmJointSend, jointSendReady, takeJointSend } from "../lib/jointSend";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { createPortal } from "react-dom";
 import { compressImage } from "../lib/compressImage";
 import { seedComposer } from "../lib/composerPrefill";
@@ -524,7 +525,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const ids = staleDraftPreviewIds(pastedImages);
     return ids.length > 0 ? ids : null;
   }, [pastedImages]);
-  const resolvedImageUrls = useQueryNoThrow(
+  const resolvedImageUrls = useStoredQuery(
     api.images.getImageUrls,
     staleImageIds ? { storageIds: staleImageIds as Id<"_storage">[] } : "skip"
   ).data;

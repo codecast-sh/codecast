@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useRef, useState } from "react";
-import { useQuery, useQueries } from "convex/react";
+import { useQueries } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import Link from "next/link";
@@ -10,7 +10,7 @@ import { DashboardLayout } from "../../../components/DashboardLayout";
 import { ErrorBoundary } from "../../../components/ErrorBoundary";
 import { AvatarImg } from "../../../lib/avatarCache";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { ActivityHeatmap } from "../../../components/ActivityHeatmap";
 import {
   BrushRect,
@@ -66,16 +66,16 @@ const WHO_ITEMS = [
 const sum = (a: number[]) => a.reduce((s, v) => s + v, 0);
 
 function TeamChartsContent() {
-  const currentUser = useQuery(api.users.getCurrentUser);
+  const currentUser = useInboxStore((s) => s.currentUser);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id) as Id<"teams"> | undefined;
-  const myTeams = useQueryNoThrow(api.teams.getUserTeams, {}).data;
+  const myTeams = useInboxStore((s) => s.teams);
   const defaultTeamId = activeTeamId || currentUser?.active_team_id || currentUser?.team_id;
   const [pickedTeam, setPickedTeam] = useState<string | null>(null);
   const teamId = (pickedTeam ?? (defaultTeamId ? String(defaultTeamId) : null)) as Id<"teams"> | null;
 
   const tzOffset = useMemo(() => new Date().getTimezoneOffset(), []);
   const [who, setWho] = useState<"all" | Attendance>("all");
-  const members = useQuery(api.users.getTeamMembers, teamId ? { team_id: teamId } : "skip") as
+  const members = useStoredQuery(api.users.getTeamMembers, teamId ? { team_id: teamId } : "skip").data as
     | MemberInfo[]
     | undefined;
 

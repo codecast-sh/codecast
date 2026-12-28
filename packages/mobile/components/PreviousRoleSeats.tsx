@@ -4,13 +4,13 @@
 import { Pressable, View } from 'react-native';
 import { router } from 'expo-router';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { roleSeatDates, roleSeatSize } from '@codecast/web/lib/roleSeatLabel';
 import { Text } from '@/components/Themed';
 import { Theme } from '@/constants/Theme';
 
 export function PreviousRoleSeats({ conversationId, isSeat }: { conversationId: string; isSeat: boolean }) {
-  const result = useQueryNoThrow(api.orgChanges.previousSeats, isSeat ? { conversation_id: conversationId } : 'skip').data;
+  const result = useStoredQuery(api.orgChanges.previousSeats, isSeat ? { conversation_id: conversationId } : 'skip').data;
   if (!result || result.seats.length === 0) return null;
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 8 }}>
