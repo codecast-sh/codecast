@@ -1,6 +1,7 @@
 import { describe, it, expect, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { INLINE_REPLY_NOTE } from "@codecast/shared/contracts";
 import { TRIGGER_STARVE_MS, buildRunLaunch, startableDue, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
 import { buildRunScript } from "./triggerRunFiles.js";
 import { deviceId } from "./remote/device.js";
@@ -330,7 +331,10 @@ describe("trigger run lifecycle guidance", () => {
     expect(calls.failed).toEqual([]);
     const start = "Trigger lifecycle defaults";
     const spawnedPrompt = scheduler.buildPrompt(task());
-    expect(prompt.slice(prompt.indexOf(start), prompt.indexOf("</scheduled-task>")))
+    // The same rules, plus the one paragraph about replying in a conversation someone reads.
+    expect(prompt).toContain(`${INLINE_REPLY_NOTE}\n`);
+    expect(spawnedPrompt).not.toContain(INLINE_REPLY_NOTE);
+    expect(prompt.slice(prompt.indexOf(start), prompt.indexOf("</scheduled-task>")).replace(`${INLINE_REPLY_NOTE}\n`, ""))
       .toBe(spawnedPrompt.slice(spawnedPrompt.indexOf(start), spawnedPrompt.indexOf('\n- To set a follow-up trigger:')));
   });
 
