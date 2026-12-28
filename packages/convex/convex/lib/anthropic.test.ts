@@ -253,6 +253,19 @@ describe("OpenRouter fallback", () => {
     await expect(postMessages({ model: CHEAP_MODEL, prompt: "p", max_tokens: 10 }, { timeout_ms: 50, gate: NO_TEAM_CONTENT_GATE })).rejects.toThrow("no answer within");
   });
 
+  test("a caller's own signal ends a call sooner and never lifts its limit, even when the request ignores both", async () => {
+    let sent = 0;
+    globalThis.fetch = (() => { sent++; return new Promise(() => {}); }) as unknown as typeof fetch;
+    const ask = (signal: AbortSignal, timeout_ms: number) => postMessages({ model: CHEAP_MODEL, prompt: "p", max_tokens: 10 }, { signal, timeout_ms, gate: NO_TEAM_CONTENT_GATE });
+    await expect(ask(new AbortController().signal, 30)).rejects.toThrow("no answer within");
+    const own = new AbortController();
+    setTimeout(() => own.abort(), 30);
+    await expect(ask(own.signal, 60_000)).rejects.toThrow("stopped by its caller");
+    expect(sent).toBe(2);
+    await expect(ask(own.signal, 60_000)).rejects.toThrow("stopped by its caller");
+    expect(sent).toBe(2);
+  });
+
   test("a limit that runs out between the two tries never starts the second", async () => {
     // The Convex runtime ignores a signal that fired before the request began, so that request could hang.
     const gate = { ctx: { runQuery: async (_ref: unknown, args: { vendor: string }) => {

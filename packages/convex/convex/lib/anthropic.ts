@@ -132,16 +132,15 @@ async function anthropicRefusal(auth: AnthropicAuth): Promise<string | null> {
  * through. Returns the raw response so a site that reads the status or the
  * usage can; null when the key is missing or the content's team may not send
  * to Anthropic. A call on the deployment's key throws once `timeout_ms` passes
- * (MODEL_CALL_MS when it names none), unless the caller brings the signal that
- * ends it; one on a caller's own key (the evals) waits as long as it takes.
+ * (MODEL_CALL_MS when it names none), or sooner when the caller's `signal`
+ * fires; one on a caller's own key (the evals) waits as long as it takes.
  */
 export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { signal?: AbortSignal; timeout_ms?: number }): Promise<Response | null> {
   const apiKey = "apiKey" in opts ? opts.apiKey : process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
   if (await anthropicRefusal(opts)) return null;
   if (!("gate" in opts)) return sendMessages(req, apiKey, null, opts.signal);
-  if (opts.signal) return sendMessages(req, apiKey, opts.gate, opts.signal);
-  return withinLimit(opts.timeout_ms ?? MODEL_CALL_MS, (signal) => sendMessages(req, apiKey, opts.gate, signal));
+  return withinLimit(opts.timeout_ms ?? MODEL_CALL_MS, (signal) => sendMessages(req, apiKey, opts.gate, signal), opts.signal);
 }
 
 /**
