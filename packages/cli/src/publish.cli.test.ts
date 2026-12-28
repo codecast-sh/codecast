@@ -73,7 +73,7 @@ const castLs = (...flags: string[]) => castPublish(["ls", ...flags]);
 function castPublish(args: string[], stdin?: string): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(import.meta.dir, "main.ts"), "publish", ...args], {
-      env: { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1" },
+      env: { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_NO_AUTOSTART: "1", NO_COLOR: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     child.stdin.end(stdin);
