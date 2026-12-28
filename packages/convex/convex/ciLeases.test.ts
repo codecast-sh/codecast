@@ -412,7 +412,8 @@ describe("landings before main runs, and the landing gate", () => {
     await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: Array.from({ length: 30 }, (_, i) => ({ sha: shaN(i + 1) })) });
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "land/run-1" });
     const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit: 5 });
-    expect(pending.leases.map((l: any) => l.sha)).toEqual([SHA, shaN(1), shaN(2), shaN(3), shaN(4)]);
+    // Main's oldest follow it, and main's newest always has a place (ciLeases.waiting.test.ts).
+    expect(pending.leases.map((l: any) => l.sha)).toEqual([SHA, shaN(1), shaN(2), shaN(3), shaN(30)]);
     expect(pending.leases[0]).toMatchObject({ event: "pull_request", landing: "land/run-1" });
   });
 
