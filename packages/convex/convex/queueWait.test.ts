@@ -298,4 +298,151 @@ describe("a delayed send reaches its target before its warning reaches the sende
     await s.settle(s.id);
     await s.write(async (db) => expect((await db.get(s.notice)).status).toBe("injected"));
   });
+
+  // ct-118693: the withdrawn notice may be the row a sign-in screen held.
+  test("withdrawing a notice held on a screen clears the sender's hold, and leaves another's", async () => {
+    for (const other of [false, true]) {
+      const s = await delayed();
+      const held = { delivery_disposition_reason: "agy is signed out", delivery_hold_screen: "Select login method:" };
+      await s.write((db) => db.patch(s.notice, { status: "pending", ...held }));
+      if (other) {
+        const next = await s.send(NOW + 90 * MIN, true);
+        await s.write((db) => db.patch(next, { status: "pending", ...held, delivery_disposition_reason: "a dialog is open" }));
+      }
+      const reason = () => s.t.run(async (ctx: any) => (await ctx.db.get(s.conv)).send_held ?? null);
+      expect(await reason()).not.toBeNull();
+      await s.settle(s.id);
+      expect(await reason()).toBe(other ? "a dialog is open" : null);
+    }
+  });
+});
+
+// ct-118693: the inbox reads why a message is held off the conversation.
+describe("send_held says why a queued message waits on a terminal screen", () => {
+  const SIGN_IN = "agy is signed out on this machine (Test Box): run `agy login` there, then restart the session";
+  const hold = (s: any, id: any, reason = SIGN_IN, screen: string | null = "Select login method:") =>
+    s.write((db: any) => db.patch(id, { status: "pending", claimed_at: undefined, paste_verified_at: undefined, delivery_disposition_reason: reason, delivery_hold_screen: screen ?? undefined }));
+  const held = (s: any) => s.t.run(async (ctx: any) => (await ctx.db.get(s.conv)).send_held ?? null);
+
+  test("set by the first hold, and steady through each later look", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    expect(await held(s)).toBeNull();
+    await hold(s, id);
+    expect(await held(s)).toBe(SIGN_IN);
+    // Each retry claims the row and marks it injected before it reads the pane.
+    await s.write((db) => db.patch(id, { claimed_at: NOW }));
+    await s.settle(id, "injected");
+    expect(await held(s)).toBe(SIGN_IN);
+    await hold(s, id);
+    expect(await held(s)).toBe(SIGN_IN);
+  });
+
+  test("cleared by a paste the pane took, a delivery, a cancel, a retry past it and an emptied queue", async () => {
+    const release: Array<(s: any, id: any) => Promise<any>> = [
+      (s, id) => s.write((db: any) => db.patch(id, { status: "injected", paste_verified_at: NOW })),
+      (s, id) => s.settle(id, "delivered"),
+      (s, id) => s.settle(id, "cancelled"),
+      (s, id) => s.write((db: any) => db.patch(id, { status: "pending", delivery_disposition_reason: undefined, delivery_hold_screen: undefined, delivery_force: true })),
+      // The healer drops a hold whose pane is gone without touching the status.
+      (s, id) => s.write((db: any) => db.patch(id, { delivery_disposition_reason: undefined, delivery_hold_screen: undefined })),
+      (s) => s.flag(false),
+    ];
+    for (const let_go of release) {
+      const s = await setup();
+      const id = await s.send(NOW);
+      await hold(s, id);
+      await let_go(s, id);
+      expect(await held(s)).toBeNull();
+    }
+  });
+
+  test("one held row let go leaves the other's reason", async () => {
+    const s = await setup();
+    const [a, b] = [await s.send(NOW), await s.send(NOW + 1)];
+    await hold(s, a);
+    await hold(s, b);
+    await s.settle(a, "cancelled");
+    expect(await held(s)).toBe(SIGN_IN);
+  });
+
+  test("a hold with no screen is not the terminal's, and an unreadable screen counts from the second look", async () => {
+    const s = await setup();
+    const id = await s.send(NOW);
+    await hold(s, id, "waiting for the agent's turn to end", null);
+    expect(await held(s)).toBeNull();
+    const UNREADABLE = "the terminal shows a screen Codecast can't read";
+    await hold(s, id, UNREADABLE);
+    expect(await held(s)).toBeNull();
+    await s.settle(id, "injected");
+    expect(await held(s)).toBeNull();
+    await hold(s, id, UNREADABLE);
+    expect(await held(s)).toBe(UNREADABLE);
+  });
+});
+
+// Why the machine holds the queue, for the inbox (ct-119865): the reason of the
+// message that has waited longest, for as long as it is held.
+describe("a hold with no screen names its cause on the conversation", () => {
+  const HOLD = "antigravity is not installed on this machine; start the conversation again to send it";
+  const reasonOf = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx: any) => (await ctx.db.get(s.conv)).pending_hold_reason ?? null);
+  const hold = (s: Awaited<ReturnType<typeof setup>>, id: any, reason: string | undefined) =>
+    s.write((db) => db.patch(id, { status: "pending", delivery_disposition_reason: reason }));
+
+  test("a held message names it, and its delivery clears it", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    expect(await reasonOf(s)).toBeNull();
+    await hold(s, id, HOLD);
+    expect(await reasonOf(s)).toBe(HOLD);
+    await s.settle(id);
+    await s.flag(false);
+    expect(await reasonOf(s)).toBeNull();
+  });
+
+  test("a later message's reason does not replace the oldest one's, and takes over once that is gone", async () => {
+    const s = await setup();
+    const first = await s.send(NOW, true);
+    const second = await s.send(NOW + MIN, true);
+    await hold(s, first, HOLD);
+    await hold(s, second, "this machine's disk is full");
+    expect(await reasonOf(s)).toBe(HOLD);
+    await s.settle(first);
+    expect(await reasonOf(s)).toBe("this machine's disk is full");
+  });
+
+  test("a message typed in at last, or whose hold was dropped, names nothing", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    await hold(s, id, HOLD);
+    await s.write((db) => db.patch(id, { delivery_disposition_reason: undefined }));
+    expect(await reasonOf(s)).toBeNull();
+    await hold(s, id, HOLD);
+    await s.write((db) => db.patch(id, { status: "injected", paste_verified_at: NOW + MIN }));
+    expect(await reasonOf(s)).toBeNull();
+  });
+
+  test("a session has one of the two fields: a screen to answer comes first", async () => {
+    const s = await setup();
+    const both = () => s.t.run(async (ctx: any) => { const c = await ctx.db.get(s.conv); return [c.send_held ?? null, c.pending_hold_reason ?? null]; });
+    const first = await s.send(NOW, true);
+    const second = await s.send(NOW + MIN, true);
+    await hold(s, first, HOLD);
+    await s.write((db) => db.patch(second, { status: "pending", delivery_disposition_reason: "agy is signed out", delivery_hold_screen: "Select login method:" }));
+    expect(await both()).toEqual(["agy is signed out", null]);
+    await s.settle(second);
+    expect(await both()).toEqual([null, HOLD]);
+  });
+
+  test("the same hold written again writes nothing on the conversation", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    await hold(s, id, HOLD);
+    const patched: string[] = [];
+    await s.t.run(async (ctx: any) => {
+      const db = makeQueueWaitDb({ ...ctx.db, get: ctx.db.get.bind(ctx.db), query: ctx.db.query.bind(ctx.db), patch: (x: any, f: any) => { patched.push(String(x)); return ctx.db.patch(x, f); } }, ctx.db);
+      await db.patch(id, { status: "pending", delivery_disposition_reason: HOLD });
+    });
+    expect(patched).toEqual([String(id)]);
+  });
 });

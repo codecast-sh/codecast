@@ -25,7 +25,16 @@
 //   - a person's message joining the queue stamps person_waiting_since;
 //   - a message leaving the queue while others wait moves both on, so a busy
 //     queue that keeps draining never reads as one long wait.
+//
+// conversations.send_held rides beside them: why the daemon holds a queued
+// message on a screen only a person can clear (an agent's sign-in, a dialog).
+// The reason lives on the pending row, which the inbox does not read, so a
+// first message held at a sign-in read as working for a day (ct-118693).
+// conversations.pending_hold_reason is the same for a hold with no screen (the
+// folder is missing, the agent is not installed), which no answer in the
+// terminal ends (ct-119865). A session has one of the two at most.
 import { UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
+import { UNREADABLE_SCREEN_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
 import type { Id } from "../_generated/dataModel";
 import { isConversationSafetyBlocked } from "../conversationSafety";
 
@@ -33,6 +42,8 @@ import { isConversationSafetyBlocked } from "../conversationSafety";
 const WAITING_STATUSES = ["pending", "injected"] as const;
 /** Rows read per status. A message past it is not seen until the queue drains to it. */
 const QUEUE_SCAN = 50;
+/** A reason can name a path; the inbox row carries no more of it than this. */
+const HOLD_REASON_MAX = 200;
 
 /** The statuses a row can still go to a machine from, now or after a retry or release. */
 export const DELIVERABLE_LATER = ["pending", "held", "injected", "failed", "undeliverable"] as const;
@@ -58,13 +69,29 @@ const wasParked = (row: any): boolean =>
 
 const waitingFrom = (row: any, conv: any): number => Math.max(row.deliverable_at ?? row.created_at, conv.queue_opened_at ?? 0);
 
+/** The messages still in flight, oldest rows first in each status. */
+const queueOf = async (db: any, conv: any): Promise<any[]> =>
+  (await Promise.all(WAITING_STATUSES.map((status) =>
+    db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id as Id<"conversations">).eq("status", status)).take(QUEUE_SCAN)))).flat();
+
 /** Both stamps, read from the queue. */
 async function waitsOf(db: any, conv: any): Promise<{ pending_since?: number; person_waiting_since?: number }> {
-  const rows: any[] = (await Promise.all(WAITING_STATUSES.map((status) =>
-    db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id as Id<"conversations">).eq("status", status)).take(QUEUE_SCAN)))).flat();
+  const rows = await queueOf(db, conv);
   const oldest = (of: any[]) => (of.length ? Math.min(...of.map((r) => waitingFrom(r, conv))) : undefined);
   return { pending_since: oldest(rows), person_waiting_since: oldest(rows.filter((r) => r.human === true)) };
 }
+
+const isHeld = (row: any): boolean =>
+  !!row && (WAITING_STATUSES as readonly string[]).includes(row.status) && row.paste_verified_at === undefined && !!row.delivery_disposition_reason;
+
+/** Why the row waits on a screen the daemon read and will not type into. A hold
+ *  with no screen (a turn's end, a cloud key) is not the terminal's. Every look
+ *  the daemon takes marks the row injected before it pastes, so the hold stands
+ *  until a paste is seen in the pane. */
+const heldOnScreen = (row: any): string | undefined => (isHeld(row) && row.delivery_hold_screen ? row.delivery_disposition_reason : undefined);
+
+/** Why the row waits for any other cause its daemon named. */
+const heldOffScreen = (row: any): string | undefined => (isHeld(row) && !row.delivery_hold_screen ? row.delivery_disposition_reason.slice(0, HOLD_REASON_MAX) : undefined);
 
 export function makeQueueWaitDb(db: any, rawDb: any): any {
   if (typeof rawDb?.normalizeId !== "function") return db;
@@ -87,26 +114,55 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     if (Object.keys(next).length) await db.patch(conv._id, next);
   };
 
+  /** Both hold fields, read from the queue: a screen to answer comes before any other cause. */
+  const holdsIn = async (conv: any): Promise<{ send_held?: string; pending_hold_reason?: string }> => {
+    const rows = await queueOf(rawDb, conv);
+    const send_held = rows.map(heldOnScreen).find(Boolean);
+    return { send_held, pending_hold_reason: send_held ? undefined : rows.map(heldOffScreen).find(Boolean) };
+  };
+
+  // Another row may still be held when this one is let go, so the queue answers.
+  const holdMoved = async (row: any, was: any) => {
+    if (!isHeld(row) && !isHeld(was)) return;
+    const reason = heldOnScreen(row);
+    const before = heldOnScreen(was);
+    // A screen mid-repaint or mid-boot reads as unreadable once; the second look counts.
+    if (reason === UNREADABLE_SCREEN_HOLD_REASON && (before !== reason || row.status !== "pending")) return;
+    const conv = await rawDb.get(row.conversation_id);
+    if (!conv) return;
+    const holds = reason ? { send_held: reason, pending_hold_reason: undefined } : await holdsIn(conv);
+    if (conv.send_held !== holds.send_held || conv.pending_hold_reason !== holds.pending_hold_reason) await db.patch(conv._id, holds);
+  };
+
   // Each message carries the machine it was queued for, and a daemon reads its
   // own by that stamp (lib/deliverableRead.ts). A session that changes machine
   // takes its waiting messages along: left on the old stamp, they are found
   // only among the account's 50 oldest, so behind any backlog the new machine
   // never sees them (five sessions moved off a dead Mac, 2026-12-23). Every row
   // is read, as rehomeUndeliveredMessages does: a cut would strand the rest.
+  // What the old machine held them for says nothing about the new one.
   const restampQueue = async (id: Id<"conversations">, owner: string | undefined) => {
     const target = targetDeviceOf({ owner_device_id: owner });
     for (const status of DELIVERABLE_LATER) {
       const rows: any[] = await rawDb.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).collect();
-      for (const waiting of rows) if (waiting.target_device_id !== target) await db.patch(waiting._id, { target_device_id: target });
+      for (const waiting of rows) {
+        const held = isHeld(waiting);
+        if (waiting.target_device_id !== target || held) {
+          await db.patch(waiting._id, { target_device_id: target, ...(held ? { delivery_disposition_reason: undefined, delivery_hold_screen: undefined } : {}) });
+        }
+      }
     }
   };
 
   const patchConversation = async (id: Id<"conversations">, fields: any) => {
     if ("owner_device_id" in fields) {
       const before = await rawDb.get(id);
-      if (before && (before.owner_device_id ?? null) !== (fields.owner_device_id ?? null)) await restampQueue(id, fields.owner_device_id);
+      if (before && (before.owner_device_id ?? null) !== (fields.owner_device_id ?? null)) {
+        await restampQueue(id, fields.owner_device_id);
+        if (before.send_held !== undefined || before.pending_hold_reason !== undefined) fields = { ...fields, send_held: undefined, pending_hold_reason: undefined };
+      }
     }
-    if (fields.has_pending_messages === false) return db.patch(id, { ...fields, pending_since: undefined, person_waiting_since: undefined });
+    if (fields.has_pending_messages === false) return db.patch(id, { ...fields, pending_since: undefined, person_waiting_since: undefined, send_held: undefined, pending_hold_reason: undefined });
     const conv = await rawDb.get(id);
     if (!conv || !(fields.has_pending_messages ?? conv.has_pending_messages)) return db.patch(id, fields);
     const opened = opensQueue(conv, { ...conv, ...fields }) ? { queue_opened_at: Date.now() } : {};
@@ -127,7 +183,8 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     const sender = await rawDb.get(notice.conversation_id);
     if (!sender) return;
     const waits = await waitsOf(rawDb, sender);
-    await db.patch(sender._id, { ...waits, has_pending_messages: waits.pending_since !== undefined });
+    const holds = await holdsIn(sender);
+    await db.patch(sender._id, { ...waits, ...holds, has_pending_messages: waits.pending_since !== undefined });
   };
 
   const patchMessage = async (id: any, fields: any) => {
@@ -142,6 +199,8 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     }
     if (moved) await left(before);
     const row = await rawDb.get(id);
+    if (moved) await holdMoved({ ...before, status: "moved" }, before);
+    if (row) await holdMoved(row, before);
     if (row?.status === "pending" && (moved || fields.status === "pending")) await personJoined(row);
     // A kill cancels a queue row by row and then clears the flag, so a
     // cancelled machine message moves nothing on its own.
@@ -163,7 +222,7 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     async patch(id: any, fields: any) {
       const queueMoves = !!fields && (typeof fields.has_pending_messages === "boolean" || QUEUE_FIELDS.some((f) => f in fields));
       if (queueMoves && is("conversations", id)) return patchConversation(id as Id<"conversations">, fields);
-      const messageMoves = !!fields && (["pending", "delivered", "cancelled"].includes(fields.status) || fields.conversation_id !== undefined);
+      const messageMoves = !!fields && (typeof fields.status === "string" || "delivery_hold_screen" in fields || "delivery_disposition_reason" in fields || fields.paste_verified_at !== undefined || fields.conversation_id !== undefined);
       if (messageMoves && is("pending_messages", id)) return patchMessage(id, fields);
       return db.patch(id, fields);
     },

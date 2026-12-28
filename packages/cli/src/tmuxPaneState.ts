@@ -6,6 +6,7 @@
 
 import { isClaudeAutoContinueLine, localAgentClient } from "@codecast/shared/contracts";
 import type { AgentClientId, LivenessVerdict } from "@codecast/shared/contracts";
+import { isAntigravityLoginScreen, isCursorLoginScreen } from "./agentLoginScreens.js";
 import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, COMPOSER_CARET_ROW, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseSelectDialog } from "./interactivePrompt.js";
 
 // Codex's working-directory picker, as the TUI renders it (0.153):
@@ -184,13 +185,6 @@ export function isCursorTrustDialog(text: string): boolean {
   return !/Trusting workspace|Cursor Agent|→ /.test(after.slice(after.search(/\[q\]\s*Quit/i) + 1));
 }
 
-// cursor-agent's signed-out splash ("Press any key to log in..."). Any key
-// starts a browser login nobody at the web can finish, so the pane is held,
-// never typed into, until the machine's cursor-agent is logged in again.
-export function isCursorLoginScreen(text: string): boolean {
-  return /Press any key to log in/i.test(text);
-}
-
 // Codex's signed-out screen, drawn when its login can no longer refresh
 // (codex 0.167/0.169, MacBook-Pro-2, 2026-11-14):
 //
@@ -222,10 +216,11 @@ export function isGrokLoginScreen(text: string): boolean {
 }
 
 /** Which agent's own login screen the pane shows, or null. */
-export function agentAtLoginScreen(text: string): "cursor" | "codex" | "grok" | null {
+export function agentAtLoginScreen(text: string): "cursor" | "codex" | "grok" | "antigravity" | null {
   if (isCursorLoginScreen(text)) return "cursor";
   if (isCodexLoginScreen(text)) return "codex";
   if (isGrokLoginScreen(text)) return "grok";
+  if (isAntigravityLoginScreen(text)) return "antigravity";
   return null;
 }
 
