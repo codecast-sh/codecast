@@ -33,6 +33,8 @@ import { TOOL_PATH, execFileAsync, findOnPath, spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { bunPath } from "./momentsHost.js";
 import { execFileToFile } from "./worktreeLegacy.js";
+import { repoHeld } from "./fetchHold.js";
+import { gitCommonDir } from "./gitFetch.js";
 import { accountTokenFilePath, readActiveCredentialAsync } from "./ccAccounts.js";
 import { loadLocalUsageProfiles, type UsageProfile } from "./usageCommand.js";
 import { isUsageExhausted, livePercent, worstUsagePercent } from "@codecast/shared/contracts";
@@ -171,7 +173,8 @@ let fetchedAt = new Map<string, number>();
 /** A worktree of `root`'s repository at its origin's default branch as of now, made once per commit; older ones no run uses are removed. */
 export async function checkoutFor(root: string, inUse: Set<string>, now = Date.now()): Promise<string> {
   if ((fetchedAt.get(root) ?? 0) < now - 30 * 60_000) {
-    await git(root, ["fetch", "--quiet", "origin"]);
+    const dir = await gitCommonDir(root);
+    if (dir && !(await repoHeld(root, dir))) await git(root, ["fetch", "--quiet", "--no-prune", "origin"]);
     fetchedAt.set(root, now);
   }
   const head = (await git(root, ["rev-parse", "origin/HEAD"])).stdout.trim() || (await git(root, ["rev-parse", "origin/main"])).stdout.trim();

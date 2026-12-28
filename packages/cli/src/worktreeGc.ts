@@ -8,7 +8,8 @@
  * on the cloud host, where accumulated worktrees are also disk cost.
  *
  * The rule: a worktree is released only when its tree is clean AND its
- * branch holds no content that is not already on origin's default branch.
+ * branch holds no content that is not already on origin's default branch, as
+ * origin has it now (remoteNow.ts): offline, every worktree stays.
  * Dirty or unpushed work is kept and logged; a person (or `cast ws destroy`)
  * decides about that. A worktree SEEDED from a laptop checkout (workspace
  * state carries startPoint/seedBase) is always dirty and always ahead of
@@ -49,7 +50,7 @@ import {
   type GitCapabilityStore,
 } from "./gitCapability.js";
 import { execFileAsync } from "./proc.js";
-import { fetchRemote, waitAtMost } from "./gitFetch.js";
+import { remotesLately } from "./remoteNow.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
@@ -128,43 +129,6 @@ export function keepReason(probe: WorktreeProbe): string | null {
   return null;
 }
 
-/** The default branch origin points at, or main. */
-async function originDefault(cwd: string): Promise<string> {
-  try {
-    return (await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).replace(/^origin\//, "") || "main";
-  } catch {
-    return "main";
-  }
-}
-
-/** One fetch per repository per this long, however many worktrees it releases. */
-const FETCH_INTERVAL_MS = 5 * 60_000;
-const fetchesByRepo = new Map<string, { at: number; run: Promise<void> }>();
-
-/**
- * Refresh origin before judging the branch: the merge usually just happened.
- * A failure is not fatal — the probe then answers from the origin refs already
- * on disk, so an offline host still releases what it can prove is merged.
- */
-async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
-  const now = Date.now();
-  const prior = fetchesByRepo.get(repoKey);
-  // Why: reaping a dozen idle sessions releases a dozen worktrees of one repo
-  // within a second; without this they would each fetch the same remote.
-  if (prior && now - prior.at < FETCH_INTERVAL_MS) return prior.run;
-  const run = (async () => {
-    try {
-      if (!(await git(cwd, ["remote"])).split("\n").includes("origin")) return;
-      // A slow download goes on without this release, which then judges from the refs on disk.
-      await waitAtMost(fetchRemote(cwd, ["origin", "--quiet", "--prune"]), 10_000);
-    } catch {
-      /* offline or no remote: decide from the refs we already have */
-    }
-  })();
-  fetchesByRepo.set(repoKey, { at: now, run });
-  return run;
-}
-
 /**
  * True when merging `HEAD` into `baseOid` produces the base tree unchanged —
  * the branch's content is already there, squash merge included.
@@ -204,16 +168,18 @@ export async function contentAlreadyInBase(
  */
 export async function probeWorktree(
   worktreePath: string,
-  opts: { capabilities?: GitCapabilityStore; repoKey?: string; startPoint?: string; seedBase?: string; fetch?: boolean } | null = {},
+  opts: { capabilities?: GitCapabilityStore; repoKey?: string; startPoint?: string; seedBase?: string } | null = {},
 ): Promise<WorktreeProbe> {
   opts ??= {};
   const dirty = (await git(worktreePath, ["status", "--porcelain"])).length > 0;
-  if (opts.fetch !== false) await fetchPrune(worktreePath, opts.repoKey ?? worktreePath);
   let aheadOfOrigin: number | null = null;
   let contentInBase = false;
   try {
-    const base = `origin/${await originDefault(worktreePath)}`;
-    const baseOid = await git(worktreePath, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
+    // The refs on disk may be old, and an old one is no proof: origin says where its default branch is now, and a
+    // worktree stays while it cannot be asked.
+    const now = await remotesLately(worktreePath, opts.repoKey ?? worktreePath, ["origin"]);
+    if ("failed" in now || !now.main?.here) throw new Error("origin's default branch is not known");
+    const baseOid = now.main.oid;
     aheadOfOrigin = parseInt(await git(worktreePath, ["rev-list", "--count", `${baseOid}..HEAD`]), 10);
     if (Number.isNaN(aheadOfOrigin)) aheadOfOrigin = null;
     contentInBase =
@@ -327,17 +293,17 @@ export async function releaseSessionWorktree(
  * Why a worktree's content must keep it, or null when main (or, for a
  * worker, its parent's checkout) already holds all of it: the content rule
  * every release goes through, from a session's kill, a run's end or the
- * daemon's sweep (land/sweep.ts). `repoRoot` keys the fetch, so releasing
- * ten worktrees of one repo fetches once.
+ * daemon's sweep (land/sweep.ts). `repoRoot` keys the question to origin, so
+ * releasing ten worktrees of one repo asks once.
  */
-export async function contentKeepReason(worktreePath: string, repoRoot: string, opts: { fetch?: boolean } = {}): Promise<string | null> {
+export async function contentKeepReason(worktreePath: string, repoRoot: string): Promise<string | null> {
   let probe: WorktreeProbe;
   try {
     // A seeded workspace's state carries the seed the verdict is judged against.
     const ws = await import("./workspace/index.js");
     const wt = worktreeOwner(worktreePath);
     const state = wt ? ws.readState(wt.repoRoot, wt.name) : null;
-    probe = await probeWorktree(worktreePath, { repoKey: repoRoot, startPoint: state?.startPoint, seedBase: state?.seedBase, fetch: opts.fetch });
+    probe = await probeWorktree(worktreePath, { repoKey: repoRoot, startPoint: state?.startPoint, seedBase: state?.seedBase });
   } catch (err) {
     return `git probe failed: ${(err as Error).message.split("\n")[0]}`;
   }

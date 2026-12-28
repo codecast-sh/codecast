@@ -19,6 +19,13 @@ beforeEach(() => {
   process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = fs.mkdtempSync(path.join(presetLockDir ?? os.tmpdir(), "host-sweep-lock-"));
 });
 
+/** An origin whose main holds what `repo`'s HEAD does: a worktree goes only when origin says so. */
+function withOrigin(repo: string) {
+  const origin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-origin-")), "r.git");
+  execFileSync("git", ["clone", "-q", "--bare", repo, origin]);
+  git(repo, "remote", "add", "origin", origin);
+}
+
 function world() {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-"));
   const repo = path.join(work, "repo");
@@ -155,7 +162,7 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
 test("a worktree that vanishes while the sweep reads its neighbours stops nothing: the later trees and every root's trash still go (union-line-1, 2026-12-21)", async () => {
   const { work, repo } = world();
   const root = path.join(repo, ".codecast", "worktrees");
-  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+  withOrigin(repo);
   for (const name of ["a", "b", "c"]) git(repo, "worktree", "add", "-q", "-b", `codecast/${name}`, path.join(root, name));
   // A second checkout, swept after the first, whose own trash is due.
   const checkout = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-home-")), "repo");
@@ -217,7 +224,7 @@ test("a repository with a linked worktree beside it in the work folder has each 
   const { work, repo } = world();
   const side = path.join(work, "repo-side");
   git(repo, "worktree", "add", "-q", "-b", "side", side);
-  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+  withOrigin(repo);
   // Clean and on origin: this pass releases it, into the root both checkouts reach.
   const done = path.join(repo, ".codecast", "worktrees", "done");
   git(repo, "worktree", "add", "-q", "-b", "codecast/done", done);

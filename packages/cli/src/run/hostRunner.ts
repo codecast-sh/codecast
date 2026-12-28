@@ -612,7 +612,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     // A host behind the laptop's base (or a fresh one) fetches it from origin itself, so the push carries only the laptop's own work.
     const catchUp = (repo: string, remote: string) => {
       if (!base || !/^[0-9a-f]{40,64}$/.test(base) || sh("git", ["-C", repo, "cat-file", "-e", `${base}^{commit}`]).ok) return;
-      sh("git", ["-C", repo, "fetch", "-q", remote, "+refs/heads/*:refs/remotes/origin/*"], { timeoutMs: 180_000 });
+      sh("git", ["-C", repo, "fetch", "-q", "--no-prune", remote, "+refs/heads/*:refs/remotes/origin/*"], { timeoutMs: 180_000 });
     };
     const hasBase = (repo: string) => !!base && /^[0-9a-f]{40,64}$/.test(base) && sh("git", ["-C", repo, "cat-file", "-e", `${base}^{commit}`]).ok;
     const tips = (repo: string) => sh("git", ["-C", repo, "for-each-ref", "--count=200", "--sort=-committerdate", "--format=%(objectname)", "refs/heads", "refs/remotes", "refs/tags"]).out.split("\n").filter(Boolean);
@@ -623,29 +623,33 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     const pendingId = rest[3];
     return await withLock(`prep-${repoKey(want)}`, () => {
       const checkout = sh("git", ["-C", want, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      // On a held machine the mirror stays as it is, borrowed objects and all; the laptop's push still lands in it.
+      const keep = held();
       const created = !fs.existsSync(path.join(bare, "HEAD"));
       if (created) {
         fs.mkdirSync(path.dirname(bare), { recursive: true });
-        rmTree(bare);
+        if (keep && fs.existsSync(bare)) fs.renameSync(bare, `${bare}.kept-${now()}`);
+        else rmTree(bare);
         if (!checkout.ok || !sh("git", ["clone", "-q", "--bare", "--local", "--no-tags", checkout.out, bare], { timeoutMs: 600_000 }).ok) {
           rmTree(bare);
           must("git", ["init", "-q", "--bare", bare], "init repo");
         }
       }
       const alternates = path.join(bare, "objects", "info", "alternates");
-      if (fs.existsSync(alternates)) {
+      if (!keep && fs.existsSync(alternates)) {
         // A mirror made by an older runner borrowed the checkout's objects: copy what it uses into its own store, once.
         if (sh("git", ["-C", bare, "repack", "-a", "-d", "-q"], { timeoutMs: 600_000 }).ok) fs.rmSync(alternates, { force: true });
       }
-      sh("git", ["-C", bare, "config", "--unset", "gc.auto"]);
-      if (checkout.ok) {
-        // The checkout's refs, copied in (pruned, so a branch origin deleted goes here too): local, quick, and they tell the
+      // Git tidies up by itself after a push, repacking what is there: not while the machine is held.
+      sh("git", ["-C", bare, "config", ...(keep ? ["gc.auto", "0"] : ["--unset", "gc.auto"])]);
+      if (checkout.ok && !keep) {
+        // The checkout's refs, copied in (nothing is pruned: gitFetch.ts says why): local, quick, and they tell the
         // laptop what the host already has.
-        sh("git", ["-C", bare, "fetch", "-q", "--prune", "--no-tags", checkout.out, "+refs/remotes/origin/*:refs/remotes/origin/*"], { timeoutMs: 120_000 });
+        sh("git", ["-C", bare, "fetch", "-q", "--no-prune", "--no-tags", checkout.out, "+refs/remotes/origin/*:refs/remotes/origin/*"], { timeoutMs: 120_000 });
       }
       const fromLaptop = origin && /^(git@|ssh:\/\/)[^\s]+$|^https:\/\/[^@\s]+$/.test(origin) ? origin : "";
       const remote = fromLaptop || (checkout.ok ? sh("git", ["-C", want, "remote", "get-url", "origin"]).out : "");
-      if (remote) catchUp(bare, remote);
+      if (remote && !keep) catchUp(bare, remote);
       // The run id this prep is for: gc spares its snapshot ref for an hour, between the push and the submit.
       if (pendingId && ID_RE.test(pendingId)) {
         fs.mkdirSync(path.join(ROOT, "pending"), { recursive: true, mode: 0o700 });

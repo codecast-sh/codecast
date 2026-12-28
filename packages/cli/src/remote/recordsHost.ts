@@ -9,7 +9,7 @@
  */
 
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
-import { hostReservations, readHosts, reservationOf, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, readHosts, reservationOf, type CloudHost, type ReservationRead } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import type { RemoteHost } from "./session-move.js";
 
@@ -37,7 +37,7 @@ export function copiesTo(host: RemoteHost): CopiesTo {
 }
 
 /** copiesTo for a registry entry, asleep or not. */
-export const copiesToEntry = (h: CloudHost): CopiesTo => decide([reservationOf(h)], true);
+export const copiesToEntry = (h: ReservationRead): CopiesTo => decide([reservationOf(h)], true);
 
 function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
   const labels = known.map((k) => k.reservedFor).filter((l): l is string => !!l);
