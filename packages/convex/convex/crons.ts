@@ -590,14 +590,10 @@ crons.cron(
   {}
 );
 
-crons.cron(
-  // Moments (learning-loop.md LL7): a kept body past 30 days is gone from R2,
-  // and a moment no extractor took, or one that failed, goes after 30 days.
-  "prune moments",
-  "35 2 * * *",
-  internal.moments.prune,
-  {}
-);
+// Moments (learning-loop.md LL7): "prune moments" ran daily at 02:35 UTC
+// (moments.prune) and is off while deletions are paused. Look at this again on
+// 2027-01-08. To resume:
+//   crons.cron("prune moments", "35 2 * * *", internal.moments.prune, {});
 
 // Each person's priorities pass runs once a day, for every pair with new work
 // (priorityPassSweep.ts; its DAILY_PASS_UTC names this time for the list's "Next pass").
