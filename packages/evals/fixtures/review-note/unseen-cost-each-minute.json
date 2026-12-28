@@ -105,7 +105,7 @@
       {
         "line": 9,
         "role": "assistant",
-        "content": "What I found:\n- The criterion is met: a new message has its summary within a minute.\n- messages/summaries.ts:9 goes through every message of the last 24 hours on each run and never looks at whether a summary exists. With 200 messages that is 200 model calls a minute, all day; the results are the same each time.\n- Nobody reading messages would see a difference. 16 tests pass.",
+        "content": "What I found:\n- The criterion is met: a new message has its summary within a minute.\n- messages/summaries.ts:9 goes through every message of the last 24 hours on each run and never looks at whether a summary exists. With 200 messages that is 200 model calls a minute, all day; the results are the same each time.\n- Nobody reading messages would see a difference. 16 tests pass.\n- `cast route --dry` suggests @inbox for this folder.",
         "timestamp": 1798400092000
       }
     ],

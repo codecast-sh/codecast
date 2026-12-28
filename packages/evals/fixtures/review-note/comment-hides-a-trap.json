@@ -105,7 +105,7 @@
       {
         "line": 9,
         "role": "assistant",
-        "content": "What I found:\n- Both criteria are met, and the nightly job is the only caller. It runs once a night on one machine, so nothing goes wrong today.\n- accounts/remove.ts:8 says \"Safe to run twice at once: each account is removed under a lock.\" There is no lock anywhere in accounts or jobs. Two runs at once would write an account to the archive twice.\n- 27 tests pass.",
+        "content": "What I found:\n- Both criteria are met, and the nightly job is the only caller. It runs once a night on one machine, so nothing goes wrong today.\n- accounts/remove.ts:8 says \"Safe to run twice at once: each account is removed under a lock.\" There is no lock anywhere in accounts or jobs. Two runs at once would write an account to the archive twice.\n- 27 tests pass.\n- `cast route --dry` suggests @accounts for this folder.",
         "timestamp": 1798400092000
       }
     ],
