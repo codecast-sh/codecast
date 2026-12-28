@@ -175,6 +175,34 @@ describe("an undo or redo that cannot put every session back", () => {
     expect(await s.keptIn(out.batch)).toBe(0);
   });
 
+  for (const [fits, count] of [["fits the first page", 6], ["does not", 60]] as const) {
+    test(`an undo after that redo brings every session back, for a role that ${fits}`, async () => {
+      const s = await seed(count);
+      await s.retireNow();
+      await s.settle();
+      const batch = await s.batchOf();
+      const go = async (verb: "undo" | "redo") => {
+        const out: any = await s.t.mutation(api.orgChanges[verb], { batch, api_token: s.api_token });
+        await s.settle();
+        expect(await s.failures()).toEqual([]);
+        expect(out.left_alone).toBe(0);
+        expect(await s.keptIn(out.batch)).toBe(0);
+        expect(await s.filed(s.role)).toBe(verb === "undo" ? count : 0);
+      };
+      await go("undo");
+      await s.t.run((ctx) => performRetireRole(ctx as any, s.me, { role_id: String(s.head), handoff: "skip" }));
+      await s.settle();
+      await go("redo");
+      const preview = await s.t.run(async (ctx) => (await planUndo(ctx as any, s.me, batch)).preview);
+      expect(preview.left_alone).toEqual([]);
+      expect(preview.will_change.flatMap((r: any) => r.effects.sessions_released ?? [])).toHaveLength(count);
+      // Round again: the entry says where each session is after every turn.
+      await go("undo");
+      await go("redo");
+      await go("undo");
+    });
+  }
+
   test("an undo that lost its next page goes on, and a page that keeps failing holds back no other", async () => {
     const s = await seed(60);
     await s.retireNow();

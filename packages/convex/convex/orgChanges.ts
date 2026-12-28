@@ -447,11 +447,14 @@ async function applyStep(ctx: Ctx, userId: Id<"users">, step: Step, teamId: Id<"
   }));
 }
 
-/** A redo takes back an undo row: the row that undo had taken back stands again. */
-async function standAgain(ctx: Ctx, undoRow: StoredRow): Promise<void> {
+/** A redo takes back an undo row: the row that undo had taken back stands again.
+ *  A session the redo released instead of putting it where that row says
+ *  (`released`) is recorded where it went, so the next undo finds it there. */
+async function standAgain(ctx: Ctx, undoRow: StoredRow, released: ReadonlyMap<string, OrgWrite>): Promise<void> {
   const restored = undoRow.undoes ? await ctx.db.get(undoRow.undoes) : null;
   if (!restored) return;
-  await ctx.db.patch(restored._id, { undone_by: undefined });
+  const moved = restored.writes?.some((w: OrgWrite) => released.has(w.id));
+  await ctx.db.patch(restored._id, { undone_by: undefined, ...(moved ? { writes: restored.writes.map((w: OrgWrite) => released.get(w.id) ?? w) } : {}) });
   await ctx.db.patch(restored.batch, { undone_by: undefined });
 }
 
@@ -469,8 +472,9 @@ async function undoPage(ctx: Ctx, userId: Id<"users">, batch: any, row: StoredRo
   resumeOrgBatch(ctx, batch._id);
   if (step) await applyStep(ctx, userId, step, batch.team_id);
   const ids = (row.writes ?? []).filter((w) => w.table === "conversations").map((w) => w.id);
-  const settled = new Set([...(step?.writes ?? []).map((w) => w.id), ...await releaseStranded(ctx, userId, row.subject.id, ids)]);
-  if (redo) await standAgain(ctx, row);
+  const released = await releaseStranded(ctx, userId, row.subject.id, ids);
+  const settled = new Set([...(step?.writes ?? []).map((w) => w.id), ...released.keys()]);
+  if (redo) await standAgain(ctx, row, released);
   // The preview could not judge these one by one, so the entry says how many stayed.
   const kept = ids.filter((id) => !settled.has(id)).length;
   if (kept) {
@@ -516,10 +520,13 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
   for (const step of plan.steps) {
     await applyStep(ctx, userId, step, plan.target.team_id);
   }
-  for (const role of new Set(plan.homeless.values())) await releaseStranded(ctx, userId, role, [...plan.homeless].filter(([, r]) => r === role).map(([id]) => id));
+  const released = new Map<string, OrgWrite>();
+  for (const role of new Set(plan.homeless.values())) {
+    for (const [id, w] of await releaseStranded(ctx, userId, role, [...plan.homeless].filter(([, r]) => r === role).map(([id]) => id))) released.set(id, w);
+  }
   const batch = openBatchId(ctx)!;
   for (const id of new Set([...plan.steps.map((s) => s.row.batch), ...plan.pages.map((p) => p.batch)])) await ctx.db.patch(id, { undone_by: { batch, user_id: userId, at: Date.now() } });
-  if (redo) for (const step of plan.steps) await standAgain(ctx, step.row);
+  if (redo) for (const step of plan.steps) await standAgain(ctx, step.row, released);
   if (plan.pages.length) await undoLater(ctx, batch, { by: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo });
   return { batch, changed: plan.steps.length, left_alone: plan.preview.left_alone.length };
 }

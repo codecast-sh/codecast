@@ -16,7 +16,7 @@ import { ACTIVE_AGENT_STATUSES } from "@codecast/shared/contracts";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
-import { labelsOf, noteOrgChange, openBatchId, resumeOrgBatch, roleSubject, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
+import { labelsOf, noteOrgChange, openBatchId, resumeOrgBatch, roleSubject, whereOfRole, withOrgChange, type OrgWrite } from "./lib/orgChangeLog";
 import { rolesInBoundary } from "./lib/orgAccess";
 import { sessionsOwnedBy } from "./lib/orgOwnership";
 import { sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
@@ -111,14 +111,17 @@ async function releaseLogged<T extends Omit<ReleasedPage, "more">>(ctx: Ctx, use
 }
 
 /** Of these sessions, release those still filed under a role that is retired: a
- *  redo of its retire could not put them where they were. Names the ones it released. */
-export async function releaseStranded(ctx: Ctx, userId: Id<"users">, roleId: string, ids: string[]): Promise<Set<string>> {
+ *  redo of its retire could not put them where they were. Answers with what the
+ *  log wrote of each, so the row it stands in for can say where the session went. */
+export async function releaseStranded(ctx: Ctx, userId: Id<"users">, roleId: string, ids: string[]): Promise<Map<string, OrgWrite>> {
   const role = await ctx.db.get(roleId);
-  if (role?.status !== "retired") return new Set();
+  if (role?.status !== "retired") return new Map();
   const held = (await Promise.all(ids.map((id) => ctx.db.get(id)))).filter((c: any) => c && String(c.org_role_id ?? "") === String(roleId));
-  if (!held.length) return new Set();
-  const released = await releaseLogged(ctx, userId, role, () => releaseSessions(ctx, userId, role, held, {}));
-  return new Set(released.sessions.map((c) => c.conversation_id));
+  if (!held.length) return new Map();
+  await releaseLogged(ctx, userId, role, () => releaseSessions(ctx, userId, role, held, {}));
+  const row = await ctx.db.query("org_changes").withIndex("by_batch", (q: any) => q.eq("batch", openBatchId(ctx))).order("desc").first();
+  const moved = new Set(held.map((c: any) => String(c._id)));
+  return new Map((row.writes as OrgWrite[]).filter((w) => moved.has(w.id)).map((w) => [w.id, w]));
 }
 
 /** Leave the rest of a role's sessions to the pages that follow. */
