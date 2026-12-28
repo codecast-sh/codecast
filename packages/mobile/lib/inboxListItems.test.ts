@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { flatViewSessions, type InboxSession } from '@codecast/web/store/inboxStore';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
-import { flatAllItems, flatCountRows, foldedPeek, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from './inboxListItems';
+import { STATUS_VIEW_ORDER, type StatusViewSection } from '@codecast/web/lib/sessionStatus';
+import { decisionItems, flatAllItems, flatCountRows, foldedPeek, listHeaderTotal, sectionItems, statusViewItems, withSharedBlockers, type InboxListItem } from './inboxListItems';
 
 const NOW = 1_700_000_000_000;
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -104,58 +107,62 @@ describe('a folded section', () => {
   });
 });
 
-describe('the Needs you block', () => {
+describe('the Decisions section', () => {
   const session = (id: string) => ({ _id: id, title: id }) as InboxSession;
-  const decision = (key: string, conversationId: string) => ({ key, conversationId, question: `${key}?`, source: 'decide', options: [], blocking: true, createdAt: 1 }) as QueueItem;
+  const decision = (key: string, conversationId: string, extra: Partial<QueueItem> = {}) => ({ key, conversationId, question: `${key}?`, source: 'decide', options: [], blocking: true, createdAt: 1, ...extra }) as QueueItem;
   const kinds = (items: InboxListItem[]) => items.map((i) => (i.kind === 'row' ? `row:${i.session._id}` : i.kind === 'decision' ? `decision:${i.item.key}` : i.kind === 'header' ? `header:${i.count}` : i.key));
+  const draw = (queue: QueueItem[], asking: InboxSession[] = [], collapsed = false) => decisionItems({ queue, asking, collapsed, titleOf: (s) => s.title ?? '' });
 
-  test('lists each decision, then the sessions that asked outside the queue, then the rows, under one count', () => {
-    const items = needsYouItems({ decisions: [decision('d1', 'a'), decision('d2', 'a')], asking: [session('a'), session('b')], rows: [session('c')] });
+  test("lists each decision, then the sessions that asked outside the queue, under web's count: the queue's length", () => {
     // Session a's two decisions stand for it; b asked something the queue does not hold.
-    expect(kinds(items)).toEqual(['header:4', 'decision:d1', 'decision:d2', 'row:b', 'row:c']);
+    expect(kinds(draw([decision('d1', 'a'), decision('d2', 'a')], [session('a'), session('b')]))).toEqual(['header:2', 'decision:d1', 'decision:d2', 'row:b']);
   });
 
-  test("a decision a role's lead holds sits under its own heading, out of the Needs you count, and still stands for its session", () => {
-    const held = { ...decision('d2', 'b'), heldByRole: true } as QueueItem;
-    const items = needsYouItems({ decisions: [held, decision('d1', 'a')], asking: [session('a'), session('b')], rows: [session('c')] });
-    expect(kinds(items)).toEqual(['header:2', 'decision:d1', 'row:c', 'header:1', 'decision:d2']);
-    expect(items[3]).toMatchObject({ kind: 'header', section: 'with_lead', label: 'With a lead', fixed: true });
+  test('a terminal prompt is counted with the queue and drawn as its session', () => {
+    expect(kinds(draw([decision('p1', 'a', { source: 'permission' })], [session('a')]))).toEqual(['header:1', 'row:a']);
   });
 
-  test('with only a lead-held decision there is no Needs you heading', () => {
-    const held = { ...decision('d2', 'b'), heldByRole: true } as QueueItem;
-    const items = needsYouItems({ decisions: [held], asking: [session('b')], rows: [] });
-    expect(kinds(items)).toEqual(['header:1', 'decision:d2']);
-    expect(items[0]).toMatchObject({ section: 'with_lead' });
+  test("a decision a role's lead holds comes after the person's own, and still stands for its session", () => {
+    expect(kinds(draw([decision('d2', 'b', { heldByRole: true }), decision('d1', 'a')], [session('a'), session('b')]))).toEqual(['header:2', 'decision:d1', 'decision:d2']);
   });
 
-  test('its heading does not fold', () => {
-    expect(needsYouItems({ decisions: [decision('d1', 'a')], asking: [], rows: [] })[0]).toMatchObject({ kind: 'header', section: 'needs_you', label: 'Needs you', collapsed: false, fixed: true });
-  });
-
-  test("a shared blocker card counts once, in place of its sessions, as Needs You's own count has it", () => {
-    const blocked = (id: string) => ({ _id: id, title: id, shared_blocker: { key: 'browser:mac', kind: 'browser', device_name: 'mac' } }) as unknown as InboxSession;
-    const items = withSharedBlockers([blocked('x'), blocked('y'), session('c')], undefined, () => null, (rows, count, lead) => needsYouItems({ decisions: [decision('d1', 'a')], asking: [], rows, count, lead }));
-    const header = items[0];
-    const cards = items.filter((i) => i.kind === 'node').length;
-    const rows = items.filter((i) => i.kind === 'row').length;
-    expect(header).toMatchObject({ kind: 'header', count: 1 + cards + rows });
-  });
-
-  test('past a couple, the decisions stack into one line that leads with the first in queue order, and still count each', () => {
-    const queue = ['d1', 'd2', 'd3', 'd4'].map((k, i) => decision(k, `s${i}`));
-    const items = needsYouItems({ decisions: queue, asking: [], rows: [session('c')] });
-    expect(kinds(items)).toEqual(['header:5', 'decisions:mine', 'row:c']);
+  test('past a couple, the decisions stack into one line that leads with the first in queue order', () => {
+    const items = draw(['d1', 'd2', 'd3', 'd4'].map((k, i) => decision(k, `s${i}`)));
+    expect(kinds(items)).toEqual(['header:4', 'decisions:mine']);
     expect(items[1]).toMatchObject({ kind: 'decisions', count: 4, next: { key: 'd1' } });
   });
 
-  test('a long run held by leads stacks the same way under its heading', () => {
-    const held = ['d1', 'd2', 'd3'].map((k) => ({ ...decision(k, 'b'), heldByRole: true }) as QueueItem);
-    expect(kinds(needsYouItems({ decisions: held, asking: [], rows: [] }))).toEqual(['header:3', 'decisions:with_lead']);
+  test("folds with web's own key, naming what it holds", () => {
+    const items = draw([decision('d1', 'a')], [session('b')], true);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ section: 'questions', label: 'Decisions', collapsed: true, peek: 'd1?, b' });
   });
 
-  test('with nothing waiting there is no block', () => {
-    expect(needsYouItems({ decisions: [], asking: [], rows: [] })).toEqual([]);
+  test('with nothing asked there is no section', () => {
+    expect(draw([])).toEqual([]);
+  });
+});
+
+describe('the status view', () => {
+  const section = (key: StatusViewSection) => sectionItems(key, [{ _id: key } as InboxSession], { key, collapsed: false });
+  const all = Object.fromEntries([...STATUS_VIEW_ORDER].reverse().map((key) => [key, section(key)])) as Record<StatusViewSection, InboxListItem[]>;
+  const drawn = statusViewItems(all).flatMap((i) => (i.kind === 'header' ? [i.section] : []));
+
+  test('draws Pinned above Needs You', () => {
+    expect(drawn.indexOf('pinned')).toBeLessThan(drawn.indexOf('needs_input'));
+  });
+
+  test("draws its sections in the order web's panel does", () => {
+    const panel = readFileSync(join(import.meta.dir, '../../web/components/GlobalSessionPanel.tsx'), 'utf8');
+    const status = panel.slice(panel.indexOf('<InboxDecisionQueue\n'));
+    const web = ['questions', ...[...status.matchAll(/\bkey: "(\w+)", floor: true|\bkey: "(\w+)",\s+floor: true/g)].map((m) => m[1] ?? m[2])];
+    expect(drawn).toEqual(web as StatusViewSection[]);
+  });
+
+  test("a shared blocker card counts once, in place of its sessions, in Needs You's count", () => {
+    const blocked = (id: string) => ({ _id: id, title: id, shared_blocker: { key: 'browser:mac', kind: 'browser', device_name: 'mac' } }) as unknown as InboxSession;
+    const items = withSharedBlockers([blocked('x'), blocked('y'), { _id: 'c' } as InboxSession], undefined, () => null, (rows, count, lead) => sectionItems('Needs You', rows, { key: 'needs_input', collapsed: false, count, lead }));
+    expect(items[0]).toMatchObject({ kind: 'header', count: items.length - 1 });
   });
 });
 
