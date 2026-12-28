@@ -445,8 +445,11 @@ describe("everyone else gets the answer they got before", () => {
   });
 });
 
-test("the fixed list holds one entry, by hash", () => {
-  expect(APP_PUSH_MACHINES).toHaveLength(1);
-  expect(APP_PUSH_MACHINES[0].repository).toBe(APP_PUSH_MACHINES[0].repository.toLowerCase());
-  expect(APP_PUSH_MACHINES[0].hash).toMatch(/^[0-9a-f]{64}$/);
+test("the fixed list holds two different entries, by hash", () => {
+  expect(APP_PUSH_MACHINES).toHaveLength(2);
+  for (const { repository, hash } of APP_PUSH_MACHINES) {
+    expect(repository).toBe(repository.toLowerCase());
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+  }
+  expect(new Set(APP_PUSH_MACHINES.map((e) => `${e.repository} ${e.hash}`)).size).toBe(2);
 });
