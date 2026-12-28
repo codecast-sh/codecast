@@ -14,6 +14,13 @@ export async function getSystemConfig(ctx: any, key: string): Promise<string | n
   return config?.value ?? null;
 }
 
+/** system_config key: "off" stops the two checks on the queue of scheduled jobs, the CI statuses posted again
+ *  (ciStatus.takeDueMarks) and the lateness probe (jobLag.take). Absent or anything else = on. Written by
+ *  systemConfig.setJobQueueChecks. */
+export const JOB_QUEUE_CHECKS_KEY = "job_queue_checks";
+
+export const jobQueueChecksOn = async (ctx: any): Promise<boolean> => (await getSystemConfig(ctx, JOB_QUEUE_CHECKS_KEY)) !== "off";
+
 /** The highest of the given floors; null when none is set. */
 export function highestFloor(floors: Array<string | null | undefined>): string | null {
   return floors.reduce<string | null>((top, f) => (f && (!top || isBelowMinimum(top, f)) ? f : top), null);
