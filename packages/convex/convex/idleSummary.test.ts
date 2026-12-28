@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
 import schema from "./schema";
 import { isNavigableUserMessage } from "./userMessagesFilter";
+import { slowModel } from "./lib/modelClock.testkit";
 import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } from "./__golden__/golden.testkit";
 import { buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
 
@@ -214,6 +215,53 @@ describe("settle request golden", () => {
       actual.push({ case: fx.name, body: fetchStub.bodies[0] });
     }
     expect(actual).toEqual(recordGolden("settle", actual));
+  });
+});
+
+describe("a model that does not answer", () => {
+  let n = 0;
+  const run = async (model: ReturnType<typeof slowModel>) => {
+    const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"),
+      "./syncOutbox.ts": () => import("./syncOutbox"), "./idleSummary.ts": () => import("./idleSummary"),
+      "./sessionInsights.ts": () => import("./sessionInsights"), "./vendorCoverage.ts": () => import("./vendorCoverage") });
+    const id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      const id = await ctx.db.insert("conversations", { user_id, agent_type: "claude_code", session_id: `slow-${n++}`, started_at: S0, updated_at: S0, message_count: 2, is_private: true, status: "active" } as any);
+      await ctx.db.insert("messages", { conversation_id: id, timestamp: S0, role: "user", content: "Fix the login test", nav_prompt: true } as any);
+      await ctx.db.insert("messages", { conversation_id: id, timestamp: S0 + 1000, role: "assistant", content: "The login test is fixed." } as any);
+      return id;
+    });
+    model.install();
+    try {
+      const started = Date.now();
+      await t.action(internal.idleSummary.generateIdleSummary, { conversation_id: id });
+      return { took: Date.now() - started, conv: (await t.run((ctx) => ctx.db.get(id)))! };
+    } finally {
+      model.restore();
+    }
+  };
+  const settled = () => new Response(JSON.stringify({ content: [{ type: "text", text: "SUMMARY: Fixed the login test." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }));
+
+  test("the live check gives up after a minute and writes nothing, as when the call fails", async () => {
+    const model = slowModel(() => null);
+    const { took, conv } = await run(model);
+    expect(model.calls).toHaveLength(1);
+    expect(took).toBeGreaterThanOrEqual(60_000);
+    expect(took).toBeLessThan(65_000);
+    expect(conv.idle_summary).toBeUndefined();
+    expect(conv.settle_verdict).toBeUndefined();
+  });
+
+  test("the insight inside it gets only what is left of the job's 90 seconds", async () => {
+    const model = slowModel((call) => call === 0 ? (clock) => { clock.pass(55_000); return settled(); } : null);
+    const { took, conv } = await run(model);
+    expect(model.calls).toHaveLength(2);
+    const insight = model.calls[1]!;
+    expect(insight.ended_at! - insight.at).toBeLessThanOrEqual(35_100);
+    expect(took).toBeGreaterThanOrEqual(89_000);
+    expect(took).toBeLessThan(95_000);
+    // The settle's own answer is kept.
+    expect(conv.idle_summary).toBe("Fixed the login test.");
   });
 });
 

@@ -7,7 +7,7 @@ import { isConversationTeamVisible, teamVisibleConvTeam } from "./privacy";
 import { canAccessConversation } from "./lib/access";
 import { markInsightDirty } from "./lib/changesDirty";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
-import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
+import { CHEAP_MODEL, MODEL_JOB_MS, modelCallMs, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
 import { REDIRECT_PATTERN } from "@codecast/shared/contracts/redirectWords";
 
 type OutcomeType = "shipped" | "progress" | "blocked" | "unknown";
@@ -625,8 +625,11 @@ export const generateSessionInsight = internalAction({
       v.literal("manual"),
       v.literal("periodic")
     )),
+    // When the job this runs inside must end (idleSummary), so the two calls share one limit.
+    job_ends_at: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<InsightGenStatus> => {
+    const job_ends_at = args.job_ends_at ?? Date.now() + MODEL_JOB_MS;
     if (!process.env.ANTHROPIC_API_KEY) return { status: "skipped", reason: "missing_api_key" };
 
     const context = (await ctx.runQuery(internal.sessionInsights.getConversationContextForInsight, {
@@ -644,9 +647,10 @@ export const generateSessionInsight = internalAction({
       return { status: "skipped", reason: "rate_limited" };
     }
 
-
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), modelCallMs(job_ends_at));
     try {
-      const response = await postMessages(insightRequest(context, source), { gate: { ctx, scope: { conversationId: args.conversation_id } } });
+      const response = await postMessages(insightRequest(context, source), { signal: abort.signal, gate: { ctx, scope: { conversationId: args.conversation_id } } });
       if (!response) return { status: "skipped", reason: "missing_api_key" };
       if (!response.ok) {
         return { status: "error", reason: `provider_${response.status}` };
@@ -717,6 +721,8 @@ export const generateSessionInsight = internalAction({
     } catch (error) {
       console.error("generateSessionInsight failed", error);
       return { status: "error", reason: "exception" };
+    } finally {
+      clearTimeout(timer);
     }
   },
 });
