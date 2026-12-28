@@ -5,6 +5,7 @@
 // can import it without a cycle.
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { performSetSessionCleanChat } from "./lib/cleanChat";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
 
 type Ctx = { db: any; runMutation?: (fn: any, args: any) => Promise<any> };
@@ -43,4 +44,6 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setModelPreference: async (ctx, _userId, [agent, op]: [string, any]) => ctx.runMutation!(api.users.updateModelPreference, { agent, op }),
   // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
   handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
+  // A session's clean chat (store setSessionCleanChat): its thread, and a note that tells its agent.
+  setSessionCleanChat: async (ctx, userId, [conversationId, on]: [string, boolean]) => performSetSessionCleanChat(ctx, userId as Id<"users">, conversationId as Id<"conversations">, on),
 };
