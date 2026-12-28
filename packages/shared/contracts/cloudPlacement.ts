@@ -120,13 +120,23 @@ export function machineOutOfService<T extends RetiredProbe & { last_seen: number
  * instance is gone stays out; Settings → Devices shows it as inactive and
  * removes it.
  */
-export function listedMachines<T extends RetiredProbe & { device_id: string; last_seen: number }>(
+export function listedMachines<T extends RetiredProbe & InfrastructureProbe & { device_id: string; last_seen: number }>(
   machines: readonly T[],
   keep?: string | null | ReadonlyArray<string | null | undefined>,
   now = Date.now(),
 ): T[] {
   const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
-  return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
+  return machines.filter((d) => kept.has(d.device_id) || (!isInfrastructureMachine(d) && !machineOutOfService(d, machines as T[], now)));
+}
+
+type InfrastructureProbe = { infrastructure?: boolean; is_remote?: boolean; line_host?: boolean; reserved_for?: string | null };
+
+/** Dedicated workers, CI machines and line hosts, stay in administration, outside everyday machine choices.
+ * A machine reserved for any other job stays a choice: naming it is how it takes work (isReservedDevice).
+ * Names never determine purpose. Existing sessions can always keep their host.
+ */
+export function isInfrastructureMachine(d: InfrastructureProbe): boolean {
+  return d.infrastructure === true || isCiReservation(d) || (d.is_remote === true && d.line_host === true);
 }
 
 /** True if `p` is at or below a known project root (`root` or a child of it). */
