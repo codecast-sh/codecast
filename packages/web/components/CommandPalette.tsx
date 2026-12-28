@@ -112,7 +112,7 @@ import { PalettePickHeader } from "./PalettePickPreview";
 import { PaletteQueryInput, type PaletteQueryInputHandle } from "./PaletteQueryInput";
 import { groupClass, itemClass, paletteClass, paletteInputClass } from "./paletteStyles";
 import { DecisionPalette } from "./decisions/DecisionPalette";
-import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow, SessionTime } from "./PaletteRows";
+import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow, RowTime } from "./PaletteRows";
 import { RailIcon } from "./sidebar/RailIcon";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { formatDateSmart } from "@codecast/shared/time";
@@ -3048,7 +3048,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 <span className="text-meta text-sol-text-dim/70 font-mono truncate max-w-[140px] flex-shrink-0">{d.source_file.split("/").pop()}</span>
               )}
               <span className="text-meta text-sol-text-dim flex-shrink-0 capitalize">{d.doc_type || "note"}</span>
-              <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(d.updated_at, Date.now())}</span>
+              <RowTime row={d} />
             </CommandPrimitive.Item>
           ))}
         </CommandPrimitive.Group>
@@ -3073,7 +3073,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 <span className="truncate flex-1">{p.title || "Untitled"}</span>
                 {st && <span className={`text-meta flex-shrink-0 ${st.color}`}>{st.label}</span>}
                 <ShortId id={p.short_id} className="text-meta text-sol-text-dim tabular-nums" />
-                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(p.updated_at, Date.now())}</span>
+                <RowTime row={p} />
               </CommandPrimitive.Item>
             );
           })}
@@ -3463,7 +3463,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 />
                 <SessionIdentityLine row={identityRowOf(fav)} title={sessionCardTitle(fav)} className="flex-1" />
                 <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{fav.message_count} msgs</span>
-                <SessionTime row={fav} />
+                <RowTime row={fav} />
               </CommandPrimitive.Item>
             ))}
           </CommandPrimitive.Group>

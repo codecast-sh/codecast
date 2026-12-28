@@ -8,7 +8,7 @@
 // of haystacks on the first key.
 import { filterInboxScopeFromState } from "../store/inboxStore";
 import { warmSessionSearch } from "./instantSessionSearch";
-import { sessionActivityAt } from "./sessionActivityAt";
+import { rowActivityAt } from "./rowActivityAt";
 import { searchIndexOf } from "./universalSearch";
 
 type Row = { _id: string; updated_at?: number; first_prompt?: string | null; [key: string]: any };
@@ -34,11 +34,11 @@ function learnOrigin(held: Row, index: Row): Row {
   return row;
 }
 
-// A live row can lack its time (sessionActivityAt says why): it takes the one
+// A live row can lack its time (rowActivityAt says why): it takes the one
 // another copy of the session holds, so the pool sorts and draws it by that.
 const timed = new WeakMap<object, Row>();
 function withTime(row: Row, ...others: (Row | undefined)[]): Row {
-  const at = sessionActivityAt(row, ...others);
+  const at = rowActivityAt(row, ...others);
   if (at === undefined || at === row.updated_at) return row;
   let hit = timed.get(row);
   if (hit?.updated_at !== at) timed.set(row, (hit = { ...row, updated_at: at }));
