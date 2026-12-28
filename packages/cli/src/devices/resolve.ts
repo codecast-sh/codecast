@@ -46,6 +46,7 @@ export function matchDevices<T extends NamedDevice>(devices: T[], needle: string
     String(d.display_name ?? "").toLowerCase().includes(n) ||
     String(d.hostname ?? "").toLowerCase().includes(n) ||
     shownName(d).toLowerCase().includes(n) ||
+    (!d.display_name?.trim() && String(d.cloud_host?.name ?? "").toLowerCase().includes(n)) ||
     (n === "cloud" && !!d.is_remote));
 }
 

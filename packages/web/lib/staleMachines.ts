@@ -34,9 +34,11 @@ export function isStaleMachine<T extends RemovableMachine>(d: T, now: number, ro
   return canRemoveMachine(d) && machineOutOfService(d, roster, now);
 }
 
-export function splitStaleMachines<T extends RemovableMachine>(devices: T[], now: number): { current: T[]; stale: T[] } {
+/** `waited` holds the machines sessions wait on: they stay current however long
+ *  they have been off, because removing one would drop its waiting sessions. */
+export function splitStaleMachines<T extends RemovableMachine>(devices: T[], now: number, waited: ReadonlySet<string> = new Set()): { current: T[]; stale: T[] } {
   const current: T[] = [];
   const stale: T[] = [];
-  for (const d of devices) (isStaleMachine(d, now, devices) ? stale : current).push(d);
+  for (const d of devices) (!waited.has(d.device_id) && isStaleMachine(d, now, devices) ? stale : current).push(d);
   return { current, stale };
 }
