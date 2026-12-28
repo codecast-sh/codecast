@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dia
 import { Button } from "../ui/button";
 import { KeyCap } from "../KeyCap";
 import { CtxItem } from "../ui/context-menu";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import type { InstallAsApp } from "../../hooks/useInstalledApps";
 import { DESKTOP_DOWNLOADS, trackNativeAppClick } from "../../lib/nativeApps";
 import { INSTALL_AS_APP } from "../../lib/installedApps";
@@ -36,7 +36,7 @@ export function InstallHandoff({ slug, title, act }: { slug: string; title?: str
 
 function InstallHandoffDialog({ slug, title, act }: { slug: string; title?: string; act: InstallAsApp }) {
   // Signed in, the page's own name and icon head the choice; without them the act still reads.
-  const info = useQueryNoThrow(api.artifacts.appInfo, { slug }).data;
+  const info = useStoredQuery(api.artifacts.appInfo, { slug }).data;
   const app = info && !("error" in info) ? info : null;
   const name = app?.app.name ?? (title?.trim() || "this page");
   const onWindows = typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent);

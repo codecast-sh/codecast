@@ -8,6 +8,7 @@ import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
+import { ANSWER_SYNC_COLLECTIONS } from "./clientSyncRegistry.answers";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
 import { MESSAGE_GIST_SYNC_COLLECTIONS } from "./clientSyncRegistry.messageGists";
 import { NARRATIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.narrative";
@@ -356,6 +357,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...ANSWER_SYNC_COLLECTIONS,
   ...MESSAGE_GIST_SYNC_COLLECTIONS,
   ...NARRATIVE_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
@@ -2582,6 +2584,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   repoIcons: "shared",
   checkouts: "shared",
   teamDeploys: "shared",
+  queryAnswers: "local",
   deployReach: "local",
   commitCi: "local",
   deployDetails: "local",

@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useInboxStore } from "../../store/inboxStore";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { DeviceDot } from "../DeviceBadge";
@@ -351,7 +351,7 @@ function Body({ markdown, footer }: { markdown: string; footer?: string }) {
 }
 
 function MachineBody({ kind, name }: { kind: string; name: string }) {
-  const { data } = useQueryNoThrow(api.capabilities.webCapabilityContent, { kind, name });
+  const { data } = useStoredQuery(api.capabilities.webCapabilityContent, { kind, name });
   if (data === undefined) return <p className="px-4 py-3 text-xs text-sol-text-dim">Loading file…</p>;
   if (!data?.body) return <p className="px-4 py-3 text-xs text-sol-text-dim">File not synced yet</p>;
   return <Body markdown={data.body} footer={data.truncated ? "Cut at 64KB" : undefined} />;
@@ -368,7 +368,7 @@ type KitVersion = {
 };
 
 function KitBody({ item }: { item: KitItem }) {
-  const { data } = useQueryNoThrow(
+  const { data } = useStoredQuery(
     api.teamKit.webVersions,
     item.publishing ? "skip" : { item_id: item._id as any },
   );

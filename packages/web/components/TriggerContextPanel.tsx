@@ -38,7 +38,7 @@ import { SchedFireBadge, SchedHealthDot } from "./TriggerRow";
 import { schedAccent } from "../lib/triggerAccent";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useTriggers } from "../hooks/useSyncTriggers";
 import { TriggerPromptView } from "./TriggerPromptView";
 import { RailChip, RailDetail, railChipClass } from "./ContextRail";
@@ -105,7 +105,7 @@ export function TriggerContextPanel({
   // and foreign alike — so the strip never goes missing on the session that
   // created the trigger. No-throw: pure enrichment, and the query is newer
   // than some deployed backends.
-  const { data: convTasks } = useQueryNoThrow(
+  const { data: convTasks } = useStoredQuery(
     api.agentTasks.webListForConversation,
     isConvexId(conversationId) ? { conversation_id: conversationId } : "skip"
   );

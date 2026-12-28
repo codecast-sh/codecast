@@ -1,7 +1,7 @@
 import { useMemo } from "react";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { ShortId } from "./ShortId";
 import Link from "next/link";
-import { useQuery } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useWorkspaceArgs } from "../hooks/useWorkspaceArgs";
 import { useWorkspaceCollection } from "../hooks/useWorkspaceCollection";
@@ -147,11 +147,11 @@ export function OrchestrationDashboard({ className }: OrchestrationDashboardProp
       .map((p: any) => p.short_id);
   }, [plans]);
 
-  const plan0 = useQuery(api.plans.webGet, activePlanIds[0] ? { short_id: activePlanIds[0] } : "skip");
-  const plan1 = useQuery(api.plans.webGet, activePlanIds[1] ? { short_id: activePlanIds[1] } : "skip");
-  const plan2 = useQuery(api.plans.webGet, activePlanIds[2] ? { short_id: activePlanIds[2] } : "skip");
-  const plan3 = useQuery(api.plans.webGet, activePlanIds[3] ? { short_id: activePlanIds[3] } : "skip");
-  const plan4 = useQuery(api.plans.webGet, activePlanIds[4] ? { short_id: activePlanIds[4] } : "skip");
+  const plan0 = useStoredQuery(api.plans.webGet, activePlanIds[0] ? { short_id: activePlanIds[0] } : "skip").data;
+  const plan1 = useStoredQuery(api.plans.webGet, activePlanIds[1] ? { short_id: activePlanIds[1] } : "skip").data;
+  const plan2 = useStoredQuery(api.plans.webGet, activePlanIds[2] ? { short_id: activePlanIds[2] } : "skip").data;
+  const plan3 = useStoredQuery(api.plans.webGet, activePlanIds[3] ? { short_id: activePlanIds[3] } : "skip").data;
+  const plan4 = useStoredQuery(api.plans.webGet, activePlanIds[4] ? { short_id: activePlanIds[4] } : "skip").data;
 
   const enrichedPlans = useMemo(() => {
     return [plan0, plan1, plan2, plan3, plan4].filter(Boolean);

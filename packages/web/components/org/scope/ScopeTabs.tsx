@@ -18,7 +18,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, type DecisionStackItem, type DocItem, type PlanItem, type SessionDecisionItem, type TaskItem } from "../../../store/inboxStore";
 import { useCollectionRows } from "../../../hooks/useCollectionRows";
 import { useSyncDecisionStacks } from "../../../hooks/useSyncDecisionStacks";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { StackChecklist } from "../../decisions/StackChecklist";
 import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
 import { compactAge } from "../../../lib/threadState";
@@ -287,7 +287,7 @@ export function ScopeDecisionsTab({ ids, roleId }: { ids: ScopeIds; roleId?: str
   // decisions the role sits on the ladder of, read once for this tab.
   useSyncDecisionStacks();
   const stackRows = useCollectionRows<DecisionStackItem>("decisionStacks", { sig: stackSig });
-  const { data: ladderRows } = useQueryNoThrow(api.sessionDecisions.listForRole, roleId ? { role_id: roleId } : "skip");
+  const { data: ladderRows } = useStoredQuery(api.sessionDecisions.listForRole, roleId ? { role_id: roleId } : "skip");
   const { open, answered, stacks, ladder } = useMemo(() => {
     const taskIds = new Set(tasks.filter((t) => inScope(ids, t as any)).map((t) => t._id));
     const rows = (Object.values(decisions) as Array<SessionDecisionItem & { short_id?: string; task_id?: string }>)

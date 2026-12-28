@@ -25,7 +25,7 @@ import { Vital, ago, opsStyles } from '@/components/ops/OpsRows';
 import { MetricChart } from '@/components/ops/MetricChart';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useOpsGroup, useOpsSources, useOpsWatches, useSyncOpsGroup, useSyncOpsGroupTransitions, useSyncOpsSources, useSyncOpsWatches } from '@codecast/web/hooks/useSyncOps';
 import { useWatchSeriesLive } from '@codecast/web/hooks/useSyncOpsMetrics';
 import { HEALTH_LOOK, KIND_LABEL, METRIC_RANGES, durationShort, formatMeasure, formatPct, formatValue, isMutedAt, measuresCount, rangeWindow, spanLabel, stampLabel, watchHealth, windowName, type Health, type MetricRange } from '@codecast/web/components/ops/metricModel';
@@ -61,7 +61,7 @@ export default function MetricScreen() {
   const watches = useOpsWatches();
   const watch = ref ? watches.find((w) => w.short_id === ref.toLowerCase() || w._id === ref) : undefined;
   // A watch this workspace's list lacks: the one-watch read answers for any workspace the person can read.
-  const one = useQueryNoThrow(api.metrics.getWatch, ref && !watch && feed.ready ? { watch: ref } : 'skip');
+  const one = useStoredQuery(api.metrics.getWatch, ref && !watch && feed.ready ? { watch: ref } : 'skip');
   const elsewhere = (one.data as { watch?: OpsWatch } | undefined)?.watch;
   if (watch) return <WatchBody watch={watch} />;
   if (elsewhere) return <WatchBody watch={elsewhere} readOnly />;

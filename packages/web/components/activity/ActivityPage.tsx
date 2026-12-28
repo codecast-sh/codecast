@@ -6,7 +6,7 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, useTrackedStore, sessionsWakeSig, isSessionHidden } from "../../store/inboxStore";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useSettingsData } from "../../hooks/useSyncSettings";
 import { useViewerIdentity } from "../../hooks/useTeamRoster";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { useTeamFeed, inboxSessionToConv } from "../../hooks/useTeamFeed";
@@ -89,7 +89,7 @@ function TeamActivity({ state, fallbackTeamId }: { state: ActivityViewState; fal
   const teamId = feed.activeTeamId ? String(feed.activeTeamId) : fallbackTeamId;
   const teamName = useInboxStore((s) => (s.teams || []).find((t: any) => String(t._id) === teamId)?.name) as string | undefined;
   // Enrichment only: a failure means no notice, never a broken page.
-  const mappings = useQueryNoThrow(api.users.getDirectoryTeamMappings, feed.activeTeamId && !feed.stubTeam ? {} : "skip").data as
+  const mappings = useSettingsData("directoryMappings").data as
     | { team_id?: Id<"teams">; auto_share?: boolean }[]
     | undefined;
   const sharesNone = !!feed.activeTeamId && !feed.stubTeam && Array.isArray(mappings) &&

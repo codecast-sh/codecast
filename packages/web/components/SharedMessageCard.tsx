@@ -4,7 +4,7 @@ import { MessageSquareQuote } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { formatToolName } from "@codecast/shared/render";
 import { publicUrl } from "@codecast/shared/entities";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { parseMessageRefPayload, sessionLineRefId, truncateEntityLabel, type MessageRef } from "../lib/entityLinks";
 import { useSessionLineMessage } from "../hooks/useSessionLineMessage";
 import { cleanTitle } from "../lib/conversationProcessor";
@@ -47,11 +47,11 @@ function useMessageRef(payload: string): Resolution {
   const ref = parseMessageRefPayload(payload);
   const lineId = useSessionLineMessage(ref?.kind === "line" ? ref.session : null, ref?.kind === "line" ? ref.from : null);
   const messageId = ref?.kind === "message" ? ref.id : ref?.kind === "line" ? lineId : null;
-  const { data: shared } = useQueryNoThrow(
+  const { data: shared } = useStoredQuery(
     api.messages.getSharedMessage,
     ref?.kind === "share" ? { share_token: ref.token } : "skip",
   );
-  const { data: inPlace } = useQueryNoThrow(
+  const { data: inPlace } = useStoredQuery(
     api.messages.webGet,
     messageId ? { id: messageId, with_reply: true } : "skip",
   );

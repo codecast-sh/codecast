@@ -1196,7 +1196,7 @@
   "lib/__tests__/railActivityParity.test.ts": 0.6,
   "lib/__tests__/railFocus.test.ts": 0.1,
   "lib/__tests__/railFolderFilter.test.ts": 0,
-  "lib/__tests__/rawUseQuery.ratchet.test.ts": 0.2,
+  "lib/__tests__/directSubscription.ratchet.test.ts": 0.2,
   "lib/__tests__/recentVisits.test.ts": 0.3,
   "lib/__tests__/recorderLifecycle.test.ts": 0.4,
   "lib/__tests__/refusedTokenStaysOut.test.ts": 1.9,

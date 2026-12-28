@@ -29,7 +29,7 @@ import { SpeakerAttribution, SpeakerStrip } from "../../components/calls/Speaker
 import { useNamedSegments } from "../../components/calls/speakerRoster";
 import { GuestInvite } from "../../components/calls/GuestDoor";
 import { GuestTag, ParticipantTag } from "../../components/calls/GuestTag";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useCallDetail, useCallList, useCallPlaces } from "../../hooks/useSyncCalls";
 import { AuthGuard } from "../../components/AuthGuard";
 import { DashboardLayout } from "../../components/DashboardLayout";
@@ -407,7 +407,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // here, not in the thread, because the passages the thread folds the words
   // into break on these lines, and the selection below indexes those same
   // passages' turns.
-  const rows = useQueryNoThrow(
+  const rows = useStoredQuery(
     api.callChat.list,
     call?.room_key && !recording ? { room_key: call.room_key, transcript_id: call._id } : "skip",
   ).data as ThreadRow[] | null | undefined;
@@ -1103,7 +1103,7 @@ export default function CallsPage() {
   );
   const places = useCallPlaces(calls);
   const cachedShort = shortRef ? readable.find((r) => r.short_id === shortRef)?._id : undefined;
-  const byShort = useQueryNoThrow(
+  const byShort = useStoredQuery(
     api.transcripts.webGetCallRef,
     shortRef && !cachedShort ? { ref: shortRef } : "skip",
   ).data as { _id: string } | null | undefined;

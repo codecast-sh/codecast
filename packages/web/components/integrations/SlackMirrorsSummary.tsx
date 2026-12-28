@@ -8,7 +8,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ChevronRight, Hash, Loader2, Lock, Plus } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useChatMembers, useChatRail } from "../../hooks/useChatSync";
 import { channelDisplayName } from "../../lib/chatViews";
 import { SlackReconnect } from "../chat/ChannelPeople";
@@ -33,7 +33,7 @@ export function SlackMirrorsSummary() {
   const teamId = s.clientState?.ui?.active_team_id ? String(s.clientState.ui.active_team_id) : undefined;
   const [browsing, setBrowsing] = useState(false);
   const [people, setPeople] = useState(false);
-  const team = useQueryNoThrow(api.slackSync.getTeamSlack, teamId ? ({ team_id: teamId } as any) : "skip").data as
+  const team = useStoredQuery(api.slackSync.getTeamSlack, teamId ? ({ team_id: teamId } as any) : "skip").data as
     | { missing_scopes?: string[]; is_admin?: boolean; you_missing_scopes?: string[]; installations?: Array<{ workspace_id: string; workspace_name: string | null }> }
     | null
     | undefined;

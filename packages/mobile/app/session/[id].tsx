@@ -1,3 +1,4 @@
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { captureError } from '@/lib/analytics';
 import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { ChangesProvider } from '@codecast/web/components/changes/ChangesContext';
@@ -14,7 +15,7 @@ import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
 import { useRoute } from '@react-navigation/native';
 import { noteSessionScreen } from '@/lib/sessionScreens';
-import { useQuery, useMutation, useConvex } from 'convex/react';
+import { useMutation, useConvex } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { memo, useState, useCallback, useContext, useEffect, useRef, useMemo, type ReactNode } from 'react';
@@ -2986,10 +2987,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // on every edit), so the side-table query subscribes on intent: from the
   // moment the actions menu opens, which is ahead of the "View Diff" tap.
   const [diffWanted, setDiffWanted] = useState(false);
-  const gitDiffData = useQuery(
+  const gitDiffData = useStoredQuery(
     api.conversations.getConversationGitDiff,
     (diffWanted || diffExpanded) && isReal ? { conversation_id: id as Id<"conversations"> } : "skip"
-  );
+  ).data;
 
   const pendingPermissions = usePendingPermissions(isReal ? (id as string) : null);
 
@@ -3229,10 +3230,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // The server list covers the whole thread (materialized at ingest), so the
   // gallery no longer stops at the loaded message window; the window scan
   // merges in for inline base64 images and un-swept history.
-  const serverSessionImages = useQuery(
+  const serverSessionImages = useStoredQuery(
     api.messages.getConversationImages,
     isReal ? { conversation_id: id as Id<"conversations"> } : "skip"
-  );
+  ).data;
   const allSessionImages = useMemo(() => {
     const entries = mergeSessionImages(
       serverSessionImages ?? [],

@@ -25,7 +25,7 @@ import { getLabelColor } from "../lib/labelColors";
 import { abbrevModel, relativeTime } from "../lib/entityDisplay";
 import { imageBytes } from "../lib/imageByteCache";
 import { getProjectName, useInboxStore } from "../store/inboxStore";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { AgentTypeIcon, formatAgentType } from "./AgentTypeIcon";
 import { AuthorAvatar } from "./entityDisplay";
@@ -82,7 +82,7 @@ function BrowserHandoffToast({
   gen: number;
 }) {
   const convId = conversationIdFromPath(path);
-  const { data: fetched, error } = useQueryNoThrow(
+  const { data: fetched, error } = useStoredQuery(
     api.conversations.webGet,
     convId ? (isConvexId(convId) ? { id: convId } : { short_id: convId.slice(0, 7).toLowerCase() }) : "skip",
   );

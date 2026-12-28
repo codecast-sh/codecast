@@ -574,7 +574,7 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
     <LocalDeviceProbe />
     {isSyncHost ? <HostFeeders /> : null}
     {isSyncHost ? <ChatPrefetchFeeder /> : null}
-    {isSyncHost ? <AddressedPrefetchFeeder /> : null}
+    <AddressedPrefetchFeeder />
   </>;
 }
 

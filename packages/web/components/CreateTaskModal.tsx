@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef } from "react";
-import { useQuery } from "convex/react";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { createTaskAndAdopt } from "../lib/taskActions";
 import { useImageUpload } from "../hooks/useImageUpload";
@@ -218,7 +218,7 @@ export function CreateTaskModal({ onClose, teamMembers, currentUser, defaults }:
 
   const titleRef = useRef<HTMLInputElement>(null);
 
-  const mentionResults = useQuery(api.docs.mentionSearch, { query: "", limit: 20 });
+  const mentionResults = useStoredQuery(api.docs.mentionSearch, { query: "", limit: 20 }).data;
   const mentionResultsRef = useRef<MentionItem[]>([]);
   if (mentionResults) mentionResultsRef.current = mentionResults;
 

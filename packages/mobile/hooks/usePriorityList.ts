@@ -14,7 +14,7 @@ import { api as _api } from '@codecast/convex/convex/_generated/api';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { useSyncCollection } from '@codecast/web/hooks/useSyncCollection';
 import { useSyncPriorities } from '@codecast/web/hooks/usePriorityFeeds';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { usePriorities } from '@codecast/web/hooks/usePriorityRows';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { listMeta, type PriorityListMeta } from '@codecast/web/lib/priorities';
@@ -30,7 +30,7 @@ export function usePriorityList(): { feed: ReturnType<typeof useSyncCollection>;
   const feed = useSyncPriorities();
   const rows = usePriorities();
   // When the active workspace's pass runs: its own query, so a workspace switch never re-runs the list.
-  const meta = listMeta(useQueryNoThrow(api.priorities.timing, workspace ? { workspace } : 'skip', { remember: true }).data as PriorityListMeta | null | undefined);
+  const meta = listMeta(useStoredQuery(api.priorities.timing, workspace ? { workspace } : 'skip').data as PriorityListMeta | null | undefined);
   return { feed, rows, meta };
 }
 
