@@ -24,6 +24,8 @@ Agents ask on their own once it is on. You can also tell them when to:
 
 Click a row, or a decision under **Decisions** at the top of the inbox, to open the decision's own page beside the list: the question, the agent's full reasoning or the report it attached, a page per option when the agent made one, a discussion, and the answer controls. After you answer, the page stays put and shows what you chose, with **Next decision** at the bottom when you are ready to move on. The arrows at the top, or the arrow keys, flip to the next and previous decision.
 
+A decision opened from a link, a message or a notification is on its own: no list beside it and no next one to move to.
+
 | Key | What it does |
 |-----|--------------|
 | `1` to `9` | Answer with that option |
@@ -47,7 +49,7 @@ Some questions don't need to hold the agent up. When the agent has a sensible de
 
 ![A question docked above the message box while the agent keeps working, with two option buttons, an answer field and Open](/documentation/decisions/steer-dock.webp "A question the agent is working around, docked above the message box.")
 
-When a message names several open decisions, a bar below it counts them, and **Go through them** opens exactly those right there, under the message. One asked of a teammate says whose it is, and each keeps your answer on it until you press **Collapse**.
+When a message names several open decisions, a bar below it counts them, and **Go through them** opens exactly those right there, under the message. One asked of a teammate says whose it is, and each keeps your answer on it until you press **Collapse**. **Open as a page** puts the same decisions on a page of their own, listed beside the one you are reading, and next and previous stay inside them. To make such a page yourself, select decisions in the list, press `⌘K` and choose **Open as a page**. Its Share button copies a link to exactly those. In a narrow window the list sits behind the count at the top (**1 of 3**).
 
 ## On your phone
 

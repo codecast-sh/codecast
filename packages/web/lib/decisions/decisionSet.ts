@@ -1,12 +1,29 @@
 import { useSyncExternalStore } from "react";
 
-// The decisions a decision page flips through with ‹ › and the arrow keys.
-// A set the address names (`?set=sd-1,sd-2`, written by a line's or a flow's
-// count of its decisions) wins, so a shared link flips through the same ones; otherwise the
-// Decisions list beside the page publishes its order here while it is drawn
-// as a list, and takes it back when it goes.
+// What a decision's address holds, and so what its page shows and flips through:
+//   /decisions/sd-1                 that decision alone
+//   /decisions/sd-1?set=sd-1,sd-2   those decisions, listed beside it, and no others
+//   /decisions/sd-1?in=queue        the Decisions page: its list beside it, and ‹ › down
+//                                   the list (which publishes its order here while it is
+//                                   drawn), else down the viewer's queue
+// A reference, a notification or a shared link names a decision, so the bare address is
+// the decision alone; only the Decisions list and the inbox's queue open the third.
 
 export const DECISION_SET_PARAM = "set";
+export const DECISION_IN_PARAM = "in";
+
+export type DecisionScope = { kind: "one" } | { kind: "set"; set: readonly string[] } | { kind: "queue" };
+
+export function decisionScope(params: { get: (key: string) => string | null } | null | undefined): DecisionScope {
+  const set = parseDecisionSet(params?.get(DECISION_SET_PARAM));
+  if (set.length > 1) return { kind: "set", set };
+  return params?.get(DECISION_IN_PARAM) === "queue" ? { kind: "queue" } : { kind: "one" };
+}
+
+/** A decision opened as part of the viewer's queue or the Decisions list. */
+export function decisionQueueHref(ref: string): string {
+  return `/decisions/${ref}?${DECISION_IN_PARAM}=queue`;
+}
 
 let listOrder: readonly string[] = [];
 const listeners = new Set<() => void>();
@@ -43,6 +60,12 @@ export function setPosition(set: readonly string[], ids: readonly (string | unde
   const at = set.findIndex((r) => keys.includes(r.toLowerCase()));
   if (at < 0) return null;
   return { at, prev: at > 0 ? set[at - 1] : null, next: at < set.length - 1 ? set[at + 1] : null };
+}
+
+/** The next decision of a set still open, after this one and then from the top; null when the rest are settled. */
+export function nextOpenInSet(set: readonly string[], ids: readonly (string | undefined)[], isOpen: (ref: string) => boolean): string | null {
+  const at = setPosition(set, ids)?.at ?? -1;
+  return [...set.slice(at + 1), ...set.slice(0, Math.max(at, 0))].find(isOpen) ?? null;
 }
 
 type ScopedNeed = { counted: boolean; kind: string; decisionRef: string | null; decisionId?: string | null };

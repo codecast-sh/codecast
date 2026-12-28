@@ -5,6 +5,7 @@ import { Text } from '@/components/Themed';
 import { Spacing, BorderRadius, themedStyles, useTheme } from '@/constants/Theme';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import { waitingOnPerson, type QueueItem } from '@codecast/web/lib/decisionQueue';
+import { decisionQueueHref } from '@codecast/web/lib/decisions/decisionSet';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
 import { TeamDecisionList } from '@/components/decisions/TeamDecisionList';
@@ -36,7 +37,7 @@ export default function DecisionsScreen() {
   );
 
   const open = (item: QueueItem) => {
-    if (item.source === 'decide' && item.decisionId) router.push(`/decisions/${item.decisionId}`);
+    if (item.source === 'decide' && item.decisionId) router.push(decisionQueueHref(item.decisionId) as never);
     else router.push(`/session/${item.conversationId}`);
   };
 
@@ -58,7 +59,7 @@ export default function DecisionsScreen() {
               <TouchableOpacity
                 style={[styles.start, { backgroundColor: Theme.blue }]}
                 activeOpacity={0.8}
-                onPress={() => router.push(`/decisions/${firstDecide.decisionId}`)}
+                onPress={() => router.push(decisionQueueHref(firstDecide.decisionId!) as never)}
               >
                 <Text style={styles.startText}>Answer one at a time</Text>
               </TouchableOpacity>

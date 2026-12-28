@@ -69,6 +69,8 @@ test("counts every named open decision and opens them inline, in the message's o
   expect(host.textContent).toContain("4 open decisions");
   expect(host.textContent).toContain("3 asked of you");
   expect(host.textContent).toContain("1 answered");
+  // The same open ones, as a page that holds only them.
+  expect(host.querySelector("[data-message-decision-page]")!.getAttribute("href")).toBe("/decisions/sd-4?set=sd-4,sd-3,sd-1,sd-2");
   await go(host);
   expect(host.textContent).toMatch(/Question 4.*Question 3.*Question 1.*Question 2/s);
   expect(host.textContent).not.toContain("Question 5");

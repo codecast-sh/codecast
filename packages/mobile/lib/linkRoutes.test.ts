@@ -18,6 +18,10 @@ describe('mobileRouteForUrl', () => {
     expect(mobileRouteForUrl('https://www.codecast.sh/docs/xyz')).toBe('/doc/xyz');
     expect(mobileRouteForUrl('https://codecast.sh/decisions/sd-289')).toBe('/decisions/sd-289');
     expect(mobileRouteForUrl('https://codecast.sh/decisions/stacks/ds-4')).toBeNull();
+    // A decision alone, and one of a set, keep what their address holds.
+    expect(mobileRouteForUrl('https://codecast.sh/decisions/sd-2?set=sd-1,sd-2')).toBe('/decisions/sd-2?set=sd-1,sd-2');
+    expect(mobileRouteForUrl('https://codecast.sh/decisions?set=sd-1,sd-2')).toBe('/decisions/sd-1?set=sd-1,sd-2');
+    expect(mobileRouteForUrl('/decisions/sd-2?in=queue')).toBe('/decisions/sd-2');
   });
 
   test('share links of every kind land on the /share resolver screen', () => {

@@ -26,9 +26,9 @@ export function ModernDetailSplit({ list, closeHref, children }: { list: ReactNo
 
   return (
     <div className="cc-dsplit" data-cc-split={hasDetail ? "open" : "list"}>
-      <div className="cc-dsplit__list cq-container">
+      {list != null && <div className="cc-dsplit__list cq-container">
         <DetailListCtx.Provider value={hasDetail}>{list}</DetailListCtx.Provider>
-      </div>
+      </div>}
       {hasDetail && (
         <div className="cc-dsplit__detail" data-cc-split-detail>
           <div ref={detailRef} className="min-h-0 flex-1">{children}</div>
