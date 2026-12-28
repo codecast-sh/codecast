@@ -31,8 +31,8 @@ const HTCH_RUNTIME_HOSTNAME = /^htch-runtime(?:[-_]|$)/i;
 /** Scaleway Mac hosts default to a UUID instead of a name a person chose. */
 const MAC_UUID_HOSTNAME = /^[0-9a-f]{8}-[0-9a-f]{4}(?:-[0-9a-f]{4}){0,2}(?:-[0-9a-f]{12})?$/i;
 
-/** An instance named for its pool: "codecast-worker-9", "union-line-1". */
-const POOL_SLUG = /^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+-\d+$/;
+/** An instance named for its pool: "codecast-worker-9", "union-line-1", "worker-4". */
+const POOL_SLUG = /^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*-\d+$/;
 
 /** A pooled instance's AWS name as a person reads it: "codecast-worker-9" is "Codecast Worker 9". Any other name is left as it is. */
 function readableHostName(name: string): string {
