@@ -592,6 +592,8 @@ export const OTHER_ROW_DELETES: Readonly<Record<string, string>> = {
   deleteMyVoiceprints: "the viewer's voiceprints, enrolled server-side from call audio; no client action creates them",
   setVoiceIdEnabled: "the viewer's voiceprints when voice ID is turned off, as deleteMyVoiceprints",
   unpairPhone: "the viewer's phone links, created server-side by the pairing flow (linqInbound pair); no client action creates them",
+  setVaultAdminsOnly: "secret_approvals rows of people the narrowing takes use from, written server-side when a session asks to read; no client collection holds them",
+  setTeamMemberRole: "secret_access_asks and secret_approvals rows on the secrets a team's admins reach, as setSecretAccess and setVaultAdminsOnly",
   setSecretAccess: "secret_access_asks rows of people it gives use, filed server-side by a request; no client collection holds them",
   declineSecretAsk: "a secret_access_asks row, filed server-side by a request, as setSecretAccess",
   endSecretGive: "a secret_approvals give row, written server-side when a manager answers an access ask, as setSecretAskFirst",
