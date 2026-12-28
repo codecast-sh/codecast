@@ -1,5 +1,5 @@
 /**
- * Loopback routes that let the web's project picker see the local disk:
+ * Loopback routes that let the web's project picker see the disk of the machine it is on:
  *
  *   GET  /fs/dirs?path=<dir>   → the directories directly inside <dir>
  *   POST /fs/mkdir {path}      → create a project folder (and `git init` it)
@@ -14,7 +14,13 @@
  * server through get_terminal_endpoint discovery, which only ever resolves to
  * the daemon on the machine the browser is physically on — so "autocomplete
  * from the file system" is by construction the file system the session will
- * actually start in.
+ * actually start in, and nothing about a folder leaves the machine.
+ *
+ * A session routed at ANOTHER of the person's machines cannot be listed this
+ * way. The picker's two listings (/fs/dirs and /fs/find) then ask that machine
+ * through the `browse_folders` daemon command (browseCommand.ts), which answers
+ * the same JSON. Those folder names pass through the backend for up to a
+ * minute. Every other route here stays loopback only.
  *
  * `~` and `~/…` resolve against the daemon's home. Dot directories are only
  * listed when asked for by name (`showHidden`), the same rule a shell's tab

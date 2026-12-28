@@ -7,6 +7,8 @@ import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { codexProfileResumeArgs } from "./codexProfileLaunch";
 import { opencodeProfileResumeArgs } from "./opencodeProfileLaunch";
 import { poolMasks, type PoolMasks } from "./lib/poolLogins";
+import { ConvexError } from "convex/values";
+import { BROWSE_RESULT_MAX_BYTES, BROWSE_ROW_TTL_MS, parseBrowseFoldersArgs } from "@codecast/shared/contracts/browseFolders";
 
 /**
  * Just the database handle, which is all the writers below touch. Narrower than
@@ -475,3 +477,62 @@ export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, device
   }
   return sent;
 }
+
+// ---- `browse_folders`: a folder listing of one of the person's machines, asked by the new-session picker
+// (shared/contracts/browseFolders.ts). daemon_commands rows are never deleted, and a folder list never reaches the server
+// otherwise, so the row holds the path or text the person typed and the folder names the machine answered only for
+// BROWSE_ROW_TTL_MS: users.requestBrowseFolders schedules blankBrowseRow for that moment, answered or not, and an answer
+// that arrives after it is not stored. Kept here, in a module users.ts already loads, to hold its entry closure budget.
+
+/** Commands a person may have waiting on one machine at once: a picker keeps one in flight. */
+const MAX_WAITING = 8;
+
+type Db = { db: any };
+
+/** Queue one listing for one of the viewer's live machines, and return the row's id. Throws for a machine that is not theirs or not live, and for a request that is not one of the two shapes. */
+export async function enqueueBrowseFolders(
+  ctx: Db,
+  userId: Id<"users">,
+  deviceId: string,
+  request: unknown,
+  now: number,
+  deviceOnlineMs: number,
+): Promise<{ args: string; waiting: number }> {
+  const parsed = parseBrowseFoldersArgs(request);
+  if (!parsed) throw new ConvexError("That is not a folder request");
+  const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
+  if (!device) throw new ConvexError("That machine is not yours: only its owner can list its folders");
+  if (!(now - device.last_seen < deviceOnlineMs)) throw new ConvexError("That machine is offline");
+  const queued = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined)).take(200);
+  const waiting = queued.filter((c: any) => c.command === "browse_folders" && c.target_device_id === deviceId).length;
+  if (waiting >= MAX_WAITING) throw new ConvexError("Too many folder requests are waiting on that machine");
+  return { args: JSON.stringify(parsed), waiting };
+}
+
+/** Take the typed text and the folder names off a row, and close it when nobody answered. Idempotent. */
+export async function blankBrowseRow(ctx: Db, commandId: Id<"daemon_commands">, now: number): Promise<void> {
+  const row = await ctx.db.get(commandId);
+  if (!row || row.command !== "browse_folders") return;
+  await ctx.db.patch(row._id, {
+    args: undefined,
+    result: undefined,
+    error: row.executed_at === undefined ? "expired_ttl" : undefined,
+    executed_at: row.executed_at ?? now,
+  });
+}
+
+/**
+ * An answer to a `browse_folders` row, before it is stored. True when it was handled here and must not be stored: it came
+ * after the row was closed (blanked, expired or answered already), after the minute was up, or it is larger than any
+ * daemon sends. A late answer blanks the row instead of landing on it.
+ */
+export async function dropBrowseAnswer(ctx: Db, command: { _id: Id<"daemon_commands">; command: string; created_at: number; executed_at?: number }, result: string | undefined, now: number): Promise<boolean> {
+  if (command.command !== "browse_folders") return false;
+  const late = command.executed_at !== undefined || now - command.created_at >= BROWSE_ROW_TTL_MS;
+  const oversize = (result?.length ?? 0) > BROWSE_RESULT_MAX_BYTES;
+  if (late || oversize) await blankBrowseRow(ctx, command._id, now);
+  return late || oversize;
+}
+
+/** Commands whose args are taken off the row when it is closed unanswered (the heartbeat's stale expiry): a sealed key, a typed folder path. */
+export const BLANKED_WHEN_CLOSED: ReadonlySet<string> = new Set(["set_provider_key", "browse_folders"]);
