@@ -21,6 +21,7 @@ import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
 import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
+import { askedAgain, closeDeletedLanding, closeOlderOfLanding, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
 import { leaseExpired, oldest, shownOf, waitingOn } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
@@ -105,7 +106,8 @@ async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l
 }
 
 /**
- * Queue commits for a lane unless already known (any status). Returns how many were queued. `tip` is the commit a push
+ * Queue commits for a lane unless already known, in any status but closed unrun (lib/ciClosing.ts), which queues again.
+ * Returns how many were queued. `tip` is the commit a push
  * left main at: when it carries its `before` (main fast-forwarded to it: a forced push, or a head a watcher sees first,
  * comes without one), its main run takes its passed landing run's verdict (adoptLanding) rather than queueing.
  * `look` says the commits were read off main and may span several pushes, so that verdict is the tip's alone.
@@ -116,7 +118,14 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
   let added = 0;
   for (const c of commits) {
     const sha = sha40(c.sha);
-    if (await leaseAt(ctx, team, repository, sha, l, ev)) continue;
+    const known = await leaseAt(ctx, team, repository, sha, l, ev);
+    if (known) {
+      if (known.closed_unrun) {
+        await queueAfresh(ctx, known, { runId: askedRunId, landing }, now);
+        added++;
+      } else await askedAgain(ctx, known, { runId: askedRunId, landing }, now);
+      continue;
+    }
     if (ev === "push" && c.before && opts.tip && sha === sha40(opts.tip) && (await adoptLanding(ctx, team, repository, sha, l))) {
       // The commits this push brought under the tip are judged with it, as a widened run's are (supersedeJudged): the
       // landing run's base sat at or below the push's `before`, and the pool runs only main's tips. An earlier push's
@@ -127,7 +136,7 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     }
     const id = await ctx.db.insert("ci_leases", {
       workspace: teamKey(team), team_id: team, repository, sha, lane: l, event: ev,
-      ...(landing ? { landing } : {}), ...(opts.forkPr ? { fork_pr: opts.forkPr } : {}), ...(askedRunId ? { asked_run_id: askedRunId } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
+      ...(landing ? { landing } : {}), ...(opts.forkPr ? { fork_pr: opts.forkPr } : {}), ...(askedRunId ? { asked_run_id: askedRunId, askers: [askedRunId] } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
       status: "queued", attempts: 0, queued_at: now, updated_at: now,
     });
     await postLeaseStatus(ctx, id);
@@ -198,7 +207,9 @@ export async function enqueueFromWebhook(ctx: any, eventType: string, action: st
   if (!pool) return { queued: 0, why: "no CI pool" };
   let queued = 0;
   if (eventType === "push") {
-    if (pushedBranch(String(payload.ref ?? "")) !== pool.branch || payload.deleted) return { queued: 0, why: "not the pool's branch" };
+    const branch = pushedBranch(String(payload.ref ?? ""));
+    if (branch && branch !== pool.branch && payload.deleted) await closeDeletedLanding(ctx, { workspace: pool.workspace, repository, branch, pushedAt: payload.repository?.pushed_at }, Date.now());
+    if (branch !== pool.branch || payload.deleted) return { queued: 0, why: "not the pool's branch" };
     const commits = pushQueue({ before: payload.before ?? null, after: String(payload.after ?? ""), forced: !!payload.forced, chain: (payload.commits ?? []).map((c: any) => String(c.id ?? "")) });
     // A forced push's head comes without its `before` (pushQueue), so it runs: it breaks the line of tips a landing
     // verdict's proof stands on (adoptLanding).
@@ -244,15 +255,6 @@ export const hasLandingLease = internalQuery({
   },
 });
 
-/**
- * Post the lease's state on its commit as the GitHub status `codecast/<pool name>` (ciStatus.ts): pending from the
- * moment it is queued, so a reader on GitHub knows the commit waits for a verdict. Scheduled, so the write that changed
- * the lease never waits on GitHub.
- */
-async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> {
-  await ctx.scheduler.runAfter(0, internal.ciStatus.postLease, { lease_id: lease });
-}
-
 const view = (r: Doc<"ci_leases">, now: number) => ({
   id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, fork_pr: r.fork_pr ?? null, asked_run_id: r.asked_run_id ?? null, before: r.before ?? null,
   status: r.status, host: r.host ?? null, run_id: r.run_id ?? null, attempts: r.attempts, heartbeat_at: r.heartbeat_at ?? null,
@@ -280,7 +282,8 @@ export const enqueue = mutation({
  * tested merged onto the pool's branch), or a main commit asked for by hand. Only a member of the team GitHub routes
  * the repository to may ask, unlike a pull request's head, which only GitHub's webhook queues because a fork's author
  * can open one. Idempotent: a sha already queued, running or finished stands as it is, unless `again` queues a
- * finished one afresh; a running one stays with its holder either way. `run_id` is the flow run asking: a landing run
+ * finished one afresh; a running one stays with its holder either way. One closed unrun (lib/ciClosing.ts) is queued
+ * again by any request, or its asker would wait for a run that never comes. `run_id` is the flow run asking: a landing run
  * is that run's (the last to ask, when another run's queued row is asked for again), so the repository lease holder's
  * runs are served first (pending).
  */
@@ -295,19 +298,13 @@ export const request = mutation({
     const now = Date.now();
     const row = await leaseAt(ctx, team, repository, sha, l, ev);
     let requested = false;
-    const asked = ev === "pull_request" && args.run_id ? { asked_run_id: args.run_id } : {};
-    if (!row) requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], { landing: args.landing, askedRunId: asked.asked_run_id })) > 0;
-    else if (args.again && requestStatus(row, now).status === "completed") {
-      await ctx.db.patch(row._id, {
-        status: "queued", attempts: 0, conclusion: undefined, host: undefined, run_id: undefined, heartbeat_at: undefined, taken_from: undefined,
-        queued_at: now, updated_at: now, ...(args.landing ? { landing: args.landing } : {}), ...asked,
-      });
-      await postLeaseStatus(ctx, row._id);
+    const runId = ev === "pull_request" ? args.run_id : undefined;
+    if (row && args.again && requestStatus(row, now).status === "completed") {
+      await queueAfresh(ctx, row, { runId, landing: args.landing }, now);
       requested = true;
-    } else if (asked.asked_run_id && row.status !== "done" && row.asked_run_id !== asked.asked_run_id) {
-      await ctx.db.patch(row._id, { ...asked, updated_at: now });
-    }
+    } else requested = (await enqueueCommits(ctx, team, repository, l, ev, [{ sha }], { landing: args.landing, askedRunId: runId })) > 0;
     const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
+    if (!row && runId) await closeOlderOfLanding(ctx, lease, runId, now);
     return { requested, ...requestStatus(lease, now), lease: view(lease, now) };
   },
 });
@@ -413,7 +410,7 @@ export const claim = mutation({
       return { claimed: false as const, reason: "abandoned" as const, lease: view((await ctx.db.get(row._id))!, now) };
     }
     const takeover = row.status === "running" ? { taken_from: { host: row.host ?? "?", ...(row.run_id ? { run_id: row.run_id } : {}), heartbeat_at: row.heartbeat_at ?? 0 } } : {};
-    await ctx.db.patch(row._id, { ...holder, ...takeover, attempts: row.attempts + 1, conclusion: undefined, ...(args.before && !row.before ? { before: sha40(args.before) } : {}) });
+    await ctx.db.patch(row._id, { ...holder, ...takeover, attempts: row.attempts + 1, conclusion: undefined, closed_unrun: undefined, ...(args.before && !row.before ? { before: sha40(args.before) } : {}) });
     await widenBelow(ctx, team, repository, args.lane, (await ctx.db.get(row._id))!);
     await postLeaseStatus(ctx, row._id);
     return { claimed: true as const, lease: view((await ctx.db.get(row._id))!, now), ...(row.status === "running" ? { took_over: row.host ?? "?" } : {}) };
