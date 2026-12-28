@@ -177,10 +177,12 @@ sudo ./disk-report.sh remove    # takes it out; only its lines in the system jou
 `install` and `remove` run `systemctl daemon-reload`, which also picks up any
 other unit file changed on the host since the last one.
 
-`./alarms.sh add`, from any machine signed in to codecast, makes the three
-alarms: under 20 percent free on `/srv`, under 10 days until it is full at the
-growth of the last 3 days (once a day of reports exists), and no report for an
-hour. Run it after the first value has arrived. Remove them with `cast metrics
+`./alarms.sh add`, from any machine signed in to codecast, makes the four
+alarms: under 1,300 GiB free on `/srv` (the backup refuses to run under
+800), under 10 days until it is full at the growth of the last 3 days (once a
+day of reports exists), under 15 percent free on the root disk, and no report
+for an hour. The key is public, so anyone could send a false figure: let no
+deletion or restart depend on one alone. Run it after the first value has arrived. Remove them with `cast metrics
 rm` before taking the report out, or the last one rings.
 
 `disk_report_test.py` and `./alarms.sh try` test it with made-up figures.
