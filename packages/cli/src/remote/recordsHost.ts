@@ -9,7 +9,7 @@
  */
 
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
-import { hostReservations, loginsTo, ownerOnlyHost, readHosts, reservationOf, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, loginsTo, readHosts, reservationOf, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { withoutOptInLogins } from "./agentAuth.js";
 import type { RemoteHost } from "./session-move.js";
@@ -56,7 +56,7 @@ export async function withReservation(host: RemoteHost, rows?: Parameters<typeof
   if (!entries.length) return host;
   const hosts = (await hostReservations(rows, Date.now(), entries)).map((r) => r.host);
   const read = hosts.map(reservationOf);
-  const logins = !hosts.every((h) => ownerOnlyHost(h)) ? withoutOptInLogins(host.logins) : host.fromRegistry && hosts.length === 1 ? loginsTo(hosts[0]!) : host.logins;
+  const logins = !hosts.every(takesOptInLogins) ? withoutOptInLogins(host.logins) : host.fromRegistry && hosts.length === 1 ? loginsTo(hosts[0]!) : host.logins;
   const labels = read.map((r) => r.reservedFor).filter(Boolean);
   return {
     ...host,
