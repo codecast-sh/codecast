@@ -22,7 +22,8 @@
 import { personNamer, personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { internalMutation, mutation as rawMutation, query, type MutationCtx } from "./_generated/server";
+import { liveSignInMutation } from "./lib/endedSignIn";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, huddleChatLineHeader, isApiErrorBanner, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
@@ -32,6 +33,8 @@ import { MAX_ATTACHMENTS, MAX_CALL_CHAT_TEXT } from "./chatText";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { scheduleFaceLeave, scheduleFaceTell } from "./callFace";
 import { callNames } from "./lib/callSpeakers";
+
+const mutation = liveSignInMutation(rawMutation);
 
 const MAX_TEXT = MAX_CALL_CHAT_TEXT;
 const PAGE = 200;

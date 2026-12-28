@@ -99,7 +99,7 @@ describe("every writer of a person's name keeps it from spelling their address w
     const found: string[] = [];
     for (const f of files) for (const c of calls(f.src)) if ((/\b(alternate_emails|username|github_username|hide_email)\b/.test(c.rest) || (PERSON.test(c.first) && /\bemail\b/.test(c.rest))) && !/providerAccountId/.test(c.rest)) found.push(`${f.rel}: ${c.first}`);
     expect(count(found)).toEqual({
-      "accountEmail.ts: user._id": 2, // moving the account, and an emptied account giving up its address (both settle)
+      "accountEmail.ts: user._id": 1, // moving the account (settles)
       "githubWebhooks.ts: existing._id": 1, // a commit row, named by the commit author's GitHub username (no users row)
       "users.ts: me": 1, // the handle claim (refuses a handle that spells an address, then settles)
       "users.ts: userId": 3, // adding another address (settles), removing one and unlinking GitHub (neither can make a name spell one)

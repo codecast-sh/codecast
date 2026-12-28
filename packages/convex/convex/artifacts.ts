@@ -24,7 +24,8 @@ import { currentMembershipVisibility } from "./teamVisibility";
 import { v } from "convex/values";
 import { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp } from "./lib/artifactRules";
 export { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp };
-import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
+import { query, mutation as rawMutation, internalQuery, internalMutation } from "./_generated/server";
+import { liveSignInMutation } from "./lib/endedSignIn";
 import { internal } from "./_generated/api";
 import { patchPageAccess } from "./lib/heldCopies";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -79,6 +80,8 @@ export const MAX_COMMENT_CHARS = 2000;
 // Slugs and keys come from a leaf module so other features (guest call
 // links) mint unguessable strings the same way without loading this graph.
 import { newSecret, newSlug } from "./lib/slug";
+
+const mutation = liveSignInMutation(rawMutation);
 export { newSecret, newSlug };
 
 // ---------------------------------------------------------------------------

@@ -437,6 +437,7 @@ import type * as lib_echoMatch from "../lib/echoMatch.js";
 import type * as lib_elevenlabs from "../lib/elevenlabs.js";
 import type * as lib_emailProof from "../lib/emailProof.js";
 import type * as lib_embeddings from "../lib/embeddings.js";
+import type * as lib_endedSignIn from "../lib/endedSignIn.js";
 import type * as lib_enrollHttp from "../lib/enrollHttp.js";
 import type * as lib_eventFilterValidator from "../lib/eventFilterValidator.js";
 import type * as lib_expectationsApply from "../lib/expectationsApply.js";
@@ -1701,6 +1702,7 @@ declare const fullApi: ApiFromModules<{
   "lib/elevenlabs": typeof lib_elevenlabs;
   "lib/emailProof": typeof lib_emailProof;
   "lib/embeddings": typeof lib_embeddings;
+  "lib/endedSignIn": typeof lib_endedSignIn;
   "lib/enrollHttp": typeof lib_enrollHttp;
   "lib/eventFilterValidator": typeof lib_eventFilterValidator;
   "lib/expectationsApply": typeof lib_expectationsApply;

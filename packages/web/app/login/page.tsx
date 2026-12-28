@@ -60,6 +60,8 @@ function LoginForm() {
                 ? "Sign in with the Codecast account that started connecting your mail and calendar."
                 : reason === "session_expired"
                   ? "Your session expired. Please sign in again."
+                  : reason === "connected"
+                  ? "Account connected. Sign in the same way once more to open it."
                   : reason === "oauth"
                     ? "GitHub sign-in didn't complete. Please try again."
                     : "Sign in to access your conversations"}

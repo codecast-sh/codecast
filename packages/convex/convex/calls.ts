@@ -5,7 +5,8 @@
 import { namerFor, personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation as rawMutation, query } from "./_generated/server";
+import { liveSignInMutation } from "./lib/endedSignIn";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -47,6 +48,8 @@ import {
   channelHuddleMemberIds,
   seatAnswersRing,
 } from "@codecast/shared/contracts";
+
+const mutation = liveSignInMutation(rawMutation);
 
 export {
   CALL_HEARTBEAT_MS,

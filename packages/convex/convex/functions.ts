@@ -30,6 +30,7 @@ import { makeWellFormedDb } from "./lib/wellFormed";
 import { makeRemoteAddressDb } from "./lib/remoteAddressDb";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
 import { makeDecisionParkWakeDb } from "./lib/decisionParkWake";
+import { withLiveSignIn } from "./lib/endedSignIn";
 
 const SYNC_ACK = Symbol.for("codecast.syncAckCollector");
 
@@ -49,7 +50,7 @@ function withChangeLog(ctx: any): any {
   // decision finishing brings back the decisions parked on it (lib/decisionParkWake.ts).
   // Outermost of all: every layer beneath sees only well-formed strings (lib/wellFormed.ts)
   // and remote addresses without userinfo (lib/remoteAddressDb.ts).
-  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
+  const wrapped: any = { ...withLiveSignIn(ctx), db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
   wrapped[SYNC_ACK] = collector;
   return wrapped;
 }
