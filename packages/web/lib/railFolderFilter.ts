@@ -15,10 +15,14 @@ export type FolderActivity = { recent: number; lastActive: number };
 
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const LONG_HEX = /^[0-9a-f]{16,}$/i;
+// A tool's own folder: a name it closed with a generated id ("fix-the-menu-ff7867934acfef61"),
+// a shorter one where the name also opens with the day ("2026-12-28-fix-the-menu-d341ae53").
+const ID_SUFFIX = /-[0-9a-f]{12,}$/i;
+const DATED_ID = /^\d{4}-\d{2}-\d{2}-(?:.+-)?[0-9a-f]{8,}$/i;
 
-/** A folder named like a generated id: a UUID (possibly with a suffix) or a long hex run. */
+/** A folder named like a generated id: a UUID (possibly with a suffix), a long hex run, or a name that ends in one. */
 export function isUuidLikeFolder(name: string): boolean {
-  return UUID_LIKE.test(name) || LONG_HEX.test(name);
+  return UUID_LIKE.test(name) || LONG_HEX.test(name) || ID_SUFFIX.test(name) || DATED_ID.test(name);
 }
 
 /** A folder a tool named after a prompt: lowercase words joined by hyphens,
