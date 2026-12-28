@@ -155,7 +155,7 @@ export async function collectLiveActivitySessions(
     if (!isStripCandidate(conv)) continue;
     if (user && (await focusHolds(ctx, user, conv, readGroup))) continue;
     const verdict = await deriveConversationVerdict(ctx, conv, session, now);
-    const mayRead = String(conv.user_id) === String(userId) || readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id));
+    const mayRead = String(conv.user_id) === String(userId) || typeof conv.cc_pin_fixed !== "boolean" && readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id));
     const said = await maskedSessionError(masksMemo, userId, conv, sessionErrorFor(conv.session_error, mayRead, sessionAccountNames(conv)));
     const row = liveActivitySessionOf(conv, verdict, session.agent_status_updated_at ?? conv.updated_at, said);
     if (row) out.push(strip ? stripLiveActivitySession(row) : row);

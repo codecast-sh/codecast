@@ -2427,6 +2427,7 @@ http.route({
         can_self_update: typeof can_self_update === "boolean" ? can_self_update : undefined,
         distribution: ["installer", "brew", "npm", "source"].includes(distribution) ? distribution : undefined,
         update_status: heartbeatUpdateStatus(update_status),
+        run_pins: body.run_pins === true ? true : undefined,
         team_host: team_host && typeof team_host.key === "string" && typeof team_host.linux_user === "string"
           ? { key: team_host.key, linux_user: team_host.linux_user }
           : undefined,
