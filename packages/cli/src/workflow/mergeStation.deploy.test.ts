@@ -616,7 +616,7 @@ describe("cast flow merge: one at a time, in a tree of its own", () => {
     } finally { s.done(); }
   }, T);
 
-  test("the real scratch tree: marked as the station's own under the main checkout, set up only for a step, released after", async () => {
+  test("the real land place: the tool's own under the main checkout, set up only for a step, kept and recorded after", async () => {
     const s = setup();
     try {
       s.profile("deploy");
@@ -631,11 +631,15 @@ describe("cast flow merge: one at a time, in a tree of its own", () => {
         return { code: 0, output: "" };
       } });
       expect(r.code).toBe(0);
-      expect(at[0].startsWith(join(realpathSync(s.work), ".codecast", "worktrees", "merge-scratch-"))).toBe(true);
-      expect(marked).toMatchObject({ kind: "merge-scratch", pid: process.pid });
-      expect(listStates(s.work).map((w) => w.name)).toEqual([]);
+      const place = join(realpathSync(s.work), ".codecast", "worktrees", "land-place-1");
+      expect(at[0]).toBe(place);
+      expect(marked).toMatchObject({ kind: "land-place", pid: process.pid });
+      // Kept for the next landing, at a commit it recorded, with its lock gone.
+      expect(listStates(s.work).map((w) => w.name)).toEqual(["land-place-1"]);
+      const records = join(s.work, ".git", "codecast", "land-scratch");
+      expect(readFileSync(join(records, "land-place-1.head"), "utf-8").trim()).toBe(s.git(place, "rev-parse", "HEAD"));
+      expect(existsSync(join(records, "land-place-1.lock"))).toBe(false);
       expect(s.git(s.work, "branch", "--list", "codecast/merge-scratch-*")).toBe("");
-      expect(s.git(s.work, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length).toBe(1);
     } finally { s.done(); }
   }, { timeout: 180_000 });
 });
