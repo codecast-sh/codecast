@@ -5,15 +5,15 @@
 import type { ReactNode } from 'react';
 import { drawnUnderParentIds, flatHeaderCount, isOwnedChildRow, type InboxSession } from '@codecast/web/store/inboxStore';
 import { groupSharedBlockers, type SharedBlockerGroup } from '@codecast/shared/contracts';
-import type { QueueItem } from '@codecast/web/lib/decisionQueue';
+import { askingOutsideQueue, type QueueItem } from '@codecast/web/lib/decisionQueue';
+import { STATUS_VIEW_ORDER, type StatusViewSection } from '@codecast/web/lib/sessionStatus';
 
 /** One line of the inbox list: a section's heading, a session row, or a whole
  *  state (the skeleton, an empty inbox). The list is virtualized, so only the
  *  lines near the screen are mounted, whatever the account holds. */
 export type InboxListItem =
-  // `peek`: a folded section's first rows by name. `fixed`: a heading that
-  // does not fold (Needs you).
-  | { kind: 'header'; key: string; section: string; label: string; color?: string; count: number; collapsed: boolean; peek?: string; fixed?: boolean }
+  // `peek`: a folded section's first rows by name.
+  | { kind: 'header'; key: string; section: string; label: string; color?: string; count: number; collapsed: boolean; peek?: string }
   | { kind: 'row'; key: string; session: InboxSession; underParent?: boolean }
   // One decision waiting on the person, by its question.
   | { kind: 'decision'; key: string; item: QueueItem }
@@ -78,45 +78,41 @@ export function foldedPeek(titles: readonly string[], shown = 2): string {
   return rest > 0 ? `${head} +${rest}` : head;
 }
 
-/** The most decisions Needs you lists one by one; more stack into one line. */
+/** The most decisions the section lists one by one; more stack into one line. */
 export const INLINE_DECISIONS = 2;
 
-/** Everything that waits on the person, in one block that never folds: each
- *  decision in their queue by its question (past INLINE_DECISIONS, one line
- *  for them all), the sessions that asked something
- *  the queue does not hold (`asking`), then Needs You's blocker cards and
- *  rows. The count is the lines under the heading, so the one number says how
- *  many things are theirs to do. A decision a role's lead holds is in the
- *  queue but is not theirs yet (decisionQueue's waitingOnPerson): it stands
- *  for its session and sits under its own heading after the block, so Needs
- *  you never counts or offers it. */
-export function needsYouItems(opts: { decisions: readonly QueueItem[]; asking: readonly InboxSession[]; rows: readonly InboxSession[]; count?: number; lead?: readonly InboxListItem[]; color?: string }): InboxListItem[] {
-  const lead = opts.lead ?? [];
-  const mine = opts.decisions.filter((d) => !d.heldByRole);
-  const withLead = opts.decisions.filter((d) => d.heldByRole);
-  const covered = new Set(opts.decisions.map((d) => d.conversationId));
-  const asking = opts.asking.filter((s) => !covered.has(s._id));
-  const count = mine.length + asking.length + (opts.count ?? opts.rows.length + lead.length);
-  const line = (item: QueueItem): InboxListItem => ({ kind: 'decision', key: `decision:${item.key}`, item });
-  // A long queue would bury the sessions under it, so past a couple it is one
+/** The Decisions section, as web's rail has it (InboxDecisionQueue): each
+ *  authored ask in the queue by its question, then the sessions asking
+ *  something with no question to show (`asking`: a terminal prompt, or an ask
+ *  the queue does not hold). The number is the queue's length, web's own. A
+ *  decision a role's lead holds is in the queue but is not the person's yet,
+ *  so it lists after theirs and says so. */
+export function decisionItems(opts: { queue: readonly QueueItem[]; asking: readonly InboxSession[]; collapsed: boolean; color?: string; titleOf?: (session: InboxSession) => string }): InboxListItem[] {
+  const { queue, collapsed, color, titleOf } = opts;
+  const asks = queue.filter((d) => d.source === 'decide');
+  const asking = askingOutsideQueue(asks, opts.asking);
+  if (queue.length === 0 && asking.length === 0) return [];
+  // A long queue would bury the sections under it, so past a couple it is one
   // line that opens the Decisions screen; the queue's order puts first the one
   // to answer first.
   const lines = (items: readonly QueueItem[], key: string, withLead?: boolean): InboxListItem[] =>
-    items.length > INLINE_DECISIONS ? [{ kind: 'decisions', key, count: items.length, next: items[0], ...(withLead ? { withLead } : {}) }] : items.map(line);
-  const out: InboxListItem[] = [];
-  if (mine.length + asking.length + lead.length + opts.rows.length > 0) {
-    out.push(
-      { kind: 'header', key: 'h:needs_you', section: 'needs_you', label: 'Needs you', color: opts.color, count, collapsed: false, fixed: true },
-      ...lines(mine, 'decisions:mine'),
-      ...asking.map((session): InboxListItem => ({ kind: 'row', key: `questions:${session._id}`, session })),
-      ...lead,
-      ...opts.rows.map((session): InboxListItem => ({ kind: 'row', key: `needs_input:${session._id}`, session })),
-    );
-  }
-  if (withLead.length > 0) {
-    out.push({ kind: 'header', key: 'h:with_lead', section: 'with_lead', label: 'With a lead', count: withLead.length, collapsed: false, fixed: true }, ...lines(withLead, 'decisions:with_lead', true));
-  }
-  return out;
+    items.length > INLINE_DECISIONS ? [{ kind: 'decisions', key, count: items.length, next: items[0], ...(withLead ? { withLead } : {}) }]
+      : items.map((item) => ({ kind: 'decision', key: `decision:${item.key}`, item }));
+  const peek = collapsed && titleOf ? foldedPeek([...asks.map((d) => d.question), ...asking.map(titleOf)]) : undefined;
+  const header: InboxListItem = { kind: 'header', key: 'h:questions', section: 'questions', label: 'Decisions', color, count: queue.length, collapsed, ...(peek ? { peek } : {}) };
+  if (collapsed) return [header];
+  return [
+    header,
+    ...lines(asks.filter((d) => !d.heldByRole), 'decisions:mine'),
+    ...lines(asks.filter((d) => d.heldByRole), 'decisions:with_lead', true),
+    ...asking.map((session): InboxListItem => ({ kind: 'row', key: `questions:${session._id}`, session })),
+  ];
+}
+
+/** The status view's lines: each section's own, in the order every device
+ *  draws them (web lib/sessionStatus STATUS_VIEW_ORDER). */
+export function statusViewItems(sections: Record<StatusViewSection, readonly InboxListItem[]>): InboxListItem[] {
+  return STATUS_VIEW_ORDER.flatMap((key) => sections[key]);
 }
 
 /** The number beside the inbox title: what the headings under it add up to. */

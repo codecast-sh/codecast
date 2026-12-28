@@ -5361,13 +5361,14 @@ export function visualOrderSessions(
   // draws it): the chokepoint's own sections, so the walk and the render agree.
   const [working, shipping, sleeping] = splitDormantWalk(f.working, [...f.dormant, ...chipped(placed.snoozed)], opts.dormantSplit);
   const drawnQuestions = orderDrawnQuestions(f.questions, opts.decisionOrder);
-  const sections: Array<[InboxSession[], string]> = [
-    [drawnQuestions ?? f.questions, "questions"], [f.pinned, "pinned"], [f.newSessions, "new"],
-    [needs.asks, "needs_input"], [needs.stopped, "hosted_stopped"], [f.done, "done"],
-    [working, "working"], [shipping, "shipping"], [sleeping, "dormant"],
-  ];
+  const sections: Record<StatusViewSection, InboxSession[]> = {
+    questions: drawnQuestions ?? f.questions, pinned: f.pinned, new: f.newSessions,
+    needs_input: needs.asks, hosted_stopped: needs.stopped, done: f.done,
+    working, shipping, dormant: sleeping,
+  };
   const result: InboxSession[] = [];
-  for (const [all, key] of sections) {
+  for (const key of STATUS_VIEW_ORDER) {
+    const all = sections[key];
     const rows = collapsed?.[key] ? peekRows(all, opts.peekId, placed.subsByParent) : all;
     const asDrawn = key === "pinned" || (key === "questions" && drawnQuestions);
     result.push(...(arrange && !asDrawn ? arrangeRows(rows, arrange, { placeOf }) : rows));
@@ -5678,7 +5679,7 @@ import { priorityPlaceReader, sortByPriority, type PriorityOrderState, type Prio
 import { hostedStopOf, splitHostedStops } from "../lib/hostedNotice";
 import { orderDrawnQuestions, splitDormantWalk, type DormantSplitNav, type ScheduleNavSets } from "./panelNavSets";
 import type { WaitingOn } from "@codecast/shared/contracts/waitingOn";
-import { SESSION_STATUSES, sessionStatusOf, type SessionStatus, type StatusLive } from "../lib/sessionStatus";
+import { SESSION_STATUSES, sessionStatusOf, STATUS_VIEW_ORDER, type SessionStatus, type StatusLive, type StatusViewSection } from "../lib/sessionStatus";
 import type { SubagentActivityOf } from "../lib/railActivity";
 import { nestOwnedChildren, ownedChildrenOf, resolveShowSubagents, resolveSubagentFilter, subagentKept, withOpenOwnedChild, type SubagentFilter, type SubagentRow, type SubagentRowsMode } from "./subagentCards";
 export { cardOfNested, drawnUnderParentIds, flatHeaderCount, fullRowsCounts, isOwnedChildRow, resolveShowSubagents, resolveSubagentFilter, resolveSubagentRows, SUBAGENT_FILTER_STATES, subagentKept, subagentPasses, type SubagentFilter, type SubagentRow, type SubagentRowsMode } from "./subagentCards";

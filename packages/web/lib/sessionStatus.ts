@@ -93,6 +93,14 @@ export type StatusSection =
   | "questions" | "pinned" | "new" | "needs_input" | "hosted_stopped" | "done" | "working" | "shipping" | "dormant"
   | "snoozed" | "stashed" | "dismissed";
 
+/** The status view's sections, top to bottom, on every device: the web rail
+ *  draws them so, the keyboard walks them so (visualOrderSessions) and the
+ *  phone's list is built from this. */
+export const STATUS_VIEW_ORDER = [
+  "questions", "pinned", "new", "needs_input", "hosted_stopped", "done", "working", "shipping", "dormant",
+] as const satisfies readonly StatusSection[];
+export type StatusViewSection = (typeof STATUS_VIEW_ORDER)[number];
+
 /** The states a row may wear in each section. The mapping never leaves these. */
 export const SECTION_STATUSES: Record<StatusSection, readonly SessionStatus[]> = {
   questions: ["needs_you"],
