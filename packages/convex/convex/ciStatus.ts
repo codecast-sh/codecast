@@ -4,9 +4,10 @@
 // that (ciLeases.ts): pending the moment a commit is queued, again when a host claims it, and what a lease that ends
 // without a verdict means (superseded, not triggered, abandoned). A workflow that must know the
 // verdict (Union's deploy.yml) reads the commit's status with its own GITHUB_TOKEN, whoever dispatched it, and a
-// branch ruleset can require the context. A post GitHub refused, one that got no answer and one whose job has not
-// started are made again every few minutes until GitHub took them (repostDue). The status is a copy for GitHub's readers: codecast's own decisions read
-// commit_ci (deployTargetsCi.ts deployCiRows).
+// branch ruleset can require the context. A lease's status that GitHub refused, that got no answer or whose
+// job has not started is posted again every few minutes until GitHub took it (repostDue). A status without a lease is
+// sent once: a run recorded without one (post), and a fork refused before it got one (ciForkGate). The status is a copy
+// for GitHub's readers: codecast's own decisions read commit_ci (deployTargetsCi.ts deployCiRows).
 
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
@@ -148,6 +149,12 @@ export function commitStatusFrom(leases: Array<Parameters<typeof leaseStatusOf>[
   return recorded && recorded.state === worst.state && (worst.state === "failure" || worst.state === "success") ? recorded : worst;
 }
 
+/** Every lease whose verdict goes into the same status as this one's: its commit and kind of run, one per lane. */
+async function leasesOfStatus(ctx: any, lease: Doc<"ci_leases">): Promise<Doc<"ci_leases">[]> {
+  const rows: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_sha_lane", (q: any) => q.eq("repository", lease.repository).eq("sha", lease.sha)).take(10);
+  return rows.filter((l) => l.workspace === lease.workspace && leaseRunKind(l) === leaseRunKind(lease));
+}
+
 /**
  * A lease with what posting its commit's status needs: every lease of the same commit and kind in its team (one per
  * lane), the runner row `cast ci record` stored for it, the pool's runner name, and the App installation for the team.
@@ -159,8 +166,7 @@ export const leaseForPost = internalQuery({
     if (!lease || !lease.team_id) return null;
     const pools: Doc<"ci_pools">[] = await ctx.db.query("ci_pools").withIndex("by_repository", (q: any) => q.eq("repository", lease.repository)).take(10);
     const name = pools.find((p) => p.workspace === lease.workspace)?.name ?? null;
-    const leases: Doc<"ci_leases">[] = (await ctx.db.query("ci_leases").withIndex("by_repository_sha_lane", (q: any) => q.eq("repository", lease.repository).eq("sha", lease.sha)).take(10))
-      .filter((l: Doc<"ci_leases">) => l.workspace === lease.workspace && leaseRunKind(l) === leaseRunKind(lease));
+    const leases = await leasesOfStatus(ctx, lease);
     const rows: Doc<"commit_ci">[] = name ? await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", lease.repository).eq("sha", lease.sha)).take(50) : [];
     const row = rows.find((r) => r.kind === "runner" && r.name === name && r.workspace === lease.workspace && isRunOfKind(r, leaseRunKind(lease))) ?? null;
     const installation = await installationRoutingRepoTo(ctx as any, lease.repository, lease.team_id);
@@ -225,6 +231,9 @@ export const postLease = internalAction({
  * Record what came of a post on the leases it was made from. Taken by GitHub, a lease is no longer due, unless it
  * changed after the post read it: that change's status is still to come. A refusal keeps it due; `never` is a pool
  * whose leases post nothing at all.
+ *
+ * A lease that changed, or joined the commit, after the post read them is due even when its own post was taken: this
+ * one is older and may have reached GitHub last, also when nothing answered it.
  */
 export const settleMark = internalMutation({
   args: {
@@ -234,16 +243,23 @@ export const settleMark = internalMutation({
     never: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<null> => {
+    const outdated = { mark_due_at: Date.now() + MARK_GRACE_MS, mark_tries: undefined };
+    let first: Doc<"ci_leases"> | null = null;
     for (const { id, mark } of args.leases) {
       const row: Doc<"ci_leases"> | null = await ctx.db.get(id);
       if (!row) continue;
-      const settled = (!!args.posted || !!args.never) && markOf(row) === mark;
+      first ??= row;
+      const current = markOf(row) === mark;
       await ctx.db.patch(id, {
         ...(args.posted ? { posted: { ...args.posted, at: Date.now() } } : {}),
-        ...(settled ? { mark_due_at: undefined, mark_tries: undefined } : {}),
+        ...((args.posted || args.never) && current ? { mark_due_at: undefined, mark_tries: undefined } : {}),
+        ...(!args.never && !current && row.mark_due_at === undefined ? outdated : {}),
         mark_error: args.error,
       });
     }
+    if (!first || args.never) return null;
+    const read = new Set(args.leases.map((l) => l.id));
+    for (const l of await leasesOfStatus(ctx, first)) if (!read.has(l._id) && l.mark_due_at === undefined) await ctx.db.patch(l._id, outdated);
     return null;
   },
 });
