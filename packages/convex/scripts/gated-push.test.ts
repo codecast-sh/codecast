@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pushRefusal } from "./held-list";
-import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, watcherMarkArgs } from "./gated-push";
+import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, treeIsFreshAgainst, watcherMarkArgs } from "./gated-push";
 
 // The pusher's contract, driven with fakes: a push happens only for a quiet,
 // fresh, green tree, and a tree that moved under the push goes around again.
 
-function harness(over: Partial<{ fresh: boolean; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null; treeHasHeldList: boolean; prodNow: { drops: string[] } | null }> = {}) {
+function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null; treeHasHeldList: boolean; prodNow: { drops: string[] } | null }> = {}) {
   let now = 1_000_000;
   let sig = "a";
   const log: string[] = [];
@@ -13,7 +17,7 @@ function harness(over: Partial<{ fresh: boolean; check: CheckResult; pushCode: n
   // Each push's diff and record, in order, beside the push calls above.
   const around: string[] = [];
   const recorded: Array<PushChanges | null> = [];
-  const state = { fresh: true, check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, treeHasHeldList: true, prodNow: null as { drops: string[] } | null, ...over };
+  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, treeHasHeldList: true, prodNow: null as { drops: string[] } | null, ...over };
   const gate = new Gate({
     now: () => now,
     treeIsFresh: async () => state.fresh,
@@ -162,6 +166,69 @@ describe("gated convex push", () => {
     expect(signatureOf([{ rel: "teams.ts", mtimeMs: 11, size: 100 }, base[1]!])).not.toBe(a);
     expect(signatureOf([base[0]!, { rel: "_generated/api.d.ts", mtimeMs: 99, size: 9 }])).toBe(a);
     expect(signatureOf([base[1]!, base[0]!])).toBe(a);
+  });
+});
+
+describe("a fetch that fails", () => {
+  test("nothing is pushed on the last known main; it says so once, tries again after a minute, and recovers", async () => {
+    const h = harness({ fresh: "unfetched" });
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.calls).toEqual({ push: 0, typecheck: 0 });
+    h.advance(STALE_RETRY_MS - 1);
+    expect(await h.gate.tick()).toBe("quiet");
+    h.advance(1);
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.log.filter((l) => l.includes("'git fetch' of origin/main failed"))).toHaveLength(1);
+    expect(h.log.some((l) => l.includes("BEHIND"))).toBe(false);
+    h.state.fresh = true;
+    h.advance(STALE_RETRY_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+    // The next spell is logged again, and a fetch that works but finds the tree behind says that instead.
+    h.state.fresh = "unfetched";
+    h.gate.onChange("teams.ts");
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.log.filter((l) => l.includes("'git fetch' of origin/main failed"))).toHaveLength(2);
+    h.state.fresh = false;
+    h.advance(STALE_RETRY_MS);
+    expect(await h.gate.tick()).toBe("stale");
+    expect(h.log.at(-1)).toContain("BEHIND origin/main");
+    expect(h.calls.push).toBe(1);
+  });
+
+  test("the real question to git: no answer while the fetch fails or hangs, though the last known main is an ancestor", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gated-fetch-"));
+    try {
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" });
+      git(dir, "init", "-q", "--bare", "-b", "main", "origin.git");
+      git(dir, "clone", "-q", "origin.git", "work");
+      const work = join(dir, "work");
+      git(work, "checkout", "-q", "-B", "main");
+      git(work, "commit", "-q", "--allow-empty", "-m", "base");
+      git(work, "push", "-q", "origin", "main");
+      const fresh = treeIsFreshAgainst("origin", work);
+      expect(await fresh()).toBe(true);
+      renameSync(join(dir, "origin.git"), join(dir, "away.git"));
+      expect(await fresh()).toBe("unfetched");
+      renameSync(join(dir, "away.git"), join(dir, "origin.git"));
+      expect(await fresh()).toBe(true);
+      // A remote that never answers, with a helper that outlives the stopped fetch.
+      const hangs = join(dir, "hangs.sh");
+      writeFileSync(hangs, `#!/bin/bash\ntouch '${dir}/asked'\nsleep 6\n`);
+      chmodSync(hangs, 0o755);
+      git(work, "config", "remote.origin.uploadpack", hangs);
+      const started = Date.now();
+      expect(await treeIsFreshAgainst("origin", work, 700)()).toBe("unfetched");
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(existsSync(join(dir, "asked"))).toBe(true);
+      git(work, "config", "--unset", "remote.origin.uploadpack");
+      git(dir, "clone", "-q", "origin.git", "other");
+      git(join(dir, "other"), "commit", "-q", "--allow-empty", "-m", "landed");
+      git(join(dir, "other"), "push", "-q", "origin", "main");
+      expect(await fresh()).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
