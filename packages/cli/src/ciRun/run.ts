@@ -441,6 +441,9 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     LANG: "C.UTF-8",
     TMPDIR: input.executor.sandboxed ? "/tmp" : temp,
     CI: "true",
+    // An unsandboxed job runs as the person: one that starts the installed cast in this HOME, which has no config that
+    // turns updates off, would update the machine's own (ct-120052). A slot can write only its own home.
+    CODECAST_NO_AUTO_UPDATE: "1",
     GITHUB_ACTIONS: "true",
     GITHUB_REPOSITORY: input.repository,
     GITHUB_REPOSITORY_OWNER: input.repository.split("/")[0]!,
