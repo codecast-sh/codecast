@@ -111,6 +111,16 @@ export function makeDarwinSignatureCheck(opts: { spawn?: SpawnSync; platform?: s
  *  floor's 8 h soak still decides when machines that do not update themselves move. */
 export const RELEASE_CHECK_INTERVAL_MS = 60 * 60_000;
 
+/**
+ * Where this install's binary lives, whatever the running process was started from. An update renames the old binary
+ * to `<binary>.backup` and deletes it, and a host install renames a new one over it. On Linux a command that starts in
+ * that moment is told its own path is `codecast.backup`, or `codecast.backup (deleted)`; written into the `cast`
+ * link, that left a shared server without `cast` (Dec 28 2026).
+ */
+export function installedPath(execPath = process.execPath): string {
+  return execPath.replace(/ \(deleted\)$/, "").replace(/\.backup$/, "");
+}
+
 /** The production updater, with any field overridable for a test. */
 export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): Updater {
   return createUpdater({
@@ -127,6 +137,7 @@ export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): U
     download: makeCurlDownload(),
     verifyPlatformSignature: makeDarwinSignatureCheck(),
     checkIntervalMs: RELEASE_CHECK_INTERVAL_MS,
+    execPath: installedPath(),
     ...overrides,
   });
 }
@@ -148,7 +159,7 @@ export function isDevMode(): boolean {
 export type Distribution = "installer" | "brew" | "npm" | "source";
 
 export function installChannel(
-  execPath = process.execPath,
+  execPath = installedPath(),
   devMode = isDevMode(),
   writable = (dir: string) => { try { fs.accessSync(dir, fs.constants.W_OK); return true; } catch { return false; } },
   managed: (execPath: string) => boolean = isManagedInstall,
@@ -183,7 +194,7 @@ export const UPDATE_IN_PROGRESS = "update_in_progress";
 
 /** The update lock sits beside the binary it guards (the updater's `<binary>.new`): two config dirs (a CODECAST_DIR
  *  override, another HOME) updating one install still meet at it. */
-export const updateLockPath = (execPath = process.execPath): string => `${execPath}.update.lock`;
+export const updateLockPath = (execPath = installedPath()): string => `${execPath}.update.lock`;
 
 /** Install the newest release. `cause` says who wanted it, for the line it leaves in installs.jsonl. */
 export async function performUpdate(cause: InstallCause): Promise<{ success: boolean; error?: string }> {
@@ -206,8 +217,9 @@ export async function performUpdate(cause: InstallCause): Promise<{ success: boo
   return { success: result.success, error: result.error };
 }
 
-export function ensureCastAlias(): void {
-  updater.ensureAlias();
+/** Keep `cast` beside the binary pointing at it. Between an update's two renames the binary is missing, and the link stays as it is. */
+export function ensureCastAlias(binary = installedPath(), up: Pick<Updater, "ensureAlias"> = updater): void {
+  if (fs.existsSync(binary)) up.ensureAlias();
 }
 
 /** The "Run 'cast update'" notice, for a person at a terminal only: an agent's shell has no terminal, the daemon updates on its own, and an agent would only pass the command on to its person. */

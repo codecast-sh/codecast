@@ -31816,6 +31816,7 @@ async function main(): Promise<void> {
     sweepHostDiskIfDue().catch(() => {});
     import("./workspace/heldRoom.js").then((m) => m.reportHeldRoom((line) => log(line, "warn"))).catch(() => {});
     ensureWatchdogSupervised().catch(() => {});
+    ensureCastAlias(); // a `cast` link broken by an update cannot run the command that would repair it
   }, HEALTH_REPORT_INTERVAL_MS);
   // The source this daemon booted on, read before anything can change it.
   checkSourceChanged().catch(() => {});
