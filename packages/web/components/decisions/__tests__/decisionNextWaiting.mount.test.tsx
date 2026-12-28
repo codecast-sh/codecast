@@ -24,10 +24,12 @@ const restoreGlobals = replaceGlobals({
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 const navigated: string[] = [];
+// What the page's address holds: opened from the queue, unless a test says otherwise.
+let address = "in=queue";
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push: (href: string) => { navigated.push(href); }, replace: (href: string) => { navigated.push(href); } }),
-  useSearchParams: () => new URLSearchParams(), usePathname: () => "/decisions/sd-1", useShellPathname: () => "/decisions/sd-1", useParams: () => ({}),
+  useSearchParams: () => new URLSearchParams(address), usePathname: () => "/decisions/sd-1", useShellPathname: () => "/decisions/sd-1", useParams: () => ({}),
 }));
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
@@ -55,6 +57,7 @@ const waiting = (n: number) => ({ key: `decide:d${n}`, source: "decide", convers
 
 beforeEach(() => {
   navigated.length = 0;
+  address = "in=queue";
   useInboxStore.setState({
     currentUser: { _id: "u1", name: "Me" }, tasks: {}, decisionStacks: {}, decisionDetails: {},
     sessionDecisions: {
@@ -86,7 +89,7 @@ test("Next decision opens the decision still waiting, skipping a settled list ne
   expect(btn).not.toBeNull();
   expect(btn!.disabled).toBe(false);
   await act(async () => { btn!.click(); });
-  expect(navigated).toEqual(["/decisions/sd-9"]);
+  expect(navigated).toEqual(["/decisions/sd-9?in=queue"]);
   await unmount();
 }, 30_000);
 
@@ -95,7 +98,7 @@ test("a waiting list neighbour still opens next, so working down a list keeps it
   queue = [waiting(9), waiting(3)];
   const { host, unmount } = await mount();
   await act(async () => { nextButton(host)!.click(); });
-  expect(navigated).toEqual(["/decisions/sd-3"]);
+  expect(navigated).toEqual(["/decisions/sd-3?in=queue"]);
   await unmount();
 }, 30_000);
 
@@ -133,10 +136,10 @@ test("N opens the waiting decision, and does nothing while typing, held down, wi
   await press({ key: "N", shiftKey: true });
   expect(navigated).toEqual([]);
   await press({});
-  expect(navigated).toEqual(["/decisions/sd-9"]);
+  expect(navigated).toEqual(["/decisions/sd-9?in=queue"]);
   // Caps Lock sends "N" without shift.
   await press({ key: "N" });
-  expect(navigated).toEqual(["/decisions/sd-9", "/decisions/sd-9"]);
+  expect(navigated).toEqual(["/decisions/sd-9?in=queue", "/decisions/sd-9?in=queue"]);
   await unmount();
 
   queue = [];
@@ -146,4 +149,39 @@ test("N opens the waiting decision, and does nothing while typing, held down, wi
   await press({});
   expect(navigated).toEqual([]);
   await empty.unmount();
+}, 30_000);
+
+const press = (key: string) => act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key })); });
+
+test("a decision opened alone leads nowhere else: no pager, no next, and the keys do nothing", async () => {
+  address = "";
+  queue = [waiting(9), waiting(3)];
+  const { host, unmount } = await mount();
+  expect(host.textContent).toContain("Question 1?");
+  expect(host.querySelector("[data-decision-pager]")).toBeNull();
+  expect(nextButton(host)).toBeNull();
+  expect(host.querySelector("[data-decision-next-session]")).not.toBeNull();
+  await press("ArrowRight");
+  expect(navigated).toEqual([]);
+  await unmount();
+}, 30_000);
+
+test("a set stays inside itself: next is its own next open decision, never the queue's", async () => {
+  address = "set=sd-3,sd-1,sd-2";
+  queue = [waiting(9)];
+  const { host, unmount } = await mount();
+  expect(host.querySelector("[data-decision-pager]")!.getAttribute("data-decision-pager")).toBe("2/3");
+  // sd-2 after it is settled, so next comes round to sd-3.
+  await act(async () => { nextButton(host)!.click(); });
+  expect(navigated).toEqual(["/decisions/sd-3?set=sd-3,sd-1,sd-2"]);
+  await unmount();
+}, 30_000);
+
+test("a set with nothing left open says so while the queue still waits", async () => {
+  address = "set=sd-1,sd-2";
+  queue = [waiting(9)];
+  const { host, unmount } = await mount();
+  expect(nextButton(host)!.disabled).toBe(true);
+  expect(nextButton(host)!.textContent).toContain("All answered");
+  await unmount();
 }, 30_000);

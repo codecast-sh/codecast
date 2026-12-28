@@ -35,6 +35,7 @@ import { labelHexColor } from '@/lib/labelColors';
 import { SessionListSkeleton } from '@/components/SkeletonLoader';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
+import { decisionQueueHref } from '@codecast/web/lib/decisions/decisionSet';
 import { DecisionRow, DecisionStackRow } from '@/components/inbox/DecisionRow';
 import { useQuery } from 'convex/react';
 import { promptNewLabel } from '@/lib/newLabelPrompt';
@@ -437,7 +438,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
 
   // A decision opens to be answered; a terminal prompt is answered in its session.
   const openDecision = useCallback((item: QueueItem) => {
-    if (item.source === 'decide' && item.decisionId) router.push(`/decisions/${item.decisionId}`);
+    if (item.source === 'decide' && item.decisionId) router.push(decisionQueueHref(item.decisionId) as never);
     else openSession(item.conversationId);
   }, [router, openSession]);
   const openDecisions = useCallback(() => router.push('/decisions'), [router]);

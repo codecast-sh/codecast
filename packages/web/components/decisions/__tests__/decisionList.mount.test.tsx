@@ -125,7 +125,7 @@ test("rows picked together open the decision palette, and assigning them repaint
   const p = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => { p.render(<DecisionPalette targets={palette.targets} mode={palette.initialMode} standalone onClose={() => useInboxStore.getState().closePalette()} />); });
   const item = (key: string) => document.querySelector(`[data-decision-palette-item="${key}"]`);
-  expect([...document.querySelectorAll("[data-decision-palette-item]")].map((e) => e.getAttribute("data-decision-palette-item"))).toEqual(["assign", "pass", "escalate", "answer", "dismiss"]);
+  expect([...document.querySelectorAll("[data-decision-palette-item]")].map((e) => e.getAttribute("data-decision-palette-item"))).toEqual(["open", "assign", "pass", "escalate", "answer", "dismiss"]);
   await click(item("assign"));
   await click(item("user:u3"));
   // Both now belong to Jo, painted from the store before any server answer.
@@ -157,14 +157,11 @@ test("Every flow narrows the page to the flows' decisions, rows and owners uncha
   await m.unmount();
 });
 
-test("a row clicked while a named set is open keeps the set, so Next still walks that set and not the whole queue", async () => {
-  // The person opened sd-1 from a message that named sd-1 and sd-3 ("Go through them"), then clicked its row in the list.
-  search = new URLSearchParams("tab=team&set=sd-1,sd-3");
+test("a row clicked in the list opens beside the list, so Next walks the list", async () => {
+  search = new URLSearchParams("tab=team");
   const m = await mount(<DecisionsList activeId="sd-1" />);
   await click(host.querySelector('[data-decision-row="sd-1"]'));
-  const to = pushed.at(-1) ?? "";
-  expect(to.split("?")[0]).toBe("/decisions/sd-1");
-  expect(new URLSearchParams(to.split("?")[1] ?? "").get("set")).toBe("sd-1,sd-3");
+  expect(pushed.at(-1)).toBe("/decisions/sd-1?in=queue&tab=team");
   await m.unmount();
 });
 
@@ -185,7 +182,7 @@ test("a decision opened from Team keeps Team beside it, and picking Mine there d
   search = new URLSearchParams("tab=team&owner=user:u2");
   let m = await mount(<DecisionsList />);
   await click(host.querySelector('[data-decision-row="sd-4"]'));
-  expect(pushed.at(-1)).toBe("/decisions/sd-4?tab=team&owner=user:u2");
+  expect(pushed.at(-1)).toBe("/decisions/sd-4?in=queue&tab=team&owner=user:u2");
   await m.unmount();
 
   pathname = "/decisions/sd-4";
