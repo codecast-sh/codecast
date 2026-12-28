@@ -4,7 +4,7 @@
 // thread has the same switch on its seat (anchors.setCleanChat), where the
 // instruction is part of its opening.
 import { agentRunsCast } from "@codecast/shared/contracts/cleanChat";
-import { formatSessionMessage } from "@codecast/shared/contracts/machineMessages";
+import { formatSessionMessage } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
 import { insertEnqueuedPendingMessage } from "../pendingMessageWrites";
 import { SYSTEM_SENDER } from "../sendAttribution";
