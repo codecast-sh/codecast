@@ -53,7 +53,7 @@ How the freshness check, push records and typecheck fallback work: `packages/con
 
 Web rebuilds on every push to main; Convex ships only when `deploy.sh` runs. A push that adds a function and the web code calling it therefore breaks the live site until the backend follows ("Could not find public function" throws in render; on 2026-08-11 it took out the whole conversation header). `cast flow run` deploys in the right order. `cast line merge` does not, so it refuses such a change and names the change flow. For a commit pushed by hand, run `packages/convex/deploy.sh` from a tree holding the change **before** it is pushed; a tree AHEAD of origin/main is safe and expected.
 
-A query that merely ENRICHES a surface (pills, badges, chips, name lookups) goes through `useQueryNoThrow` (`packages/web/hooks/useQueryNoThrow.ts`), never plain `useQuery`. Test: if the component can still render something honest when the answer never arrives, use the hook; if it is meaningless without the data, plain `useQuery` and its ErrorBoundary are right.
+A query that merely ENRICHES a surface (pills, badges, chips, name lookups) goes through `useStoredQuery` (`packages/web/hooks/useStoredQuery.ts`), never plain `useQuery`: it never throws in render, and it paints the last answer from the store.
 
 ### Removing what a running client calls
 
@@ -135,7 +135,7 @@ These crash or roll back the app on people's phones, and code in `packages/web` 
 
 **Before you write code that reads or writes server data in web or mobile, read `packages/web/store/AGENTS.md`.** It says how to add a collection, a feeder or an action, and how to read state. Read it too when a view jumps to another session by itself (`__navLog()` names the writer).
 
-- **Local-first is the law.** Every piece of server data a surface renders lives in the store, and the surface reads the store. A Convex query only feeds it. Never gate paint on `result === undefined` when the store could hold the answer.
+- **Local-first is the law.** Every piece of server data a surface renders lives in the store, and the surface reads the store. A Convex query only feeds it. Never gate paint on `result === undefined` when the store could hold the answer. **Hard rule: no component reads a Convex subscription directly.** Feed a collection from a hook, or use `useStoredQuery`; `packages/web/lib/__tests__/directSubscription.ratchet.test.ts` fails anything else.
 - **Every fact has exactly one home.** Never keep a second writable copy; derive it at read time. Collapse a duplicate you find rather than sync the copies.
 - **A person's action shows at once, from the store.** Write it on the draft in an `action()`, never with a raw `set()`; the server echo reconciles later. Add no parallel optimistic state, timers, reconciliation effects or pending locks.
 - **Never subscribe an always-mounted component to a whole high-churn collection or row** (`s => s.sessions`): heartbeats re-render it every tick, which pegged the sidebar at 70% of the main thread. Subscribe to a wake signature (`store/wakeSig.ts`).

@@ -352,12 +352,17 @@ async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: I
   }
 }
 
+/** A proposal's change rows as a client draws them: each with its line and what it depends on. */
+function changeRowsForClient(rows: ChangeRow[]) {
+  const depends = orgChangeDependencies(rows.filter((c) => c.status !== "removed").map((c) => ({ seq: c.seq, change: c.change })));
+  return rows.map((c) => ({ ...c, line: describeOrgChange(c.change), depends: depends[c.seq] }));
+}
+
 export async function readProposal(ctx: Ctx, userId: Id<"users">, ref: string): Promise<any | null> {
   const proposal = await findProposal(ctx, ref);
   if (!proposal || !(await userCanAccessRole(ctx, userId, hostShape(proposal)))) return null;
   const rows = await changesOf(ctx, proposal._id);
-  const depends = orgChangeDependencies(rows.filter((c) => c.status !== "removed").map((c) => ({ seq: c.seq, change: c.change })));
-  const changes = rows.map((c) => ({ ...c, line: describeOrgChange(c.change), depends: depends[c.seq] }));
+  const changes = changeRowsForClient(rows);
   return { ...proposal, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal, userId)), author: await enrichAuthor(ctx, proposal.author, userId), changes, asks: resolveOrgAsks(proposal.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
 }
 
@@ -404,7 +409,8 @@ export async function readProposalOrigin(ctx: Ctx, userId: Id<"users">, ref: str
   return { short_id: proposal.short_id, status: proposal.status, author: await enrichAuthor(ctx, proposal.author, userId) };
 }
 
-export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_id?: Id<"teams">; status?: string }): Promise<any[]> {
+/** `open_changes`: an open proposal's row carries its change rows, as `get` sends them, so a client that lists proposals draws any open one without asking again. */
+export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_id?: Id<"teams">; status?: string; open_changes?: boolean }): Promise<any[]> {
   const rows: ProposalRow[] = args.team_id
     ? await ctx.db.query("org_proposals").withIndex("by_team", (q: any) => q.eq("team_id", args.team_id)).order("desc").take(PROPOSAL_LIST_CAP * 2)
     : await ctx.db.query("org_proposals").withIndex("by_scope_user", (q: any) => q.eq("scope_user_id", userId)).order("desc").take(PROPOSAL_LIST_CAP * 2);
@@ -413,7 +419,7 @@ export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_
   const out = [];
   for (const p of kept) {
     const rows = await changesOf(ctx, p._id);
-    out.push({ ...p, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p, userId)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(p.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows) });
+    out.push({ ...p, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p, userId)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(p.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows), ...(args.open_changes && p.status === "open" ? { changes: changeRowsForClient(rows) } : {}) });
   }
   return out;
 }
@@ -1417,7 +1423,7 @@ export const get = query({
 });
 
 export const list = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), status: v.optional(v.string()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), status: v.optional(v.string()), open_changes: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;

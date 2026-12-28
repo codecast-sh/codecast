@@ -11,7 +11,7 @@ import { useRouter } from "next/navigation";
 import { Phone, Video } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { callExcerptHref, callLinkHow, callLinkHref, isCallLive } from "@codecast/shared/contracts";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { isConvexId } from "../../lib/entityLinks";
 import { excerptLabel } from "../../lib/calls/excerptLabel";
 import { fmtClock } from "../triggerCadence";
@@ -42,7 +42,7 @@ function CallGlyph({ call, live, className }: { call: any; live: boolean; classN
 
 export function SessionCallPill({ conversationId }: { conversationId: string }) {
   const router = useRouter();
-  const calls = useQueryNoThrow(
+  const calls = useStoredQuery(
     api.transcripts.webCallsForConversation,
     isConvexId(conversationId) ? { conversation_id: conversationId as any } : "skip",
   ).data;

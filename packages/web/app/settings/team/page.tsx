@@ -46,6 +46,7 @@ import { deleteTeamLedger, destroyTeamLedger, regulatedTeam } from "../../../com
 import { teamDeleteFallback } from "../../../lib/teamDeleteFallback";
 import { clearSettingsAnchor, peekSettingsAnchor } from "../../../lib/settingsSections";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { modernPill } from "../../../components/ui/modernLook";
 import { GithubConnectControl } from "../../../components/settings/GithubAccess";
 import { useGithubConnectReturn } from "../../../lib/githubConnectReturn";
@@ -95,7 +96,7 @@ export default function TeamPage() {
   const regulated = !!regulatedTeam(team ? [team] : [], team?._id);
   const destroyPreview = useQueryNoThrow(api.regulatedDeletion.destroyPreview, deleteOpen && regulated && effectiveTeamId ? { team_id: effectiveTeamId } : "skip").data;
   // The team page is the one place an admin reads an address a member hides: it comes from its own query, not the roster.
-  const pageEmails = useQueryNoThrow(api.teamDiscovery.teamPageEmails, effectiveTeamId ? { team_id: effectiveTeamId } : "skip").data;
+  const pageEmails = useStoredQuery(api.teamDiscovery.teamPageEmails, effectiveTeamId ? { team_id: effectiveTeamId } : "skip").data;
   const emailById = useMemo(() => new Map((pageEmails ?? []).map((r) => [String(r.user_id), r.email])), [pageEmails]);
   const emailOf = (m: { _id: unknown; email?: string | null }) => emailById.get(String(m._id)) ?? m.email ?? undefined;
   const [roleChangeInProgress, setRoleChangeInProgress] = useState<Id<"users"> | null>(null);

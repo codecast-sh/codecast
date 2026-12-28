@@ -6,7 +6,7 @@ import { memo, useCallback, useRef, useState } from "react";
 import { useAction } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { AvatarImg } from "../../../lib/avatarCache";
 import { formatRelativeTime } from "../../../lib/conversationFormat";
@@ -34,7 +34,7 @@ function useNarrativeLevel(
 ) {
   const query = level === "story" ? api.storyMode.getStory : api.storyMode.getSummary;
   const genAction = level === "story" ? api.storyMode.generateStory : api.storyMode.generateSummary;
-  const data = useQueryNoThrow(query, conversationId ? { conversation_id: conversationId } : "skip").data;
+  const { data, live } = useStoredQuery(query, conversationId ? { conversation_id: conversationId } : "skip");
   const generate = useAction(genAction);
   const [generating, setGenerating] = useState(false);
   const firedRef = useRef<string | null>(null);
@@ -44,12 +44,12 @@ function useNarrativeLevel(
     generate({ conversation_id: conversationId }).catch(() => {}).finally(() => setGenerating(false));
   }, [conversationId, generate]);
   useWatchEffect(() => {
-    if (!conversationId || !data || !data.stale) return;
+    if (!conversationId || !live || !data?.stale) return;
     const key = `${conversationId}:${data.message_count}`;
     if (firedRef.current === key) return;
     firedRef.current = key;
     run();
-  }, [conversationId, data?.stale, data?.message_count, run]);
+  }, [conversationId, live, data?.stale, data?.message_count, run]);
   const items = (data?.items ?? []) as StoryBeat[];
   return { items, data, generating, run, loading: data === undefined };
 }

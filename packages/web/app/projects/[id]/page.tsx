@@ -30,7 +30,7 @@ import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { cn } from "../../../lib/utils";
 import { ProjectTimeline } from "../../../components/ProjectTimeline";
 import { useSyncProjects } from "../../../hooks/useSyncProjects";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { AuthGuard } from "../../../components/AuthGuard";
 import { DashboardLayout } from "../../../components/DashboardLayout";
 import { toast } from "sonner";
@@ -135,7 +135,7 @@ function ProjectDetailContent() {
   // store's word wins field by field.
   const storeProject = useInboxStore((s) => (projectRef ? (s.projects as any)[projectRef] ?? Object.values(s.projects as Record<string, any>).find((p) => p.short_id === projectRef || p.client_key === projectRef) : undefined));
   const projectId: string = storeProject?._id ?? projectRef;
-  const { data: serverProject } = useQueryNoThrow(api.projects.webGet, isConvexId(projectId) ? { id: projectId } : "skip");
+  const { data: serverProject } = useStoredQuery(api.projects.webGet, isConvexId(projectId) ? { id: projectId } : "skip");
   const project = useMemo(
     () => (serverProject || storeProject ? { ...(serverProject ?? {}), ...(storeProject ?? {}) } : undefined),
     [serverProject, storeProject],

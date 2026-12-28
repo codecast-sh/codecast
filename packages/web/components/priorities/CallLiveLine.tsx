@@ -24,7 +24,7 @@ import { ChevronRight, Loader2, MessagesSquare, Phone, Target, X } from "lucide-
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { callPathRef } from "@codecast/shared/contracts";
 import { CALL_LINE_WINDOW_MS, type PriorityCallLine } from "@codecast/shared/contracts/priorities";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
 import { useT } from "../../hooks/useI18n";
@@ -59,7 +59,7 @@ const atCall = (shortId: string, call: string) => `${priorityHref(shortId)}?call
 /** `keeps`: whether the page's filters keep a priority (by short id); absent while nothing narrows the list. */
 export function CallLiveLine({ keeps }: { keeps?: (shortId: string) => boolean } = {}) {
   const t = useT();
-  const line = useQueryNoThrow(api.priorities.callLine, {}, { remember: true }).data as PriorityCallLine | null | undefined;
+  const line = useStoredQuery(api.priorities.callLine, {}).data as PriorityCallLine | null | undefined;
   // Re-reads when what it says changes on the clock alone: a wait runs out, the window ends, the age moves on.
   const now = useNowWhen((at) => `${callLineState(line, at)}|${line ? ago(line.ended_at, at) : ""}`, 30_000);
   const title = useInboxStore((s) => (line ? callTitle(line.call as any, s as any) : ""));

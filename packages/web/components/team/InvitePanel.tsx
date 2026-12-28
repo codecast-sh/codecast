@@ -4,7 +4,7 @@ import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useTrackedStore } from "../../store/inboxStore";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -43,7 +43,7 @@ function findTeamRole(teams: Array<{ _id?: string; role?: string } | null> | und
 export function InvitePanel({ teamId, variant = "modal" }: InvitePanelProps) {
   const { user } = useCurrentUser();
   const teamRole = findTeamRole(useTrackedStore([(s) => findTeamRole(s.teams, teamId)]).teams, teamId);
-  const { data: team, error: teamError, retry: retryTeam } = useQueryNoThrow(api.teams.getTeam, { team_id: teamId });
+  const { data: team, error: teamError, retry: retryTeam } = useStoredQuery(api.teams.getTeam, { team_id: teamId });
   const regenerateInviteCode = useMutation(api.teams.regenerateInviteCode);
   const sendInviteEmail = useMutation(api.teams.sendInviteEmail);
   const seats = useSeatState(teamId);

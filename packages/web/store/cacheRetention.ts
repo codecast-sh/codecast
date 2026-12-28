@@ -330,6 +330,7 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   taskComments: detailRetention(MAX_CACHED_TASK_THREADS),
   pullRequestDetails: detailRetention(MAX_CACHED_PULL_REQUEST_DETAILS),
   deployReach: detailRetention(DETAIL_ROW_CAPS.deployReach),
+  queryAnswers: detailRetention(DETAIL_ROW_CAPS.queryAnswers),
   runGraphs: detailRetention(DETAIL_ROW_CAPS.runGraphs),
   deployDetails: detailRetention(DETAIL_ROW_CAPS.deployDetails),
   deployLines: detailRetention(DETAIL_ROW_CAPS.deployLines),

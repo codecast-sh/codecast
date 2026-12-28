@@ -1,7 +1,7 @@
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import type { SeatState } from "@codecast/convex/convex/teamBilling";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { isConvexId } from "../store/inboxStore";
 
 export type EnforcedSeatState = Extract<SeatState, { enforced: true }>;
@@ -12,6 +12,6 @@ export type EnforcedSeatState = Extract<SeatState, { enforced: true }>;
  * that as a team id, so the query waits for the real one.
  */
 export function useSeatState(teamId: Id<"teams">): EnforcedSeatState | null {
-  const state = useQueryNoThrow(api.teamBilling.getSeatState, isConvexId(teamId) ? { team_id: teamId } : "skip").data;
+  const state = useStoredQuery(api.teamBilling.getSeatState, isConvexId(teamId) ? { team_id: teamId } : "skip").data;
   return state?.enforced ? state : null;
 }

@@ -10,8 +10,8 @@
 // The import itself is visible: while history comes over, each row counts the
 // lines that have landed (read from the store's link rows, which the server
 // updates page by page), so nobody has to wonder whether it is still working.
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import { useAction, useQuery } from "convex/react";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
+import { useAction } from "convex/react";
 import { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -64,7 +64,7 @@ export function SlackChannelBrowser({
 }) {
   // A team may connect several Slack workspaces; the browser reads one at a time.
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
-  const team = useQueryNoThrow(api.slackSync.getTeamSlack, { team_id: teamId, ...(workspaceId ? { workspace_id: workspaceId } : {}) } as any).data;
+  const team = useStoredQuery(api.slackSync.getTeamSlack, { team_id: teamId, ...(workspaceId ? { workspace_id: workspaceId } : {}) } as any).data;
   const listChannels = useAction(api.slackSync.listSlackChannels);
   const linkChannel = useAction(api.slackSync.linkChannel);
   const getInstallUrl = useAction(api.slack.getInstallUrl);

@@ -3,7 +3,10 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
 import { addressedRefsOf, addressedRefsSig, type AddressedRef } from "../lib/addressedRefs";
 import { entityTypeInStore, findEntityInStore } from "../lib/liveEntities";
-import { entityQueryArgs } from "../lib/entityDisplay";
+import { entityRead, entityQueryArgs } from "../lib/entityReads";
+import { answerKey, answerScope, heldAnswer, keepAnswer } from "../lib/queryAnswers";
+import { transcriptRefs, transcriptRefsSig } from "../lib/transcriptRefs";
+import { ingestProposal } from "./useSyncOrgProposals";
 import { ingestTaskDetail } from "./useSyncTasks";
 import { ingestPlanDetail } from "./useSyncPlans";
 import { ingestDocDetail } from "./useSyncDocs";
@@ -14,18 +17,44 @@ import { useWatchEffect } from "./useWatchEffect";
 // them: a task with its thread, a plan's row, a doc with its body. Sessions
 // are the warm loop's (hooks/inboxWarm), which keeps their transcripts.
 //
+// Then the objects the transcripts most likely to be opened next name
+// (lib/transcriptRefs), so a conversation opened for the first time draws its
+// pills and cards whole. An object with no collection of its own is kept as
+// the answer its reference reads (lib/entityReads, lib/queryAnswers).
+//
 // One-shot queries, never subscriptions, each object asked for once per
-// window; the page a click opens mounts its own live feeder. Mounted on the
-// web sync host only: the rows replicate to the other windows.
+// window; the page a click opens mounts its own live feeder. The addressed
+// ones are fetched on the web sync host only, whose rows replicate; each
+// window that draws transcripts fetches for its own, since the messages and
+// the answers are per window.
 
 const CONCURRENCY = 2;
 const asked = new Set<string>();
-let queue: AddressedRef[] = [];
+type Ref = Pick<AddressedRef, "type" | "id">;
+let queue: Array<Ref & { drawn?: boolean }> = [];
 let active = 0;
 
 type Fetch = { key: string; run: (convex: ConvexReactClient) => Promise<void> };
 
-function fetchFor(ref: AddressedRef): Fetch | null {
+/** What a reference drawn in a transcript needs that this window lacks: its row, never its page's detail. */
+function fetchDrawn(ref: Ref): Fetch | null {
+  const st = useInboxStore.getState();
+  const type = ref.type ?? entityTypeInStore(st, ref.id);
+  if (type === "proposal") {
+    const held = findEntityInStore(st, type, ref.id) as { _id: string } | undefined;
+    if (held && Object.values(st.orgProposalChanges).some((c) => c.proposal_id === held._id)) return null;
+    const proposal = ref.id.split("#")[0];
+    return { key: `proposal:${proposal}`, run: (c) => c.query(api.orgProposals.get, { proposal }).then(ingestProposal) };
+  }
+  if (!type || findEntityInStore(st, type, ref.id)) return null;
+  const read = entityRead(type, ref.id);
+  if (!read) return null;
+  const key = answerKey(answerScope(st), read.query, read.args);
+  if (heldAnswer(key) !== undefined) return null;
+  return { key, run: (c) => c.query(read.query, read.args as any).then((value) => { if (value != null) keepAnswer(key, value); }) };
+}
+
+function fetchFor(ref: Ref): Fetch | null {
   const st = useInboxStore.getState() as any;
   const type = ref.type ?? entityTypeInStore(st, ref.id);
   const held = type ? findEntityInStore(st, type, ref.id) : undefined;
@@ -47,7 +76,8 @@ function fetchFor(ref: AddressedRef): Fetch | null {
 
 function pump(convex: ConvexReactClient) {
   while (active < CONCURRENCY && queue.length > 0) {
-    const job = fetchFor(queue.shift()!);
+    const ref = queue.shift()!;
+    const job = ref.drawn ? fetchDrawn(ref) : fetchFor(ref);
     if (!job || asked.has(job.key)) continue;
     asked.add(job.key);
     active++;
@@ -60,12 +90,14 @@ function pump(convex: ConvexReactClient) {
 export function useAddressedPrefetch(): void {
   const convex = useConvex();
   const sig = useInboxStore((s) => addressedRefsSig(addressedRefsOf(s as any)));
+  const drawnSig = useInboxStore(transcriptRefsSig);
   // eslint-disable-next-line no-restricted-syntax -- one-shot fetches per set of addressed references
   useWatchEffect(() => {
-    if (useInboxStore.getState().syncRole === "follower") return;
-    queue = addressedRefsOf(useInboxStore.getState() as any);
+    const st = useInboxStore.getState();
+    const addressed = st.syncRole === "follower" ? [] : addressedRefsOf(st as any);
+    queue = [...addressed, ...transcriptRefs(st).map((r) => ({ ...r, drawn: true }))];
     pump(convex);
-  }, [convex, sig]);
+  }, [convex, sig, drawnSig]);
 }
 
 export function AddressedPrefetchFeeder(): null {
