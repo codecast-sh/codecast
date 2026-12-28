@@ -19,10 +19,12 @@ describe("overviewView", () => {
     expect(overviewView({ ...base, newAsks: [], waiting: 1 }).needs).toBe("");
     expect(overviewView({ ...base, newAsks: [ask], waiting: 0 }).needs).toBe("");
   });
-  test("the goal shows only when there is more than one step to hold together", () => {
-    const of = (steps: NarrativeStep[]) => overviewView({ row: row(steps), workState: null, newAsks: [], waiting: 0 }).goal;
-    expect(of([step(1)])).toBe("");
-    expect(of([step(1), step(3)])).toBe("Ship it");
+  test("a step tells its story, and one written before stories tells its result", () => {
+    const story = [{ ...at(2), text: "The cause was a stale key." }, { ...at(3), text: "It is fixed." }];
+    const view = overviewView({ row: row([step(1, { story }), step(5)]), workState: null, newAsks: [], waiting: 0 });
+    expect(view.about).toBe("Ship it");
+    expect(view.steps.map((s) => s.story)).toEqual([story, [{ ...at(6), text: "Done so far" }]]);
+    expect(view.left).toEqual([]);
   });
   test("messages left out of a very long session are marked where they fall", () => {
     const of = (skipped?: { from: number; to: number }) => overviewView({ row: row([step(1), step(30)], { skipped }), workState: null, newAsks: [], waiting: 0 }).gap;

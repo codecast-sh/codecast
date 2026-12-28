@@ -7,9 +7,13 @@ import { isTypedWords } from "@codecast/shared/contracts/staleCards";
 import type { SessionStatus } from "./sessionStatus";
 
 type MessageRef = { message_id: string; at: number };
+/** One sentence and the message it rests on. */
+export type NarrativeLine = MessageRef & { text: string };
 export type NarrativeStep = {
   ask: string;
   asked: MessageRef & { from: "person" | "session" | "trigger" | "agent" | "summary"; by?: string };
+  /** What happened, sentence by sentence. An overview from before Dec 28, 2026 has only `outcome`. */
+  story?: NarrativeLine[];
   outcome: string;
   shown: MessageRef;
   end: "done" | "open" | "replaced";
@@ -17,7 +21,7 @@ export type NarrativeStep = {
 };
 export type NarrativeRow = {
   status: "pending" | "ready" | "failed";
-  narrative?: { goal: string; steps: NarrativeStep[]; headline: string; detail: string; needs: string; now: MessageRef };
+  narrative?: { goal: string; steps: NarrativeStep[]; left?: NarrativeLine[]; headline: string; detail: string; needs: string; now: MessageRef };
   covered_at?: number;
   written_at?: number;
   /** A very long session is read from its opening and its newest stretch; this is what lies between. */
@@ -38,9 +42,11 @@ export type OverviewView = {
   /** What only a person can give, when no live question already asks for it. */
   needs: string;
   now?: MessageRef;
-  /** The goal, when the steps alone do not say it. */
-  goal: string;
-  steps: NarrativeStep[];
+  /** What the session is about. */
+  about: string;
+  steps: Array<NarrativeStep & { story: NarrativeLine[] }>;
+  /** What is still to come. */
+  left: NarrativeLine[];
   /** Messages the overview was written without, and how many steps come before them. */
   gap?: { from: number; to: number; before: number };
   newAsks: NewAsk[];
@@ -49,11 +55,11 @@ export type OverviewView = {
 export function overviewView(input: { row: NarrativeRow | null | undefined; workState: WorkState | null; newAsks: NewAsk[]; waiting: number }): OverviewView {
   const n = input.row?.narrative;
   const status = input.workState ? STATUS_OF[input.workState] : null;
-  if (!n) return { body: input.row?.status === "failed" ? "none" : "writing", status, headline: "", detail: "", needs: "", goal: "", steps: [], newAsks: [] };
+  if (!n) return { body: input.row?.status === "failed" ? "none" : "writing", status, headline: "", detail: "", needs: "", about: "", steps: [], left: [], newAsks: [] };
   const skipped = input.row?.skipped;
   // A message since may have answered it, and a live question says it better.
   const needs = input.newAsks.length || input.waiting ? "" : n.needs;
-  return { body: "ready", status, headline: n.headline, detail: n.detail, needs, now: n.now, goal: n.steps.length > 1 ? n.goal : "", steps: n.steps, gap: skipped && { ...skipped, before: n.steps.filter((s) => s.asked.at <= skipped.from).length }, newAsks: input.newAsks };
+  return { body: "ready", status, headline: n.headline, detail: n.detail, needs, now: n.now, about: n.goal, steps: n.steps.map((s) => ({ ...s, story: s.story ?? (s.outcome ? [{ ...s.shown, text: s.outcome }] : []) })), left: n.left ?? [], gap: skipped && { ...skipped, before: n.steps.filter((s) => s.asked.at <= skipped.from).length }, newAsks: input.newAsks };
 }
 
 /** A request as one clipped line. */
