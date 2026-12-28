@@ -445,10 +445,11 @@ export function registerDevicesCommand(program: Command): void {
       console.log(res.ssh_host ? `${fmt.success("ok")} ${deviceDisplayName(d)}: ssh ${res.ssh_host}` : `${fmt.success("ok")} cleared ${deviceDisplayName(d)}'s ssh host`);
     });
 
-  const settings = Object.keys(MACHINE_SETTINGS).join(", ");
+  // app_push is the server's own switch (convex lib/hostPushAccess.ts): no daemon knows the name.
+  const settings = [...Object.keys(MACHINE_SETTINGS), "app_push"].join(", ");
   devices
     .command("set <device> <setting> <value>")
-    .description(`Turn a setting (${settings}) or an installed snippet on or off, or set stable to solo|team|off`)
+    .description(`Turn a setting (${settings}) or an installed snippet on or off, or set stable to solo|team|off. app_push lets a listed cloud machine push through the codecast GitHub App; switching it on needs a person's word`)
     .option("--global", "stable only: inject in every project, not just this one")
     .action(async (needle: string, setting: string, value: string, o: { global?: boolean }) => {
       // The setting and value are checked before any network call, so a typo
@@ -459,7 +460,7 @@ export function registerDevicesCommand(program: Command): void {
         if (!["solo", "team", "off"].includes(v)) die(`stable takes solo, team or off (got "${value}"): cast devices set ${needle} stable team`);
         args = { snippet: "stable", enabled: v !== "off", mode: v, global: !!o.global };
       } else {
-        const name = isMachineSetting(setting) ? setting : snippetBySlug(setting)?.slug;
+        const name = setting === "app_push" || isMachineSetting(setting) ? setting : snippetBySlug(setting)?.slug;
         if (!name) die(`unknown setting "${setting}": ${settings}, stable, or a snippet (cast install --help lists them)`);
         if (!["on", "off", "true", "false"].includes(v)) die(`${setting} takes on or off (got "${value}"): cast devices set ${needle} ${setting} off`);
         args = { snippet: name, enabled: v === "on" || v === "true" };
@@ -467,7 +468,7 @@ export function registerDevicesCommand(program: Command): void {
       const b = await backend();
       const d = await ownDevice(b, needle);
       await b.client.mutation(b.api.devices.setDeviceSnippet, { api_token: b.token, device_id: d.device_id, ...args });
-      console.log(`${fmt.success("ok")} ${setting} ${v} on ${deviceDisplayName(d)}${d.online ? "" : fmt.warning(" (offline: lands only if it is back within 5 minutes)")}`);
+      console.log(`${fmt.success("ok")} ${setting} ${v} on ${deviceDisplayName(d)}${d.online || setting === "app_push" ? "" : fmt.warning(" (offline: lands only if it is back within 5 minutes)")}`);
     });
 
   devices

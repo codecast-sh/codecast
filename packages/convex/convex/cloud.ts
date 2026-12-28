@@ -21,6 +21,7 @@ import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
 import { getInstallationToken } from "./lib/githubAppToken";
 import { installationSaysCanPush, viewerCanPush } from "./lib/githubRest";
+import { APP_PUSH_MACHINES, appPushAsk, appPushRefusal, type AppPushAsk } from "./lib/hostPushAccess";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueStartSession } from "./lib/startQueue";
@@ -672,24 +673,31 @@ export const hostGitInstallation = internalQuery({
     repository: v.string(),
     host: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<HostGitInstallationAnswer | HostGitCredentialRefusal> => {
-    const userId = await getAuthenticatedUserId(ctx, args.api_token);
-    if (!userId) throw new Error("Authentication required");
-    const resolved = await hostGitInstallationFor(ctx, userId, args);
-    if ("reason" in resolved) return resolved;
-    // The caller's own GitHub credential, so the action can ask GitHub whether
-    // this person may push. Internal only: it never leaves the server.
-    const user = await ctx.db.get(userId);
-    return {
-      ...resolved,
-      viewer_user_id: userId,
-      viewer_github_token: githubTokenFor(user, "repo"),
-      viewer_github_gap: githubAccessGap(user, "repo"),
-      viewer_github_login: user?.github_username ?? null,
-      viewer_github_id: user?.github_id ?? null,
-    };
-  },
+  handler: (ctx, args) => hostGitAnswer(ctx, args),
 });
+
+export async function hostGitAnswer(
+  ctx: { db: any; auth?: any },
+  args: { api_token?: string; device_id: string; repository: string; host?: string },
+  appPushMachines = APP_PUSH_MACHINES,
+): Promise<HostGitInstallationAnswer | HostGitCredentialRefusal> {
+  const userId = await getAuthenticatedUserId(ctx, args.api_token);
+  if (!userId) throw new Error("Authentication required");
+  const resolved = await hostGitInstallationFor(ctx, userId, args);
+  if ("reason" in resolved) return resolved;
+  // The caller's own GitHub credential, so the action can ask GitHub whether
+  // this person may push. Internal only: it never leaves the server.
+  const user = await ctx.db.get(userId);
+  return {
+    ...resolved,
+    viewer_user_id: userId,
+    viewer_github_token: githubTokenFor(user, "repo"),
+    viewer_github_gap: githubAccessGap(user, "repo"),
+    viewer_github_login: user?.github_username ?? null,
+    viewer_github_id: user?.github_id ?? null,
+    ...(await appPushAsk(ctx, user, args.device_id, resolved, appPushMachines)),
+  };
+}
 
 export type HostGitInstallationAnswer = {
   installation_id: number;
@@ -704,6 +712,8 @@ export type HostGitInstallationAnswer = {
   viewer_github_gap?: "link" | "connect" | null;
   viewer_github_login: string | null;
   viewer_github_id?: string | null;
+  /** Only for a listed machine (lib/hostPushAccess.ts): GitHub is asked with the app's own token. */
+  app_push?: AppPushAsk;
 };
 
 /**
@@ -722,7 +732,8 @@ export type HostGitInstallationAnswer = {
  * any repository on the caller's OWN GitHub account the App covers, one at a
  * time. Any other installation is wider than one person's access, so before
  * minting from one this asks GitHub whether they may push to that repository
- * (viewerCanPush, or installationSaysCanPush for a personal installation).
+ * (viewerCanPush, or installationSaysCanPush for a personal installation, or
+ * appPushRefusal for a listed machine).
  *
  * A refusal is an answer, not an error — the helper exits quietly and git
  * falls through to its next credential helper (the device key over ssh, or the
@@ -750,7 +761,10 @@ export const hostGitCredential = action({
     // An installation covers repositories this person may not be able to push to
     // on GitHub, so GitHub decides, with their own credential. Only the
     // installation on their own GitHub account needs no second opinion.
-    if (!resolved.personal) {
+    if (resolved.app_push) {
+      const reason = await appPushRefusal(ctx, resolved.app_push, { ...resolved, device_id: args.device_id });
+      if (reason) return { reason };
+    } else if (!resolved.personal) {
       let allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);
       // A personal installation on an organization worked without a repo grant, so it asks GitHub with the App's token instead of asking the person for one.
       if ((allowed === null || allowed === "expired") && resolved.own_install && resolved.viewer_github_login && resolved.viewer_github_id) {
