@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
 import { keepsPinAt, machineWaitDetail, machineWaitReason, machineWaitsShouldAutoOpen, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
-import { moveTargetsForWait } from "./machineWaitMove";
+import { moveRefusal, moveTargetsForWait } from "./machineWaitMove";
 import { sessionCardLine } from "./sessionCardLine";
 import { statusFailure, sessionStatusOf } from "./sessionStatus";
 import { threadStateView } from "./threadState";
@@ -230,6 +230,15 @@ describe("the line for a machine", () => {
 
   test("only the viewer's own machines have one", () => {
     expect(waitingByMachine([row({ owner_device_id: "theirs" })], new Set(["mac"]), NOW)).toEqual([]);
+  });
+
+  test("a move every online machine refuses says why, never that there is no machine", () => {
+    const device = (id: string, over: Record<string, any> = {}): any => ({ device_id: id, label: id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...over });
+    const refusalFor = (session: any, targets: any[]) => moveRefusal(moveTargetsForWait("mac", [session], targets, [device("mac"), ...targets], null, NOW).options);
+    const antigravity = row({ agent_type: "antigravity" });
+    expect(refusalFor(antigravity, [device("laptop"), device("old", { online: false })])).toBe("Only Claude Code sessions can be transferred");
+    expect(refusalFor(row(), [device("laptop")])).toBeNull();
+    expect(refusalFor(antigravity, [])).toBeNull();
   });
 });
 
