@@ -4677,7 +4677,7 @@ accountsCmd
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
       const only = options.session ? { conversation_ids: [await resolveConversationFullId(readConfig() ?? {}, options.session)] } : {};
-      const reviveArgs = { profile: pick.name, ...only, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
+      const reviveArgs = { profile: pick.name, ...only, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }), from_session: callingSession() };
       const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
       const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
@@ -4737,7 +4737,7 @@ accountsCmd
   .option("--yes", "skip the confirmation when many sessions would be continued")
   .option("--include-subagents", "also continue blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .action(async (options: any) => {
-    const reviveArgs = { include_subagents: options.includeSubagents === true };
+    const reviveArgs = { include_subagents: options.includeSubagents === true, from_session: callingSession() };
     const probe = await cliPost("/cli/accounts/continue-blocked", { ...reviveArgs, dry_run: true });
     const count = probe.would_continue ?? 0;
     const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
