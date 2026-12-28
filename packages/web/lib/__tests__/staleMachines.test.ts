@@ -33,6 +33,14 @@ describe("staleMachines", () => {
     expect(stale.map((d) => d.device_id)).toEqual(["b", "e"]);
   });
 
+  test("a reserved machine is neither removable nor in the group Remove all clears, whatever waits on it", () => {
+    const reserved = m({ device_id: "line", last_seen: NOW - 9 * STALE_MACHINE_MS, reserved_for: "Union line" });
+    const dead = m({ device_id: "dead", last_seen: NOW - 9 * STALE_MACHINE_MS });
+    expect(canRemoveMachine(reserved)).toBe(false);
+    expect(canRemoveMachine(dead)).toBe(true);
+    expect(splitStaleMachines([reserved, dead], NOW).stale.map((d) => d.device_id)).toEqual(["dead"]);
+  });
+
   test("a machine sessions wait on is never in the group Remove all clears, however long it has been off", () => {
     const waitedOn = m({ device_id: "laptop", last_seen: NOW - 2 * STALE_MACHINE_MS });
     const dead = m({ device_id: "dead", last_seen: NOW - 2 * STALE_MACHINE_MS });

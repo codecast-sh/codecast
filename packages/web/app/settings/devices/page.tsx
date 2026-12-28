@@ -385,7 +385,7 @@ function removeMachines(gone: Device[]) {
 }
 
 /**
- * Offered only once a machine is offline. The question says what removal costs:
+ * Offered only once a machine is offline and not reserved. The question says what removal costs:
  * nothing for a machine that is gone, and a cloud box keeps its instance, which
  * codecast never created and so never deletes.
  */
