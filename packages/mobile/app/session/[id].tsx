@@ -3,6 +3,7 @@ import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { ChangesProvider } from '@codecast/web/components/changes/ChangesContext';
 import { sessionRepository } from '@codecast/web/lib/repoNavigation';
 import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from '@codecast/web/lib/sessionControl';
+import type { AgentMachine } from '@codecast/web/lib/installedAgents';
 import { forkSessionAsAgent, sessionRowFor, switchSessionAgent } from '@codecast/web/lib/sessionAgentActions';
 import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
@@ -3927,7 +3928,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const pickAgentFor = (verb: 'switch' | 'fork') => {
     if (!conversation) return;
     const agentType = conversation.agent_type;
-    const options = moveAgentOptions(agentType, conversation.message_count, pinnedAgents)[verb].filter((o) => !o.disabledReason || o.current);
+    const options = moveAgentOptions(agentType, conversation.message_count, pinnedAgents, useInboxStore.getState().machineRoster.find((d: any) => d.device_id === conversation.owner_device_id) as AgentMachine)[verb].filter((o) => !o.disabledReason || o.current);
     showActionSheet(MOVE_VERBS[verb].label, options.map((o) => ({
       label: o.label,
       selected: o.current,

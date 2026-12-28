@@ -7,7 +7,7 @@ import { useMachineWaits } from "../../hooks/useMachineWaits";
 import { useOpenSession } from "../../hooks/useOpenSession";
 import { useT } from "../../hooks/useI18n";
 import { sessionCardTitle } from "../../lib/sessionCard";
-import { machineWaitDetail, machineWaitReason, machineWaitStatusLabel } from "../../lib/machineWait";
+import { machineWaitCause, machineWaitDetail, machineWaitReason, rowBlock } from "../../lib/machineWait";
 import { compactAge } from "../../lib/threadState";
 import { useRosterDevice } from "../DeviceBadge";
 
@@ -23,7 +23,8 @@ export function MachineWaitingSessions({ deviceId }: { deviceId: string }) {
   const [all, setAll] = useState(false);
   const wait = waits.find((w) => w.deviceId === deviceId);
   if (!wait) return null;
-  const statusLabel = machineWaitStatusLabel(machineWaitReason(device));
+  const reason = machineWaitReason(device);
+  const cause = machineWaitCause(wait.rows, reason);
   const open = (row: InboxSession) => {
     useInboxStore.getState().closeSettingsModal();
     openSession(row._id);
@@ -31,7 +32,7 @@ export function MachineWaitingSessions({ deviceId }: { deviceId: string }) {
   return (
     <div data-machine-waiting className="mt-2 rounded-md bg-sol-orange/[0.07] py-2">
       <div className="px-3 pb-1">
-        <div className="text-sm font-medium text-sol-orange">{statusLabel}</div>
+        <div className="text-sm font-medium text-sol-orange">{cause.label}</div>
         <div className="text-meta text-sol-text-muted">{machineWaitDetail(wait, now)}</div>
       </div>
       <ul>
@@ -43,6 +44,7 @@ export function MachineWaitingSessions({ deviceId }: { deviceId: string }) {
               className="group flex w-full items-center gap-2 px-3 py-1 text-left hover:bg-sol-orange/10 focus-visible:bg-sol-orange/10 focus-visible:outline-none"
             >
               <span className="min-w-0 flex-1 truncate text-sm text-sol-text-secondary group-hover:text-sol-text">{sessionCardTitle(row)}</span>
+              {!cause.shared && <span className="min-w-0 max-w-[50%] truncate text-meta text-sol-text-dim">{rowBlock(row, reason).label}</span>}
               <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{compactAge(now - since)}</span>
               <ChevronRight className="h-3 w-3 shrink-0 text-sol-text-dim" />
             </button>
