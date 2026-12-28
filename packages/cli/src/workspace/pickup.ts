@@ -17,7 +17,7 @@
 
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { cliFetchRead } from "../cliHttp.js";
-import { SNAPSHOT_HINT, BRANCH_TRAILER, defaultRemote, git, parseSnapshotTrailer, wipRef } from "../wipSnapshot.js";
+import { SNAPSHOT_HINT, BRANCH_TRAILER, defaultRemote, fetchWipRef, git, parseSnapshotTrailer, wipRef } from "../wipSnapshot.js";
 import { listChain } from "../treeSnapshot.js";
 
 /** Past this age (of the snapshot, else of the session's last activity) the pickup warns. */
@@ -110,7 +110,7 @@ export async function preparePickup(
 
   const ref = wipRef(conversation.id);
   try {
-    await git(repoRoot, ["fetch", "--quiet", "--force", "--no-tags", remote, `+${ref}:${ref}`]);
+    await fetchWipRef(repoRoot, remote, conversation.id);
   } catch (e) {
     const listed = await git(repoRoot, ["ls-remote", remote, ref]).catch(() => null);
     if (listed === "") {
