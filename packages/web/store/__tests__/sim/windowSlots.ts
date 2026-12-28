@@ -318,6 +318,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
       { shared: "the last query's tokens, a pure function of the query string; no window state goes into it" },
     ]),
   ),
+  "lib/savedViews.ts:PRESENTATION_FIELDS": CONSTANT,
+  "lib/savedViews.ts:META_FIELDS": CONSTANT,
   "lib/tabSafePath.ts:TAB_PATH_ACTIONS": CONSTANT,
   "lib/workflowRun.ts:HIDDEN_TYPES": CONSTANT,
   "store/orgSlice.ts:writeOptimisticMessage": { shared: "the store's optimistic message writer, bound once as the store module loads" },

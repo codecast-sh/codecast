@@ -48,3 +48,32 @@ test("a layout saved or updated on the Decisions page reopens on the view it sho
     }
   }
 });
+
+test("switching layouts with a decision open changes the list beside it and keeps the decision", () => {
+  const TEAM = { tab: "team", owner: "user:u2" };
+  const layout = (decision_view: unknown) => ({ path: "/decisions", slots: {}, views: { decision_view } }) as any;
+  const leaf = (id: string, path: string) => ({ type: "leaf", id, path });
+  const onScreen = (address: string, split = false) =>
+    useInboxStore.setState({
+      tabs: [{ id: "t", title: "", path: split ? "/inbox" : address, createdAt: 0, ...(split ? { layout: { type: "split", id: "b", dir: "row", sizes: [50, 50], children: [leaf("l", address), leaf("r", "/inbox")] }, focusedLeafId: "r" } : {}) }],
+      activeTabId: "t", workspace: createWorkspace(), clientState: { ui: {} },
+    } as any);
+  for (const [address, snap, want] of [
+    ["/decisions/sd-1", layout(TEAM), "/decisions/sd-1?tab=team&owner=user:u2"],
+    ["/decisions/sd-1?tab=team&owner=user:u2", layout(null), "/decisions/sd-1"],
+    ["/decisions/sd-1?set=sd-1,sd-2&tab=team", layout(null), "/decisions/sd-1?set=sd-1,sd-2"],
+    ["/decisions/sd-1?set=sd-1,sd-2", layout(TEAM), "/decisions/sd-1?set=sd-1,sd-2&tab=team&owner=user:u2"],
+    // Saved without a Decisions view: the list stays as it is.
+    ["/decisions/sd-1?tab=team", { path: "/decisions", slots: {}, views: { task_view: null } } as any, null],
+    ["/decisions?tab=team", { path: "/decisions", slots: {}, views: { task_view: null } } as any, null],
+  ] as const) {
+    onScreen(address);
+    const pushed: string[] = [];
+    switchToWorkbench(snap, { push: (p) => { pushed.push(p); } }, address.split("?")[0]);
+    expect(pushed).toEqual(want ? [want] : []);
+
+    onScreen(address, true);
+    switchToWorkbench(snap, { push: () => {} }, "/inbox");
+    expect((useInboxStore.getState().tabs[0] as any).layout.children.map((l: any) => l.path)).toEqual([want ?? address, "/inbox"]);
+  }
+});
