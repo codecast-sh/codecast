@@ -238,9 +238,10 @@ export const ChatMessageList = memo(function ChatMessageList({
   // and doing that during render makes React flush inside its own lifecycle.
   const reportedRef = useRef<string | null>(null);
   // An answer that finishes in place is new text under the same row, so the
-  // number still being written is part of what was reported.
+  // number still being written is part of what was reported. The list too: two
+  // threads with no replies end on the same row.
   const newestKey = rows.length
-    ? `${rows[rows.length - 1].key}|${messages.filter(isWritingAnswer).length}`
+    ? `${channelId}|${rows[rows.length - 1].key}|${messages.filter(isWritingAnswer).length}`
     : "";
   // Read when the timer fires: a caller's new callback must not restart it.
   const reachedRef = useRef(onReachedBottom);

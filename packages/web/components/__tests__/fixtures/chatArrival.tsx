@@ -157,6 +157,17 @@ test("the newest message is reported only once it has been on screen", async () 
   } finally { await act(async () => root.unmount()); host.remove(); }
 }, 15000);
 
+test("a thread with no replies is reported after another with none", async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const reports: string[] = [];
+  const open = (id: string) => act(async () => root.render(<ChatMessageList messages={[]} header={<p>root</p>} viewerId="me" channelId={id} onReachedBottom={() => reports.push(id)} now={now} inThread/>));
+  try {
+    for (const id of ["thread:a", "thread:b"]) { await open(id); await pause(700); await pause(400); }
+    expect(reports).toEqual(["thread:a", "thread:b"]);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+}, 15000);
+
 // A link to an old message. Channel and thread share the list, so both hold it.
 for (const inThread of [false, true]) {
   const all = Array.from({ length: 40 }, (_, i) => message(i));
