@@ -8,6 +8,7 @@ import { fmt } from '@platform/cli-kit/colors';
 import { formatCheckLine, runDoctor, type DoctorCheck } from '@platform/cli-kit/doctor';
 
 import { readLocalCredential } from '../../../cli/src/ccKeychain';
+import { NARRATIVE_MODEL } from '../../../convex/convex/lib/sessionNarrative';
 import { evalsApiKey } from '../adapters/apiCall';
 import { apiConfig } from '../adapters/convo';
 import { codecastFreezeStore } from '../adapters/freezes';
@@ -31,7 +32,8 @@ const git = (cwd: string, args: string[]) => spawnSync('git', args, { cwd, encod
  * the Changes prose on PROSE_MODEL (changes.test.ts holds the two to their builders), the
  * line's ground step and codecast's automatic review of a pull request on STRONG_MODEL
  * (lineGround.ts, lib/automaticReview.ts; doctor.test.ts holds the second), the two that replay a person's
- * own Claude Code session (cast decide, the review station) on that person's default, and
+ * own Claude Code session (cast decide, the review station) on that person's default, the
+ * session overview on NARRATIVE_MODEL (lib/sessionNarrative.ts), and
  * the intent segment's read on the model its station names (intentRead.test.ts holds them).
  */
 const PROD_CALL_MODEL: Record<string, string> = {
@@ -42,6 +44,7 @@ const PROD_CALL_MODEL: Record<string, string> = {
   decide: PROD_DEFAULT_MODEL,
   'review-note': PROD_DEFAULT_MODEL,
   'intent-read': INTENT_READ_MODEL,
+  'session-narrative': NARRATIVE_MODEL,
 };
 
 /** The model prod calls a call surface on: its entry above, else CALL_MODEL. */

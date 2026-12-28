@@ -16,8 +16,8 @@ export type FirstLook = { asks: FirstLookAsk[]; between: number };
 const LATEST = 3;
 
 export function firstLook(cached: Cached, loaded: Loaded, launched: boolean): FirstLook {
-  // A tap on a card answers a request someone else made.
-  const written = mergeNavigatorSources(cached, loaded).filter((m) => { const a = parseDecisionAnswer(m.content); return !a || !!a.detail; });
+  // An answer to a card is that card's business, as in newAsksSince.
+  const written = mergeNavigatorSources(cached, loaded).filter((m) => !parseDecisionAnswer(m.content));
   const rows = buildNavigatorRows(written).filter((r) => r.kind === "user" && stripInvisible(r.display).trim());
   const kept = rows.length <= LATEST + 1 ? rows : [rows[0], ...rows.slice(-LATEST)];
   return {
