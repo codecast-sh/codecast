@@ -21,6 +21,10 @@ export const JOB_QUEUE_CHECKS_KEY = "job_queue_checks";
 
 export const jobQueueChecksOn = async (ctx: any): Promise<boolean> => (await getSystemConfig(ctx, JOB_QUEUE_CHECKS_KEY)) !== "off";
 
+/** system_config key: "always" leaves the optional work out (lib/optionalWork), "never" keeps it however late jobs start.
+ *  Absent or anything else = automatic, by the measured lateness. Written by systemConfig.setOptionalWorkSkip. */
+export const OPTIONAL_WORK_KEY = "optional_work_skip";
+
 /** The highest of the given floors; null when none is set. */
 export function highestFloor(floors: Array<string | null | undefined>): string | null {
   return floors.reduce<string | null>((top, f) => (f && (!top || isBelowMinimum(top, f)) ? f : top), null);
