@@ -1052,7 +1052,7 @@ const MAX_REMOVE_DEVICES = 100;
 
 export type RemoveDevicesResult = {
   removed: string[];
-  skipped: Array<{ device_id: string; reason: "online" | "unknown" }>;
+  skipped: Array<{ device_id: string; reason: "online" | "unknown" | "reserved" }>;
 };
 
 /**
@@ -1065,6 +1065,9 @@ export type RemoveDevicesResult = {
  * upsert is why removal needs no undo: a machine whose daemon runs again lists
  * itself, and the row holds nothing the machine does not report except the
  * label, the name and icon a person set, and the SSH host a person typed.
+ *
+ * A RESERVED machine is refused too: its reservation exists only on this row,
+ * so it would list itself again open to any work. Lift the reservation first.
  *
  * Nothing that points at the device is rewritten. Every reader of
  * conversations.owner_device_id resolves the row through by_user_device and
@@ -1090,6 +1093,10 @@ export async function performRemoveDevices(
     }
     if (now - device.last_seen < DEVICE_ONLINE_MS) {
       result.skipped.push({ device_id: deviceId, reason: "online" });
+      continue;
+    }
+    if (device.reserved_for?.trim()) {
+      result.skipped.push({ device_id: deviceId, reason: "reserved" });
       continue;
     }
     // A machine that lists itself again comes back private: a share was
