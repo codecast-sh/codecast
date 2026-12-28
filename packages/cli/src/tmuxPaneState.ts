@@ -447,7 +447,7 @@ export function backgroundAgentPanelOnPane(text: string): boolean {
 // list, so check Rewind first). Idle is a positive whitelist — never inferred from
 // absence of other patterns.
 export function classifyTmuxLiveState(region: string): TmuxLiveState {
-  if (/Resume this session with:/i.test(region)) return "exited";
+  if (/Resume this session with:|Claude Code didn't start because this \w+ isn't trusted(?![\s\S]*Yes, I trust this)/i.test(region)) return "exited"; // or its trust question was answered No, under the dead dialog
   if (/-(?:ba)?sh:.*(?:No such file|command not found)/.test(region)) return "exited";
   // First-run setup: its theme list carries a ❯ cursor the idle rule reads as a composer (claudeOnboarding.ts).
   if (isClaudeOnboardingScreen(region)) return "onboarding";

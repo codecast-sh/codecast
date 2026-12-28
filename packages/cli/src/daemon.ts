@@ -818,7 +818,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
   const run = (async (): Promise<string | null> => {
     const owner = await svc.getConversationOwner(conversationId).catch(() => null);
     if (owner && owner !== deviceId()) return null;
-    const { folderCantTravel, localFolderFor, peerTransferReporter, syncFolderFromPeer } = await import("./folderSync.js");
+    const { directLink, folderCantTravel, localFolderFor, peerTransferReporter, remakeOwnTempFolder, syncFolderFromPeer } = await import("./folderSync.js");
     const dest = localFolderFor(recorded, home);
     const reporter = () => {
       const startedAt = Date.now();
@@ -829,6 +829,8 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
       folderFetchFailures.clear(key);
       return dest;
     }
+    const remade = await remakeOwnTempFolder(recorded, () => svc.getProjectInfo(conversationId), log);
+    if (remade) return remade;
     const refused = await folderCantTravel(recorded, home);
     if (refused) {
       folderFetchFailures.fail(key, refused);
@@ -841,10 +843,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
       cancelled: progress.cancelled,
       request: (opts) => svc.requestFolderExport(conversationId, deviceId(), recorded, opts),
       outcomes: (ids) => svc.folderExportOutcomes(ids),
-      direct: async () => {
-        const self = selfTailnet(await localTailnetAsync());
-        return self ? { self: { ip: self.ip, name: self.name } } : null;
-      },
+      direct: directLink,
       onAttempt: (a) => {
         if (!a.device_id) return;
         svc.recordPeerLink({ from_device_id: a.device_id, to_device_id: deviceId(), mode: a.mode, ok: a.ok, reason: a.reason, bytes: a.bytes })
@@ -24959,9 +24958,8 @@ export type StartedPaneState = "ready" | "booting" | "trust" | "fatal" | "gone";
 
 const STARTED_PANE_FATAL_ERRORS = [
   "cannot be launched inside another",
-  "command not found",
-  "No such file or directory",
-  "ENOENT",
+  "command not found", "No such file or directory", "ENOENT",
+  "Claude Code didn't start because this", // its trust question was answered No
 ];
 const TRUST_PROMPT_RE = /trust this folder|safety check|Is this a project/i;
 
@@ -27075,7 +27073,9 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             return false;
           }
-          if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) { await acceptTrustPrompt(tmuxSession); continue; }
+          // The folder question is answered here as on a new start: its "❯ No, exit" reads as a prompt below (ct-119546).
+          if (!parsePollMessage(content) && (isClaudeBypassWarning(paneContent, true)
+            || (agentType === "claude" && classifyTmuxLiveState(extractTmuxLiveRegion(paneContent)) === "trust"))) { await acceptTrustPrompt(tmuxSession); continue; }
           if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent, { enabled: readConfig()?.claude_account_copy_auto === true,
             sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix }, (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
           if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) throw new InputBlockedError("terminal is waiting for a human answer");
@@ -27155,7 +27155,8 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
         const warningPatterns = /⚠|recorded with model|weekly limit|Update available|Press enter to continue/;
         // Escape is Cancel on an open dialog, and a card answer is here to answer it.
         const answersOpenDialog = !!parsePollMessage(content) && !!parseInteractivePrompt(preInjectPane, true);
-        if (warningPatterns.test(preInjectPane) && !answersOpenDialog) {
+        // The trust dialog has a ⚠ row of its own when the folder declares hooks, and Escape there is "No, exit".
+        if (warningPatterns.test(preInjectPane) && !answersOpenDialog && classifyTmuxLiveState(extractTmuxLiveRegion(preInjectPane)) !== "trust") {
           if (!parsePollMessage(content)) await inputGuard(async () =>
             (await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-80"])).stdout)();
           logDelivery(`Clearing startup warnings for ${shortId} before injection`);
