@@ -1,5 +1,5 @@
 /**
- * Loopback routes that let the web's project picker see the local disk:
+ * Loopback routes that let the web's project picker see the disk of the machine it is on:
  *
  *   GET  /fs/dirs?path=<dir>   → the directories directly inside <dir>
  *   POST /fs/mkdir {path}      → create a project folder (and `git init` it)
@@ -14,7 +14,13 @@
  * server through get_terminal_endpoint discovery, which only ever resolves to
  * the daemon on the machine the browser is physically on — so "autocomplete
  * from the file system" is by construction the file system the session will
- * actually start in.
+ * actually start in, and nothing about a folder leaves the machine.
+ *
+ * A session routed at ANOTHER of the person's machines cannot be listed this
+ * way. The picker's two listings (/fs/dirs and /fs/find) then ask that machine
+ * through the `browse_folders` daemon command (browseCommand.ts), which answers
+ * the same JSON. Those folder names pass through the backend for up to a
+ * minute. Every other route here stays loopback only.
  *
  * `~` and `~/…` resolve against the daemon's home. Dot directories are only
  * listed when asked for by name (`showHidden`), the same rule a shell's tab
@@ -116,10 +122,18 @@ export function resolveBrowsePath(raw: string, home: string): string | null {
   return abs;
 }
 
+/** The items whose folder `keep` answers yes for, all of them without one. Before any cap, so what is left out takes no place. */
+export async function kept<T>(items: T[], folderOf: (item: T) => string, keep: ((folder: string) => Promise<boolean>) | undefined): Promise<T[]> {
+  if (!keep) return items;
+  const yes = await Promise.all(items.map((item) => keep(folderOf(item))));
+  return items.filter((_, i) => yes[i]);
+}
+
 export async function listDirectories(
   rawPath: string,
   showHidden: boolean,
   deps: BrowseDeps = defaultBrowseDeps,
+  keep?: (folder: string) => Promise<boolean>,
 ): Promise<DirListing | null> {
   const home = deps.home();
   const dir = resolveBrowsePath(rawPath, home);
@@ -132,9 +146,8 @@ export async function listDirectories(
   } catch {
     return { home, path: dir, exists: false, dirs: [] };
   }
-  const names = entries
-    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && (showHidden || !e.name.startsWith(".")))
-    .map((e) => e.name)
+  const shown = entries.filter((e) => (e.isDirectory() || e.isSymbolicLink()) && (showHidden || !e.name.startsWith("."))).map((e) => e.name);
+  const names = (await kept(shown, (name) => path.join(dir, name), keep))
     .sort((a, b) => a.localeCompare(b))
     .slice(0, MAX_ENTRIES);
 
