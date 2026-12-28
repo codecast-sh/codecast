@@ -16,7 +16,6 @@ import { useOwnersFromStore } from "./OwnersBadge";
 import { useInboxStore } from "../store/inboxStore";
 import { isConvexId } from "../lib/entityLinks";
 import { OverflowFace, PresenceFacepile } from "./PresenceFacepile";
-import { SharedQueue } from "./conversation/SharedQueue";
 import { ReaderFace } from "./conversation/ReadingMarks";
 import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
@@ -362,7 +361,7 @@ export const CollabComposer = memo(function CollabComposer({
     finally { setBusy(false); }
   }
 
-  async function handleSend(together = false, queue = false) {
+  async function handleSend(together = false) {
     // Together: one turn, my words and the others' live drafts each under
     // their author's name; the server checks each part against its draft.
     if (busy || ownersSideQuestion()) return;
@@ -375,11 +374,11 @@ export const CollabComposer = memo(function CollabComposer({
       // <user-message from="Name">, never an unknown-session relay.
       // A joint turn goes as typed: the server checks each part against its author's draft.
       const sent = together ? body : await expandMentions(body);
-      const res = await sendToSession({ to: convId, body: sent, direct: true, ...(together ? {} : { typed: mine }), ...(queue ? { queue: true } : {}) });
+      const res = await sendToSession({ to: convId, body: sent, direct: true, ...(together ? {} : { typed: mine }) });
       if (together) claimSent(candidates);
       setMessage("");
       setHintFailed(false);
-      setSentHint(res?.suggestion_id ? `Suggested to ${steeringName ?? owner}` : queue ? "Queued for when this turn ends" : res?.target_live === false
+      setSentHint(res?.suggestion_id ? `Suggested to ${steeringName ?? owner}` : res?.target_live === false
         ? "Sent — their session looks offline, they'll get it when back"
         : "Sent into the live session");
       setTimeout(() => setSentHint(null), 4000);
@@ -434,12 +433,6 @@ export const CollabComposer = memo(function CollabComposer({
       handleSend(true);
       return;
     }
-    // ⌘↵ queues for the end of the agent's turn, in the shared queue.
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && canSend) {
-      e.preventDefault();
-      handleSend(false, true);
-      return;
-    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (canSend) handleSend();
@@ -490,7 +483,6 @@ export const CollabComposer = memo(function CollabComposer({
 
   return (
     <div className="bg-sol-bg">
-      {isConvexId(conversation._id.toString()) && <SharedQueue conversationId={conversation._id.toString()} canSteerQueue={canSend} />}
       <TaggedWaiting conversationId={conversation._id.toString()} avatar={(r) => <Avatar name={r.grantee_name} image={r.grantee_image} />} />
       {canSend && <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={sendNow} />}
       <CollabPresenceBar

@@ -151,7 +151,6 @@ import { GhostDrafts } from "./conversation/GhostDrafts";
 import { ReplyStreamFeeder, ReplyStreamTail } from "./conversation/ReplyStreamTail";
 import { replyStreamHandedOff, replyStreamRowKey } from "../lib/replyStreamHandoff";
 import { useReplyStreamSlot } from "../hooks/useReplyStreamSlot";
-import { SharedQueue } from "./conversation/SharedQueue";
 import { ReaderFaces, ReadingMarks } from "./conversation/ReadingMarks";
 import { useStoppedHereRule } from "../hooks/useStoppedHereRule";
 import { firstDrawnIndex, showLocalNewRule } from "../lib/stoppedHere";
@@ -1189,7 +1188,7 @@ const ConversationViewInner = (
       return true;
     });
     for (const m of toAdd) if (m.content) said(m.content, m.timestamp);
-    // Server-side pending rows: every queued message, whichever device or CLI sent it
+    // Server-side pending rows: every waiting message, whichever device or CLI sent it
     // (serverPendingBubbles).
     toAdd.push(...serverPendingBubbles(serverPending, { seen, seenContent, local: toAdd, newestServerTs, atLiveTail: !hasMoreBelow, normalize: normalizePendingContent }));
     // Nothing of this transcript is in the window yet (a send made from another
@@ -5686,9 +5685,6 @@ const ConversationViewInner = (
                     here" for a share link guest with no face on the roster)
                     and who asks to send into it. Inside the composer, so they
                     sit on its background under the fade that dims the feed. */}
-                {composerPresenceEnabled(conversation) && (
-                  <SharedQueue conversationId={conversation._id.toString()} canSteerQueue />
-                )}
                 {composerPresenceEnabled(conversation) && (
                   <OwnerComposerPresence conversationId={conversation._id.toString()} showHere={!!conversation.share_token} onPopulate={(t) => populateInputRef.current?.(t)} />
                 )}

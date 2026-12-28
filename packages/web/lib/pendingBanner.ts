@@ -145,7 +145,7 @@ export function serverPendingBubbleVisible(
   return window.atLiveTail && window.newestServerTs < (pending.delivered_at ?? pending.created_at) + ECHO_SKEW_MS;
 }
 
-// The bubbles the timeline adds for server pending rows: every queued message,
+// The bubbles the timeline adds for server pending rows: every waiting message,
 // whichever device or CLI sent it, for every viewer. A row already on screen
 // (a synced message or a local optimistic copy, by client id or by content)
 // adds nothing, but two queued rows with the same text are two sends and both
@@ -166,9 +166,6 @@ export function serverPendingBubbles(
 ) {
   const bubbles = [];
   for (const row of serverBubbleRows(pending)) {
-    // Queued for the end of the turn: it shows in the shared queue above the
-    // composer, and becomes a bubble when the turn ends and it goes in.
-    if (row.status === "held") continue;
     // Another session's message enters the transcript when the session takes
     // it, like any turn; until then it is nothing for the reader to act on.
     if (row.status !== "delivered" && isSessionMessage(row.content)) continue;
@@ -202,7 +199,7 @@ export function serverPendingBubbles(
 // "Disconnected · Cancel" (and an auto-resume) after every delivered message.
 export function inFlightPending<T extends { status?: string; hold_reason?: string }>(pending: T | null | undefined): T | null {
   // No status: a viewer with only others' queued rows (no primary of their
-  // own). Held: waiting on purpose (the end of a turn), nothing to deliver yet.
+  // own). Held: waiting on purpose (Stop and send, until the turn has stopped), nothing to deliver yet.
   // Unconfirmed: typed in and never seen to arrive, so it waits for a person's
   // resend on its bubble; nothing is in flight to recover by resuming.
   if (!pending || !pending.status || pending.status === "delivered" || pending.status === "cancelled" || pending.status === "held") return null;

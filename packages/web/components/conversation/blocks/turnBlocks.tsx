@@ -31,7 +31,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
 import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
 import { startQueuedSessionNow, useCanStartQueuedNow } from "../../../hooks/useWorkQueue";
-import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
+import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, ordinal, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
 import { SentFileBlock, type SentFileData } from "../../tools/SentFileBlock";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
@@ -49,6 +49,7 @@ import type { MainLine } from "../../../lib/cleanThread";
 import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
+import { useT } from "../../../hooks/useI18n";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
 import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
@@ -184,6 +185,19 @@ function HostedStuckLine({ onRetry, sending, onCancel, cancelling }: { onRetry: 
       >
         {down ? "Back soon" : sending ? "Sending…" : "Try again"}
       </button>
+      <CancelPendingButton onClick={onCancel} disabled={cancelling} quiet />
+    </div>
+  );
+}
+
+/** A message on its way to the agent: "Sending", with Cancel. The dot holds still,
+ *  since a message can wait here for minutes and must not animate all that time. */
+function SendingLine({ indent, onCancel, cancelling }: { indent: string; onCancel: () => void; cancelling?: boolean }) {
+  const t = useT();
+  return (
+    <div className={`flex items-center flex-wrap gap-2 mt-2 ${indent} text-xs text-sol-text-muted`} data-testid="pending-message-sending">
+      <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 flex-shrink-0" />
+      <span>{t("Sending")}</span>
       <CancelPendingButton onClick={onCancel} disabled={cancelling} quiet />
     </div>
   );
@@ -332,7 +346,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     try {
       const status = await useInboxStore.getState().retryPendingMessage(conversationId, { ...pendingCancelRef(messageId, conversationPending), force: true });
       if (status === "pending") setHoldScreenOpen(false);
-      else toast.info(status === "delivered" || status === "injected" ? "This message has already reached the session" : "This message is no longer queued");
+      else toast.info(status === "delivered" || status === "injected" ? "This message has already reached the session" : "This message is no longer waiting");
     } catch (err) {
       captureException(err);
       toast.error(err instanceof Error ? err.message : "Failed to send message");
@@ -420,7 +434,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
         if (!status) throw new Error("The retry service is unavailable. Your message is still saved.");
         if (status !== "pending") {
           setRetryState("idle");
-          toast.info(status === "not_found" || status === "cancelled" ? "This message is no longer queued" : "This message has already reached the session");
+          toast.info(status === "not_found" || status === "cancelled" ? "This message is no longer waiting" : "This message has already reached the session");
           return;
         }
       }
@@ -756,7 +770,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       {bannerState === "waiting_to_start" && (
         <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
           <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
-          <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
+          <span><Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">Waiting to start{queuedPlace ? ` · ${ordinal(queuedPlace)}` : ""}</Link></span>
           {conversationId && canStartNow && (
             <button
               type="button"
@@ -771,17 +785,19 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
       )}
-      {/* A hosted conversation says its wait once, in the composer's status line. */}
+      {/* A cold launch or resume says it is starting; every other wait is just the
+          message on its way. A hosted conversation says its wait once, in the
+          composer's status line. */}
       {bannerState === "queued" && !hostedConversation && (
-        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-queued">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 animate-pulse flex-shrink-0" />
-          {/* Cold launch/resume genuinely "starts up"; an alive-but-parked session
-              (or one the daemon has claimed: "connected") is just being delivered to. */}
-          <span>{agentStatus === "starting" || agentStatus === "resuming"
-            ? "Starting up — your message will send once the session is ready"
-            : "Queued — delivering your message to the agent"}</span>
-          <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
-        </div>
+        agentStatus === "starting" || agentStatus === "resuming" ? (
+          <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-starting">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 animate-pulse flex-shrink-0" />
+            <span>Starting up — your message will send once the session is ready</span>
+            <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
+          </div>
+        ) : (
+          <SendingLine indent={indent} onCancel={handleCancelPending} cancelling={cancelState !== "idle"} />
+        )
       )}
       {bannerState === "stuck" && hostedConversation && (
         <HostedStuckLine

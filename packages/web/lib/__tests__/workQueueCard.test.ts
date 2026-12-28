@@ -40,7 +40,7 @@ describe("a queued session's card line", () => {
     expect(sessionCardLine({ row: row(), status: "killed", now: NOW, queuedPlace: 2 }).queuedPlace).toBeNull();
     expect(sessionCardLine({ row: row(), status: "stashed", now: NOW, queuedPlace: 2 }).queuedPlace).toBeNull();
     expect(sessionCardLine({ row: row(), status: "starting", now: NOW, queuedPlace: 2, live: { restarting: true } })).toMatchObject({ reason: "Restarting", queuedPlace: null });
-    expect(sessionCardLine({ row: row({ subagent_slot: "queued" }), status: "starting", now: NOW, queuedPlace: 2 })).toMatchObject({ reason: "Queued", queuedPlace: null });
+    expect(sessionCardLine({ row: row({ subagent_slot: "queued" }), status: "starting", now: NOW, queuedPlace: 2 })).toMatchObject({ reason: "Waiting to start", queuedPlace: null });
   });
 
   test("outranks Sending: its first message is held until a machine has room", () => {
