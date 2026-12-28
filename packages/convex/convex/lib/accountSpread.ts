@@ -3,7 +3,7 @@
 // sends them all to the same account: on 2026-12-28 nine machines sat on one
 // and spent its 5 hour window in half an hour. Here a machine counts who is
 // already on each account, moves still on their way included, and
-// rankForMachine (shared usageLimits.ts) orders the accounts by that.
+// rankForMachine (shared accountRank.ts) orders the accounts by that.
 import type { Doc } from "../_generated/dataModel";
 import { fleetAccount } from "../ccAccountsShared";
 
