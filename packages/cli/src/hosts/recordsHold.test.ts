@@ -62,6 +62,22 @@ test("the scripts set every setting, keep what Claude's settings held, and read 
   } finally { h.done(); }
 });
 
+test("Claude's settings are never opened to other users: an old file keeps its mode, a new one is the owner's alone", () => {
+  for (const before of [0o600, 0o640, null]) {
+    const h = fakeHost(CAST);
+    try {
+      const file = path.join(h.home, ".claude", "settings.json");
+      if (before !== null) {
+        fs.mkdirSync(path.dirname(file));
+        fs.writeFileSync(file, "{}");
+        fs.chmodSync(file, before);
+      }
+      h.run(recordsHoldScript("records"));
+      expect(fs.statSync(file).mode & 0o777).toBe(before ?? 0o600);
+    } finally { h.done(); }
+  }
+});
+
 test("a host whose cast is too old is refused by name", () => {
   const h = fakeHost(CAST.replace("1.1.770", "1.1.700"));
   try {
