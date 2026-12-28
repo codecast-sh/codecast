@@ -1,8 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { recordDeployMarker, report } from "./deploys";
 import { SEND_HOLD_MAX_MS } from "./deploySendHold";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // One send at a time per target (deploySendHold.ts). The case it comes from: a production auto-deploy was in Send on
 // one Mac when a GitHub Deploy run of production went live, which closed it as superseded while its Send ran on; the

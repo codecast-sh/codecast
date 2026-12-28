@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { CAUSE_WINDOW, LINE_CARD_GATE_NODE, LINE_RUNS_PER_RUNNER, MAX_STARTS_PER_SWEEP, claimSlot, lineCandidates, lineLoadFor, lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
 import { HEAD_OF_PEOPLE_HANDLE } from "@codecast/shared/contracts/orgLead";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures } from "./orgLine.testkit";
+import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures, takeNow } from "./orgLine.testkit";
+
+beforeEach(takeNow);
 
 // the-line.md LE6: which causes the line admits, in what order, and on which runner.
 
@@ -210,15 +212,9 @@ describe("orgLine admission (LE6)", () => {
   });
 
   describe("a pool of machines that offer the role's checkout", () => {
-    // The starts here read the real clock, and the fixtures' NOW was taken when
-    // orgLine.testkit first loaded, which in one bun process over the whole
-    // suite can be minutes earlier: past the 2 minute window the hosts'
-    // last_seen: NOW would read as offline. Run them at NOW.
-    beforeEach(() => setSystemTime(new Date(NOW)));
-    afterEach(() => setSystemTime());
     const ORIGIN = normalizeGitOrigin("git@github.com:Acme/Growth.git")!;
     // The laptop holds the role's folder (/srv/growth) inside the repository at /srv.
-    const laptop = { _id: "devices_laptop", user_id: HOST, device_id: "dev-laptop", last_seen: NOW, git_plane: [{ root: "/srv", origin: "git@github.com:Acme/Growth.git", origin_ok: true }] };
+    const laptop = () => ({ _id: "devices_laptop", user_id: HOST, device_id: "dev-laptop", last_seen: NOW, git_plane: [{ root: "/srv", origin: "git@github.com:Acme/Growth.git", origin_ok: true }] });
     const host = (id: string, runs: number, over: Record<string, any> = {}) => ({ _id: `devices_${id}`, user_id: HOST, device_id: id, last_seen: NOW, line_slots: [{ root: `/home/ubuntu/${id}`, origin: ORIGIN, runs }], ...over });
 
     test("a pass reads each pool machine's runs once for every key that names it, and counts its claims without reading again", async () => {
@@ -226,7 +222,7 @@ describe("orgLine admission (LE6)", () => {
       // same five machines and their tasks, and hit the 100 MB read cap at ~200 running runs.
       const { ctx, tables } = fixtures({
         role: caps(),
-        extra: { devices: [laptop, host("h1", 4), host("h2", 4)], workflow_runs: working(3, { runner_device: "h1", project_path: "/home/ubuntu/h1/growth" }) },
+        extra: { devices: [laptop(), host("h1", 4), host("h2", 4)], workflow_runs: working(3, { runner_device: "h1", project_path: "/home/ubuntu/h1/growth" }) },
       });
       const role = tables.org_roles[0];
       let runReads = 0;
@@ -254,7 +250,7 @@ describe("orgLine admission (LE6)", () => {
         extra: {
           initiatives,
           tasks: causes(8),
-          devices: [laptop, host("h1", 2), host("h2", 3), host("h3", 5, { last_seen: NOW - 3_600_000 })],
+          devices: [laptop(), host("h1", 2), host("h2", 3), host("h3", 5, { last_seen: NOW - 3_600_000 })],
           // The laptop's own runs fill its cap, and hold nothing on the pool.
           workflow_runs: working(LINE_RUNS_PER_RUNNER, { runner_device: "dev-laptop" }),
         },
@@ -281,7 +277,7 @@ describe("orgLine admission (LE6)", () => {
       const queuedThere = { _id: "workflow_runs_q1", user_id: HOST, status: "failed", org_role_id: ROLE, task_id: "tasks_q1", runner_device: "h1", project_path: "/home/ubuntu/h1/growth", current_node_id: "review", fail_reason: "hand could not start", node_statuses: [{ node_id: "review", status: "failed" }], resume_queued: { at: "review", by: HOST, since: NOW - 2_000 } };
       const { ctx, tables } = fixtures({
         role: caps({ hands_per_day: 100 }),
-        extra: { initiatives, tasks: [...causes(4), cause({ _id: "tasks_q1", short_id: "ct-q1", status: "in_review" })], devices: [laptop, host("h1", 3, { line_hold: held }), host("h2", 2)], workflow_runs: [queuedThere] },
+        extra: { initiatives, tasks: [...causes(4), cause({ _id: "tasks_q1", short_id: "ct-q1", status: "in_review" })], devices: [laptop(), host("h1", 3, { line_hold: held }), host("h2", 2)], workflow_runs: [queuedThere] },
       });
       const res = await sweepCore(ctx, NOW);
       expect(res.resumed ?? []).toEqual([]);
@@ -301,7 +297,7 @@ describe("orgLine admission (LE6)", () => {
       const setup = (over: Record<string, any>) =>
         fixtures({
           role: caps({ hands_per_day: 100 }),
-          extra: { initiatives, tasks: [...causes(2), cause({ _id: "tasks_q1", short_id: "ct-q1", status: "in_review" })], devices: [laptop, host("h1", 2)], workflow_runs: [{ ...queuedRun }], live_flows: [flow(over)] },
+          extra: { initiatives, tasks: [...causes(2), cause({ _id: "tasks_q1", short_id: "ct-q1", status: "in_review" })], devices: [laptop(), host("h1", 2)], workflow_runs: [{ ...queuedRun }], live_flows: [flow(over)] },
         });
       const held = setup({ hold: { why: "eval_proofs spent", until: NOW + 3_600_000, by: "jx7hand", at: NOW - 60_000 } });
       const res = await sweepCore(held.ctx, NOW);
@@ -324,7 +320,7 @@ describe("orgLine admission (LE6)", () => {
         extra: {
           initiatives,
           tasks: [...causes(3), cause({ _id: "tasks_q1", short_id: "ct-q1", status: "in_review", execution_status: "blocked" }), cause({ _id: "tasks_q2", short_id: "ct-q2", status: "in_review" })],
-          devices: [laptop, host("h1", 2), host("h2", 1)],
+          devices: [laptop(), host("h1", 2), host("h2", 1)],
           workflow_runs: [queued("q2", "h2", NOW - 1_000), queued("q1", "h1", NOW - 2_000), ...working(1, { runner_device: "h2", project_path: "/home/ubuntu/h2/growth" })],
         },
       });
@@ -358,7 +354,7 @@ describe("orgLine admission (LE6)", () => {
         extra: {
           initiatives,
           tasks: [...causes(2), cause({ _id: "tasks_hand", short_id: "ct-hand", status: "open" })],
-          devices: [laptop, host("h1", 2), host("h2", 1)],
+          devices: [laptop(), host("h1", 2), host("h2", 1)],
           workflow_runs: [{ ...byHand }, ...working(1, { runner_device: "h2", project_path: "/home/ubuntu/h2/growth" })],
         },
       });
@@ -378,7 +374,7 @@ describe("orgLine admission (LE6)", () => {
     test("a planned start checks again what moved since the plan: the task, the role's hands, the host's slot", async () => {
       const { ctx, tables } = fixtures({
         role: caps({ hands_per_day: 100 }),
-        extra: { initiatives, tasks: causes(4), devices: [laptop, host("h1", 2)] },
+        extra: { initiatives, tasks: causes(4), devices: [laptop(), host("h1", 2)] },
       });
       // A role whose line names a retired flow (Quick) is never planned, so it takes no start from the roles after it.
       tables.org_roles[0].line_workflow_slug = "quick-change";
@@ -419,7 +415,7 @@ describe("orgLine admission (LE6)", () => {
     };
 
     test("a detached run started by hand goes to the pool host with the most free slots, in its checkout", async () => {
-      const { tables, run } = await handStart([laptop, host("h1", 1), host("h2", 2)]);
+      const { tables, run } = await handStart([laptop(), host("h1", 1), host("h2", 2)]);
       const out = await run("ct-c0");
       expect(out).toMatchObject({ runner_device: "h2" });
       const started = tables.workflow_runs.find((r) => r._id === out.run_id)!;
@@ -429,7 +425,7 @@ describe("orgLine admission (LE6)", () => {
     });
 
     test("with the pool full, a run started by hand starts nothing and the problem waits in the queue for the sweep", async () => {
-      const { ctx, tables, run } = await handStart([laptop, host("h1", 1)], working(1, { runner_device: "h1" }));
+      const { ctx, tables, run } = await handStart([laptop(), host("h1", 1)], working(1, { runner_device: "h1" }));
       const out = await run("ct-c0");
       expect(out.run_id).toBeNull();
       expect(out.queued).toBe("1 run is working on @growth's machines, so ct-c0 is back in the line's queue; @growth's sweep starts it in rank order when a run finishes.");
@@ -445,7 +441,7 @@ describe("orgLine admission (LE6)", () => {
 
     // cast flow run --device (ct-98920): a machine named outright takes the whole run, in its checkout, past the pool.
     test("a run placed on a named machine goes there with its change, never to the pool; an offline one is refused", async () => {
-      const { tables, ctx } = await handStart([laptop, host("h1", 1), host("box", 0, { cli_version: "1.1.255", git_plane: [{ root: "/home/me/growth", origin: "https://github.com/acme/growth", origin_ok: true }], line_slots: [] })]);
+      const { tables, ctx } = await handStart([laptop(), host("h1", 1), host("box", 0, { cli_version: "1.1.255", git_plane: [{ root: "/home/me/growth", origin: "https://github.com/acme/growth", origin_ok: true }], line_slots: [] })]);
       const { createFromCli } = await import("./workflow_runs");
       const change = { source: "session", branch: "codecast/line-ct-c0", worktree: "line-ct-c0", tip: "abc", base: "abc", paths: ["a.ts"], shared: [], held: [], pushed: true };
       const placed = (device: string) => (createFromCli as any)._handler(ctx, { api_token: TOKEN, workflow_name: "line", task_id: "ct-c0", project_path: "/Users/me/growth", detach: true, run_on_device: "dev-laptop", place_device: device, place_origin: "git@github.com:Acme/Growth.git", placed_change: change });
@@ -460,10 +456,10 @@ describe("orgLine admission (LE6)", () => {
 
     test("Start a fix on the web takes the same admission", async () => {
       const { startLineCauseCore } = await import("./lineCause");
-      const free = await handStart([laptop, host("h1", 1)]);
+      const free = await handStart([laptop(), host("h1", 1)]);
       expect(await startLineCauseCore(free.ctx, HOST as any, "tasks_c0" as any)).toMatchObject({ role_handle: "growth" });
       expect(free.tables.workflow_runs.find((r) => r.task_id === "tasks_c0" && r.status === "pending")).toMatchObject({ runner_device: "h1", project_path: "/home/ubuntu/h1/growth" });
-      const full = await handStart([laptop, host("h1", 1)], working(1, { runner_device: "h1" }));
+      const full = await handStart([laptop(), host("h1", 1)], working(1, { runner_device: "h1" }));
       const out = await startLineCauseCore(full.ctx, HOST as any, "tasks_c1" as any);
       expect(out).toMatchObject({ run_id: null, queued: expect.stringContaining("ct-c1 is back in the line's queue") });
       expect(full.tables.tasks.find((t) => t._id === "tasks_c1")!.status).toBe("open");
@@ -471,7 +467,7 @@ describe("orgLine admission (LE6)", () => {
 
     test("cast line requeue puts a failed problem back for the sweep; a live, closed or trial problem is refused", async () => {
       const { requeueCore } = await import("./orgLine");
-      const { ctx, tables } = await handStart([laptop, host("h1", 2)]);
+      const { ctx, tables } = await handStart([laptop(), host("h1", 2)]);
       expect(await requeueCore(ctx, HOST as any, "ct-c0", NOW)).toEqual({ task: "ct-c0", queued: "ct-c0 is back in the line's queue; @growth's sweep starts it in rank order." });
       const t = tables.tasks.find((r) => r._id === "tasks_c0")!;
       expect([t.status, t.workflow_run_id, t.execution_status]).toEqual(["open", undefined, undefined]);
@@ -486,7 +482,7 @@ describe("orgLine admission (LE6)", () => {
     });
 
     test("a pool whose hosts offer no runs right now makes the run wait, never the runner's own machine", async () => {
-      const { ctx, tables } = fixtures({ role: caps({ hands_per_day: 100 }), extra: { initiatives, tasks: causes(3), devices: [laptop, host("h1", 0), host("h2", 0)] } });
+      const { ctx, tables } = fixtures({ role: caps({ hands_per_day: 100 }), extra: { initiatives, tasks: causes(3), devices: [laptop(), host("h1", 0), host("h2", 0)] } });
       expect((await sweepCore(ctx, NOW)).started).toHaveLength(0);
       expect(tables.workflow_runs).toHaveLength(0);
     });
@@ -524,31 +520,31 @@ describe("orgLine admission (LE6)", () => {
       });
 
       test("is no slot of the pool: the runner's own hosts all lacking it, the run takes the team's", async () => {
-        const { tables, run } = await start([laptop, host("h1", 2, signedOut), mateHost("m1", 1)]);
+        const { tables, run } = await start([laptop(), host("h1", 2, signedOut), mateHost("m1", 1)]);
         const out = await run();
         expect(out).toMatchObject({ runner_device: "m1" });
         expect(tables.workflow_runs.find((r) => r._id === out.run_id)).toMatchObject({ runner_device: "m1", user_id: MATE, project_path: "/home/ubuntu/m1/growth" });
         // A host that can start it keeps the run on the runner's own pool.
-        const ok = await start([laptop, host("h1", 2), mateHost("m1", 1)]);
+        const ok = await start([laptop(), host("h1", 2), mateHost("m1", 1)]);
         expect(await ok.run()).toMatchObject({ runner_device: "h1" });
       });
 
       test("a teammate's hand start from a machine without it goes to the pool, or is refused naming the machine and the sign-in", async () => {
         const mateBox = { _id: "devices_mate_box", user_id: MATE, device_id: "dev-mate", label: "union-shared", last_seen: NOW, ...signedOut };
-        const pooled = await start([laptop, host("h1", 1), mateBox], { as: "mate" });
+        const pooled = await start([laptop(), host("h1", 1), mateBox], { as: "mate" });
         const out = await pooled.run();
         expect(out).toMatchObject({ runner_device: "h1" });
         expect(pooled.tables.daemon_commands.at(-1)!.target_device_id).toBe("h1");
         // A box that can run every agent keeps a teammate's own start, as before.
-        const fit = await start([laptop, host("h1", 1), { ...mateBox, cloud_agent_blocks: [] }], { as: "mate" });
+        const fit = await start([laptop(), host("h1", 1), { ...mateBox, cloud_agent_blocks: [] }], { as: "mate" });
         const kept = await fit.run();
         expect(kept.runner_device).toBeUndefined();
         expect(fit.tables.daemon_commands.at(-1)!.target_device_id).toBe("dev-mate");
         // A box an operator holds from line runs takes no line run started on it either.
-        const held = await start([laptop, host("h1", 1), { ...mateBox, cloud_agent_blocks: [], line_hold: { why: "no Codex for the Review hand", at: NOW - 1_000 } }], { as: "mate" });
+        const held = await start([laptop(), host("h1", 1), { ...mateBox, cloud_agent_blocks: [], line_hold: { why: "no Codex for the Review hand", at: NOW - 1_000 } }], { as: "mate" });
         expect(await held.run()).toMatchObject({ runner_device: "h1" });
         // No line machine can take it: nothing starts, and the error says where and what is missing.
-        const none = await start([laptop, host("h1", 1, signedOut), mateBox], { as: "mate" });
+        const none = await start([laptop(), host("h1", 1, signedOut), mateBox], { as: "mate" });
         await expect(none.run()).rejects.toThrow("ct-c0 did not start: no line machine can run line now: h1 has no Codex sign-in (`codex login` there). It needs a line machine because union-shared has no Codex sign-in, which line needs (`codex login` there).");
         expect(none.tables.daemon_commands).toHaveLength(0);
       });
@@ -573,16 +569,16 @@ describe("orgLine admission (LE6)", () => {
         });
 
         test("a run of any flow it asks for goes to the line's pool, and stays on it again once it is signed back in", async () => {
-          const out = await (await start([laptop, host("h1", 1), box(noClaude)], { as: "mate", flow: "onefix" })).run();
+          const out = await (await start([laptop(), host("h1", 1), box(noClaude)], { as: "mate", flow: "onefix" })).run();
           expect(out).toMatchObject({ runner_device: "h1" });
-          const back = await start([laptop, host("h1", 1), box(signedIn)], { as: "mate", flow: "onefix" });
+          const back = await start([laptop(), host("h1", 1), box(signedIn)], { as: "mate", flow: "onefix" });
           expect((await back.run()).runner_device).toBeUndefined();
           expect(back.tables.daemon_commands.at(-1)!.target_device_id).toBe("dev-mate");
         });
 
         test("is no slot of the pool, and with no machine left the start is refused naming the sign-in", async () => {
-          expect(await (await start([laptop, host("h1", 2, noClaude), mateHost("m1", 1)])).run()).toMatchObject({ runner_device: "m1" });
-          const none = await start([laptop, host("h1", 1, noClaude), box(noClaude)], { as: "mate", flow: "onefix" });
+          expect(await (await start([laptop(), host("h1", 2, noClaude), mateHost("m1", 1)])).run()).toMatchObject({ runner_device: "m1" });
+          const none = await start([laptop(), host("h1", 1, noClaude), box(noClaude)], { as: "mate", flow: "onefix" });
           await expect(none.run()).rejects.toThrow("ct-c0 did not start: no line machine can run onefix now: h1 has no Claude sign-in (`claude auth login` there). It needs a line machine because 6962 has no Claude sign-in, which onefix needs (`claude auth login` there).");
           expect(none.tables.daemon_commands).toHaveLength(0);
         });
@@ -592,7 +588,7 @@ describe("orgLine admission (LE6)", () => {
     // A role seated on an account with no line machine (Union's @agent-quality on Jason's laptop, sd-2541): its runs
     // take the team's pool and run as the host's account, while the seat's person keeps their cards.
     describe("a seat whose account offers no machine for the checkout", () => {
-      const seatLaptop = { ...laptop, _id: "devices_mate_laptop", user_id: MATE, device_id: "dev-mate" };
+      const seatLaptop = () => ({ ...laptop(), _id: "devices_mate_laptop", user_id: MATE, device_id: "dev-mate" });
       const seated = (devices: any[]) => {
         const f = fixtures({ role: { ...caps({ hands_per_day: 100 }), reports_to: { kind: "user", user_id: MATE } }, extra: { initiatives, tasks: causes(3), devices, session_owners: [] } });
         f.tables.conversations.find((c) => c._id === STANDING)!.user_id = MATE;
@@ -603,7 +599,7 @@ describe("orgLine admission (LE6)", () => {
       const as = (db: any, user: string) => ({ db, scheduler, auth: { getUserIdentity: async () => ({ subject: `${user}|session` }) } }) as any;
 
       test("takes free slots in the team's pool, runs as the host's account, and the seat's person owns the run", async () => {
-        const { ctx, tables } = seated([seatLaptop, host("h1", 2)]);
+        const { ctx, tables } = seated([seatLaptop(), host("h1", 2)]);
         const res = await sweepCore(ctx, NOW);
         expect(res.started.map((s) => s.place)).toEqual([
           { device: "h1", user: HOST, project_path: "/home/ubuntu/h1/growth" },
@@ -623,7 +619,7 @@ describe("orgLine admission (LE6)", () => {
       });
 
       test("under session_owners the run is the role's start, and no person owns it", async () => {
-        const { ctx, tables } = seated([seatLaptop, host("h1", 2)]);
+        const { ctx, tables } = seated([seatLaptop(), host("h1", 2)]);
         tables.teams[0].features = { ...tables.teams[0].features, session_owners: true };
         await sweepCore(ctx, NOW);
         expect(tables.workflow_runs.length).toBeGreaterThan(0);
@@ -634,7 +630,7 @@ describe("orgLine admission (LE6)", () => {
       });
 
       test("keeps its own pool when its account offers one, and waits there rather than spilling onto the team's", async () => {
-        const { ctx, tables } = seated([seatLaptop, host("m1", 1, { user_id: MATE }), host("h1", 4)]);
+        const { ctx, tables } = seated([seatLaptop(), host("m1", 1, { user_id: MATE }), host("h1", 4)]);
         const res = await sweepCore(ctx, NOW);
         expect(res.started.map((s) => s.place)).toEqual([{ device: "m1", user: MATE, project_path: "/home/ubuntu/m1/growth" }]);
         expect(tables.workflow_runs[0]).toMatchObject({ user_id: MATE, runner_device: "m1" });
@@ -644,7 +640,7 @@ describe("orgLine admission (LE6)", () => {
 
       test("runs on the seat's own machine when the team has no pool for the checkout", async () => {
         const otherRepo = host("h1", 4, { line_slots: [{ root: "/home/ubuntu/h1", origin: normalizeGitOrigin("git@github.com:Acme/Other.git"), runs: 4 }] });
-        for (const devices of [[seatLaptop], [seatLaptop, otherRepo], [seatLaptop, host("h2", 4, { last_seen: NOW - 3_600_000 })]]) {
+        for (const devices of [[seatLaptop()], [seatLaptop(), otherRepo], [seatLaptop(), host("h2", 4, { last_seen: NOW - 3_600_000 })]]) {
           const { ctx, tables } = seated(devices);
           expect((await sweepCore(ctx, NOW)).started).toHaveLength(3);
           expect(tables.workflow_runs.every((r) => r.user_id === MATE && !r.runner_device && r.project_path === "/srv/growth")).toBe(true);
@@ -673,15 +669,15 @@ describe("orgLine admission (LE6)", () => {
           const asked = (id: string) => tables.session_decisions.find((d) => d._id === id)!.asked_user_ids.map(String).sort();
           return { people: routed.people.map(String).sort(), ladder: routed.ladder.hops.map((h) => String(h.role_id)), station: asked(fromStation.id), run: asked(fromRun.id) };
         };
-        const own = await cardsOf([seatLaptop], MATE, undefined);
-        const pooled = await cardsOf([seatLaptop, host("h1", 2)], HOST, "h1");
+        const own = await cardsOf([seatLaptop()], MATE, undefined);
+        const pooled = await cardsOf([seatLaptop(), host("h1", 2)], HOST, "h1");
         expect(own).toEqual({ people: [MATE], ladder: [ROLE], station: [MATE], run: [MATE] });
         expect(pooled).toEqual(own);
       });
 
       test("only the host account driving that run may ask through the role's standing session", async () => {
         const { askCore } = await import("./sessionDecisions");
-        const { db, tables } = seated([seatLaptop, host("h1", 2)]);
+        const { db, tables } = seated([seatLaptop(), host("h1", 2)]);
         await sweepCore({ db } as any, NOW);
         const ask = (userId: string, workflow_run_id?: string) => askCore({ db, scheduler } as any, { userId: userId as any }, { session_id: "standing", question: "Q?", options: [{ label: "A" }, { label: "B" }], ...(workflow_run_id ? { workflow_run_id: workflow_run_id as any } : {}) });
         expect(await ask(HOST)).toEqual({ error: "Unauthorized: not your session" });
@@ -693,7 +689,7 @@ describe("orgLine admission (LE6)", () => {
 
       test("the seat's person and the host account both answer for the run: cancel, resume, ask again", async () => {
         const { ownsRun } = await import("./workflow_runs");
-        const { ctx, tables } = seated([seatLaptop, host("h1", 2)]);
+        const { ctx, tables } = seated([seatLaptop(), host("h1", 2)]);
         await sweepCore(ctx, NOW);
         const run = tables.workflow_runs[0];
         expect([await ownsRun(ctx, HOST as any, run), await ownsRun(ctx, MATE as any, run), await ownsRun(ctx, "users_stranger" as any, run)]).toEqual([true, true, false]);
@@ -701,7 +697,7 @@ describe("orgLine admission (LE6)", () => {
 
       test("a resume the seat's person asks for is queued for the host's daemon, on the run's machine", async () => {
         const { resumeRunAt } = await import("./workflow_runs");
-        const { ctx, tables } = seated([seatLaptop, host("h1", 2)]);
+        const { ctx, tables } = seated([seatLaptop(), host("h1", 2)]);
         await sweepCore(ctx, NOW);
         const run = tables.workflow_runs[0];
         run.status = "failed";
@@ -712,7 +708,7 @@ describe("orgLine admission (LE6)", () => {
     });
 
     test("with no online host offering the checkout, the run stays on the runner's own machine and cap", async () => {
-      for (const devices of [[laptop], [laptop, host("h1", 4, { line_slots: [] })], [laptop, host("h1", 4, { last_seen: NOW - 3_600_000 })], [{ ...laptop, git_plane: [] }, host("h1", 4)]]) {
+      for (const devices of [[laptop()], [laptop(), host("h1", 4, { line_slots: [] })], [laptop(), host("h1", 4, { last_seen: NOW - 3_600_000 })], [{ ...laptop(), git_plane: [] }, host("h1", 4)]]) {
         const { ctx, tables } = fixtures({ role: caps({ hands_per_day: 100 }), extra: { initiatives, tasks: causes(3), devices } });
         expect((await sweepCore(ctx, NOW)).started).toHaveLength(3);
         expect(tables.workflow_runs.every((r) => !r.runner_device && r.project_path === "/srv/growth")).toBe(true);
