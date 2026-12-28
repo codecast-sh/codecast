@@ -1,8 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { publish, request } from "./deployTargets";
 import { report } from "./deploys";
 import { machineStoppedSend, sweepUnclaimedSends, UNCLAIMED_MS } from "./deploySenders";
-import { ME, NOW, REPO, TEAM, TOKEN, ctxFor, pushMain, seed } from "./deployTargets.testkit";
+import { ME, NOW, REPO, TEAM, TOKEN, ctxFor, pushMain, seed, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // A send its machine cannot take goes to the target's standby machine, the same dp-N, instead of failing: Union's
 // production sends failed ten times in a day on one busy Mac (dp-5914 to dp-6201) and once sat two hours on a runner
