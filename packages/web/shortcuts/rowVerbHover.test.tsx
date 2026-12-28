@@ -457,13 +457,15 @@ test("the header's session menu holds rename for its conversation, and closes on
   }
 });
 
-test("a teammate's menu (a row's, or the header's): triage chords do nothing, copy link targets that session", async () => {
+test("a teammate's menu (a row's, or the header's): triage chords do nothing, copy link and pin target that session", async () => {
   await openMenu(["theirs"], { foreign: true });
   pressClose();
-  dispatch("session.pin");
+  dispatch("session.stash");
   expect(calls).toEqual([]);
   expect(rowVerbIds("lead")).toEqual([]);
   expect(rowVerbIds("lead", { foreignOk: true })).toEqual(["theirs"]);
+  dispatch("session.pin");
+  expect(calls).toEqual(["pin:theirs"]);
   await closeMenu();
   const host = createRoot(document.createElement("div"));
   await act(async () => { host.render(<MenuTarget ids={["theirs"]} foreign />); });

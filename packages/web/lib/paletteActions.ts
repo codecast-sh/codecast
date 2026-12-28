@@ -2,11 +2,11 @@ import { isArtifactDocType } from "@codecast/shared/artifacts";
 import type { ComponentType } from "react";
 import { DEFAULT_IDENTITY_PREFS, sessionIdentity, type IdentityPrefs } from "./sessionIdentity";
 import { cleanTitle } from "./conversationProcessor";
-import { Archive, ArrowRightLeft, ArrowUp, Bot, CheckCircle2, CircleDot, Clock, Copy, CornerDownRight, Cpu, FolderKanban, ExternalLink, SunDim, FileText, Folder, Forward, GitBranch, Link, Moon, Pencil, Pin, PinOff, Play, RefreshCw, Square, Star, Tag, Trash2, User, CalendarDays, Plus, Smile, MessageSquare, Headphones, ArrowRight, Hourglass, Link2, X } from "lucide-react";
+import { Archive, ArrowRightLeft, Bell, ListRestart, MailOpen, Smartphone, Target, Users, ArrowUp, Bot, CheckCircle2, CircleDot, Clock, Copy, CornerDownRight, Cpu, FolderKanban, ExternalLink, SunDim, FileText, Folder, Forward, GitBranch, Link, Moon, Pencil, Pin, PinOff, Play, RefreshCw, Square, Star, Tag, Trash2, User, CalendarDays, Plus, Smile, MessageSquare, Headphones, ArrowRight, Hourglass, Link2, X } from "lucide-react";
 import { getShortcutsForAction, inputGuardBypass, isEditableTarget, matchShortcut, type ShortcutAction } from "../shortcuts/registry";
 import { canControlModel } from "./modelSwitch";
 import { canMoveSessionToMachine, sessionMoveVerbs } from "./sessionControl";
-import { isForeignSession } from "./liveEntities";
+import { sessionVerbAccess } from "./sessionVerbAccess";
 import { isSessionKilled, isSessionSetAside } from "./sessionRetirement";
 import { isTriggerEditable } from "./triggerEditable";
 import { isOrgObjectKind, objectHref, personRefOf } from "./entityLinks";
@@ -57,8 +57,9 @@ function isPersonified(target: { _id: string; character_avatar?: string | null; 
   return sessionIdentity(target as never).kind !== "plain";
 }
 
-/** `prefs` are the viewer's: with characters off no verb gives a session one. */
-export function paletteActions(type: PaletteTargetType | null, targets: any[], userId?: string, chatOn = false, prefs: IdentityPrefs = DEFAULT_IDENTITY_PREFS): PaletteAction[] {
+/** `prefs` are the viewer's: with characters off no verb gives a session one. `sidebarPinned` says whether a session
+ *  outside the viewer's inbox is pinned to their sidebar (lib/sessionPins). */
+export function paletteActions(type: PaletteTargetType | null, targets: any[], userId?: string, chatOn = false, prefs: IdentityPrefs = DEFAULT_IDENTITY_PREFS, sidebarPinned: (id: string) => boolean = () => false): PaletteAction[] {
   const target = targets[0];
   if (!type || !target) return [];
   // A decision selection's verbs are DecisionPalette's own.
@@ -89,8 +90,11 @@ export function paletteActions(type: PaletteTargetType | null, targets: any[], u
     ...(chatOn ? [row("forward", "Send to chat…", Forward, "h")] : []),
   ] : [];
   if (type === "session") {
-    const own = !target.authorName && !!userId && !isForeignSession(target, target, userId);
-    if (!own) return common;
+    // A selection offers what every session in it allows.
+    const access = targets.map((t) => sessionVerbAccess(t, t, userId));
+    const own = access.every((a) => a.triage);
+    const control = access.every((a) => a.control);
+    if (!access.every((a) => a.annotate)) return common;
     // Verbs that read one conversation (agent, model, rename, parent, branch,
     // files) only show for one row; the rest act on every target.
     const n = targets.length;
@@ -100,37 +104,51 @@ export function paletteActions(type: PaletteTargetType | null, targets: any[], u
     const verbs = sessionMoveVerbs(target.agent_type, target.session_id, target.model);
     const noun = "session";
     const nouns = "sessions";
+    const pinned = own ? !!target.is_pinned : sidebarPinned(target._id);
     return [
-      ...(single ? [
+      ...(single && control ? [
         ...(verbs.includes("switch") ? [row("agent_switch", "Switch agent…", Bot, "a")] : []),
         ...(verbs.includes("fork") ? [row("agent_fork", `Fork ${noun} as…`, GitBranch, "f")] : []),
         ...(verbs.includes("handoff") ? [row("agent_handoff", "Hand off to…", ArrowRightLeft, "t")] : []),
         ...(canControlModel(target.agent_type, target.session_id, target.model) ? [row("model", "Change model & effort…", Cpu, "m")] : []),
-        row("rename", `Rename ${noun}…`, Pencil, "r", "session.rename"),
       ] : []),
+      // The name is shared by everyone who works with the session, so a teammate may change it too.
+      ...(single ? [row("rename", `Rename ${noun}…`, Pencil, "r", "session.rename")] : []),
       // Personifying is opt in, so the verb names what it does for a row that
       // has no character yet (session-characters.md S2).
-      ...(prefs.characters ? [row("character", isPersonified(target) ? many("Change character…", `Change character for # ${nouns}…`) : many("Give it a character…", `Give # ${nouns} characters…`), Smile, "y")] : []),
-      row("session_pin", target.is_pinned ? many(`Unpin ${noun}`, `Unpin # ${nouns}`) : many(`Pin ${noun}`, `Pin # ${nouns}`), target.is_pinned ? PinOff : Pin, "p", "session.pin"),
-      row("session_favorite", target.is_favorite ? many("Remove from favorites", "Remove # from favorites") : many("Add to favorites", "Add # to favorites"), Star, "v", "conv.favorite"),
+      ...(control && prefs.characters ? [row("character", isPersonified(target) ? many("Change character…", `Change character for # ${nouns}…`) : many("Give it a character…", `Give # ${nouns} characters…`), Smile, "y")] : []),
+      row("session_pin", pinned ? many(`Unpin ${noun}`, `Unpin # ${nouns}`) : many(`Pin ${noun}`, `Pin # ${nouns}`), pinned ? PinOff : Pin, "p", "session.pin"),
+      ...(control ? [row("session_favorite", target.is_favorite ? many("Remove from favorites", "Remove # from favorites") : many("Add to favorites", "Add # to favorites"), Star, "v", "conv.favorite")] : []),
+      row("session_unread", many("Mark unread", "Mark # unread"), MailOpen, undefined, "session.markUnread"),
       row("bucket", many(`Label ${noun}…`, `Label # ${nouns}…`), Tag, "l", "session.moveToBucket"),
-      ...(targets.every((t) => canMoveSessionToMachine(t.agent_type)) ? [row("device", many("Move to machine…", `Move # ${nouns} to machine…`), ArrowRightLeft, "w")] : []),
-      ...(!isSessionKilled(target) ? [row("snooze", many(`Snooze ${noun}…`, `Snooze # ${nouns}…`), Clock, "z", "session.snooze")] : []),
-      ...(target.inbox_snoozed_until ? [row("session_unsnooze", "Move to Needs You now", RefreshCw, "u")] : []),
-      ...(isSessionSetAside(target) ? [row("session_restore", many(`Restore ${noun} to inbox`, `Restore # ${nouns} to inbox`), RefreshCw, "u")] : [
-        row("session_stash", many(`Stash ${noun}`, `Stash # ${nouns}`), Archive, "s", "session.stash"),
-        row("session_dim", many(`Dim ${noun}`, `Dim # ${nouns}`), SunDim, "b", "session.dim"),
-        row("session_defer", many(`Defer ${noun}`, `Defer # ${nouns}`), Clock, "d", "session.deferAdvance"),
-        row("session_dormant", "Sleep: a machine wakes it", Moon, "z", "session.dormantAdvance"),
-        row("session_done", "Mark done", CheckCircle2, "e"),
-        row("session_needs_input", "Mark needs you", CircleDot, "g"),
-      ]),
-      ...(!isSessionSetAside(target) ? [row("session_close", many(`Close ${noun}`, `Close # ${nouns}`), X, undefined, "session.close")] : []),
-      ...(!isSessionKilled(target) ? [row("session_kill", many(`Kill ${noun}`, `Kill # ${nouns}`), Square)] : []),
-      ...(!target.persistent ? [row("session_delete", many(`Delete ${noun}…`, `Delete # ${nouns}…`), Trash2, "x")] : []),
+      ...(control && targets.every((t) => canMoveSessionToMachine(t.agent_type)) ? [row("device", many("Move to machine…", `Move # ${nouns} to machine…`), ArrowRightLeft, "w")] : []),
+      ...(single ? [
+        ...(own ? [
+          row("session_phone", "Hand off to phone", Smartphone),
+          row("session_workspace", "Move to workspace…", Users),
+          row("session_priority", "Move to priority…", Target),
+        ] : []),
+        row("session_notify", "Notifications…", Bell),
+        row("session_recap", "Since you looked…", ListRestart),
+      ] : []),
+      ...(own ? [
+        ...(!isSessionKilled(target) ? [row("snooze", many(`Snooze ${noun}…`, `Snooze # ${nouns}…`), Clock, "z", "session.snooze")] : []),
+        ...(target.inbox_snoozed_until ? [row("session_unsnooze", "Move to Needs You now", RefreshCw, "u")] : []),
+        ...(isSessionSetAside(target) ? [row("session_restore", many(`Restore ${noun} to inbox`, `Restore # ${nouns} to inbox`), RefreshCw, "u")] : [
+          row("session_stash", many(`Stash ${noun}`, `Stash # ${nouns}`), Archive, "s", "session.stash"),
+          row("session_dim", many(`Dim ${noun}`, `Dim # ${nouns}`), SunDim, "b", "session.dim"),
+          row("session_defer", many(`Defer ${noun}`, `Defer # ${nouns}`), Clock, "d", "session.deferAdvance"),
+          row("session_dormant", "Sleep: a machine wakes it", Moon, "z", "session.dormantAdvance"),
+          row("session_done", "Mark done", CheckCircle2, "e"),
+          row("session_needs_input", "Mark needs you", CircleDot, "g"),
+        ]),
+        ...(!isSessionSetAside(target) ? [row("session_close", many(`Close ${noun}`, `Close # ${nouns}`), X, undefined, "session.close")] : []),
+        ...(!isSessionKilled(target) ? [row("session_kill", many(`Kill ${noun}`, `Kill # ${nouns}`), Square)] : []),
+        ...(!target.persistent ? [row("session_delete", many(`Delete ${noun}…`, `Delete # ${nouns}…`), Trash2, "x")] : []),
+      ] : []),
       ...(single && target.parent_conversation_id ? [row("session_parent", "View parent conversation", GitBranch)] : []),
       ...(single && target.git_branch ? [row("session_branch", "Copy branch name", GitBranch)] : []),
-      ...(single && (target.project_path || target.git_root) ? [row("session_files", "Open project files", Folder)] : []),
+      ...(single && control && (target.project_path || target.git_root) ? [row("session_files", "Open project files", Folder)] : []),
       ...common,
     ];
   }

@@ -2417,7 +2417,7 @@ export type ClientUI = HuddleClientUI & LocaleClientUI & import("../lib/sessionS
   // Stamped (isStampedUiKey): a per-user shortcut list, so a pin made on one
   // device stays pinned on the others. Unstamped, local_wins let an empty
   // array on a second client clobber the pin (ct-51761).
-  sidebar_pins?: Array<{ kind: "project" | "view" | "channel"; id: string; label: string }>;
+  sidebar_pins?: Array<{ kind: "project" | "view" | "channel" | "session"; id: string; label: string }>;
   // The roles and sessions pinned in the app header (org-staffing.md S30,
   // lib/headerPins). A role pins by its org_roles id, a session by its
   // conversation id; the header resolves each from the anchors and sessions
