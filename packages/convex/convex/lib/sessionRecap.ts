@@ -74,7 +74,8 @@ const RECAP_SCHEMA = {
 
 /** The window's lines as the model reads them, under a character budget: whole, else brief, else the newest and oldest halves with a gap between. */
 export function selectRecapLines(lines: readonly AskLine[], budget = RECAP_BUDGET_CHARS): { text: string; shown: number[] } {
-  const size = (brief: boolean) => lines.map((l) => renderAskLine(l, brief));
+  // No clock times: the recap prompt states no zone and its bullets reach people in their own.
+  const size = (brief: boolean) => lines.map((l) => renderAskLine({ ...l, at: undefined }, brief));
   let rendered = size(false);
   let total = rendered.reduce((n, r) => n + r.length + 1, 0);
   if (total > budget) {
