@@ -457,7 +457,7 @@ import { VaultMirror, httpMirrorTransport } from "./vault/vaultMirror.js";
 import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS, recentSessionFolders } from "./projectRoots.js";
 import { buildStableContext, writeStableBlock, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
 import { atomicWriteFile } from "./atomicWrite.js";
-import { keepSyntheticPrompts, LedgerMap } from "./syntheticPromptLedger.js";
+import { closedSyntheticPrompts, keepSyntheticPrompts, lastEmittedSyntheticPrompt, nextSyntheticPromptUuid, retireGonePrompt, type PromptSeen } from "./syntheticPromptLedger.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
@@ -2344,28 +2344,6 @@ function currentAgentStatus(sessionId: string): AgentStatus | undefined {
   return lastSentAgentStatus.get(sessionId) ?? lastHookStatus.get(sessionId)?.status;
 }
 const pendingInteractivePrompts = new Map<string, { timestamp: number; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; deniesAt?: number; terminalDialog?: boolean; toolUseId?: string; misnumbered?: number[] }>();
-// Last synthetic-prompt uuid emitted per session. The heartbeat clears the pending
-// guard whenever the pane momentarily stops showing a menu, so a resumed session that
-// re-renders the same blocking menu would otherwise re-emit (and re-surface, since the
-// card carries timestamp:now) the identical prompt over and over. Suppress that here;
-// it's cleared on answer delivery so a genuine re-ask of the same question re-emits.
-const lastEmittedSyntheticPrompt = new LedgerMap<string>();
-// When a session's open card was first seen without its menu on screen.
-const syntheticPromptGoneAt = new Map<string, number>();
-// Synthetic prompts we have CLOSED (synced a tool_result for), keyed by the base
-// content-deterministic uuid, valued by how many times. A TUI menu (a /model
-// confirmation, a trust dialog) has no JSONL counterpart, so nothing ever writes
-// a tool_result for its scraped card — without an explicit close the card stays
-// an open, answerable AskUserQuestion in the conversation forever, and clicking
-// it fires keys into whatever the pane shows NOW (this is how a stale /model
-// card opened a Shell-details overlay and wedged delivery, 2026-08-21). The
-// count also disambiguates a re-emit: the same menu re-detected after a close
-// must mint a fresh uuid, or the new card would be born answered by the old
-// tool_result.
-const closedSyntheticPrompts = new LedgerMap<number>();
-// Exported for tests (daemon.synthetic-prompt-close.test.ts) — the closure
-// lifecycle is otherwise only reachable through live tmux scrapes.
-export const syntheticPromptTestSeam = { lastEmittedSyntheticPrompt, closedSyntheticPrompts };
 const AGENT_STATUS_DIR = path.join(CONFIG_DIR, "agent-status");
 // The id check for any path built inside AGENT_STATUS_DIR lives in
 // statusSpool.ts; re-exported for the test that covers the traversal shapes.
@@ -16167,16 +16145,6 @@ export function interactivePromptMessageUuid(sessionId: string, prompt: Interact
 // whatever the pane shows by then. The daemon emitted the card, so the daemon
 // owns its whole lifecycle. No-op when nothing synthetic is on record (real-AUQ
 // deferrals and limit banners never set an interactive-prompt uuid).
-// The uuid to emit for a freshly detected menu: content-deterministic, but a
-// menu already closed once (tool_result synced) mints a suffixed id — the
-// upsert would otherwise revive the old row, whose tool_result makes the new
-// card render pre-answered. Racing callers agree on the suffix because the
-// count only moves on a close. Exported for tests.
-export function nextSyntheticPromptUuid(baseUuid: string): string {
-  const closedCount = closedSyntheticPrompts.get(baseUuid) ?? 0;
-  return closedCount > 0 ? `${baseUuid}-r${closedCount}` : baseUuid;
-}
-
 // Exported for tests.
 export async function closeSyntheticPrompt(
   sessionId: string,
@@ -16358,11 +16326,6 @@ function surfaceHeldDialog(target: string, sessionId: string, conversationId: st
     })
     .catch(() => {});
 }
-
-/** What a prompt check saw on the terminal: the menu this session's card is
- *  for, the agent's own question (its card comes from the transcript), another
- *  prompt that gets no card, a screen with no prompt, or no reading at all. */
-type PromptSeen = "card" | "question" | "other" | "none" | "unread";
 
 async function checkForInteractivePrompt(
   tmuxTarget: string,
@@ -24739,30 +24702,9 @@ async function heartbeatHealthCheck(sessionId: string, reverse?: Readonly<Record
         }
       } else if (!pending) {
         const seen = await checkForInteractivePrompt(tmux + ":0.0", sessionId, convId, syncServiceRef, 0).catch((): PromptSeen => "unread");
-        await retireGonePrompt(sessionId, convId, syncServiceRef, seen);
+        await retireGonePrompt(sessionId, seen, Date.now(), () => closeSyntheticPrompt(sessionId, convId, syncServiceRef!, "Closed in the terminal"));
       }
     }
-  }
-}
-
-/** Closes a card left open by an earlier daemon, or by a close that failed,
- *  once the screen was read twice, 90 s apart, with no prompt on it. A screen
- *  that could not be read says nothing either way. Behind the agent's own
- *  question the card is only forgotten: the question's message ended it, and a
- *  close now would be newer than the question and read as its answer. */
-async function retireGonePrompt(sessionId: string, conversationId: string, syncService: SyncService, seen: PromptSeen): Promise<void> {
-  if (seen === "unread") return;
-  const open = !!lastEmittedSyntheticPrompt.get(sessionId)?.startsWith("interactive-prompt-");
-  if (seen !== "none" || !open) {
-    syntheticPromptGoneAt.delete(sessionId);
-    if (seen === "question" && open) lastEmittedSyntheticPrompt.delete(sessionId);
-    return;
-  }
-  const goneAt = syntheticPromptGoneAt.get(sessionId);
-  if (goneAt === undefined) syntheticPromptGoneAt.set(sessionId, Date.now());
-  else if (Date.now() - goneAt > 90_000) {
-    syntheticPromptGoneAt.delete(sessionId);
-    await closeSyntheticPrompt(sessionId, conversationId, syncService, "Closed in the terminal");
   }
 }
 
