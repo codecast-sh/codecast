@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { passwdHome } from "./agentEnv.js";
 import { daemonUnitScript } from "./browser/provisionLinux.js";
 import { userDaemonUnits } from "./browser/sharedHost.js";
-import { logOnce, ownsDaemonService, plistStateDir, unitRunsCommand, unitStateDir } from "./daemonService.js";
+import { foreignDaemonService, logOnce, ownsDaemonService, plistStateDir, readServiceUnit, unitRunsCommand, unitStateDir } from "./daemonService.js";
 import { buildDaemonPlistXml } from "./supervision.js";
 import { fillSpecifiers, readSystemDaemonUnit } from "./systemdUnits.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
@@ -60,6 +60,38 @@ test("a service that names its state folder is owned from there", () => {
   expect(ownsDaemonService({ home, systemUnit: null })).toBe(true);
   as(home);
   expect(ownsDaemonService({ home, systemUnit: null })).toBe(false);
+});
+
+/** The user-level codecast.service in a home. */
+function userUnit(home: string, content: string): string {
+  const file = path.join(home, ".config", "systemd", "user", "codecast.service");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+  return file;
+}
+
+onLinux("a user unit that names its state folder is owned from there", () => {
+  const [home, state] = [scratch(), scratch()];
+  userUnit(home, `[Service]\nEnvironment=HOME=${home}\nEnvironment=CODECAST_DIR=${state}\n`);
+  as(home, state);
+  expect(ownsDaemonService({ home, systemUnit: null })).toBe(true);
+  as(home);
+  expect(ownsDaemonService({ home, systemUnit: null })).toBe(false);
+});
+
+test("a Mac takes no notice of a user unit synced from a Linux machine", () => {
+  const home = scratch();
+  userUnit(home, "[Service]\nExecStart=/usr/local/bin/cast _daemon\nEnvironment=CODECAST_DIR=/srv/cast\n");
+  as(home);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+  try {
+    expect(readServiceUnit()).toBeNull();
+    expect(ownsDaemonService({ home, systemUnit: null })).toBe(true);
+    expect(foreignDaemonService(null)).toBeNull();
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
 });
 
 test("a unit runs this installation when it starts this executable, through a link too, and for a source install a script beside ours", () => {
@@ -209,6 +241,35 @@ onLinux.each(["start", "restart", "stop", "setup"])("cast %s with a temporary HO
   expect(run.status, run.err).toBe(command === "stop" ? 0 : 1);
   if (command !== "stop") expect(run.err).toContain("HOME or CODECAST_DIR points there");
 }, timeout + 5_000);
+
+const NO_SYSTEM_UNIT: [string, string] = ["none", ""];
+
+onLinux("cast start works on the state folder the user unit names, from a shell that names it too", () => {
+  const [home, state] = [scratch(), scratch()];
+  userUnit(home, `[Service]\nExecStart=/usr/local/bin/cast _daemon\nEnvironment=HOME=${home}\nEnvironment=CODECAST_DIR=${state}\n`);
+  const run = (env: Record<string, string>) => runCast(["start"], { accountHome: home, env: { HOME: home, ...env }, unit: NO_SYSTEM_UNIT });
+  const own = run({ CODECAST_DIR: state });
+  expect(own.err).not.toContain("points there");
+  expect(own.started.join("\n")).toContain("systemctl --user");
+  const other = run({});
+  expect(other.err).toContain("points there");
+  expect(other.started).toEqual([]);
+}, 2 * timeout);
+
+onLinux("cast uninstall under another HOME leaves the account's service running; under its own it removes it", () => {
+  const [home, temporary] = [scratch(), scratch()];
+  const unit = "[Service]\nExecStart=/usr/local/bin/cast _daemon\n";
+  const [ours, theirs] = [userUnit(home, unit), userUnit(temporary, unit)];
+  const run = (HOME: string) => runCast(["uninstall", "--yes"], { accountHome: home, env: { HOME }, unit: NO_SYSTEM_UNIT });
+  const other = run(temporary);
+  expect(other.status, other.err).toBe(0);
+  expect(other.started).toEqual([]);
+  expect(other.out).toContain("Its auto-start stays");
+  expect(fs.existsSync(theirs)).toBe(true);
+  const own = run(home);
+  expect(own.started).toContain("systemctl --user disable --now codecast.service");
+  expect(fs.existsSync(ours)).toBe(false);
+}, 2 * timeout);
 
 // A release downloaded to another folder is newer than the running daemon. Restarting the service brings its own old
 // binary back up, so all it did was cut the daemon off (Dec 27 2026, on a shared machine).
