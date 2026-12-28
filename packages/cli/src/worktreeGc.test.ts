@@ -408,7 +408,10 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     }
     // A worktree from before the record is compared with the main checkout.
     fs.rmSync(path.join(repo, ".codecast/workspaces/s9/agent-files.json"));
-    expect(await probe()).toBe("files that are only here: .claude/skills/old/SKILL.md, CLAUDE.local.md");
+    // Both named and nothing else, in whichever order the file system lists them.
+    const [said, names] = (await probe())!.split(": ");
+    expect(said).toBe("files that are only here");
+    expect(names.split(", ").sort()).toEqual([".claude/skills/old/SKILL.md", "CLAUDE.local.md"]);
     for (const f of agent) write(repo, f, "{\"v\": 1}\n");
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
   });
