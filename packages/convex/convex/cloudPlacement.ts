@@ -19,7 +19,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { Id } from "./_generated/dataModel";
-import { DEVICE_ONLINE_MS, pathUnderRoot } from "./deviceRouting";
+import { DEVICE_ONLINE_MS, isOffReservation, pathUnderRoot } from "./deviceRouting";
 import { releasePreviousOwner } from "./sessionRelease";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly } from "./lib/registerOnly";
@@ -462,7 +462,9 @@ export async function cloudPlacementNeeded(
  * an explicit re-pick. Neither is a park whose `cast cloud start` already
  * FAILED (cloud_placement_failed_at): re-issuing that one wakes the EC2 box,
  * clears the error the human is reading and fails the same way, on every
- * laptop that comes online. It waits for a re-pick too.
+ * laptop that comes online. It waits for a re-pick too. A host that is switched
+ * off is left out, and its parked sessions go on after the reservation is
+ * lifted and a laptop comes online again.
  */
 export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, localDeviceId: string): Promise<number> {
   const devices = await ctx.db
@@ -470,7 +472,7 @@ export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, 
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   let reissued = 0;
-  for (const host of devices.filter((d: any) => deviceWakesOnUse(d))) {
+  for (const host of devices.filter((d: any) => deviceWakesOnUse(d) && !isOffReservation(d))) {
     const rows = await ctx.db
       .query("conversations")
       .withIndex("by_user_cloud_placement", (q: any) => q.eq("user_id", userId).eq("cloud_placement", "pending").eq("owner_device_id", host.device_id))

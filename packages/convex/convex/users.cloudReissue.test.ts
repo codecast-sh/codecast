@@ -104,6 +104,28 @@ describe("daemonHeartbeat re-issues stranded cloud_spawns on a local device's of
   });
 });
 
+describe("a cloud host that is switched off", () => {
+  test("its parked session waits: nothing is sent until the reservation is lifted and a laptop comes back again", async () => {
+    const db = await fixture({
+      laptopLastSeen: stale(),
+      extraDevices: [{ _id: "dev_off", user_id: USER, device_id: "off-host", label: "Linux - ip-5-6-7-8", platform: "linux", is_remote: true, last_seen: stale(), reserved_for: "off" }],
+    });
+    await db.insert("conversations", { ...(await db.get("conv_1")), _id: "conv_off", session_id: "s_off", owner_device_id: "off-host", cloud_placement_token: "tok_off" });
+    const parked = () => db._tables.conversations.find((c: any) => c.session_id === "s_off");
+    const sent = () => spawns(db).map((c: any) => JSON.parse(c.args).cloud_device_id);
+    const before = structuredClone(parked());
+
+    await beat(db);
+    expect(sent()).toEqual(["host"]);
+    expect(parked()).toEqual(before);
+
+    await db.patch("dev_off", { reserved_for: undefined });
+    await db.patch("dev_laptop", { last_seen: stale() });
+    await beat(db);
+    expect(sent()).toEqual(["host", "off-host"]);
+  });
+});
+
 describe("the catch-up runs outside the beat", () => {
   test("the transition beat reads no conversations and schedules the catch-up once", async () => {
     // Busy cloud hosts write their conversations and commands many times a
