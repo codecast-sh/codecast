@@ -120,6 +120,28 @@ describe("commitStatusFrom", () => {
     expect(commitStatusFrom([running, lease({ status: "running", run_id: "r2" })], row({ run_id: "castci-r1" }), "union-ci")?.state).toBe("pending");
   });
 
+  test("a stored run stands in for an ended lease when it is the lease's own, or started by hand and newer", () => {
+    const infra = lease({ conclusion: "infra", run_id: "r1", lane: "linux", updated_at: 10 });
+    const state = (leases: any[], over: Record<string, unknown>) => commitStatusFrom(leases, row({ run_id: "castci-byhand", updated_at: 20, ...over }), "union-ci")?.state;
+    expect(state([infra], {})).toBe("success");
+    expect(state([infra], { conclusion: "failure" })).toBe("failure");
+    expect(state([infra], { status: "in_progress", conclusion: undefined })).toBe("pending");
+    expect(state([infra], { run_id: "castci-r1" })).toBe("success");
+    // The lease changed after it, or the run judged nothing.
+    expect(state([infra], { updated_at: 5 })).toBe("error");
+    expect(state([infra], { conclusion: "infra" })).toBe("error");
+    expect(state([lease({ conclusion: "success", updated_at: 10 })], { conclusion: "infra" })).toBe("success");
+    // A queued commit takes it; one the pool is running waits for the pool's own verdict.
+    expect(state([lease({ status: "queued", updated_at: 10 })], {})).toBe("success");
+    expect(state([lease({ status: "running", run_id: "r2", updated_at: 10 })], {})).toBe("pending");
+  });
+
+  test("a stored run never speaks for another lane", () => {
+    const darwin = lease({ conclusion: "infra", run_id: "r2", lane: "darwin", updated_at: 10 });
+    const linux = lease({ conclusion: "success", run_id: "r1", lane: "linux", updated_at: 10 });
+    for (const run_id of ["castci-r1", "castci-byhand"]) expect(commitStatusFrom([linux, darwin], row({ run_id, updated_at: 20 }), "union-ci")?.state).toBe("error");
+  });
+
   test("a stored failure keeps the failed jobs' names on GitHub", () => {
     const stored = row({ conclusion: "failure", jobs: [{ name: "lint", conclusion: "failure" }, { name: "unit", conclusion: "failure" }] });
     expect(commitStatusFrom([lease({ conclusion: "failure" })], stored, "union-ci")?.description).toBe("union-ci failed: lint, unit");

@@ -101,9 +101,8 @@ describe("repostDue", () => {
 
   test("a lease that changes while its status is on the way stays due for the change", async () => {
     const w = await world({ status: "running", conclusion: undefined, host: "h1" });
-    const seen = await w.row();
     await w.t.run(async (ctx: any) => { await ctx.db.patch(w.lease, { status: "done", conclusion: "failure", mark_due_at: T0 + 5 * MIN }); });
-    await w.t.mutation(internal.ciStatus.settleMark, { leases: [{ id: w.lease, mark: JSON.stringify([seen.status, null, seen.host]) }], posted: { state: "pending", description: "union-ci run running on h1" } });
+    await w.t.mutation(internal.ciStatus.settleMark, { leases: [{ id: w.lease, due: T0 + MARK_GRACE_MS }], sent: { state: "pending", description: "union-ci run running on h1" }, taken: true });
     // Due anew, so the change's own post, sent before this one ended, does not settle it.
     expect(await w.row()).toMatchObject({ mark_due_at: T0 + 5 * MIN + 1, posted: { state: "pending" } });
   });
@@ -245,11 +244,43 @@ describe("an older post that lands last", () => {
     await passes(w);
   });
 
-  test("a run started by hand after its commit's lease ended posts its own verdict, once", async () => {
-    const w = await world({ conclusion: "infra", run_id: "r1", mark_due_at: undefined });
-    await w.t.run((ctx: any) => ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", kind: "runner", run_kind: "main", status: "completed", conclusion: "success", host: "h2", run_id: "castci-byhand", started_at: T0, updated_at: T0, jobs: [] }));
+  test("a run started by hand after its commit's lease ended posts its own verdict, and the lease's refused status is not put over it", async () => {
+    const w = await world({ conclusion: "infra", run_id: "r1" });
+    w.github(GitHub.refuses);
+    await expect(w.t.action(internal.ciStatus.postLease, { lease_id: w.lease })).rejects.toThrow("403");
+    w.github(GitHub.takes);
+    w.sent.length = 0;
+    w.at(1);
+    await w.t.run((ctx: any) => ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", kind: "runner", run_kind: "main", status: "completed", conclusion: "success", host: "h2", run_id: "castci-byhand", started_at: T0, updated_at: T0 + MIN, jobs: [] }));
     expect(await w.t.action(internal.ciStatus.post, { team_id: w.team, user_id: w.host, repository: REPO, sha: SHA, name: "union-ci", run_kind: "main" })).toMatchObject({ posted: true, state: "success" });
+    for (const minute of [3, 10, 60, 300]) {
+      w.at(minute);
+      expect(await w.check()).toEqual({ due: 0, posted: 0 });
+    }
     expect(w.sent.map((s) => s.state)).toEqual(["success"]);
+  });
+
+  test("two posts of a run started by hand that cross: its late pending does not stay over its pass", async () => {
+    const w = await world({ conclusion: "infra", run_id: "r1", mark_due_at: undefined });
+    const byHand = (over: Record<string, unknown>) => w.t.run(async (ctx: any) => {
+      const row = await ctx.db.query("commit_ci").first();
+      if (row) await ctx.db.patch(row._id, over);
+      else await ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", kind: "runner", run_kind: "main", host: "h2", run_id: "castci-byhand", started_at: T0, jobs: [], ...over });
+    });
+    const post = () => w.t.action(internal.ciStatus.post, { team_id: w.team, user_id: w.host, repository: REPO, sha: SHA, name: "union-ci", run_kind: "main" });
+    await byHand({ status: "in_progress", updated_at: T0 + 500 });
+    const { held, until } = holding();
+    const old = post().catch((e: any) => String(e));
+    await until(1);
+    await byHand({ status: "completed", conclusion: "success", updated_at: T0 + 1000 });
+    const pass = post();
+    await until(2);
+    held[0]!.drop();
+    expect(await old).toContain("aborted");
+    held[1]!.take();
+    await pass;
+    expect(held.map((h) => h.state)).toEqual(["pending", "success"]);
+    await passes(w);
   });
 
   test("a pass that got no answer, after another lane joined and posted its pending: the pending is posted again", async () => {
@@ -337,7 +368,7 @@ describe("the catch-up after the deploy", () => {
     expect(w.sent).toHaveLength(2);
   });
 
-  test("it waits while the check is switched off, and never replaces the later verdict of a run started by hand", async () => {
+  test("it waits while the check is switched off, and posts the later verdict of a run started by hand, not the lease's own", async () => {
     const w = await world(taken);
     const [late, judged] = await old(w, [{ sha: sha(1), posted: undefined, updated_at: T0 - HOUR }, { sha: sha(2), posted: undefined, conclusion: "infra", run_id: "r1", updated_at: T0 - HOUR }]);
     const turn = (value: string) => w.t.run(async (ctx: any) => {
@@ -351,10 +382,9 @@ describe("the catch-up after the deploy", () => {
     expect((await get(w, late)).posted).toBeUndefined();
     await turn("on");
     w.at(2);
-    expect(await w.check()).toEqual({ due: 1, posted: 1 });
-    expect(await get(w, late)).toMatchObject({ posted: { state: "success" } });
-    expect((await get(w, judged)).posted).toBeUndefined();
-    expect(w.sent).toHaveLength(1);
+    expect(await w.check()).toEqual({ due: 2, posted: 2 });
+    for (const id of [late, judged]) expect(await get(w, id)).toMatchObject({ posted: { state: "success" } });
+    expect(w.sent.map((s) => s.state)).toEqual(["success", "success"]);
     w.at(4);
     expect(await w.check()).toEqual({ due: 0, posted: 0 });
   });
