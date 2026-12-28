@@ -120,6 +120,22 @@ describe("cast run over a local stand-in host", () => {
     git(laptop, "checkout", "-q", "--", "gen.txt", "src.txt");
   }, 60_000);
 
+  test("a record names the session that started it, or the checkout when there was none", async () => {
+    const names = Object.keys(process.env).filter((k) => /SESSION|THREAD_ID|ANTIGRAVITY_CONVERSATION/.test(k));
+    const kept = names.map((k) => [k, process.env[k]!] as const);
+    try {
+      for (const k of names) delete process.env[k];
+      const alone = await start(["true"]);
+      process.env.CODECAST_SESSION_ID = "a-session";
+      const mine = await start(["true"]);
+      expect([readRecord(alone.id)?.caller, readRecord(mine.id)?.caller]).toEqual([alone.seedCwd, "a-session"]);
+      for (const r of [alone, mine]) await awaitRun(t, r, capture(), { quiet: true });
+    } finally {
+      delete process.env.CODECAST_SESSION_ID;
+      for (const [k, v] of kept) process.env[k] = v;
+    }
+  }, 60_000);
+
   test("a second run reuses the warm dependency tree, and notes print unless quiet", async () => {
     const rec = await start(["bash", "gen.sh"]);
     const io = capture();
