@@ -375,9 +375,12 @@ await program.parseAsync(process.argv);
     // reads the version over execFileSync ssh, which the PATH-shimmed fake ssh never sees).
     const currentCast = () => "cast current on the host";
     let work: string;
+    const register = (reservation: { reservationReadAt?: number }) =>
+      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid", ...reservation }]);
     beforeEach(() => {
       work = path.join(dir, "work");
-      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid" }]);
+      // The server has answered that nobody reserved it: a host never asked about counts as kept for its records.
+      register({ reservationReadAt: Date.now() });
     });
 
     test("the hostGit command runs BEFORE any git clone/fetch, records the probe in the registry, and the checkout follows", async () => {
@@ -401,6 +404,17 @@ await program.parseAsync(process.argv);
       expect(entry.gitAccess).toMatchObject({ origin, read: true, write: true });
       expect(lines.some((l) => l.startsWith("host git: push access to"))).toBe(true);
       expect(lines.some((l) => l.includes("cast hosts key"))).toBe(false);
+    }, 30_000);
+
+    test("a host whose reservation was never read gets the checkout and no git setup", async () => {
+      register({});
+      const lines: string[] = [];
+      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      expect(prepared.git).toBeUndefined();
+      expect(sshLog().some((l) => l.includes(JSON.stringify(HOST_GIT_REMOTE_COMMAND).slice(1, -1)))).toBe(false);
+      expect(fs.existsSync(path.join(home, ".codecast/git/id_ed25519.pub"))).toBe(false);
+      expect(lines.some((l) => l.includes("its reservation could not be read yet"))).toBe(true);
+      expect(git(prepared.repoPath, "rev-parse", "HEAD")).toBe(git(publisher, "rev-parse", "HEAD"));
     }, 30_000);
 
     test("prepareCloudHost is fetch-only: an existing checkout on another branch keeps its HEAD while origin/main advances", async () => {
