@@ -72,6 +72,8 @@ export const momentsTables = {
     body_key: v.optional(v.string()),
     body_bytes: v.optional(v.number()),
     body_expires_at: v.optional(v.number()),
+    /** Stored copies of its text nothing reads any more, named here while they may not be deleted (lib/momentText.ts). */
+    aside_keys: v.optional(v.array(v.string())),
     blocks: v.optional(v.number()),
     error: v.optional(v.string()),
     judged_at: v.optional(v.number()),
@@ -220,6 +222,8 @@ export const momentsTables = {
     run_id: v.optional(v.id("judge_runs")),
     transcript_key: v.optional(v.string()),
     transcript_bytes: v.optional(v.number()),
+    /** Stored copies of its text nothing reads any more, named here while they may not be deleted (lib/momentText.ts). */
+    aside_keys: v.optional(v.array(v.string())),
     error: v.optional(v.string()),
     /** The product refused this moment as a review of it was about to start: no review of it runs again, and none keeps a transcript. */
     refused: v.optional(v.boolean()),
