@@ -227,7 +227,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "session_recap",
     name: "Since you looked",
-    desc: "A collapsible recap tile under the stopped-here line summarizing what the agent did and what changed since your last visit. In development.",
+    desc: "A line marking where you last stopped reading a session, with a collapsible recap under it of what the agent did and what changed since. In development.",
     short: "Recap of what happened since you last looked",
     inDevelopment: true,
     snippets: [],
