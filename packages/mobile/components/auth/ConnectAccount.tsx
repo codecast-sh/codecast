@@ -10,7 +10,7 @@ import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt } from '@/lib/popups';
 
 /**
- * The way out of a new, empty account for someone who already has one: Apple's
+ * The way out of a new, empty account for someone who already has one: another address, Apple's
  * Hide My Email, or an older account whose address was never proven, makes a
  * sign-in open a second account (convex/accountEmail.ts). They name their
  * account's address, enter the code mailed to it, and sign in again.

@@ -1,6 +1,6 @@
 // Opening an existing account from a sign-in that landed on a new, empty one
-// (accountEmail.ts): Apple's Hide My Email, or an older account whose address
-// was never proven. The mailed code is what opens it, and an account that holds
+// (accountEmail.ts): an Apple ID on another address, Hide My Email, or an older
+// account whose address was never proven. The mailed code is what opens it, and an account that holds
 // anything is never moved.
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -37,7 +37,7 @@ const knownCode = (s: S, code = "ABCDE23456") => s.t.run(async (ctx) => {
 const ownerOf = (s: S): Promise<Id<"users">> => s.t.run(async (ctx) => (await ctx.db.get(s.apple))!.userId as Id<"users">);
 
 describe("connecting an existing account", () => {
-  test.each([["a hidden address", RELAY], ["the same, never proven address", MINE]])("an Apple sign-in with %s moves to the account the code proves", async (_label, appleEmail) => {
+  test.each([["a hidden address", RELAY], ["the same, never proven address", MINE], ["another address of the person's", "sam@other.example"]])("an Apple sign-in with %s moves to the account the code proves", async (_label, appleEmail) => {
     const s = await setup(appleEmail);
     expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(true);
     expect(await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: " Sam@Home.example " })).toEqual({ sent_to: MINE });
