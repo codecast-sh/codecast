@@ -157,7 +157,8 @@ const ROWS: Row[] = [
   { file: D, name: "onClaudeTranscript", find: "const onClaudeTranscript", kind: "call", from: MAIN, minLines: 40, mustContain: "chooseSessionTranscript" },
   { file: "claudeCloud.ts", name: "poll", kind: "method", minLines: 10, mustContain: "mirrorSession" },
   { file: "claudeCloud.ts", name: "mirrorSession", kind: "method", minLines: 30, mustContain: "appendFile" },
-  { file: D, name: "setHookStatusSink(", kind: "call", from: MAIN, minLines: 15, mustContain: "claudeTranscriptRetrySync" },
+  { file: D, name: "setHookStatusSink(", kind: "call", from: MAIN, minLines: 15, mustContain: "syncHookTranscript" },
+  { file: D, name: "syncHookTranscript", kind: "function", minLines: 5, mustContain: "claudeTranscriptRetrySync" },
   { file: D, name: "main setInterval", kind: "intervals", from: MAIN, minLines: 1, mustContain: "", minCount: 14 },
   { file: D, name: "module setInterval", kind: "intervals", from: "", to: MAIN, minLines: 1, mustContain: "", minCount: 1 },
   // The loopback server listens a few lines into boot (pl-497 unit D1), so

@@ -6,9 +6,10 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isSafeStatusSessionId, normalizeHookStatus } from "./daemon.js";
+import { isSafeStatusSessionId, normalizeHookStatus, syncHookTranscript } from "./daemon.js";
 
 const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "daemon.ts"), "utf8");
 
@@ -117,7 +118,7 @@ describe("the hook status sink", () => {
     const admitAt = body.indexOf("admitHookPost(sessionId, data)");
     expect(admitAt).toBeGreaterThan(-1);
     expect(body.slice(admitAt, admitAt + 60)).toContain("return");
-    for (const effect of ["persistHookStatus(sessionId, data)", "handleStatusData(sessionId, data)", "existingSync.invalidate()", "claudeTranscriptRetrySync("]) {
+    for (const effect of ["persistHookStatus(sessionId, data)", "handleStatusData(sessionId, data)", "syncHookTranscript("]) {
       expect(body.indexOf(effect), effect).toBeGreaterThan(admitAt);
     }
   });
@@ -142,5 +143,32 @@ describe("hook transcript resolution", () => {
   test("an unmatched path falls back to the session file index rather than being used", () => {
     const returns = fn.slice(0, fn.indexOf("\n  }\n")).match(/return [^;]+;/g) ?? [];
     expect(returns).toEqual(["return supplied;", "return claudeTranscriptFor(sessionId);"]);
+  });
+});
+
+// A transcript the daemon already follows keeps its retry owner in the map, so
+// a hook that asked only the map went on uploading a session after the person
+// had switched to "only the folders I choose".
+describe("a hook's re-read of a transcript already followed", () => {
+  const reads = (scope: { sync_mode: "all" | "selected"; sync_projects?: string[]; sync_excluded?: string[] }) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hook-scope-"));
+    const file = path.join(dir, "-work-app", "5d0c9a52-0000-4000-8000-000000000001.jsonl");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ type: "user", cwd: "/work/app" }) + "\n");
+    let count = 0;
+    const syncs = new Map([[file, { invalidate: () => { count++; } }]]);
+    syncHookTranscript(syncs as never, file, path.basename(file, ".jsonl"), { config: scope } as never);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return count;
+  };
+
+  test("reads it while its folder syncs", () => {
+    expect(reads({ sync_mode: "all" })).toBe(1);
+    expect(reads({ sync_mode: "selected", sync_projects: ["/work/app"] })).toBe(1);
+  });
+
+  test("leaves it alone once its folder no longer does", () => {
+    expect(reads({ sync_mode: "selected", sync_projects: [] })).toBe(0);
+    expect(reads({ sync_mode: "all", sync_excluded: ["/work/app"] })).toBe(0);
   });
 });
