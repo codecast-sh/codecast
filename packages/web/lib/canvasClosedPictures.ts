@@ -1,7 +1,7 @@
 // A canvas's closed pictures on the phone: its document may load no outside
 // address, so each one's source is swapped for the picture's own bytes, or for
 // a grey box with the words people without access see everywhere else.
-import { closedPictureOf, type ClosedPicture } from '@codecast/web/lib/closedPictures';
+import { closedPictureOf, type ClosedPicture } from './closedPictures';
 
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 

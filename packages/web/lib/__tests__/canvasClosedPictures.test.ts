@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { closedPicturesDrawn, fillClosedPictures } from './canvasClosedPictures';
+import { closedPicturesDrawn, fillClosedPictures } from '../canvasClosedPictures';
 
 const at = (n: string) => `https://codecast.sh/i/${n.repeat(32)}`;
 const colors = { surface: '#eee', text: '#333' };

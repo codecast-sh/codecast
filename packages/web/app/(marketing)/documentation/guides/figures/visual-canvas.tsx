@@ -88,8 +88,21 @@ const TABLE = `<div data-canvas-title="Open sessions on billing">
 </tbody></table>
 </div>`;
 
+const TRY = `<div data-canvas-title="Try the retry settings">
+<style>.r{display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:var(--sol-text-muted)}.r label{display:flex;align-items:center;gap:8px}b{color:var(--sol-text)}svg{display:block;margin-top:10px}#sum{font-size:12px;color:var(--sol-text-muted);margin-top:6px}</style>
+<div class="r"><label>First wait <input id="base" type="range" min="1" max="10" value="2"> <b id="bv"></b></label><label>Tries <input id="n" type="range" min="2" max="8" value="5"> <b id="nv"></b></label></div>
+<svg id="v" viewBox="0 0 640 170" width="100%"></svg><div id="sum"></div>
+<script>
+const draw=()=>{const b=+base.value,k=+n.value;bv.textContent=b+"s";nv.textContent=k;let at=0;const w=Array.from({length:k},(_,i)=>b*2**i),total=w.reduce((a,c)=>a+c,0);
+v.innerHTML='<line x1="10" x2="630" y1="140" y2="140" stroke="var(--sol-border)"/>'+w.map((s,i)=>{const x0=10+at/total*620;at+=s;const x1=10+at/total*620;return '<path d="M'+x0+' 140 Q '+(x0+x1)/2+' '+(140-Math.min(230,(x1-x0)*.7))+' '+x1+' 140" fill="none" stroke="var(--sol-blue)" stroke-width="2"/><circle cx="'+x1+'" cy="140" r="4" fill="var(--sol-green)"/>'+(x1-x0>26?'<text x="'+(x0+x1)/2+'" y="160" font-size="11" text-anchor="middle" fill="var(--sol-text-muted)">'+s+'s</text>':'')}).join('');
+sum.innerHTML='Last try after <b>'+(total>=60?Math.floor(total/60)+'m '+total%60+'s':total+'s')+'</b>'};
+base.oninput=n.oninput=draw;draw();
+</script>
+</div>`;
+
 const EXAMPLES = [
   { id: "compare", label: "Comparison", html: COMPARISON },
+  { id: "try", label: "Something to try", html: TRY },
   { id: "chart", label: "Chart", html: CHART },
   { id: "flow", label: "Flow", html: FLOW },
   { id: "table", label: "Sortable table", html: TABLE },
@@ -147,7 +160,7 @@ export function CanvasThemesFigure() {
       </div>
       <div className={th.cls}>
         <div className="transition-colors duration-500 px-5 py-4" style={{ backgroundColor: "var(--sol-bg)", color: "var(--sol-text)" }}>
-          <HtmlSnippet code={EXAMPLES[example].html} />
+          <HtmlSnippet code={EXAMPLES[example].html} live />
           <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2">
             {SWATCHES.map((s) => (
               <div key={s} className="flex items-center gap-1.5 font-mono text-meta" style={{ color: "var(--sol-text-muted)" }}>

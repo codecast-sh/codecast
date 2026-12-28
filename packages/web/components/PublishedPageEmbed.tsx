@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { Link as LinkIcon, Link2, ArrowUpRight, AppWindow, Check, ChevronDown, ChevronUp, ChevronsDownUp, ChevronsUpDown, Columns2, MessageSquarePlus } from "lucide-react";
@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { usePageInfo } from "../hooks/usePageInfo";
 import { hasStoredAuthToken } from "../lib/localAuth";
-import { adoptFrame, claimFrame, frameKey, frameLoaded, hasParkedFrame, makePageFrame, placeFrame, preloadFrame, releaseFrame, type PageHeight } from "../lib/pageFramePool";
+import { frameKey, preloadFrame, type PageHeight } from "../lib/pageFramePool";
+import { PooledFrame } from "./PooledFrame";
 import { useTheme } from "./ThemeProvider";
 import { linkPreviewStale } from "@codecast/convex/convex/lib/linkPreviewMeta";
 import { PAGE_GATE_MESSAGE, PAGE_HEIGHT_MESSAGE } from "../../shared/render/pageTheme";
@@ -440,74 +441,6 @@ function useReportedHeight(frameRef: RefObject<HTMLIFrameElement | null>) {
   return { ...height, replay };
 }
 
-/** The page's iframe. A frame for the same page parked a moment ago (lib/pageFramePool) is moved in still loaded;
- *  otherwise the embed renders its own, which the pool adopts, and either way the frame is parked on unmount for the
- *  next embed of that page. Keyed by `src` by its parent: a new address is a new frame. */
-function PooledFrame({ src, poolKey, title, frameRef, onLoad, onHeight }: {
-  src: string;
-  /** The page version this address shows (frameKey), null while unconfirmed: what the pool keeps the frame under. */
-  poolKey: string | null;
-  title: string;
-  frameRef: RefObject<HTMLIFrameElement | null>;
-  onLoad: () => void;
-  onHeight: (h: PageHeight) => void;
-}) {
-  const slotRef = useRef<HTMLSpanElement>(null);
-  const ownRef = useRef<HTMLIFrameElement>(null);
-  const keyRef = useRef(poolKey);
-  keyRef.current = poolKey;
-  const loadRef = useRef(onLoad);
-  loadRef.current = onLoad;
-  // Decided once, at mount: render a frame of our own unless one waits parked.
-  const [parkedAtMount] = useState(() => hasParkedFrame(poolKey));
-  useLayoutEffect(() => {
-    const slot = slotRef.current;
-    if (!slot) return;
-    const claimed = claimFrame(keyRef.current);
-    // A frame was parked at render but another embed of the same page took it first: this one builds its own.
-    const built = !claimed && !ownRef.current ? makePageFrame(src) : null;
-    const frame = claimed?.frame ?? ownRef.current ?? built;
-    if (!frame) return;
-    if (built) {
-      slot.appendChild(built);
-      adoptFrame(built, false);
-    } else if (claimed) {
-      // Parked within this same commit (the embed remounted): the parked frame is further along than the one this
-      // render started, so that one stops and leaves. React only removes the slot around it, never the frame itself.
-      const own = ownRef.current;
-      if (own && own !== frame) {
-        own.src = "about:blank";
-        own.remove();
-      }
-      placeFrame(frame, slot);
-    } else adoptFrame(frame);
-    frame.title = title;
-    (frameRef as { current: HTMLIFrameElement | null }).current = frame;
-    const onFrameLoad = () => { frameLoaded(frame); loadRef.current(); };
-    frame.addEventListener("load", onFrameLoad);
-    if (claimed?.height) onHeight(claimed.height);
-    if (claimed?.loaded) loadRef.current();
-    return () => {
-      frame.removeEventListener("load", onFrameLoad);
-      if (frameRef.current === frame) (frameRef as { current: HTMLIFrameElement | null }).current = null;
-      releaseFrame(frame, keyRef.current);
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return (
-    <span ref={slotRef} className="block h-full w-full">
-      {!parkedAtMount && (
-        <iframe
-          ref={ownRef}
-          src={src}
-          className="page-embed__frame block h-full w-full"
-          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
-          title={title}
-        />
-      )}
-    </span>
-  );
-}
-
 /**
  * Block-level inline embed of a published page, frameless in the thread.
  * Rendered for a publish URL standing alone on its own line in message
@@ -667,7 +600,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
         </span>
       }
     >
-      <PooledFrame key={src} src={src} poolKey={confirmed ? frameKey(src, meta?.version) : null} title={title} frameRef={frameRef} onLoad={onLoad} onHeight={replayHeight} />
+      <PooledFrame key={src} content={{ src }} poolKey={confirmed ? frameKey(src, meta?.version) : null} title={title} frameRef={frameRef} onLoad={onLoad} onHeight={replayHeight} />
     </FramelessPage>
   );
 }

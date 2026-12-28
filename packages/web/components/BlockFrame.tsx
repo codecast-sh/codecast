@@ -45,8 +45,8 @@ export function BlockFrame({
   measureKey?: unknown;
   /** The block, as it reads inline. */
   children: ReactNode;
-  /** The block in the fullscreen view; inline content when omitted. */
-  fullscreen?: () => ReactNode;
+  /** The block in the fullscreen view, given the way out of it; inline content when omitted. */
+  fullscreen?: (close: () => void) => ReactNode;
 }) {
   const [fullscreen, setFullscreen] = useState(false);
   const [showSource, setShowSource] = useState(false);
@@ -162,7 +162,7 @@ export function BlockFrame({
               </button>
             </div>
             <div className="flex min-h-full items-center justify-center p-8">
-              <div className={`w-full ${wide ? "max-w-none" : "max-w-5xl"}`}>{renderFullscreen ? renderFullscreen() : children}</div>
+              <div className={`w-full ${wide ? "max-w-none" : "max-w-5xl"}`}>{renderFullscreen ? renderFullscreen(() => setFullscreen(false)) : children}</div>
             </div>
           </div>,
           document.body,

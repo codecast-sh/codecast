@@ -12,21 +12,25 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { copyToClipboard } from '@/lib/clipboard';
 import { openLink } from '@/lib/links';
-import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
+import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey, getActiveScheme } from '@/constants/Theme';
 import { buildCanvasShell } from '@/lib/canvasShell';
 import { CONVEX_ORIGIN } from '@/lib/convex';
 import { useClosedPictures } from '@codecast/web/hooks/useClosedPicture';
-import { closedPicturesDrawn, fillClosedPictures } from '@/lib/canvasClosedPictures';
+import { closedPicturesDrawn, fillClosedPictures } from '@codecast/web/lib/canvasClosedPictures';
+import { MEDIA_ORIGIN } from '@codecast/shared/contracts/castPlayer';
+import { buildLiveCanvas } from '@codecast/shared/render/liveCanvas';
+import { isLiveCanvas } from '@codecast/shared/render/isLiveCanvas';
+import type { PageThemeTokens } from '@codecast/shared/render';
 import { solTokens } from '@/lib/solColor';
 import { optionalNative } from '@/lib/optionalNative';
 
 // Inline visual canvas — the mobile twin of web's HtmlSnippet. The agent emits a
-// ```cast-canvas fenced block of static HTML/CSS/SVG; we render it in a WebView
-// whose document sanitizes the content with a vendored DOMPurify BEFORE it
-// touches the DOM (scripts, event handlers, and risky embeds are stripped — the
-// same config as web). JavaScript stays enabled ONLY for our own shell script
-// (sanitize + height/title report); agent script can never execute because
-// sanitized markup is inert and all navigation is blocked.
+// ```cast-canvas fenced block and we render it in a WebView, one of two ways, as
+// web does. Static HTML/CSS/SVG goes through lib/canvasShell, whose document
+// sanitizes it with a vendored DOMPurify BEFORE it touches the DOM. Markup with a
+// script gets the document web runs it in (shared/render/liveCanvas): the WebView
+// holds our outer page, which holds the canvas in a sandboxed frame. Navigation
+// is blocked either way; a tapped link opens through openLink.
 //
 // react-native-webview is a NATIVE module first bundled after some production
 // binaries shipped. Requiring it eagerly on such a binary throws during JS
@@ -87,7 +91,10 @@ function extractExcerpt(code: string): string {
 // summary card, and the real WebView document only mounts inside the
 // fullscreen Modal, outside the transformed hierarchy. That also keeps the
 // virtualized list cheap when a conversation holds many canvases.
-export function CastCanvas({ code }: { code: string }) {
+//
+// `live` lets the code run its scripts: a canvas an agent wrote as one, never a
+// message that merely is HTML.
+export function CastCanvas({ code, live = false }: { code: string; live?: boolean }) {
   const Theme = useTheme();
   const appearance = useAppearanceKey();
   const [fullscreen, setFullscreen] = useState(false);
@@ -105,7 +112,12 @@ export function CastCanvas({ code }: { code: string }) {
   // Build the document only when the modal opens; it bakes the palette's
   // --sol-* tokens, so a scheme or look flip rebuilds it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const shell = useMemo(() => (fullscreen ? buildCanvasShell(drawn, solTokensCss(), CONVEX_ORIGIN) : null), [fullscreen, drawn, appearance]);
+  const shell = useMemo(() => {
+    if (!fullscreen) return null;
+    if (!live || !isLiveCanvas(code)) return buildCanvasShell(drawn, solTokensCss(), CONVEX_ORIGIN);
+    const tokens = Object.fromEntries(Object.entries(solTokens(Theme)).map(([k, v]) => [k.replace(/^--/, ''), v])) as PageThemeTokens;
+    return buildLiveCanvas(drawn, { tokens, theme: getActiveScheme(), imageOrigins: [CONVEX_ORIGIN, MEDIA_ORIGIN] });
+  }, [fullscreen, live, code, drawn, appearance]);
 
   if (!code.trim() || !WebViewComp) return null;
 
@@ -184,7 +196,7 @@ export function CastCanvas({ code }: { code: string }) {
               // keeps that true without the setting.
               <RecordingMask style={styles.canvas}>
                 <WebViewComp
-                  originWhitelist={['about:blank']}
+                  originWhitelist={['about:blank', 'about:srcdoc']}
                   source={{ html: shell }}
                   onShouldStartLoadWithRequest={onShouldStart}
                   javaScriptEnabled={true}

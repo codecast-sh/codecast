@@ -235,6 +235,8 @@
     "./contracts/rolePlaybook": "./contracts/rolePlaybook.ts",
     "./entities": "./entities/index.ts",
     "./render": "./render/index.ts",
+    "./render/liveCanvas": "./render/liveCanvas.ts",
+    "./render/isLiveCanvas": "./render/isLiveCanvas.ts",
     "./render/permissionCardStyle": "./render/permissionCardStyle.ts",
     "./render/changeCardHtml": "./render/changeCardHtml.ts",
     "./render/mobileTabsStyle": "./render/mobileTabsStyle.ts",
