@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { ASK_SYSTEM_PROMPT, askTermsRequest } from '../../../../convex/convex/lib/sessionAsk';
+import { ASK_SYSTEM_PROMPT, askTermsRequest, askTime } from '../../../../convex/convex/lib/sessionAsk';
 import type { Fixture } from '../../adapters/resolver';
 import { REPO_ROOT } from '../../paths';
 import type { CallResult, ReplayCtx, ReplayResult, SurfaceRequest } from '../../surface';
@@ -14,13 +14,13 @@ const fixtures = readdirSync(DIR)
   .map((f) => ({ kase: f.replace(/\.json$/, ''), fixture: JSON.parse(readFileSync(join(DIR, f), 'utf8')) as Fixture & { snapshot: AskSnap } }));
 
 /** A ReplayCtx that answers each call with the next canned reply and records the requests. */
-function scriptedCtx(replies: string[]): { ctx: ReplayCtx; calls: CallResult[] } {
+function scriptedCtx(replies: string[], asOf?: string): { ctx: ReplayCtx; calls: CallResult[] } {
   const calls: CallResult[] = [];
   const ctx = {
     dry: true,
     model: 'pinned',
     runDir: '/nonexistent',
-    freeze: {} as ReplayCtx['freeze'],
+    freeze: (asOf ? { asOf } : {}) as ReplayCtx['freeze'],
     async call(req: SurfaceRequest) {
       const text = replies[calls.length] ?? '';
       const r: CallResult = { request: req, text, outputTokens: 10, stopReason: 'end_turn', modelUsage: { [req.model]: { outputTokens: 10 } }, costUsd: 0, isError: false, exitCode: 0, dir: '', realMs: 0 };
@@ -99,6 +99,16 @@ describe('the ask replay', () => {
     expect(citationCheck('msg 1–50: the whole plan', [1, 50]).invented).toEqual(['msg 1–50']);
     expect(citationCheck('msg 131–150 and msg 160', [131, 150, 160]).invented).toEqual(['msg 131–150']);
     expect(citationCheck('msg 900–-40: it was retried throughout', [900, -40]).invented).toEqual(['msg 900–-40']);
+  });
+
+  test('the answer and the judge take the ask time from the freeze, not the last row', async () => {
+    const snap = fixtures.find((f) => f.kase === 'deploy-token-failure')!.fixture.snapshot;
+    const asOf = new Date(snap.rows.at(-1)!.timestamp + 2 * 3600_000).toISOString();
+    const { ctx, calls } = scriptedCtx(['["deploy"]', ''], asOf);
+    await ask.replay(snap, ctx);
+    const stamp = `${askTime(Date.parse(asOf))} UTC`;
+    expect(calls[1]!.request.prompt).toContain(`Asked at ${stamp}`);
+    expect(ask.describe(snap, { asOf })[0]!.text).toContain(`asked at ${stamp}`);
   });
 
   test('the judge sees the question and a selection of the session', () => {

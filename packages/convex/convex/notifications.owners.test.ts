@@ -79,6 +79,17 @@ describe("agent owners answer a session's waits", () => {
     expect(tables.conversations[0].wait_up_at).toBeGreaterThanOrEqual(now);
   });
 
+  test("a parent owner is told the waiting session by the ref that picks it out when another session shares its short id", async () => {
+    const { ctx, tables } = parentWorld(true);
+    // conv1 and conv9 both answer to the short id "conv": `cast send conv` alone could reach conv9.
+    tables.conversations[0].short_id = "conv";
+    tables.conversations.push({ _id: "conv9", user_id: "u1", short_id: "conv", title: "Another session", status: "active", team_id: "team1", message_count: 4 });
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    const [frame] = told(tables, "parent");
+    expect([frame?.title, frame?.waiting?.short_id]).toEqual(["Session conv1 waits on you", "conv1"]);
+    expect(frame?.body).toContain("cast read conv1 and answer with cast send conv1");
+  });
+
   test("a parent session owner is told the wait as its next turn, once per ask; nobody is rung", async () => {
     const { ctx, tables } = parentWorld(true);
     const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
@@ -294,6 +305,10 @@ describe("agent owners answer a session's waits", () => {
         child("told_before", { hand_wake_notified_key: "4:Which band?" }),
         // Its agent process is running.
         child("running", {}),
+        // The turn is over, and the process has not exited yet. History.
+        child("done_live", { thread_state_status: "done" }),
+        // Done, but a wait it told its parent still stands.
+        child("done_waiting", { thread_state_status: "done", hand_wake_notified_key: "5:Which band?" }),
         // History: idle with no process, and finished.
         child("idle", {}),
         child("finished", { status: "completed" }),
@@ -305,7 +320,7 @@ describe("agent owners answer a session's waits", () => {
         // A session it only spawned, waiting: its peer, never released.
         { ...child("spawned_told", { hand_wake_notified_key: "5:x" }), is_subagent: false, parent_conversation_id: undefined, spawned_by_conversation_id: "parent" },
       ],
-      managed_sessions: ["running", "other_team_off", "other_team_on"].map((c) => ({ _id: `ms_${c}`, conversation_id: c, user_id: "u1", session_id: `s_${c}`, last_heartbeat: now - 1000 })),
+      managed_sessions: ["running", "done_live", "other_team_off", "other_team_on"].map((c) => ({ _id: `ms_${c}`, conversation_id: c, user_id: "u1", session_id: `s_${c}`, last_heartbeat: now - 1000 })),
     });
     for (const flag of [true, false]) {
       const db = world(flag);
@@ -316,11 +331,11 @@ describe("agent owners answer a session's waits", () => {
       expect(runs).toEqual([{ ms: 60_000, args: { parent_id: "parent", released_at: now - 5 } }]);
       // One pass, over the nested children only: a spawned peer is not its child.
       runs.length = 0;
-      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 3, rechecked: 2 });
-      expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "released_before" }]);
+      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 4, rechecked: 3 });
+      expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "done_waiting" }, { conversation_id: "released_before" }]);
       const releasedAt = async (id: string) => (await db.get(id)).parent_released_at;
-      expect(await Promise.all(["told", "running", "other_team_on"].map(releasedAt))).toEqual([now - 5, now - 5, now - 5]);
-      expect(await Promise.all(["told_before", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual([undefined, undefined, undefined, undefined, undefined]);
+      expect(await Promise.all(["told", "running", "done_waiting", "other_team_on"].map(releasedAt))).toEqual([now - 5, now - 5, now - 5, now - 5]);
+      expect(await Promise.all(["told_before", "done_live", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
       expect(await releasedAt("released_before")).toBe(now - 100);
       expect(await releasedAt("spawned_told")).toBeUndefined();
     }
@@ -369,8 +384,12 @@ describe("agent owners answer a session's waits", () => {
       conversations: [
         ...Array.from({ length: 30 }, (_, i) => sub(`done${i}`, { status: i % 2 ? "completed" : "active", updated_at: now - (i + 1) * 60_000 })),
         sub("running", { updated_at: now - 40 * 60_000 }),
+        sub("review", { thread_state_status: "done", updated_at: now - 40 * 60_000 }),
       ],
-      managed_sessions: [{ _id: "ms_r", conversation_id: "running", user_id: "u1", session_id: "s_r", last_heartbeat: now - 1000 }],
+      managed_sessions: [
+        { _id: "ms_r", conversation_id: "running", user_id: "u1", session_id: "s_r", last_heartbeat: now - 1000 },
+        { _id: "ms_review", conversation_id: "review", user_id: "u1", session_id: "s_review", last_heartbeat: now - 1000 },
+      ],
       session_owners: [], messages: [], session_decisions: [], decision_inbox: [],
     });
     const ctx = { db, scheduler: { runAfter: async () => {} } };
