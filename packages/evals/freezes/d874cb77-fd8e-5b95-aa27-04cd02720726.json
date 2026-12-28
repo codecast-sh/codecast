@@ -1,0 +1,26 @@
+{
+  "name": "review-note unseen-dead-setting",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:unseen-dead-setting"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:unseen-dead-setting",
+    "title": "review-note unseen-dead-setting"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/unseen-dead-setting.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d874cb77-fd8e-5b95-aa27-04cd02720726",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}

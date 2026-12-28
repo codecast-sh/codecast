@@ -1,0 +1,26 @@
+{
+  "name": "review-note rare-double-charge",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:rare-double-charge"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:rare-double-charge",
+    "title": "review-note rare-double-charge"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/rare-double-charge.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "ee392793-46a7-5aa5-88a0-239950aa9aa3",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}

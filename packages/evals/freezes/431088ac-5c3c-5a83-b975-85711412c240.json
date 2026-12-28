@@ -1,0 +1,26 @@
+{
+  "name": "review-note orphaned-asset",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:orphaned-asset"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:orphaned-asset",
+    "title": "review-note orphaned-asset"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/orphaned-asset.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "431088ac-5c3c-5a83-b975-85711412c240",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}

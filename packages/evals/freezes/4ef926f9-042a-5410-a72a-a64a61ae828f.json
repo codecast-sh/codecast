@@ -1,0 +1,26 @@
+{
+  "name": "review-note unused-styles-left",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:unused-styles-left"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:unused-styles-left",
+    "title": "review-note unused-styles-left"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/unused-styles-left.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "4ef926f9-042a-5410-a72a-a64a61ae828f",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}

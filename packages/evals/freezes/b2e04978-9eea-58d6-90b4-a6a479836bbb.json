@@ -1,0 +1,26 @@
+{
+  "name": "review-note unseen-cost-each-minute",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:unseen-cost-each-minute"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:unseen-cost-each-minute",
+    "title": "review-note unseen-cost-each-minute"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/unseen-cost-each-minute.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b2e04978-9eea-58d6-90b4-a6a479836bbb",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}
