@@ -10,7 +10,7 @@ import * as WebBrowser from 'expo-web-browser';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useDeployTargets } from '@codecast/web/hooks/useSyncDeployTargets';
 import { teamWorkspaceKey } from '@codecast/web/lib/workspaceScope';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
@@ -65,7 +65,7 @@ export default function DeployScreen() {
   // The cache names the deploy (and so its team) on the first frame; whereIs
   // answers for one this phone has never held.
   const cached = useInboxStore((s) => Object.values((s as any).teamDeploys ?? {}).find((d: any) => d?.short_id === id) as TeamDeployRow | undefined);
-  const where = useQueryNoThrow(api.deployRefs.whereIs, id ? { ref: id } : 'skip');
+  const where = useStoredQuery(api.deployRefs.whereIs, id ? { ref: id } : 'skip');
   const served = where.data as { team_id: string | null } | null | undefined;
   const teamId = served?.team_id ?? (cached?.workspace?.startsWith('team:') ? cached.workspace.slice(5) : null);
   const { targets, deploys, productions, ready } = useDeployTargets(teamWorkspaceKey(teamId));
@@ -73,7 +73,7 @@ export default function DeployScreen() {
   const listed = deploys.find((x) => x.short_id === id) ?? cached;
   // The team's feed holds its newest deploys; an older one is read alone, as is one whose push names what it
   // added and dropped (the feed's row only counts them).
-  const alone = useQueryNoThrow(api.deploys.get, id && teamId && ready && (!listed || hasChangeNames(listed)) ? { ref: id } : 'skip');
+  const alone = useStoredQuery(api.deploys.get, id && teamId && ready && (!listed || hasChangeNames(listed)) ? { ref: id } : 'skip');
   const d = useMemo(
     () => listed ?? (alone.data && teamId ? teamRowOfView(alone.data, `team:${teamId}`) : undefined),
     [listed, alone.data, teamId],

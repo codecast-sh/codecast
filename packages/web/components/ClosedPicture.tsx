@@ -2,7 +2,7 @@
 // box for everyone else. lib/closedPictures.ts holds the bytes.
 import { type ImgHTMLAttributes, type ReactNode } from "react";
 import { Lock } from "lucide-react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useClosedPicture } from "../hooks/useClosedPicture";
@@ -54,7 +54,7 @@ function ClosedImg({ token, address, small, ...img }: Omit<PictureImgProps, "src
 /** In the share dialog of a session with a public link: how many of its pictures that link does not show. */
 export function ClosedPicturesNote({ conversationId }: { conversationId: Id<"conversations"> }) {
   const t = useT();
-  const { data: count } = useQueryNoThrow(api.closedPictures.countIn, { conversation_id: conversationId });
+  const { data: count } = useStoredQuery(api.closedPictures.countIn, { conversation_id: conversationId });
   if (!count) return null;
   return (
     <p className="flex items-start gap-1.5 pt-1 text-xs text-sol-text-muted">

@@ -4,11 +4,11 @@
 import Link from "next/link";
 import { Rocket } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { entityRoute } from "../../../lib/entityLinks";
 
 export function DeployedIn({ taskId, className = "" }: { taskId: string | null | undefined; className?: string }) {
-  const { data } = useQueryNoThrow(api.deploys.forTask, taskId ? { task_id: taskId as any } : "skip");
+  const { data } = useStoredQuery(api.deploys.forTask, taskId ? { task_id: taskId as any } : "skip");
   const rows = (data ?? []).filter((d: { status: string }) => d.status !== "failed" && d.status !== "cancelled");
   if (!rows.length) return null;
   return (

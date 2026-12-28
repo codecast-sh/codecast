@@ -11,7 +11,7 @@ import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { isExpectationId } from "@codecast/shared/contracts/expectations";
 import { findingConversation } from "@codecast/shared/contracts/judges";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useSyncSignals, useSyncTaskSignals, useWorkspaceSignals } from "../../hooks/useSyncSignals";
 import { useSyncTrial, useTrialCards } from "../../hooks/useSyncTrial";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -196,14 +196,14 @@ export function ProblemSummary({ task }: { task: ProblemTask }) {
   // What it has cost (convex lineTrial.cost): money billed (judging, its runs' call nodes and key sessions), and its runs'
   // subscription sessions at API list price beside it, an equivalent never added to the money.
   const scope = scopeArgsOf(workspace);
-  const { data: cost } = useQueryNoThrow((api as any).lineTrial.cost, workspace && task.cause ? { ...scope, task: task.short_id } : "skip");
+  const { data: cost } = useStoredQuery((api as any).lineTrial.cost, workspace && task.cause ? { ...scope, task: task.short_id } : "skip");
   const spent = cost as { billed_usd?: number; judge_usd: number; run_billed_usd: number; run_list_usd: number; runs: number; sessions: number; unpriced_tokens: number } | null | undefined;
   const priced = spent?.billed_usd !== undefined && spent.billed_usd + spent.run_list_usd > 0 ? spent : null;
 
   const request = isChangeRequest(task, signals);
 
   const cited = useMemo(() => [...new Set(signals.map((s) => s.subject).filter(isExpectationId))], [signals]);
-  const { data: lines } = useQueryNoThrow((api as any).expectations.lines, cited.length > 0 && workspace ? { workspace, ids: cited } : "skip");
+  const { data: lines } = useStoredQuery((api as any).expectations.lines, cited.length > 0 && workspace ? { workspace, ids: cited } : "skip");
   const rule = (lines as Array<{ id: string; text: string }> | null | undefined)?.find((l) => l.id === cited[0])?.text ?? null;
 
   return (

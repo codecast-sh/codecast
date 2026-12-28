@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { toast } from "sonner";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { copyText } from "../lib/copyText";
 import { attachCopy, tailnetSshHost, type SessionMachine } from "../components/tmuxAttach";
 import { useInboxStore } from "../store/inboxStore";
@@ -18,7 +18,7 @@ export function useAttachCopy(tmuxSession: string | null | undefined, conversati
   // the machine and shapes the copy command). Without it the pill still renders
   // something honest. A plain useQuery re-throws during render, and this exact
   // query taking the whole conversation header down is why the rule exists.
-  const machine = useQueryNoThrow(
+  const machine = useStoredQuery(
     api.devices.getConversationMachine,
     tmuxSession && conversationKey ? { conversation_id: conversationKey as any } : "skip",
   ).data as SessionMachine | null | undefined;

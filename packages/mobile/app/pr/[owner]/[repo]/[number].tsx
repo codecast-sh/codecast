@@ -14,7 +14,7 @@ import { repoObjectGitHubUrl } from '@codecast/shared/entities';
 import { checkLabel } from '@codecast/shared/contracts';
 import { useSyncPullRequest, usePullRequest } from '@codecast/web/hooks/useSyncTimeline';
 import { usePRDetails } from '@codecast/web/hooks/usePRDetails';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { accentVar, type ExternalEventAccent } from '@codecast/web/lib/externalEvents';
 import {
   CHECK_OUTCOME_ACCENT, PR_STATE_META, appAccessMeta, REVIEW_STATE_ACCENT,
@@ -64,7 +64,7 @@ export default function PullRequestScreen() {
   const pr = usePullRequest(repository, number);
   const prId = pr?._id as string | undefined;
   const details = usePRDetails(prId, pr?.head_sha, prId ? 'checks' : null);
-  const { data: reviews } = useQueryNoThrow(api.reviews.getReviewsForPR, prId ? { pull_request_id: prId as any } : 'skip');
+  const { data: reviews } = useStoredQuery(api.reviews.getReviewsForPR, prId ? { pull_request_id: prId as any } : 'skip');
   const sessions = useInboxStore((s) => s.sessions);
   const linked = useMemo(
     () => ((pr?.linked_session_ids ?? []) as string[]).map((id) => sessions[id]).filter(Boolean),

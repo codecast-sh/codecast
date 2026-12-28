@@ -2,9 +2,7 @@
 // (GlobalSessionPanel) reads them: the lens groups (lib/inboxLensGroups), the
 // Browser list, the Favorites shelf, and what the Group by and Sort by menus
 // offer under the desktop's availability rules.
-import { useCallback, useMemo } from 'react';
-import { useQuery } from 'convex/react';
-import { api } from '@codecast/convex/convex/_generated/api';
+import { useMemo } from 'react';
 import {
   useInboxStore, type InboxSession, type BucketItem, selectFavoriteSessions, sortLabels, computeChipCounts,
   orgLensSourcesOf, orgLensWakeSig, orgLensAvailable, ORG_LENS_MODES,
@@ -15,7 +13,7 @@ import { machineChipKey, machineIdOfChipKey } from '@codecast/web/store/workProj
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from '@codecast/web/store/browserTabsView';
 import { useSyncBrowserTabs } from '@codecast/web/hooks/useSyncBrowserTabs';
 import { useSyncInitiatives } from '@codecast/web/hooks/useInitiatives';
-import { useConvexSync } from '@codecast/web/hooks/useConvexSync';
+import { useSyncFavorites } from '@codecast/web/hooks/useSyncFavorites';
 import { useAxisKeyName, useRosterMachines } from '@/components/inbox/InboxControls';
 import { useWorkspaceFeatureState } from '@/lib/teamFeatures';
 import { lensGroups, type LensGroup, type LensGroupInputs as LensInput } from '@/lib/inboxLensGroups';
@@ -96,8 +94,7 @@ export function useInboxLenses(o: {
 
   // Favorites (the ⋯ menu): the kept sessions, whatever their age or state.
   // The kept list is fed while the shelf is up (the desktop's Sidebar feeds it).
-  const favoritesList = useQuery(api.conversations.listFavorites, showFavorites ? {} : 'skip');
-  useConvexSync(favoritesList, useCallback((list: unknown) => useInboxStore.getState().syncTable('favorites', list as never), []));
+  useSyncFavorites(showFavorites);
   const favoritesSig = useInboxStore((s) => (showFavorites ? ((s.favorites ?? []) as Array<{ _id?: string }>).map((f) => f?._id).join(',') : ''));
   const allFavorites = useMemo(
     () => (showFavorites ? selectFavoriteSessions(useInboxStore.getState().sessions as never, undefined, useInboxStore.getState().favorites as never) as InboxSession[] : []),

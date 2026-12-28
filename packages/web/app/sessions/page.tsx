@@ -1,4 +1,5 @@
 import { HibernatedMarker } from "../../components/HibernatedMarker";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useHibernationCommands } from "../../hooks/useHibernationCommands";
 import { fleetBucket, hibernationCandidate, hibernationResultCounts } from "../../lib/hibernation";
 import { sessionCommandOutcome } from "@codecast/shared/contracts";
@@ -6,7 +7,7 @@ import { useState, useMemo, useCallback, useEffect } from "react";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { SwitchReview, type SwitchLedger } from "../../components/consequential/ConsequentialSwitch";
 import { killSessionsLedger } from "../../components/consequential/ledgers";
-import { useQuery, useMutation } from "convex/react";
+import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../../store/inboxStore";
 import { dormantActivityOf } from "../../lib/railActivity";
@@ -166,7 +167,7 @@ function projectName(path?: string): string {
 type MetricsRow = { cpu: number; memory: number; pid_count: number; collected_at: number };
 
 function SessionMetricsChart({ sessionId }: { sessionId: string }) {
-  const metrics = useQuery(api.managedSessions.getSessionMetrics, { session_id: sessionId });
+  const metrics = useStoredQuery(api.managedSessions.getSessionMetrics, { session_id: sessionId }).data;
 
   if (!metrics || metrics.length < 2) {
     return (

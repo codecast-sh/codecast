@@ -6,14 +6,14 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
 import { CalendarClock, ShieldCheck, Timer } from "lucide-react";
 import { useInboxStore, type DecisionStackItem, type StackPolicyPatch } from "../../store/inboxStore";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 
 const api = _api as any;
 
 // A role's name for the delegate line. Enrichment: the row carries only the
 // role id, and a missing brief degrades to "a role".
 export function useRoleName(roleId: string | undefined): { name: string; href?: string } {
-  const { data } = useQueryNoThrow(api.org.brief, roleId ? { role_id: roleId } : "skip");
+  const { data } = useStoredQuery(api.org.brief, roleId ? { role_id: roleId } : "skip");
   const role = data?.role;
   return role ? { name: role.name, href: `/org/${role.short_id ?? role._id}` } : { name: "a role" };
 }

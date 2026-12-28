@@ -15,7 +15,7 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type Rea
 import { AlertTriangle, EyeOff, Loader2, Play, SearchX, Target } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
 import { CLEAR_ALL_FILTERS, PriorityFiltersProvider, usePriorities, usePriorityFiltersState, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities } from "../../hooks/usePriorities";
 import { useSyncPriorities } from "../../hooks/usePriorityFeeds";
@@ -63,11 +63,9 @@ export default function PrioritiesPage() {
   // typed messages (no table to mirror): an enrichment read beside the store,
   // the rows paint without it.
   const settled = useServerAuthSettled();
-  const history = useQueryNoThrow(
+  const history = useStoredQuery(
     api.priorities.history,
-    settled ? { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() } : "skip",
-    { remember: true },
-  ).data as PriorityHistory | undefined;
+    settled ? { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() } : "skip").data as PriorityHistory | undefined;
   const meta = usePriorityListMeta();
   const pass = useRunPriorities(rows.length);
   const behind = behindLabel(meta.behind_by_ms);

@@ -245,7 +245,7 @@ describe("what a list answer is authoritative for", () => {
     const { join } = await import("node:path");
     const src = readFileSync(join(import.meta.dir, "..", "..", "hooks", "useSyncOrgProposals.ts"), "utf8");
     expect(src).toMatch(/pruneAbsentScope: proposalListScope\(teamId\)/);
-    expect(src).toMatch(/"orgProposalChanges", changes \?\? \[\], \{ pruneAbsentScope/);
+    expect(src).toMatch(/"orgProposalChanges", changes, \{ pruneAbsentScope/);
   });
 });
 

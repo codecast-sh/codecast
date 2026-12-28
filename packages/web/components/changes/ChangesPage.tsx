@@ -28,7 +28,7 @@ import {
   type StoryRow as Story,
 } from "../../hooks/useSyncChanges";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useRepositories } from "../../hooks/useRepoBrowse";
@@ -335,7 +335,7 @@ export function ChangesPage() {
   // load back to that week so the landing above finds it. The link names its repository.
   const linked = url.story && !byKey.has(url.story) && feed.ready ? url.story : undefined;
   const cachedDate = useInboxStore((s) => (linked ? (Object.values(s.changeStories ?? {}).find((r: any) => r.story_key === linked) as Story | undefined)?.date : undefined));
-  const located = useQueryNoThrow(api.changesQueries.storyLocation, linked && !cachedDate && teamId ? { team_id: teamId as Id<"teams">, story_key: linked } : "skip");
+  const located = useStoredQuery(api.changesQueries.storyLocation, linked && !cachedDate && teamId ? { team_id: teamId as Id<"teams">, story_key: linked } : "skip");
   const linkedDate = cachedDate ?? located?.data?.date;
   useWatchEffect(() => {
     if (!linkedDate) return;

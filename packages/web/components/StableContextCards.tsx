@@ -27,7 +27,7 @@ import {
   type StableContextItem,
 } from "@codecast/shared/contracts";
 import { relTimeShort } from "@/lib/utils";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useInboxStore, useTrackedStore } from "../store/inboxStore";
 import { useDevices } from "./DeviceBadge";
 import { LivenessDot, type LivenessState } from "./LivenessDot";
@@ -247,7 +247,7 @@ export function StableContextPicker({ conversationId, trailing, className = "w-f
           ),
     [effectiveMode, globalScope, projectPath, exclude.length],
   );
-  const { data: feed, error: feedError } = useQueryNoThrow(
+  const { data: feed, error: feedError } = useStoredQuery(
     api.conversations.feedForCLI,
     feedArgs,
     { breakAfterMs: 20_000 },

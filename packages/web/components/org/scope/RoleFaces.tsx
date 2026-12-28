@@ -13,7 +13,7 @@ import { RoleIconTile } from "../../identity/RoleIconTile";
 import { SwitchReview } from "../../consequential/ConsequentialSwitch";
 import { redrawIconLedger } from "../../consequential/ledgers";
 import { useRedrawRoleIcon } from "../../../hooks/useRedrawRoleIcon";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { OrgRole } from "../orgTypes";
 
@@ -29,7 +29,7 @@ export function RoleFaces({ role, canEdit }: { role: OrgRole; canEdit: boolean }
   const drawing = redraw.pending === role._id;
   // The last drawing's sheet: the icon beside its siblings at sidebar sizes,
   // both themes. Enrichment: absent before the server has the query.
-  const preview = (useQueryNoThrow(api.roleIcons.brief, tile.icon ? { role_id: role._id } : "skip").data as { preview_url?: string | null } | null | undefined)?.preview_url ?? null;
+  const preview = (useStoredQuery(api.roleIcons.brief, tile.icon ? { role_id: role._id } : "skip").data as { preview_url?: string | null } | null | undefined)?.preview_url ?? null;
   return (
     <div className="flex flex-col gap-3" data-role-faces={role.short_id}>
       <div className="grid grid-cols-2 gap-3">

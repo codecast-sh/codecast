@@ -10,7 +10,7 @@ import type { ArtifactElement } from '@codecast/shared/artifacts';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { useLiveElements } from '@codecast/web/components/live/useLiveArtifact';
 import { useEntityResolution } from '@codecast/web/lib/entityDisplay';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { Text } from '@/components/Themed';
 import { EntityPill } from '@/components/EntityPill';
 import { Spacing, themedStyles, useActiveScheme, useTheme } from '@/constants/Theme';
@@ -102,7 +102,7 @@ function RefTitle({ refId, title, docId }: { refId: string; title: string; docId
   const r = useEntityResolution(refId);
   // Web's rule (BoardFrameParts): "new" when the object's call is the call whose board this is.
   const fromCall = r.entity?.from_call ? String(r.entity.from_call) : null;
-  const { data: call } = useQueryNoThrow(api.transcripts.webGetCallRef, fromCall ? { ref: fromCall } : 'skip');
+  const { data: call } = useStoredQuery(api.transcripts.webGetCallRef, fromCall ? { ref: fromCall } : 'skip');
   const isNew = (call as { board?: string | null } | null | undefined)?.board === docId;
   if (r.served && !r.entity) return <Text style={styles.title}>{title || refId}</Text>;
   return (
