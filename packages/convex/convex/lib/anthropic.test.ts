@@ -246,6 +246,13 @@ describe("OpenRouter fallback", () => {
     expect(signals[1]).toBe(signals[0]!);
   });
 
+  test("an answer that stops halfway ends at the limit", async () => {
+    globalThis.fetch = (async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"content":[')); } }))) as unknown as typeof fetch;
+    const call = await callModelMetered({ prompt: "p", max_tokens: 10, label: "t", timeout_ms: 50, gate: NO_TEAM_CONTENT_GATE });
+    expect(call).toMatchObject({ reply: null, error: "the model call timed out", transient: true });
+    await expect(postMessages({ model: CHEAP_MODEL, prompt: "p", max_tokens: 10 }, { timeout_ms: 50, gate: NO_TEAM_CONTENT_GATE })).rejects.toThrow("no answer within");
+  });
+
   test("a limit that runs out between the two tries never starts the second", async () => {
     // The Convex runtime ignores a signal that fired before the request began, so that request could hang.
     const gate = { ctx: { runQuery: async (_ref: unknown, args: { vendor: string }) => {

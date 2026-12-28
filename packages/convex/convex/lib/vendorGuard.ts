@@ -91,6 +91,39 @@ export async function vendorRefusalFor(ctx: VendorCtx, scope: VendorScope, vendo
   });
 }
 
+/** How long a vendor may take to answer when the caller names no limit of its own. */
+export const VENDOR_CALL_MS = 60_000;
+
+/** A vendor call that got no whole answer in its time. */
+export class OutOfTime extends Error {}
+
+/**
+ * One request to a vendor, its answer read to the end within `ms`. A scheduled job holds one of the few slots every
+ * other job needs while it waits, so a vendor that never answers, or stops halfway through an answer, has to end here.
+ * The time ends the wait itself as well as the request, since a runtime may ignore an abort it gets too late.
+ */
+export async function withinLimit<R extends Response | null>(ms: number, send: (signal: AbortSignal) => Promise<R>): Promise<R> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const spent = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new OutOfTime(`no answer within ${Math.round(ms / 1000)}s`));
+      abort.abort();
+    }, Math.max(1, ms));
+  });
+  const whole = (async () => {
+    const response = await send(abort.signal);
+    if (!response) return response;
+    const body = await response.arrayBuffer();
+    return new Response(body.byteLength ? body : null, { status: response.status, statusText: response.statusText, headers: response.headers }) as R;
+  })();
+  try {
+    return await Promise.race([whole, spent]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Whether this scope's content may be sent to `vendor`. */
 export async function vendorAllowedFor(ctx: VendorCtx, scope: VendorScope, vendor: ContentVendor): Promise<boolean> {
   return (await vendorRefusalFor(ctx, scope, vendor)) === null;

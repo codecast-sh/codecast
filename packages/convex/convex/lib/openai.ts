@@ -1,7 +1,7 @@
 // Every server request to OpenAI on the deployment's key goes through
 // openaiFetch, so the vendor rule (lib/vendorGuard: a regulated team's content
 // reaches OpenAI only once Codecast holds a BAA with it) has one home.
-import { vendorRefusalFor, type VendorGate } from "./vendorGuard";
+import { VENDOR_CALL_MS, vendorRefusalFor, withinLimit, type VendorGate } from "./vendorGuard";
 
 /** The refusal for sending this gate's content to OpenAI, or null when it may go. */
 export function openaiRefusal(gate: VendorGate): Promise<string | null> {
@@ -18,9 +18,12 @@ export function openaiBaseUrl(): string {
  * One request to the OpenAI API (`path` like "/v1/embeddings"), with the
  * deployment's key as the bearer. Null when the key is missing or the gate's
  * team may not send to OpenAI; the caller decides what a missing answer means.
+ * Throws once `timeout_ms` passes (VENDOR_CALL_MS when it names none), unless
+ * `init` brings the signal that ends it.
  */
-export async function openaiFetch(gate: VendorGate, path: `/${string}`, init: RequestInit = {}): Promise<Response | null> {
+export async function openaiFetch(gate: VendorGate, path: `/${string}`, init: RequestInit = {}, opts: { timeout_ms?: number } = {}): Promise<Response | null> {
   const key = process.env.OPENAI_API_KEY;
   if (!key || (await openaiRefusal(gate))) return null;
-  return fetch(`${openaiBaseUrl()}${path}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${key}` } });
+  const send = (signal: AbortSignal) => fetch(`${openaiBaseUrl()}${path}`, { ...init, signal, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${key}` } });
+  return init.signal ? send(init.signal) : withinLimit(opts.timeout_ms ?? VENDOR_CALL_MS, send);
 }
