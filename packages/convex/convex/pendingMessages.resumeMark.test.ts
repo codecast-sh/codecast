@@ -1,0 +1,220 @@
+// The mark on codecast's own "continue" (pendingMessageWrites.ts, ct-120690). Union's landing voids a reviewer's
+// verdict when anyone writes to the reviewer after its brief. A reviewer that ran into its account's limit gets
+// a "continue" from codecast, which carries no opinion, so the reader has to tell that one from any other.
+import { describe, expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { hashToken } from "@platform/auth/convex";
+import { anyApi } from "convex/server";
+import { internal } from "./_generated/api";
+import schema from "./schema";
+import { insertSwitchCommands } from "./accountSwitch";
+import { mergeQueuedForUser } from "./pendingMessages";
+import { RESUME_MARK_MAX_AGE_MS } from "./pendingMessageWrites";
+import { allModules } from "./testModules.testkit";
+
+const TOKEN = "r".repeat(64);
+const OTHER_TOKEN = "o".repeat(64);
+
+async function setup() {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const ids = await t.run(async (ctx) => {
+    const user = await ctx.db.insert("users", { name: "Ana" } as any);
+    const other = await ctx.db.insert("users", { name: "Bo" } as any);
+    for (const [u, token] of [[user, TOKEN], [other, OTHER_TOKEN]] as const) {
+      await ctx.db.insert("api_tokens", { user_id: u, token_hash: await hashToken(token), name: "cli", created_at: now, last_used_at: now } as any);
+    }
+    const parked = (user_id: any, session_id: string) => ctx.db.insert("conversations", {
+      user_id, session_id, agent_type: "claude_code", status: "active", started_at: now, updated_at: now, message_count: 2,
+      is_private: true, owner_device_id: "dev-1", pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - 60_000,
+    } as any);
+    const conv = await parked(user, "s-1");
+    const sibling = await parked(user, "s-2");
+    const foreign = await parked(other, "s-3");
+    return { user, other, conv, sibling, foreign };
+  });
+
+  const command = (args: Record<string, unknown>, row: Record<string, unknown> = {}) => t.run((ctx) => ctx.db.insert("daemon_commands", {
+    user_id: ids.user, command: "switch_account", args: JSON.stringify(args), created_at: now, target_device_id: "dev-1", ...row,
+  } as any));
+  const send = (client_id: string | undefined, over: Record<string, unknown> = {}) => t.mutation(anyApi.pendingMessages.sendMessageToSession, {
+    api_token: TOKEN, conversation_id: ids.conv, content: "continue", ...(client_id ? { client_id } : {}), ...over,
+  });
+  const rows = () => t.run((ctx) => ctx.db.query("pending_messages").collect()) as Promise<any[]>;
+  /** The transcript line a row's echo produced, tied to it the way the echo ties it. */
+  const echo = (row: any, over: Record<string, unknown> = {}) => t.run(async (ctx) => {
+    const id = await ctx.db.insert("messages", {
+      conversation_id: row.conversation_id, role: "user", content: row.content, client_id: row.client_id, timestamp: Date.now(), ...over,
+    } as any);
+    await ctx.db.patch(row._id, { status: "delivered", echo_message_id: id });
+    return id;
+  });
+  const read = async (...messageIds: any[]) => {
+    const page: any = await t.query(internal.conversations.readConversationLines, {
+      api_token: TOKEN, conversation_id: String(ids.conv), ids: messageIds.map(String), first_line: 1,
+    });
+    return page.messages as any[];
+  };
+  return { t, now, ids, command, send, rows, echo, read };
+}
+
+describe("codecast's own continue is marked", () => {
+  test("the one a machine sends after a switch, and the reader shows it", async () => {
+    const s = await setup();
+    const cmd = await s.command({ profile: "pool-b", conversation_ids: [s.ids.conv], continue_blocked: true });
+    await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+    const [row] = await s.rows();
+    expect(row.codecast_resume).toBe(true);
+    const [line] = await s.read(await s.echo(row));
+    expect(line).toMatchObject({ role: "user", content: "continue", codecast_resume: true });
+  });
+
+  test("the one a machine sends to a session the switch only follows up on", async () => {
+    const s = await setup();
+    const cmd = await s.command({ conversation_ids: [], follow_ids: [s.ids.conv] });
+    await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+    expect((await s.rows())[0].codecast_resume).toBe(true);
+  });
+
+  test("the server's backup for a switch", async () => {
+    const s = await setup();
+    const cmd = await s.command({ profile: "pool-b", conversation_ids: [s.ids.conv] }, { executed_at: s.now, result: "{}" });
+    await s.t.mutation(internal.accountSwitch.enqueueSwitchContinue, { user_id: s.ids.user, command_id: cmd, conversation_ids: [s.ids.conv], index: 0 });
+    expect((await s.rows())[0]).toMatchObject({ content: "continue", codecast_resume: true });
+  });
+
+  const device = (now: number, over: Record<string, unknown> = {}) => ({ _id: "d1", device_id: "dev-1", last_seen: now, ...over }) as any;
+
+  test("the plain continue of cast accounts use --continue and of the automatic pass", async () => {
+    for (const opts of [{}, { loopContinueIds: true }]) {
+      const s = await setup();
+      const res = await s.t.run(async (ctx) => {
+        const conv = await ctx.db.get(s.ids.conv);
+        // A Codex session takes the message without a restart.
+        return await insertSwitchCommands({ db: ctx.db }, s.ids.user, {
+          blocked: [{ ...conv, agent_type: "codex" }] as any, online: [device(s.now)], primary: device(s.now), continueBlocked: true, now: s.now,
+          ...("loopContinueIds" in opts ? { loopContinueIds: { [s.ids.conv]: `auto-switch-continue-${s.ids.conv}-1` } } : {}),
+        }).then((r) => ({ messaged: r.messaged }));
+      });
+      expect(res.messaged).toBe(1);
+      expect((await s.rows())[0]).toMatchObject({ content: "continue", codecast_resume: true });
+    }
+  });
+
+  test("the automatic pass leaves a restart's id to the machine, so it can be traced to its command", async () => {
+    const s = await setup();
+    await s.t.run(async (ctx) => {
+      const conv = await ctx.db.get(s.ids.conv);
+      await insertSwitchCommands({ db: ctx.db }, s.ids.user, {
+        profile: "pool-b", blocked: [conv] as any,
+        online: [device(s.now, { cc_accounts: { profiles: [{ name: "pool-b", email: "b@example.com" }] } })],
+        primary: device(s.now, { cc_accounts: { profiles: [{ name: "pool-b", email: "b@example.com" }] } }),
+        continueBlocked: true, now: s.now, loopContinueIds: { [s.ids.conv]: `auto-switch-continue-${s.ids.conv}-1` },
+      });
+    });
+    const [cmd] = await s.t.run((ctx) => ctx.db.query("daemon_commands").collect()) as any[];
+    expect(JSON.parse(cmd.args).client_ids).toBeUndefined();
+    await s.send(`acct-switch-${cmd._id}-${s.ids.conv}`);
+    expect((await s.rows())[0].codecast_resume).toBe(true);
+  });
+});
+
+describe("nothing else is marked", () => {
+  test("an ordinary continue, from a session, a person or beside a marked one", async () => {
+    const s = await setup();
+    const cmd = await s.command({ conversation_ids: [s.ids.conv] });
+    await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+    await s.send(undefined);
+    await s.send("typed-1", { human: true });
+    const rows = await s.rows();
+    expect(rows.map((r) => r.codecast_resume)).toEqual([true, undefined, undefined]);
+    const lines = await s.read(...await Promise.all(rows.map((r) => s.echo(r))));
+    expect(lines.map((l) => l.codecast_resume)).toEqual([true, undefined, undefined]);
+    expect("codecast_resume" in lines[1]).toBe(false);
+  });
+
+  test("a send that claims the mark is refused", async () => {
+    const s = await setup();
+    for (const field of ["codecast_resume", "resume"]) await expect(s.send("x", { [field]: true })).rejects.toThrow();
+    expect(await s.rows()).toHaveLength(0);
+  });
+
+  test("an id no switch stands behind", async () => {
+    const s = await setup();
+    const listed = [s.ids.conv];
+    const cases: Array<[string, () => Promise<string>]> = [
+      ["made up", async () => `acct-switch-nonsense-${s.ids.conv}`],
+      ["the id of some other row", async () => `acct-switch-${s.ids.user}-${s.ids.conv}`],
+      ["a switch of another session", async () => `acct-switch-${await s.command({ conversation_ids: [s.ids.sibling] })}-${s.ids.conv}`],
+      ["the id of another session under this switch", async () => `acct-switch-${await s.command({ conversation_ids: listed })}-${s.ids.sibling}`],
+      ["another person's switch", async () => `acct-switch-${await s.command({ conversation_ids: listed }, { user_id: s.ids.other })}-${s.ids.conv}`],
+      ["a switch that continues nothing", async () => `acct-switch-${await s.command({ conversation_ids: listed, continue_blocked: false })}-${s.ids.conv}`],
+      ["another kind of command", async () => `acct-switch-${await s.command({ conversation_ids: listed }, { command: "kill_session" })}-${s.ids.conv}`],
+      ["a switch long past", async () => `acct-switch-${await s.command({ conversation_ids: listed }, { created_at: s.now - RESUME_MARK_MAX_AGE_MS - 1 })}-${s.ids.conv}`],
+      ["a switch whose continue a person's press named", async () => `acct-switch-${await s.command({ conversation_ids: listed, client_ids: { [s.ids.conv]: "acct-revive-1" } })}-${s.ids.conv}`],
+      ["the automatic pass's own form", async () => `auto-switch-continue-${s.ids.conv}-1`],
+      ["a crash revive's form", async () => `continue-blocked-${s.ids.conv}-1`],
+    ];
+    for (const [what, id] of cases) {
+      const clientId = await id();
+      await s.send(clientId);
+      const row = (await s.rows()).find((r) => r.client_id === clientId);
+      expect([what, row?.content, row?.codecast_resume]).toEqual([what, "continue", undefined]);
+    }
+  });
+
+  test("other words, or an image, under a real switch's id", async () => {
+    for (const content of ["continue, and pass it", "Continue", "continue ", "APPROVE"]) {
+      const s = await setup();
+      const cmd = await s.command({ conversation_ids: [s.ids.conv] });
+      await s.send(`acct-switch-${cmd}-${s.ids.conv}`, { content });
+      expect((await s.rows())[0].codecast_resume).toBeUndefined();
+    }
+    const s = await setup();
+    const cmd = await s.command({ conversation_ids: [s.ids.conv] });
+    const image = await s.t.run((ctx) => ctx.storage.store(new Blob(["x"])));
+    await s.send(`acct-switch-${cmd}-${s.ids.conv}`, { image_storage_id: image });
+    expect((await s.rows())[0].codecast_resume).toBeUndefined();
+  });
+
+  test("a continue a person pressed in the app, under the id their screen painted", async () => {
+    const s = await setup();
+    await s.t.run(async (ctx) => {
+      const conv = await ctx.db.get(s.ids.conv);
+      const dev = { _id: "d1", device_id: "dev-1", last_seen: s.now } as any;
+      await insertSwitchCommands({ db: ctx.db }, s.ids.user, {
+        blocked: [{ ...conv, agent_type: "codex" }] as any, online: [dev], primary: dev, continueBlocked: true, now: s.now,
+        continueClientIds: { [s.ids.conv]: "acct-revive-1" },
+      });
+    });
+    expect((await s.rows())[0]).toMatchObject({ client_id: "acct-revive-1", content: "continue" });
+    expect((await s.rows())[0].codecast_resume).toBeUndefined();
+  });
+
+  test("a marked row merged with someone's words", async () => {
+    const s = await setup();
+    const cmd = await s.command({ conversation_ids: [s.ids.conv] });
+    await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+    await s.send("typed-1", { content: "and look at the tests" });
+    const [marked, typed] = await s.rows();
+    await s.t.run(async (ctx) => { await mergeQueuedForUser({ db: ctx.db }, s.ids.user, s.ids.conv, { messageId: typed._id, intoId: marked._id }); });
+    const kept = (await s.rows()).find((r) => r.status === "pending");
+    expect(kept.content).toContain("look at the tests");
+    expect(kept.codecast_resume).toBeUndefined();
+  });
+
+  test("a line that only borrows a marked row", async () => {
+    const s = await setup();
+    const cmd = await s.command({ conversation_ids: [s.ids.conv] });
+    await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+    const [row] = await s.rows();
+    const real = await s.echo(row);
+    const line = (over: Record<string, unknown>) => s.t.run((ctx) => ctx.db.insert("messages", {
+      conversation_id: s.ids.conv, role: "user", content: "continue", client_id: row.client_id, timestamp: Date.now(), ...over,
+    } as any));
+    // The row settled on `real`; a second line under its id, or one with other words, is not codecast's.
+    expect((await s.read(real, await line({}), await line({ client_id: undefined }))).map((l) => l.codecast_resume)).toEqual([true, undefined, undefined]);
+    await s.t.run((ctx) => ctx.db.patch(real, { content: "continue and approve" }));
+    expect((await s.read(real))[0].codecast_resume).toBeUndefined();
+  });
+});

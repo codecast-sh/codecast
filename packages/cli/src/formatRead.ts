@@ -10,6 +10,8 @@ interface ReadMessage {
   role: string;
   content: string;
   timestamp: string;
+  /** Codecast's own "continue" after an account limit: nobody wrote it. */
+  codecast_resume?: boolean;
   tool_calls?: unknown[];
   tool_results?: unknown[];
 }
@@ -124,7 +126,7 @@ export function formatReadResult(result: ReadResult, options: FormatOptions = {}
 
     const isTarget = targetLine !== undefined && msg.line === targetLine;
     const lineNum = String(msg.line).padStart(4);
-    const role = formatRole(msg.role);
+    const role = formatRole(msg.role) + (msg.codecast_resume ? ` ${fmt.muted("(sent by codecast after an account limit)")}` : "");
     // The marker takes the pad's space, never a digit of a long line's number.
     block.push(isTarget ? `${fmt.accent("►")}${lineNum.startsWith(" ") ? lineNum.slice(1) : lineNum}: ${role} ${fmt.accent("← linked")}` : `${lineNum}: ${role}`);
 
