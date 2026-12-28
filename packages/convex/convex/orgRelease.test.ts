@@ -119,6 +119,75 @@ describe("retiring a role with a long history", () => {
     expect(await s.filed(s.role)).toBe(0);
   });
 
+  for (const [when, i] of [["the first page", 3], ["a later page", 33]] as const) {
+    for (const heir of [true, false]) {
+      test(`a redo releases a teammate's session on ${when}, ${heir ? "with" : "without"} an heir`, async () => {
+        const s = await seed(60);
+        const theirs = await s.work(i);
+        const left = await s.work(i + 1);
+        await s.t.run(async (ctx) => {
+          const person = async (name: string, onTeam: boolean) => {
+            const id = await ctx.db.insert("users", { name, email: `${name}@x.co` } as any);
+            if (onTeam) await ctx.db.insert("team_memberships", { user_id: id, team_id: s.team, role: "member", joined_at: 1, visibility: "full" } as any);
+            return id;
+          };
+          const grace = await person("grace", true);
+          await ctx.db.patch(theirs, { user_id: grace } as any);
+          // Owned by someone who has since left the team.
+          const alan = await person("alan", false);
+          await ctx.db.insert("session_owners", { conversation_id: left, user_id: alan, added_by: alan, added_at: 1 } as any);
+          await ctx.db.patch(left, { owner_user_id: alan } as any);
+          if (!heir) await ctx.db.patch(s.head, { status: "retired" } as any);
+        });
+        const owners = async () => Promise.all([theirs, left].map(async (id) => { const c = await s.row(id); return [c.user_id, c.owner_user_id]; }));
+        const before = await owners();
+        await s.retireNow();
+        await s.settle();
+        const batch = await s.batchOf();
+        for (const verb of ["undo", "redo", "undo", "redo"] as const) {
+          const out: any = await s.t.mutation(api.orgChanges[verb], { batch, api_token: s.api_token });
+          await s.settle();
+          expect(await s.failures()).toEqual([]);
+          expect(await s.filed(s.role)).toBe(verb === "undo" ? 60 : 0);
+          expect(await s.keptIn(out.batch)).toBe(0);
+          expect((await s.row(out.batch)).undoing).toBeUndefined();
+          expect(await owners()).toEqual(before);
+        }
+      });
+    }
+  }
+
+  test("a retire undone while its sessions were leaving can be redone, and undone whole again", async () => {
+    const s = await seed(80);
+    // The first page only, then the undo before the rest runs.
+    const cut = (run: (ctx: any) => Promise<any>) => s.t.run((ctx) => run({ db: ctx.db, scheduler: { runAfter: async () => {} } }));
+    await cut((ctx) => performRetireRole(ctx, s.me, { role_id: String(s.role), handoff: "skip" }));
+    const batch = await s.batchOf();
+    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    await s.settle();
+    expect(await s.filed(s.role)).toBe(80);
+    const preview = await s.t.run(async (ctx) => (await planUndo(ctx as any, s.me, batch)).preview);
+    expect(preview.refused).toBeUndefined();
+    expect(preview.will_change.flatMap((r: any) => r.effects.sessions_released ?? [])).toHaveLength(80);
+    // The redo is cut short too, before any session that never left has gone.
+    await cut((ctx) => performUndo(ctx, s.me, { batch }, true));
+    expect(await s.filed(s.role)).toBe(80 - RELEASE_PAGE);
+    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    await s.settle();
+    expect(await s.filed(s.role)).toBe(80);
+    for (const verb of ["redo", "undo", "redo", "undo"] as const) {
+      const out: any = await s.t.mutation(api.orgChanges[verb], { batch, api_token: s.api_token });
+      await s.settle();
+      expect(await s.failures()).toEqual([]);
+      expect(out.left_alone).toBe(0);
+      expect(await s.keptIn(out.batch)).toBe(0);
+      expect((await s.row(s.role)).status).toBe(verb === "undo" ? "active" : "retired");
+      expect((await s.row(s.role)).releasing).toBeUndefined();
+      expect(await s.filed(s.role)).toBe(verb === "undo" ? 80 : 0);
+      expect(await s.filed(s.head)).toBe(verb === "undo" ? 0 : 80);
+    }
+  });
+
   test("an undo while sessions are still leaving keeps the rest with the role", async () => {
     const s = await seed(80);
     // The first page only: the rest is scheduled and has not run.

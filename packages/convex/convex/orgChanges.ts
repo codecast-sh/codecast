@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { workspaceGrantsAccess } from "./lib/access";
@@ -17,13 +18,13 @@ import { cliDocWriter, writeDocBody } from "./lib/docBody";
 import { noteOrgChange, openOrgBatch, openBatchId, resumeOrgBatch, sessionParent, withOrgChange, type OrgWrite } from "./lib/orgChangeLog";
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { roleMayHoldSession } from "./lib/sessionTell";
-import { releaseStranded, undoLater } from "./orgRelease";
+import { letGoAgain, releaseLater, releaseStranded, undoLater } from "./orgRelease";
 import { pastSeatsFromLog } from "./lib/roleSeats";
 import { canonical, dependentBatches, invertRow, type OrgLogEntry, type OrgLogRow, type OrgUndoPreview } from "@codecast/shared/contracts/orgChange";
 
 type Ctx = { db: any; auth?: any; scheduler?: any };
 type StoredRow = OrgLogRow & { workspace: string; writes?: OrgWrite[]; created_at: number };
-type Step = { row: StoredRow; inverse: OrgLogRow; writes: OrgWrite[]; parent?: NonNullable<OrgLogRow["before"]["parent"]> };
+type Step = { row: StoredRow; inverse: OrgLogRow; writes: OrgWrite[]; parent?: NonNullable<OrgLogRow["before"]["parent"]>; /** Sessions that come off a role this undo retires, each with that role. */ releases?: Map<string, any> };
 const CAP = 1000;
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 const fieldsMatch = (doc: any, fields: Record<string, any>) => !!doc && Object.entries(fields).every(([key, value]) => same(doc[key] ?? null, value));
@@ -188,13 +189,15 @@ function inverseFor(row: StoredRow, writes: OrgWrite[], parent?: Step["parent"])
 }
 
 // `leaving` names the sessions this same undo takes off the role outside `writes`:
-// on a later page, or because where they came from no longer takes them.
-async function refuseOrphans(ctx: Ctx, writes: OrgWrite[], read: (id: string) => Promise<any>, leaving: ReadonlySet<string>) {
+// on a later page, or because where they came from no longer takes them. A role in
+// `releasing` lets go of whatever it still holds (orgRelease.ts), so none of that counts.
+async function refuseOrphans(ctx: Ctx, writes: OrgWrite[], read: (id: string) => Promise<any>, leaving: ReadonlySet<string>, releasing: ReadonlySet<string>) {
   for (const w of writes) {
     if (w.table !== "org_roles" || (await read(w.id))?.status !== "retired") continue;
     const role = await ctx.db.get(w.id);
     const references: any[] = [];
     for (const [table, index, field] of [["conversations", "by_org_role", "org_role_id"], ["conversations", "by_standing_role", "standing_role_id"], ["tasks", "by_assignee_updated", "assignee"]]) {
+      if (field === "org_role_id" && releasing.has(w.id)) continue;
       references.push(...await ctx.db.query(table).withIndex(index, (q: any) => q.eq(field, w.id)).take(CAP + 1 + leaving.size));
     }
     references.push(...await rolesInBoundary(ctx, role));
@@ -246,6 +249,7 @@ async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id:
   // Ids whose write stands: restored as recorded, or with only its owners
   // left as they are now.
   const standing = new Set<string>();
+  const releases = new Map<string, any>();
   for (const w of row.writes ?? []) {
     const current = await read(w.id);
     const leaveAlone = (suffix: string, skipped: string) => leftAlone.push({ row: { ...publicRow(row), _id: `${row._id}:${suffix}`, subject: w.id === row.subject.id ? row.subject : { type: w.table === "conversations" ? "session" : w.table === "org_roles" ? "role" : w.table === "tasks" ? "task" : w.table === "plans" ? "plan" : w.table === "initiatives" ? "initiative" : w.table === "team_memberships" ? "person" : "project", id: w.id, label: current?.title ?? current?.name ?? row.subject.label }, skipped } });
@@ -269,6 +273,10 @@ async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id:
       if (held?.status === "retired") homeless.set(w.id, String(held._id));
       else leaveAlone(w.id, unfit);
       continue;
+    }
+    if (w.table === "conversations" && current.org_role_id && "org_role_id" in w.before && !w.before.org_role_id) {
+      const left = await roleThen(String(current.org_role_id));
+      if (left?.status === "retired") releases.set(w.id, left);
     }
     standing.add(w.id);
     if (ownersAfter === undefined || fieldsMatch(current, { owner_user_ids: ownersAfter })) {
@@ -297,7 +305,7 @@ async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id:
     if (!row.writes?.length) leftAlone.push({ row: { ...publicRow(row), skipped: "this older entry has no reversible snapshot" } });
     return null;
   }
-  return { row, inverse: inverseFor(row, writes, parent), writes, parent };
+  return { row, inverse: inverseFor(row, writes, parent), writes, parent, releases };
 }
 
 /** Records as the undo leaves them: `virtual` holds those a step already put back.
@@ -311,6 +319,7 @@ const undoReader = (ctx: Ctx, virtual: Map<string, any>) => async (id: string): 
 export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, included: string[] = []) {
   const original = await requireBatch(ctx, userId, ref);
   const target = original.undone_by ? await requireBatch(ctx, userId, original.undone_by.batch) : original;
+  const redoing = target._id !== original._id;
   const preview: OrgUndoPreview = { batch: String(target._id), will_change: [], left_alone: [], depends: [], cannot_take_back: [] };
   const work = { steps: [] as Step[], pages: [] as StoredRow[], homeless: new Map<string, string>(), placed: new Map<string, string[]>() };
   const targetRows = await rowsOf(ctx, target._id);
@@ -401,7 +410,15 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
     messageCount += row.effects.takeover?.told?.sessions ?? 0;
   }
   const leaving = new Set([...homeless.keys(), ...pages.flatMap((p) => (p.writes ?? []).filter((w) => w.table === "conversations" && w.before.org_role_id !== p.subject.id).map((w) => w.id))]);
-  const refusal = await validateRestoredRoles(ctx, steps.flatMap((s) => s.writes), read) ?? await refuseOrphans(ctx, steps.flatMap((s) => s.writes), read, leaving);
+  // The retire this redoes was undone part way: the sessions that never left go too.
+  const unreleased = redoing ? (target.unreleased ?? []).map((u: any) => String(u.role)) : [];
+  for (const id of unreleased) {
+    const retire = targetRows.find((r) => r.subject.id === id);
+    const held: any[] = retire ? await ctx.db.query("conversations").withIndex("by_org_role", (q: any) => q.eq("org_role_id", id)).take(CAP) : [];
+    const rest = held.filter((c) => !leaving.has(String(c._id)) && !sessions.has(String(c._id)));
+    if (retire && rest.length) preview.will_change.push({ ...publicRow(retire), _id: `${retire._id}:unreleased`, kind: "scope", before: {}, after: {}, effects: { sessions_released: rest.map((c) => ({ conversation_id: String(c._id), short_id: c.short_id ?? String(c._id).slice(0, 7) })) } });
+  }
+  const refusal = await validateRestoredRoles(ctx, steps.flatMap((s) => s.writes), read) ?? await refuseOrphans(ctx, steps.flatMap((s) => s.writes), read, leaving, new Set(unreleased));
   if (refusal) preview.refused ??= refusal;
   if (messageCount) preview.cannot_take_back.push({ kind: "message_sent", count: messageCount });
   let worked = 0;
@@ -412,14 +429,14 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
 
 // A session's owners an undo puts back are one audited change (lib/ownersAudit),
 // whichever of the writes below makes it.
-async function restoreWrite(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
+async function restoreWrite(ctx: Ctx, userId: Id<"users">, w: OrgWrite, leaving?: any) {
   if (w.table !== "conversations") return restoreWriteCore(ctx, userId, w);
   const current = await ctx.db.get(w.id);
   if (!current) return restoreWriteCore(ctx, userId, w);
-  return withOwnersAudit(ctx, current, { user_id: userId }, "org_undo", () => restoreWriteCore(ctx, userId, w));
+  return withOwnersAudit(ctx, current, { user_id: userId }, "org_undo", () => restoreWriteCore(ctx, userId, w, leaving));
 }
 
-async function restoreWriteCore(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
+async function restoreWriteCore(ctx: Ctx, userId: Id<"users">, w: OrgWrite, leaving?: any) {
   const current = await ctx.db.get(w.id);
   // A row logged before a role's charter moved to its doc (lib/roleCharter) may name the old field: it is never written back.
   const { owner_user_ids: owners, owner_rows: ownerRows, ...patch } = patchOf(w.before);
@@ -433,7 +450,8 @@ async function restoreWriteCore(ctx: Ctx, userId: Id<"users">, w: OrgWrite) {
     const fields = Object.fromEntries(Object.entries(patch).filter(([k, value]) => ["name", "handle", "scope", "avatar", "status"].includes(k) && value !== undefined));
     if (Object.keys(fields).length) await performUpdateRole(ctx, userId, { role_id: w.id, ...fields, leave_sessions: true });
   }
-  if (w.table === "conversations" && "org_role_id" in patch) {
+  if (leaving) await letGoAgain(ctx, userId, leaving, current);
+  else if (w.table === "conversations" && "org_role_id" in patch) {
     const owners = (await sessionParent(ctx, current)).owner_user_ids;
     await performReparentSession(ctx, userId, { session_id: w.id, via: "org_undo", target: patch.org_role_id ? { kind: "role", role_id: patch.org_role_id } : { kind: "user", owners: (await sessionParent(ctx, current)).owner_user_ids.length ? (await sessionParent(ctx, current)).owner_user_ids : [String(current.owner_user_id ?? current.user_id)] } });
     if (!owners.length) {
@@ -470,7 +488,7 @@ async function applyStep(ctx: Ctx, userId: Id<"users">, step: Step, teamId: Id<"
   const subjectRow = step.row.subject?.type === "session" ? await ctx.db.get(step.row.subject.id) : null;
   const audited = <T>(run: () => Promise<T>): Promise<T> => (subjectRow ? withOwnersAudit(ctx, subjectRow, { user_id: userId }, "org_undo", run) : run());
   await withOrgChange(ctx, userId, { kind: step.inverse.kind, subject: step.row.subject, undoes: step.row._id as Id<"org_changes"> }, () => audited(async () => {
-    for (const w of [...step.writes].reverse()) await restoreWrite(ctx, userId, w);
+    for (const w of [...step.writes].reverse()) await restoreWrite(ctx, userId, w, step.releases?.get(w.id));
     if (step.parent) {
       const c = await ctx.db.get(step.row.subject.id);
       await performReparentSession(ctx, userId, { session_id: c._id, via: "org_undo", target: { kind: "user", owners: step.parent.owner_user_ids, mode: "set" } });
@@ -559,7 +577,10 @@ export async function undoPagesCore(ctx: Ctx, batchId: Id<"org_change_batches">)
   const row: StoredRow | null = first ? await ctx.db.get(first) : null;
   const changed = row && await pageStands(ctx, batch, row, rest.redo) ? await undoPage(ctx, rest.by, batch, row, rest.redo, rest.placed?.find((p: any) => String(p.row) === String(first))?.ids ?? []) : 0;
   if (rows.length) await undoLater(ctx, batchId, { ...rest, rows });
-  else await ctx.db.patch(batchId, { undoing: undefined });
+  else {
+    await ctx.db.patch(batchId, { undoing: undefined });
+    if (!batch.undone_by) for (const role of rest.release ?? []) await ctx.scheduler?.runAfter(0, internal.orgRelease.next, { role_id: role });
+  }
   return { changed };
 }
 
@@ -594,7 +615,26 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
     await recordReleased(ctx, plan.steps.map((s) => String(s.row.batch)), released);
     for (const step of plan.steps) await standAgain(ctx, step.row);
   }
-  if (plan.pages.length) await undoLater(ctx, batch, { by: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo, placed: [...plan.placed].map(([row, ids]) => ({ row: row as Id<"org_changes">, ids })) });
+  // A retire undone while its sessions were still leaving: the undo keeps which
+  // roles, and a redo goes on with the release in the entry it belongs to.
+  const release: Id<"org_roles">[] = [];
+  if (redo) {
+    for (const u of plan.target.unreleased ?? []) {
+      if ((await ctx.db.get(u.role))?.status !== "retired") continue;
+      await releaseLater(ctx, u.role, { by: userId, fall_back: u.fall_back, batch: original._id, after: batch });
+      release.push(u.role);
+    }
+  } else {
+    const unreleased = [];
+    for (const step of plan.steps) {
+      const role = step.row.kind === "retire" ? await ctx.db.get(step.row.subject.id) : null;
+      if (!role?.releasing) continue;
+      unreleased.push({ role: role._id, ...(role.releasing.fall_back === undefined ? {} : { fall_back: role.releasing.fall_back }) });
+      await ctx.db.patch(role._id, { releasing: undefined });
+    }
+    if (unreleased.length) await ctx.db.patch(batch, { unreleased });
+  }
+  if (plan.pages.length || release.length) await undoLater(ctx, batch, { by: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo, placed: [...plan.placed].map(([row, ids]) => ({ row: row as Id<"org_changes">, ids })), release });
   return { batch, changed: plan.steps.length, left_alone: plan.preview.left_alone.length };
 }
 

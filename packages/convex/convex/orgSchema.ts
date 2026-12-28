@@ -234,6 +234,8 @@ export const orgTables = {
       by: v.id("users"),
       fall_back: v.optional(v.boolean()),
       batch: v.optional(v.id("org_change_batches")),
+      // A redo whose own pages move sessions first: the release waits for them.
+      after: v.optional(v.id("org_change_batches")),
       at: v.number(),
     })),
     // People who report to the role (org-roles-run-work.md R6): the role keeps
@@ -363,8 +365,12 @@ export const orgTables = {
     undone_by: v.optional(v.object({ batch: v.id("org_change_batches"), user_id: v.id("users"), at: v.number() })),
     // On an undo or redo with pages still to take back (orgChanges.undoPages):
     // who asked, the page rows left, the sessions of a page an older row already
-    // put back, and when the last one ran. Absent once done.
-    undoing: v.optional(v.object({ by: v.id("users"), rows: v.array(v.id("org_changes")), redo: v.boolean(), placed: v.optional(v.array(v.object({ row: v.id("org_changes"), ids: v.array(v.string()) }))), at: v.number() })),
+    // put back, the roles whose release goes on after the pages, and when the
+    // last one ran. Absent once done.
+    undoing: v.optional(v.object({ by: v.id("users"), rows: v.array(v.id("org_changes")), redo: v.boolean(), placed: v.optional(v.array(v.object({ row: v.id("org_changes"), ids: v.array(v.string()) }))), release: v.optional(v.array(v.id("org_roles"))), at: v.number() })),
+    // On an undo that came while a retired role was still letting its sessions
+    // go: those that never left are the redo's to release (orgRelease.ts).
+    unreleased: v.optional(v.array(v.object({ role: v.id("org_roles"), fall_back: v.optional(v.boolean()) }))),
     created_at: v.number(),
     updated_at: v.number(),
   })

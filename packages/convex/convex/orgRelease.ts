@@ -56,26 +56,39 @@ export type ReleasedPage = {
   more: boolean;
 };
 
+const retiredText = (ctx: Ctx, userId: Id<"users">, role: any) =>
+  interruptText(ctx, userId, `Your role ${role.name} (@${role.handle}) was retired. Stop at a safe point, pin your state with cast state, and end your turn. This session now reports to the role that looks after its area, or to its owner.`);
+
+/** One session off a role that is retired, by whoever may retire the role: its
+ *  owners stay as they are, so who they are never refuses it. */
+async function letGo(ctx: Ctx, userId: Id<"users">, role: any, conv: any, told: string, off: (run: () => Promise<unknown>) => Promise<unknown>): Promise<boolean> {
+  const now = Date.now();
+  const interrupted = !conv.standing_role_id && conv.status === "active" && !conv.inbox_killed_at && await interruptHand(ctx, role, conv, userId, `role-retired-${now}`, told);
+  await off(() => ctx.db.patch(conv._id, { org_role_id: undefined, org_role_hold: undefined }));
+  await reroutePendingDecisionsForConversation(ctx as any, conv._id, now);
+  return interrupted;
+}
+
+/** The same for a redo putting a session back where the retire left it, inside
+ *  the redo's own audited write (orgChanges.restoreWrite). */
+export async function letGoAgain(ctx: Ctx, userId: Id<"users">, role: any, conv: any): Promise<void> {
+  await letGo(ctx, userId, role, conv, await retiredText(ctx, userId, role), (run) => run());
+}
+
 /** Release these sessions of a retired role: a running one is told, its open
  *  decisions go to the people who now answer for it, and the area falls back
  *  (S26): a session whose work another live role now owns goes to that role,
  *  the rest to their owners. */
 async function releaseSessions(ctx: Ctx, userId: Id<"users">, role: any, page: any[], opts: { fall_back?: boolean }): Promise<Omit<ReleasedPage, "more">> {
-  const now = Date.now();
   const out: Omit<ReleasedPage, "more"> = { sessions: [], hands: 0, interrupted: 0 };
   if (!page.length) return out;
-  const told = await interruptText(ctx, userId, `Your role ${role.name} (@${role.handle}) was retired. Stop at a safe point, pin your state with cast state, and end your turn. This session now reports to the role that looks after its area, or to its owner.`);
+  const told = await retiredText(ctx, userId, role);
   // The role coming off is an owners change of each (lib/ownersAudit).
   const shared = sharedOwnersReads(ctx);
   for (const conv of page) {
-    if (!conv.standing_role_id) {
-      out.hands++;
-      if (conv.status === "active" && !conv.inbox_killed_at && await interruptHand(ctx, role, conv, userId, "role-retired", told)) out.interrupted++;
-    }
-    await withOwnersAudit(ctx, conv, { user_id: userId }, "role_retired", () => ctx.db.patch(conv._id, { org_role_id: undefined, org_role_hold: undefined }), {
-      rowsUnchanged: true, read: shared.read, ownersModel: await shared.ownersModel(conv),
-    });
-    await reroutePendingDecisionsForConversation(ctx as any, conv._id, now);
+    if (!conv.standing_role_id) out.hands++;
+    const ownersModel = await shared.ownersModel(conv);
+    if (await letGo(ctx, userId, role, conv, told, (run) => withOwnersAudit(ctx, conv, { user_id: userId }, "role_retired", run, { rowsUnchanged: true, read: shared.read, ownersModel }))) out.interrupted++;
     out.sessions.push({ conversation_id: String(conv._id), short_id: conv.short_id ?? String(conv._id).slice(0, 7), before: { owner_user_ids: [String(conv.owner_user_id ?? conv.user_id)], org_role_id: String(role._id) } });
   }
   const heirs = opts.fall_back === false ? [] : await rolesInBoundary(ctx, role);
@@ -125,9 +138,9 @@ export async function releaseStranded(ctx: Ctx, userId: Id<"users">, roleId: str
 }
 
 /** Leave the rest of a role's sessions to the pages that follow. */
-export async function releaseLater(ctx: Ctx, roleId: Id<"org_roles">, rest: { by: Id<"users">; fall_back?: boolean; batch?: Id<"org_change_batches"> }): Promise<void> {
-  await ctx.db.patch(roleId, { releasing: { by: rest.by, ...(rest.fall_back === undefined ? {} : { fall_back: rest.fall_back }), ...(rest.batch ? { batch: rest.batch } : {}), at: Date.now() } });
-  await ctx.scheduler?.runAfter(0, internal.orgRelease.next, { role_id: roleId });
+export async function releaseLater(ctx: Ctx, roleId: Id<"org_roles">, rest: { by: Id<"users">; fall_back?: boolean; batch?: Id<"org_change_batches">; after?: Id<"org_change_batches"> }): Promise<void> {
+  await ctx.db.patch(roleId, { releasing: { by: rest.by, ...(rest.fall_back === undefined ? {} : { fall_back: rest.fall_back }), ...(rest.batch ? { batch: rest.batch } : {}), ...(rest.after ? { after: rest.after } : {}), at: Date.now() } });
+  if (!rest.after) await ctx.scheduler?.runAfter(0, internal.orgRelease.next, { role_id: roleId });
 }
 
 /** One page after the first. Its log row is `paged`: the entry's undo takes
@@ -141,6 +154,7 @@ export async function releaseNext(ctx: Ctx, roleId: Id<"org_roles">): Promise<{ 
     await ctx.db.patch(roleId, { releasing: undefined });
     return { released: 0, more: false };
   }
+  if (rest.after && (await ctx.db.get(rest.after))?.undoing) return { released: 0, more: true };
   if (batch) resumeOrgBatch(ctx, batch._id);
   const page = await releaseLogged(ctx, rest.by, role, () => releasePage(ctx, rest.by, role, { fall_back: rest.fall_back }));
   if (page.more) await releaseLater(ctx, roleId, { by: rest.by, fall_back: rest.fall_back, batch: rest.batch ?? openBatchId(ctx) });
@@ -148,11 +162,11 @@ export async function releaseNext(ctx: Ctx, roleId: Id<"org_roles">): Promise<{ 
   return { released: page.sessions.length, more: page.more };
 }
 
-export type UndoRest = { by: Id<"users">; rows: Id<"org_changes">[]; redo: boolean; placed?: Array<{ row: Id<"org_changes">; ids: string[] }> };
+export type UndoRest = { by: Id<"users">; rows: Id<"org_changes">[]; redo: boolean; placed?: Array<{ row: Id<"org_changes">; ids: string[] }>; release?: Id<"org_roles">[] };
 
 /** Leave the pages of an undo or a redo to the transactions that follow. */
 export async function undoLater(ctx: Ctx, batch: Id<"org_change_batches">, rest: UndoRest): Promise<void> {
-  await ctx.db.patch(batch, { undoing: { by: rest.by, rows: rest.rows, redo: rest.redo, ...(rest.placed?.length ? { placed: rest.placed } : {}), at: Date.now() } });
+  await ctx.db.patch(batch, { undoing: { by: rest.by, rows: rest.rows, redo: rest.redo, ...(rest.placed?.length ? { placed: rest.placed } : {}), ...(rest.release?.length ? { release: rest.release } : {}), at: Date.now() } });
   await ctx.scheduler?.runAfter(0, internal.orgChanges.undoPages, { batch });
 }
 
