@@ -13,8 +13,8 @@ const grantRole = v.union(v.literal("use"), v.literal("manage"));
 export const secretAccessValidator = v.object({
   team: v.union(v.literal("manage"), v.literal("use"), v.literal("none")),
   grants: v.array(v.object({
-    // Exactly one of the two (lib/secretAccess.ts accessForWrite).
-    to: v.object({ group: v.optional(v.id("team_groups")), user: v.optional(v.id("users")) }),
+    // Exactly one of the three (lib/secretAccess.ts accessForWrite). `admins`: whoever is an admin of the team when it is judged.
+    to: v.object({ group: v.optional(v.id("team_groups")), user: v.optional(v.id("users")), admins: v.optional(v.literal(true)) }),
     role: grantRole,
     by: v.id("users"),
     at: v.number(),

@@ -29,6 +29,7 @@ import { ConsequentialSwitch, SwitchReview } from "../consequential/Consequentia
 import { KeyCap } from "../KeyCap";
 import { ScopePicker, type VaultScope } from "./AddSecretDialog";
 import { AccessChip, OnlyPicker } from "./AccessSection";
+import { grantTo } from "@codecast/shared/contracts/secretAccess";
 import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { CommandDisclosure, KindGlyph, Row } from "./parts";
 import { FIELD_MONO, VAULT_DIALOG } from "../../lib/secretLook";
@@ -179,19 +180,22 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
   // Saving over a sign-in keeps its access (changing that is its Access section's job), so the confirm counts who has it now.
   const only: OnlyPick[] | undefined = replacing
     ? replacing.access && replacing.access.team === "none"
-      ? replacing.access.grants.map((g) => ({ to: g.to.group ? { group: g.to.group } : { user: g.to.user! }, name: g.name }))
+      ? replacing.access.grants.map((g) => ({ to: grantTo(g.to), name: g.name }))
       : undefined
     : chosen;
   const devices = useDevices();
   const laptops = useLaptops(useSampleVault() ? SAMPLE_LAPTOPS : devices.onlineLocals);
   const laptopNames = useMemo(() => listedDeviceNames(laptops), [laptops]);
-  const teamPeople = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
+  const roster = useInboxStore((s) => teamMembersOf(s));
+  const teamPeople = peopleOf(roster).length;
+  const adminIds = peopleOf(roster).filter((m: any) => m.role === "admin").map((m: any) => String(m._id));
+  const adminsOnly = useInboxStore((s) => !!team && !!s.teams.find((x: any) => x?._id === team.id)?.vault_admins_only);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const groups = useVaultGroups(team?.id);
-  // Restricted with Only: the picked people, the people in the picked groups, and the person saving it.
+  // Restricted with Only: the admins when picked, the picked people, the people in the picked groups, and the person saving it.
   const people = only?.length
-    ? new Set([me, ...only.flatMap((p) => ("user" in p.to ? [p.to.user] : (groups.find((g) => g._id === (p.to as { group: string }).group)?.people ?? []).map((x) => x._id)))]).size
-    : teamPeople;
+    ? new Set([me, ...only.flatMap((p) => (p.to.admins ? adminIds : p.to.user ? [p.to.user] : (groups.find((g) => g._id === p.to.group)?.people ?? []).map((x) => x._id)))]).size
+    : adminsOnly && !replacing ? new Set([me, ...adminIds]).size : teamPeople;
   // The laptop the person picked, or the one they pressed on: the check, the review and the save all stay on it.
   const [picked, setPicked] = useState<Device | null>(null);
   const [reviewing, setReviewing] = useState(false);

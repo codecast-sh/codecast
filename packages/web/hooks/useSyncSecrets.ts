@@ -12,7 +12,7 @@ import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useAction } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
-import type { AccessInput } from "@codecast/shared/contracts/secretAccess";
+import { grantKey, type AccessInput } from "@codecast/shared/contracts/secretAccess";
 import { payloadFingerprint, type SecretMeta, type SecretPayload, type SecretVersionMeta } from "@codecast/shared/contracts/secrets";
 import { fillRequest, isStaged, stagedSwap, vaultFailure } from "../components/secrets/vaultModel";
 import { useSampleVault, type SampleVault } from "../components/secrets/sampleVault";
@@ -85,7 +85,7 @@ export const secretSig = (s: SecretMeta) =>
 /** Who a row is open to and who is asking, short: a change there repaints the row with no other field moving. */
 const accessSig = (s: SecretMeta) =>
   s.access || s.access_asks
-    ? `${s.access?.team ?? ""}:${(s.access?.grants ?? []).map((g) => `${g.to.group ?? g.to.user}=${g.role}/${g.name}/${g.people ?? ""}`).join(",")}:${(s.access_asks ?? []).map((a) => `${a.by}@${a.at}`).join(",")}`
+    ? `${s.access?.team ?? ""}:${(s.access?.grants ?? []).map((g) => `${grantKey(g.to)}=${g.role}/${g.name}/${g.people ?? ""}`).join(",")}:${(s.access_asks ?? []).map((a) => `${a.by}@${a.at}`).join(",")}`
     : "";
 
 /** Where a new secret can go: a team (the active one unless another is named) by key, id and name, and the viewer's own workspace. */
