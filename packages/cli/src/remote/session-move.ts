@@ -25,7 +25,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFleetState, readProfileIndex } from "../ccAccounts.js";
-import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries } from "../workspace/copyFiles.js";
+import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 import { copiesTo, KEYS_STAY, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
@@ -1324,7 +1324,7 @@ export function copyGitignoredFiles(
     }
   }
   if (candidates.length === 0) {
-    candidates = [".env", ".env.local", ".env.development", ".env.production"];
+    candidates = [...SETUP_COPY_FALLBACK];
   }
 
   let files: string[];
