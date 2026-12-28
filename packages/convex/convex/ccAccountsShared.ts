@@ -1,7 +1,6 @@
 // Pure shared pieces for CC account switching — safe to import from schema.ts,
 // the mutations (accountSwitch.ts), and tests. No server/_generated imports.
 
-import { rankForMachine, type AccountChoice } from "./lib/accountSpread";
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./lib/blockedWorkers";
@@ -10,6 +9,8 @@ export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
+  rankForMachine,
+  type AccountChoice,
   isReservedDevice,
   isUnattendedConversation,
   isCiReservation,

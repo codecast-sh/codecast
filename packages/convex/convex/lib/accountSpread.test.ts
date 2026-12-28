@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { decideAutoSwitch } from "../ccAccountsShared";
-import { keptAccounts, machinesByAccount, rankForMachine } from "./accountSpread";
+import { rankForMachine } from "@codecast/shared/contracts";
+import { keptAccounts, machinesByAccount } from "./accountSpread";
 
 const now = 1_800_000_000_000;
 const HOUR = 3600_000;

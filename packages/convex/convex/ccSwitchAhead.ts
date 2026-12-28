@@ -12,8 +12,7 @@ import {
   resolveDeviceProfile,
   type AutoSwitchProfile,
 } from "./ccAccountsShared";
-import { rankForMachine, type AccountChoice } from "./lib/accountSpread";
-import { DAEMON_COMMAND_TTL_MS, headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
+import { rankForMachine, type AccountChoice, DAEMON_COMMAND_TTL_MS, headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
 
 // Switch-ahead thresholds: the fleet moves off an account while its windows
 // still have room, before Claude Code's grace window (at 100%) and its
