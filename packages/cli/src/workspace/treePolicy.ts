@@ -98,6 +98,14 @@ function spellings(p: string): string[] {
 export const realSpelling = (p: string): string => spellings(p).at(-1)!;
 
 const unreadableReason = (why: string) => `this host's never-touch list cannot be read (${treePolicyFile()}: ${why})`;
+const hostReason = (why: string) => `on this host's never-touch list: ${why}`;
+
+/** Why the whole host is held, or null: `hold.host`, or a list that cannot be read. */
+export function hostHeldReason(): string | null {
+  const policy = readTreePolicy();
+  if ("unreadable" in policy) return unreadableReason(policy.unreadable);
+  return policy.hold.host ? hostReason(policy.hold.host) : null;
+}
 
 /**
  * Why nothing may touch `target`, a tree or folder, or null when the never-touch list does not cover it. `ownFiles`: the
@@ -106,7 +114,7 @@ const unreadableReason = (why: string) => `this host's never-touch list cannot b
 export function heldReason(target: string, ownFiles = false): string | null {
   const policy = readTreePolicy();
   if ("unreadable" in policy) return unreadableReason(policy.unreadable);
-  if (policy.hold.host) return `on this host's never-touch list: ${policy.hold.host}`;
+  if (policy.hold.host) return hostReason(policy.hold.host);
   return heldByPath(policy, target, ownFiles);
 }
 

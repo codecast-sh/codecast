@@ -5,6 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { spawnSync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
+import { agyEnvWords } from "./agyUpdates.js";
 
 // Env a daemon-launched agent must NOT inherit from whatever started it.
 //
@@ -70,12 +71,14 @@ export const CLOUD_ENV_VAR = "CODECAST_CLOUD";
 
 // Launch prefix typed into every agent pane. Besides dropping the markers it
 // pins transcript persistence ON, so no marker that slips past the scrub can
-// silence a daemon-launched claude, and on a cloud host it names the host.
+// silence a daemon-launched claude, and on a cloud host it names the host. On
+// a held host it turns the Antigravity CLI's updates off (agyUpdates.ts), so it
+// is built for each launch and never kept.
 // Pane-content detection keys off the literal "env -u CLAUDECODE" head
 // (daemon.ts findLaunchLine) — keep it first.
 export function agentEnvScrub(remote = isRemoteDevice(), opts: { effortSet?: boolean } = {}): string {
   const unset = [...AGENT_SCRUBBED_ENV_VARS, ...AGENT_LAUNCH_UNSET_ENV, ...(opts.effortSet ? [EFFORT_OVERRIDE_ENV] : [])];
-  return `env ${unset.map((v) => `-u ${v}`).join(" ")} ${FORCE_PERSISTENCE_VAR}=1${remote ? ` ${CLOUD_ENV_VAR}=1` : ""}`;
+  return `env ${unset.map((v) => `-u ${v}`).join(" ")} ${FORCE_PERSISTENCE_VAR}=1${remote ? ` ${CLOUD_ENV_VAR}=1` : ""}${agyEnvWords().map((w) => ` ${w}`).join("")}`;
 }
 export const AGENT_ENV_SCRUB = agentEnvScrub();
 

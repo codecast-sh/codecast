@@ -331,7 +331,8 @@ import { bearerFromStored, secretFromStored } from "./bearerToken.js";
 import { FolderNotReadableError } from "./knownValueMatcher.js";
 import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd, type VaultWait, vaultSettled, vaultWait, whenEnvFoldersRecalled, whenVaultSettled } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
-import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv, forcedUpdateRefusal } from "./agentEnv.js";
+import { agyEnvWords } from "./agyUpdates.js";
+import { CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv, forcedUpdateRefusal } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
 import { waitForHandHost } from "./handHostGrace.js";
 export { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS } from "./agentEnv.js";
@@ -7848,7 +7849,7 @@ async function executeRemoteCommand(
         const launchToken = launchTokenLedger().issue(tmuxSession, assignedClaudeSessionId || undefined);
         const launchTokenEnvPart = launchTokenEnv(launchToken);
         // A shell's CLAUDE_CODE_EFFORT_LEVEL would beat the --effort this launch passes.
-        const launchScrub = binaryArgs.includes("--effort") ? agentEnvScrub(undefined, { effortSet: true }) : AGENT_ENV_SCRUB;
+        const launchScrub = binaryArgs.includes("--effort") ? agentEnvScrub(undefined, { effortSet: true }) : agentEnvScrub();
         const envPrefix = worktreeResult
           ? `${launchScrub}${launchTokenEnvPart} AGENT_RESOURCE_INDEX=${worktreeResult.portIndex}${wtEnv}${stableEnv}`
           : `${launchScrub}${launchTokenEnvPart}${wtEnv}${stableEnv}`;
@@ -25911,7 +25912,7 @@ export function resumeReuseCandidates(
 // those posts out with.
 export function buildResumeEnvPrefix(agentType: string, cwd?: string, launchToken?: string, opts: { effortSet?: boolean } = {}): string {
   const token = launchTokenEnv(launchToken);
-  const scrub = opts.effortSet ? agentEnvScrub(undefined, { effortSet: true }) : AGENT_ENV_SCRUB;
+  const scrub = opts.effortSet ? agentEnvScrub(undefined, { effortSet: true }) : agentEnvScrub();
   const prefix = agentType === "claude"    ? `${scrub}${token} CLAUDE_CODE_RESUME_THRESHOLD_MINUTES=999999999 CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999999`
     : `${scrub}${token}`;
   const workspaceEnv = [cwd ? worktreeEnvPrefix(cwd) : "", hostAgentSocketEnv()].filter(Boolean).join(" ");
@@ -27815,7 +27816,7 @@ async function launchBlankAgentPane(opts: {
     ? await blankLaunchAccount(conversationId)
     : agentType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).opencodeBlankLaunch(syncServiceRef, conversationId) // a profile's conversation starts blank under its profile
     : { prefix: "" };
-  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))} ${[binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
+  const cmdText = `${account.prefix}${agentEnvScrub()}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))} ${[binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
   const raced = opts.beforeSpawn?.();
   if (raced) return { entry: raced, started: false };
   const endIfStopped = async () => {
@@ -34168,11 +34169,7 @@ async function main(): Promise<void> {
                 hasCodexPermissionMode: !!config.agent_permission_modes?.codex,
               });
               const tokens = [
-                "env",
-                "-u",
-                "CLAUDECODE",
-                "-u",
-                "CLAUDE_CODE_ENTRYPOINT",
+                "env", "-u", "CLAUDECODE", "-u", "CLAUDE_CODE_ENTRYPOINT", ...agyEnvWords(),
                 launchBinary(target.requestedAgent, { warn: log }),
                 ...sanitizeBinaryArgs(binaryArgs),
               ];
