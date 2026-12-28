@@ -21,7 +21,7 @@ export type AppPushEntry = { repository: string; hash: string };
  * is removing the entry.
  */
 export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [
-  { repository: "codecast-sh/codecast", hash: "5acccdb659f1808bfb02fe6b31aad571cde39a178b38bb9f0176797556c43adc" },
+  { repository: "codecast-sh/codecast", hash: "b89f9a1f85f5120159ce090f1cecda78862fbaded384cedf254335cd0109a32f" },
 ];
 
 /** The listed entry that names this machine AND this person: any account can register any device id. */
