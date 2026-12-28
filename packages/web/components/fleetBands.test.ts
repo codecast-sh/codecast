@@ -91,6 +91,12 @@ describe("fleetBandFor", () => {
     expect(fleetBandFor(s, noQueue)).toBe("needsYou");
   });
 
+  it("keeps a quiet grok with its own heartbeat in RUNNING", () => {
+    const grok = sess({ agent_type: "grok", agent_status: null, is_idle: false, message_count: 6, last_heartbeat: NOW - 5_000 });
+    expect(fleetBandFor({ ...grok, updated_at: NOW - 2 * 60_000 }, noQueue)).toBe("running");
+    expect(fleetBandFor({ ...grok, updated_at: NOW - 21 * 60_000 }, noQueue)).toBe("needsYou");
+  });
+
   it("an in-flight send outranks everything — the tile reads RUNNING", () => {
     const s = sess({ awaiting_input: true });
     expect(fleetBandFor(s, { ...noQueue, queued: new Set([s._id]) })).toBe("running");

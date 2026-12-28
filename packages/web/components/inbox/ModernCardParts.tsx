@@ -1,6 +1,6 @@
 import type React from "react";
 import Link from "next/link";
-import { CornerUpLeft, ArrowRight, GitBranch, MessageSquare, Square, Tag, Users, Workflow } from "lucide-react";
+import { Check, CornerUpLeft, ArrowRight, GitBranch, MessageSquare, Square, Tag, Users, Workflow } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import { badgeVariants } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -256,17 +256,19 @@ const TOOL = "pointer-events-auto text-sol-text-dim";
  *  own ground: shown on hover and while the card holds keyboard focus. One
  *  row, so no card height clips it. A live card ends on Close; a set-aside
  *  card (stashed, snoozed, closed) offers Restore and its remove instead. */
-export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore, onKill, restoreLabel = "Restore", killLabel = "Kill" }: {
+export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore, onKill, onFileDone, restoreLabel = "Restore", killLabel = "Kill" }: {
   session: InboxSession;
   onPin?: (e: React.MouseEvent) => void;
   onLabel?: () => void;
   onClose?: () => void;
   onRestore?: () => void;
   onKill?: () => void;
+  /** File a no-ask Needs You row under Done. The agent keeps running. */
+  onFileDone?: () => void;
   restoreLabel?: string;
   killLabel?: string;
 }) {
-  if (!onPin && !onLabel && !onClose && !onRestore && !onKill) return null;
+  if (!onPin && !onLabel && !onClose && !onRestore && !onKill && !onFileDone) return null;
   const pinned = !!session.is_pinned;
   return (
     <div data-mc-tools className="mc-tools absolute right-0 top-0 z-[3] flex items-center gap-0.5 pl-8 pr-1.5 pt-1.5 pb-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -296,6 +298,13 @@ export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore,
           <Button variant="ghost" size="icon-xs" aria-label={killLabel} onClick={(e) => { stop(e); onKill(); }} className={`${TOOL} hover:text-sol-red`}>
             {/* A Kill wears the menus' Kill mark, never the live card's Close X: the reflex must not carry over. */}
             {killLabel === "Kill" ? <Square aria-hidden data-kill-glyph className="w-3.5 h-3.5" /> : <Glyph d={CLOSE_PATH} />}
+          </Button>
+        </ShortcutTooltip>
+      )}
+      {onFileDone && (
+        <ShortcutTooltip label="File under Done" hint="The agent keeps going">
+          <Button variant="ghost" size="icon-xs" aria-label="File under Done" onClick={(e) => { stop(e); onFileDone(); }} className={`${TOOL} hover:text-sol-cyan`}>
+            <Check aria-hidden className="w-3.5 h-3.5" />
           </Button>
         </ShortcutTooltip>
       )}

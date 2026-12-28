@@ -76,6 +76,13 @@ describe("isQuietSettled", () => {
   it("is false for a blank (0-message) row", () => {
     expect(isQuietSettled({ message_count: 0, updated_at: quiet }, NOW)).toBe(false);
   });
+
+  it("holds a statusless grok on its own heartbeat for the tool-call cap", () => {
+    const grok = { agent_type: "grok", agent_status: null, is_idle: false, message_count: 6, last_heartbeat: NOW - 5_000 };
+    expect(isQuietSettled({ ...grok, updated_at: NOW - 2 * 60_000 }, NOW)).toBe(false);
+    expect(isQuietSettled({ ...grok, updated_at: NOW - 21 * 60_000 }, NOW)).toBe(true);
+    expect(isQuietSettled({ ...grok, updated_at: NOW - 2 * 60_000, last_heartbeat: NOW - 3 * 60_000 }, NOW)).toBe(true);
+  });
 });
 
 describe("isLivenessStale", () => {

@@ -24,6 +24,7 @@ import {
   AGENT_IDLE_GRACE_MS,
   HEARTBEAT_ALIVE_MS,
   deriveLiveAt,
+  type PinVerdictFacts,
   type ProjectableInboxRow,
 } from "@codecast/shared/contracts";
 import { placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
@@ -126,7 +127,7 @@ export const showAction = (a: Action) =>
 
 // The row the server pushes: the conversation, its inbox stamps and the
 // liveness facts the overlay stamps at `t` (deriveLiveAt is the one idle rule).
-function projectableRow(f: Facts): ProjectableInboxRow {
+function projectableRow(f: Facts): ProjectableInboxRow & PinVerdictFacts {
   return {
     _id: ID,
     status: "active",
@@ -150,6 +151,9 @@ function projectableRow(f: Facts): ProjectableInboxRow {
     // pin says nothing about until the agent answers (rowPinStale).
     last_turn_at: f.lastRoleIsUser ? f.statusAt + 1 : null,
     last_turn_origin: f.lastRoleIsUser ? "person" : null,
+    pin_predates_user_message: null,
+    settle_verdict: null,
+    settle_verdict_at: null,
     agent_status: f.status,
     agent_status_updated_at: f.statusAt,
     last_heartbeat: f.lastBeat,

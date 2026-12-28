@@ -311,6 +311,8 @@ export interface SessionActivityInput {
   updatedAt: number;
   /** Caller computes liveness from its own source (inbox maps vs a single managed row). */
   daemonAlive: boolean;
+  /** This row's own heartbeat is inside HEARTBEAT_ALIVE_MS. Not another daemon's. */
+  ownHeartbeatAlive?: boolean;
   /** conv.activity, whose stamp says whether the newest message is a tool call still open (openToolCallAt). */
   activity?: { at: number } | null;
   /** conv.agent_type: a hosted conversation is never unresponsive for want of a daemon. */
@@ -318,6 +320,15 @@ export interface SessionActivityInput {
   /** runsInParentProcess(conv): a subagent inside its parent's process has no daemon of its own. */
   runsInParent: boolean;
   now: number;
+  /** Pin and settle facts for the quiet hold. Required, so a caller cannot leave them off. An older pin does not end it. */
+  declaredStatus: string | null;
+  threadStateAt: number | null;
+  lastTurnAt: number | null;
+  pinPredatesUserMessage: boolean | null;
+  settleVerdict: string | null;
+  settleVerdictAt: number | null;
+  /** The lead was told and an agent owner answers the row. Ends the quiet hold. */
+  ownerHanded?: boolean | null;
 }
 
 export interface SessionActivity {
@@ -357,17 +368,21 @@ export function deriveSessionActivity(input: SessionActivityInput): SessionActiv
     recentlyUpdated,
   });
 
-  const isIdle = isSessionIdle({
+  const idleInput = {
     agentStatus: input.agentStatus,
     agentStatusUpdatedAt: input.agentStatusUpdatedAt,
     hasPending: input.hasPending,
     lastRoleIsUser,
     recentlyUpdated,
-    daemonAlive: input.daemonAlive,
-    now: input.now,
+    daemonAlive: input.daemonAlive, ownHeartbeatAlive: input.ownHeartbeatAlive,
+    now: input.now, updatedAt: input.updatedAt,
     toolCallOpenAt: openToolCallAt({ last_message_role: input.lastMessageRole, activity: input.activity, updated_at: input.updatedAt }),
     agentType: input.agentType,
-  });
+    declaredStatus: input.declaredStatus ?? null, threadStateAt: input.threadStateAt ?? null, lastTurnAt: input.lastTurnAt ?? null,
+    pinPredatesUserMessage: input.pinPredatesUserMessage ?? null, settleVerdict: input.settleVerdict ?? null, settleVerdictAt: input.settleVerdictAt ?? null,
+    ownerHanded: input.ownerHanded,
+  };
+  const isIdle = isSessionIdle(idleInput);
 
   return { isIdle, isUnresponsive, lastRoleIsUser, recentlyUpdated };
 }

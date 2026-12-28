@@ -6,7 +6,7 @@
 // PURE isomorphic code: no Node or DOM APIs, no BigInt, so the Convex runtime,
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
-import { rowToolCallOpenAt, toolCallIsWork } from "./subagentProducing";
+import { SUBAGENT_TOOL_CALL_CAP_MS, rowToolCallOpenAt, toolCallIsWork } from "./subagentProducing";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
 import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
@@ -159,7 +159,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 45 as const; // v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
+export const INBOX_PROJECTION_VERSION = 46 as const; // v46: a grok with no status stays working on its own heartbeat for 20 minutes, and a pin or settle verdict of this turn ends that hold (sessionQuietHold, ct-120159). v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -417,9 +417,6 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // or nobody (done); otherwise the ball is in the user's court — the web inbox
   // files that under NEEDS YOU, so the CLI matches.
   if (isIdle) return hasMsgs ? restState() : "idle";
-
-  // Not idle but no active status either: mid-grace right after a turn, or the
-  // user just sent a message the agent hasn't picked up — work in flight.
   return hasMsgs ? "working" : "idle";
 }
 
@@ -1465,12 +1462,59 @@ export interface SessionIdleInput {
   recentlyUpdated: boolean;
   daemonAlive: boolean;
   now: number;
+  /** Own heartbeat inside HEARTBEAT_ALIVE_MS, and conv.updated_at for the quiet cap. */
+  ownHeartbeatAlive?: boolean;
+  updatedAt?: number;
   /** openToolCallAt: when the newest message is a tool call still waiting on its result. */
   toolCallOpenAt?: number | null;
-  /** conversations.agent_type. A hosted conversation's status is written by
-   *  the turn engine in the transaction that ends the turn, so it settles at
-   *  once (see below). */
+  /** conversations.agent_type. A hosted turn settles at once. */
   agentType?: string | null;
+  /** Pin and settle facts. Required, so a caller cannot leave them off. A pin or verdict of this turn ends the quiet hold; an older pin does not. */
+  declaredStatus: string | null;
+  threadStateAt: number | null;
+  lastTurnAt: number | null;
+  /** Row's pin_predates_user_message, the no-last_turn_at fallback of rowPinPredatesTurn. */
+  pinPredatesUserMessage: boolean | null;
+  settleVerdict: string | null;
+  settleVerdictAt: number | null;
+  /** The lead was told and an agent owner answers the row. Ends the quiet hold (is_idle) for a statusless grok. Placement keeps the row's own owner fields. */
+  ownerHanded?: boolean | null;
+}
+
+/** The same facts on a row. Required on deriveLiveAt, so a caller cannot leave them off. */
+export interface PinVerdictFacts {
+  thread_state_status: string | null;
+  thread_state_at: number | null;
+  last_turn_at: number | null;
+  pin_predates_user_message: boolean | null;
+  settle_verdict: string | null;
+  settle_verdict_at: number | null;
+}
+
+// Direct last_turn_at against thread_state_at (rowPinPredatesTurn), not the carried bit: a machine-opened turn does not keep an old pin.
+function pinOlderThanTurn(i: SessionIdleInput): boolean {
+  if (i.lastTurnAt != null) return i.lastTurnAt > (i.threadStateAt ?? 0);
+  return i.pinPredatesUserMessage === true;
+}
+
+/** The lead was told and an agent owner answers the row. A caller that already decided passes owner_handed. */
+export function ownerHandedOf(row: { owner_handed?: boolean | null; owner_told?: boolean | null } & Partial<OwnersModelRow>): boolean {
+  if (typeof row.owner_handed === "boolean") return row.owner_handed;
+  return agentAnswersRow(row) && row.owner_told === true;
+}
+
+function turnVerdictEndsHold(i: SessionIdleInput): boolean {
+  if (i.ownerHanded === true) return true;
+  const status = i.declaredStatus;
+  if ((status === "blocked" || status === "dormant" || status === "done") && !pinOlderThanTurn(i)) return true;
+  return isSettleVerdictCurrent({ settle_verdict_at: i.settleVerdictAt, updated_at: i.updatedAt ?? 0 })
+    && (i.settleVerdict === "needs_input" || i.settleVerdict === "done" || i.settleVerdict === "machine_wait");
+}
+
+export function sessionQuietHold(i: SessionIdleInput): boolean {
+  // A statusless grok stays working on its own heartbeat for 20 minutes, unless a pin or settle verdict of this turn says otherwise.
+  if (i.agentStatus || i.agentType !== "grok" || !i.ownHeartbeatAlive || i.updatedAt == null || i.now - i.updatedAt >= SUBAGENT_TOOL_CALL_CAP_MS || (i.daemonAlive && toolCallIsWork(i.toolCallOpenAt, i.now)) || turnVerdictEndsHold(i)) return false;
+  return i.daemonAlive ? !i.hasPending && !i.lastRoleIsUser && !i.recentlyUpdated : !i.recentlyUpdated;
 }
 
 // Whether a top-level session is idle (agent finished its turn, ball in the
@@ -1514,14 +1558,10 @@ export function isSessionIdle(input: SessionIdleInput): boolean {
     return !lastRoleIsUser && !recentlyUpdated;
   }
 
-  // No daemon status: fall back to liveness + recency heuristics. A tool call
-  // with no result yet is work, however quiet: a foreground check syncs nothing
-  // until it returns, and a session whose status row was never registered read
-  // idle 45s into one, so its run closed it mid-check (ct-116837).
+  // An open tool call is work: a run closed a session mid-check (ct-116837).
   if (daemonAlive && toolCallIsWork(input.toolCallOpenAt, now)) return false;
-  return daemonAlive
-    ? !hasPending && !lastRoleIsUser && !recentlyUpdated
-    : !recentlyUpdated;
+  if (sessionQuietHold(input)) return false;
+  return daemonAlive ? !hasPending && !lastRoleIsUser && !recentlyUpdated : !recentlyUpdated;
 }
 
 export interface LiveFactsRow extends MachineWaitRow, RunsInParentFacts {
@@ -1548,6 +1588,16 @@ export interface LiveFactsRow extends MachineWaitRow, RunsInParentFacts {
   loop_state?: Pick<LoopState, "status" | "wakeup_at"> | null;
   /** conversations.activity: with last_role_is_user, whether a tool call is still open (openToolCallAt). */
   activity?: { at: number } | null;
+  settle_verdict?: string | null;
+  settle_verdict_at?: number | null;
+  pin_predates_user_message?: boolean | null;
+  /** Set by a caller that already decided (server stamp). Else derived from owner_told and the owners fields. */
+  owner_handed?: boolean | null;
+  owner_told?: boolean | null;
+  owners_model?: boolean | null;
+  org_role_id?: unknown;
+  owner_session_id?: unknown;
+  wait_up_count?: number | null;
 }
 
 export type LiveFacts = {
@@ -1580,7 +1630,7 @@ export function trustedStatusAt(
   return trustedAgentStatus(row.agent_status ?? undefined, row.updated_at, t, heartbeatAlive, verifiedWaiting);
 }
 
-export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
+export function deriveLiveAt(row: LiveFactsRow & PinVerdictFacts, t: number): LiveFacts {
   const msgs = row.message_count ?? 0;
   const hasPending = !!row.has_pending_messages;
   const agentStatus = trustedStatusAt(row, t);
@@ -1591,17 +1641,21 @@ export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
   const isUnresponsive = (agentStatus !== "hibernated" || hasPending) && isUnservedSession({
     status: row.status ?? "active", agentType: row.agent_type, runsInParent: runsInParentProcess(row), daemonAlive, lastRoleIsUser, hasPending, recentlyUpdated,
   });
-  let isIdle = isSessionIdle({
+  const idleInput: SessionIdleInput = {
     agentStatus,
     agentStatusUpdatedAt: row.agent_status_updated_at ?? undefined,
     hasPending,
     lastRoleIsUser,
     recentlyUpdated,
-    daemonAlive,
-    now: t,
+    daemonAlive, ownHeartbeatAlive: rowHeartbeatAliveAt(row, t),
+    now: t, updatedAt: row.updated_at,
     toolCallOpenAt: rowToolCallOpenAt(row),
     agentType: row.agent_type,
-  });
+    declaredStatus: row.thread_state_status, threadStateAt: row.thread_state_at, lastTurnAt: row.last_turn_at,
+    pinPredatesUserMessage: row.pin_predates_user_message, settleVerdict: row.settle_verdict, settleVerdictAt: row.settle_verdict_at,
+    ownerHanded: ownerHandedOf(row),
+  };
+  let isIdle = isSessionIdle(idleInput);
   // An open AskUserQuestion poll is the agent blocking on the user: needs
   // input, never working. The poll fact is the probe's answer; a row from an
   // older channel carries only the epoch's awaiting_input, which is the same

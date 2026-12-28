@@ -172,6 +172,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v45: a fire-and-forget session a person closed after its start is no longer
   // under its birth hide, so it files stashed (faf_closed_later, new). No older row moved.
   45: "25c4419d2d48f8dd",
+  // v46 (ct-120159): a statusless grok stays working on its own heartbeat for
+  // 20 minutes (sessionQuietHold). No fixture row is that grok, so none moved.
+  46: "25c4419d2d48f8dd",
 };
 
 type Expected = {

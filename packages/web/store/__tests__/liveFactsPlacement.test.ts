@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { AGENT_IDLE_GRACE_MS, INBOX_PROJECTION_VERSION, inboxEpoch } from "@codecast/shared/contracts";
+import { AGENT_IDLE_GRACE_MS, deriveLiveAt, INBOX_PROJECTION_VERSION, inboxEpoch } from "@codecast/shared/contracts";
 import {
   placeInboxRows,
   projectReplicaInbox,
@@ -7,7 +7,8 @@ import {
   type InboxSession,
   type PlaceInboxState,
 } from "../inboxStore";
-import { sessionLiveAt } from "../../lib/liveness";
+import { fleetBandFor } from "../../components/fleetBands";
+import { liveFactsOf, sessionLiveAt } from "../../lib/liveness";
 
 // The replica places a row from its replicated FACTS at its own clock
 // (ct-47609, sync-convergence C2): the same shared derivation the server ran
@@ -56,6 +57,11 @@ function state(sessions: Record<string, InboxSession>): PlaceInboxState {
   } as unknown as PlaceInboxState;
 }
 const bucketAt = (s: PlaceInboxState, id: string, now: number) => placeInboxRows(s, { scope: "mine", now }).placements.get(id)?.bucket;
+// The fleet reads the same derived is_idle the inbox does. A hand-set false would hide a pin the hold ended.
+const bandOf = (s: InboxSession, now = NOW) => {
+  const live = deriveLiveAt(liveFactsOf(s), now);
+  return fleetBandFor({ ...s, is_idle: live.is_idle, agent_status: live.agent_status }, { queued: new Set(), pendingSendIds: new Set(), now });
+};
 const replicaBucketAt = (s: PlaceInboxState, id: string, now: number) =>
   projectReplicaInbox(s, { scope: "mine", focusedId: null, epoch: EPOCH, now }).proj.placements.get(id)?.bucket;
 
@@ -88,6 +94,104 @@ describe("live fields re-derive from facts at the replica's clock", () => {
     // Placement reads the minute epoch, so the parent settles at the first epoch past producing_until.
     expect(bucketAt(s, A, NOW + MIN + S)).toBe("working");
     expect(bucketAt(s, A, EPOCH + 2 * MIN)).toBe("needs_input");
+  });
+
+  it("a live process with no status stays working after the transcript goes quiet", () => {
+    // Grok stamps a status only when a transcript line syncs. A quiet minute
+    // in the middle of a turn is still its turn.
+    const quiet = row(A, {
+      agent_type: "grok", agent_status: null as any, last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, last_heartbeat: NOW - 5 * S, daemon_alive_until: NOW + 85 * S,
+    });
+    expect(bucketAt(state({ [A]: quiet }), A, NOW)).toBe("working");
+    expect(sessionLiveAt(quiet, NOW)).toBe(true);
+    expect(bandOf(quiet)).toBe("running");
+    const dead = row(A, {
+      agent_type: "grok", agent_status: null as any, last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, last_heartbeat: NOW - 2 * MIN, daemon_alive_until: NOW - 2 * MIN,
+    });
+    expect(bucketAt(state({ [A]: dead }), A, NOW)).toBe("needs_input");
+    const pastCap = { ...quiet, updated_at: NOW - 21 * MIN };
+    expect(bucketAt(state({ [A]: pastCap }), A, NOW)).toBe("needs_input");
+    const otherDaemon = { ...quiet, last_heartbeat: null, updated_at: NOW - 4 * MIN };
+    expect(bucketAt(state({ [A]: otherDaemon }), A, NOW)).toBe("needs_input");
+  });
+
+  it("an open question or a blocked pin on that live process still needs you", () => {
+    const asking = row(A, {
+      agent_status: null as any, awaiting_input: true, last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, daemon_alive_until: NOW + 85 * S,
+    });
+    // An open question is its own bucket; it is still a wait on the person.
+    expect(placeInboxRows(state({ [A]: asking }), { scope: "mine", now: NOW }).placements.get(A)).toMatchObject({ bucket: "questions", work_state: "needs_input" });
+    const blocked = row(B, {
+      agent_type: "grok", agent_status: null as any, thread_state_status: "blocked", last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, last_heartbeat: NOW - 5 * S, daemon_alive_until: NOW + 85 * S,
+    });
+    expect(bucketAt(state({ [B]: blocked }), B, NOW)).toBe("needs_input");
+    expect(sessionLiveAt(blocked, NOW)).toBe(false);
+    const askingNow = row(B, {
+      ...blocked, thread_state: "Blocked: needs a prod key before the last check", thread_state_at: NOW - MIN, thread_state_msg_count: 6,
+    });
+    expect(bandOf(askingNow)).toBe("needsYou");
+  });
+
+  it("a turn still in progress stays working over an old pin", () => {
+    const going = {
+      agent_type: "grok", agent_status: null as any, last_role_is_user: false,
+      updated_at: NOW - 10 * S, last_heartbeat: NOW - 5 * S, daemon_alive_until: NOW + 85 * S,
+    };
+    for (const pin of ["dormant", "blocked", "done"] as const) {
+      expect(bucketAt(state({ [A]: row(A, { ...going, thread_state_status: pin }) }), A, NOW)).toBe("working");
+    }
+    const carried = row(A, {
+      ...going, thread_state_status: "done", last_turn_origin: "machine",
+      thread_state_at: NOW - 30 * MIN, last_turn_at: NOW - 10 * S,
+    });
+    expect(bucketAt(state({ [A]: carried }), A, NOW)).toBe("working");
+    const tool = row(A, {
+      agent_type: "grok", agent_status: null as any, last_role_is_user: false, thread_state_status: "dormant",
+      updated_at: NOW - 5 * MIN, activity: { at: NOW - 5 * MIN }, last_heartbeat: NOW - 5 * S, daemon_alive_until: NOW + 85 * S,
+    });
+    expect(bucketAt(state({ [A]: tool }), A, NOW)).toBe("working");
+    const ended = row(A, {
+      agent_type: "grok", agent_status: null as any, last_role_is_user: false, thread_state_status: "done",
+      updated_at: NOW - 2 * MIN, last_heartbeat: NOW - 5 * S, daemon_alive_until: NOW + 85 * S,
+    });
+    expect(bucketAt(state({ [A]: ended }), A, NOW)).toBe("done");
+    expect(sessionLiveAt(ended, NOW)).toBe(false);
+    expect(bandOf(ended)).toBe("finished");
+    expect(deriveLiveAt(liveFactsOf(ended), NOW)).toMatchObject({ is_idle: true });
+  });
+
+  it("a pin or settle verdict of this turn ends the hold, and an older pin does not", () => {
+    const quiet = {
+      agent_type: "grok" as const, agent_status: null as any, last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, last_heartbeat: NOW - 5 * S, daemon_alive_until: NOW + 85 * S,
+    };
+    // A machine opened this turn over a pin written an hour ago. The pin is not this turn's word.
+    const woke = { ...quiet, last_turn_origin: "machine" as const, last_turn_at: NOW - 3 * MIN, thread_state_at: NOW - 60 * MIN };
+    for (const pin of ["dormant", "blocked", "done"] as const) {
+      const s = row(A, { ...woke, thread_state_status: pin, thread_state: "old", thread_state_msg_count: 6 });
+      expect(bucketAt(state({ [A]: s }), A, NOW)).toBe("working");
+      expect(sessionLiveAt(s, NOW)).toBe(true);
+      expect(bandOf(s)).toBe("running");
+    }
+    // The same quiet row, with the pin written after the turn opened, leaves Working.
+    const fresh = row(A, {
+      ...quiet, thread_state_status: "blocked", last_turn_at: NOW - 3 * MIN, thread_state_at: NOW - MIN,
+      thread_state: "Blocked: needs a prod key before the last check", thread_state_msg_count: 6,
+    });
+    expect(bucketAt(state({ [A]: fresh }), A, NOW)).toBe("needs_input");
+    expect(sessionLiveAt(fresh, NOW)).toBe(false);
+    expect(bandOf(fresh)).toBe("needsYou");
+    const delivered = row(A, { ...quiet, settle_verdict: "done" as const });
+    expect(bucketAt(state({ [A]: delivered }), A, NOW)).toBe("done");
+    expect(sessionLiveAt(delivered, NOW)).toBe(false);
+    expect(bandOf(delivered)).toBe("finished");
+    // A verdict from the previous turn does not end the hold.
+    const stale = deriveLiveAt({ ...liveFactsOf(row(A, quiet)), settle_verdict: "done", settle_verdict_at: NOW - 10 * MIN }, NOW);
+    expect(stale).toMatchObject({ is_idle: false });
   });
 
   it("a daemon lapse turns an unanswered active row unresponsive: working while the daemon vouches, needs input after", () => {

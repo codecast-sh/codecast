@@ -117,7 +117,7 @@ describe("the Modern card, mounted", () => {
   test("its three actions sit in one row, Close last, and each reaches its handler", async () => {
     const tools = host.querySelector("[data-mc-tools]")!;
     const buttons = [...tools.querySelectorAll("button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "Close"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "File under Done", "Close"]);
     // One row: every action is a direct child of the toolbar, which lays
     // them out side by side (flex, no wrap, no column).
     expect(buttons.every((b) => b.parentElement === tools)).toBe(true);
@@ -130,10 +130,19 @@ describe("the Modern card, mounted", () => {
     const openPalette = useInboxStore.getState().openPalette;
     useInboxStore.setState({ openPalette: (() => { opened = true; }) as any });
     calls.length = 0;
-    for (const b of buttons) await press(b);
+    for (const b of buttons) {
+      if (b.getAttribute("aria-label") === "File under Done") continue;
+      await press(b);
+    }
     useInboxStore.setState({ openPalette });
     expect(calls).toEqual([`pin ${ID}`, `close ${ID}`]);
     expect(opened).toBe(true);
+    await press(buttons.find((b) => b.getAttribute("aria-label") === "File under Done") ?? null);
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+    expect(useInboxStore.getState().sessions[ID]?.user_rest).toBe("done");
+    // The entrance observer watches document for a second after the row is
+    // filed. Let it drop before the suite closes the window.
+    await act(async () => { await new Promise((r) => setTimeout(r, 1100)); });
   });
 
   test("opens on a click and on Enter; the right-click menu gets the row", async () => {
