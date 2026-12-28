@@ -6,6 +6,7 @@ import * as path from "node:path";
 import {
   isRendezvousUrl,
   originRepositoryOf,
+  originUrlOf,
   repoRootFor,
   resetGitPlaneState,
   sweepGitPlane,
@@ -85,6 +86,7 @@ describe("originRepositoryOf", () => {
     expect(await originRepositoryOf(repo)).toBeNull();
     git(repo, "remote", "add", "origin", "https://github.com/acme/app.git");
     expect(await originRepositoryOf(repo)).toBe("acme/app");
+    expect(await originUrlOf(repo)).toBe("https://github.com/acme/app.git");
     git(repo, "remote", "set-url", "origin", "https://github.com/acme/moved.git");
     touchConfig(repo);
     expect(await originRepositoryOf(repo)).toBe("acme/moved");

@@ -160,38 +160,43 @@ export async function githubOriginAt(dir: string): Promise<string | null> {
   return repo ? `https://github.com/${repo}` : null;
 }
 
-/** How long a pass waits for a checkout's repository name. The read itself goes on, and the next pass has its answer. */
-const REPOSITORY_WAIT_MS = 5_000;
+/** How long a caller waits for a checkout's origin. The read itself goes on, and the next pass has its answer. */
+const ORIGIN_WAIT_MS = 5_000;
 /** checkout -> the git directory its repository's worktrees share. */
 const commonDirs = new Map<string, string>();
-/** Per shared git directory: origin's repository as last read, at which mtime of its config, and the read under way. */
-const originRepositories = new Map<string, { mtimeMs?: number; repository: string | null; reading?: Promise<void> }>();
+/** Per shared git directory: origin's address as last read, at which mtime of its config, and the read under way. */
+const originUrls = new Map<string, { mtimeMs?: number; url: string | null; reading?: Promise<void> }>();
+
+/** `owner/name` of the checkout's GitHub origin, or null (originUrlOf). */
+export async function originRepositoryOf(root: string, waitMs?: number): Promise<string | null> {
+  return extractRepoFromRemoteUrl(await originUrlOf(root, waitMs));
+}
 
 /**
- * `owner/name` of the checkout's origin, or null. For what asks every minute about every checkout: git runs only when
+ * The address of the checkout's origin, or null. For what asks every minute about every checkout: git runs only when
  * the config, which worktrees share, has changed since the last read. A read that fails or takes too long leaves the
- * last known name and is tried again at the next ask.
+ * last known address and is tried again at the next ask.
  */
-export async function originRepositoryOf(root: string, waitMs = REPOSITORY_WAIT_MS): Promise<string | null> {
+export async function originUrlOf(root: string, waitMs = ORIGIN_WAIT_MS): Promise<string | null> {
   const dir = commonDirs.get(root) ?? await waitAtMost(gitCommonDir(root).then((d) => { if (d) commonDirs.set(root, d); return d; }), waitMs);
   if (!dir) return null;
-  let known = originRepositories.get(dir);
-  if (!known) originRepositories.set(dir, known = { repository: null });
+  let known = originUrls.get(dir);
+  if (!known) originUrls.set(dir, known = { url: null });
   const mtimeMs = await fs.promises.stat(path.join(dir, "config")).then((s) => s.mtimeMs, () => undefined);
   if (mtimeMs === undefined) commonDirs.delete(root); // moved or gone: found again at the next ask
   else if (mtimeMs !== known.mtimeMs) {
-    known.reading ??= readOriginRepository(root).then((repository) => {
-      if (repository !== undefined) Object.assign(known, { mtimeMs, repository });
+    known.reading ??= readOriginUrl(root).then((url) => {
+      if (url !== undefined) Object.assign(known, { mtimeMs, url });
     }).finally(() => { known.reading = undefined; });
     await waitAtMost(known.reading, waitMs);
   }
-  return known.repository;
+  return known.url;
 }
 
-/** Origin's repository, null when there is no origin, undefined when git did not say. */
-async function readOriginRepository(root: string): Promise<string | null | undefined> {
+/** Origin's address, null when there is no origin, undefined when git did not say. */
+async function readOriginUrl(root: string): Promise<string | null | undefined> {
   try {
-    return extractRepoFromRemoteUrl(await git(root, ["remote", "get-url", "origin"]));
+    return (await git(root, ["remote", "get-url", "origin"])) || null;
   } catch (e) {
     return (e as { code?: unknown }).code === 2 ? null : undefined; // git's exit for "No such remote"
   }
@@ -243,7 +248,7 @@ export function resetGitPlaneState(): void {
   lastFetchOk.clear();
   repoRootCache.clear();
   commonDirs.clear();
-  originRepositories.clear();
+  originUrls.clear();
 }
 
 /**
