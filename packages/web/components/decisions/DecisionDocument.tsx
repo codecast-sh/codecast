@@ -282,7 +282,7 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
   useWatchEffect(() => {
     if (!active || !next) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "n" || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented || hasOpenModal() || keyBelongsElsewhere(e.target)) return;
+      if ((e.key !== "n" && e.key !== "N") || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented || hasOpenModal() || keyBelongsElsewhere(e.target)) return;
       e.preventDefault();
       step.go(next);
     };
@@ -296,7 +296,7 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
         <MessagesSquare />Open the session
       </Button>}
       <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
-        {next ? <>Next decision<span className={KEYS_ONLY}><KeyCap size="xs">N</KeyCap></span><ArrowRight /></> : "No decisions waiting"}
+        {next ? <>Next decision<span className={KEYS_ONLY}><KeyCap size="xs" tone="onAccent">N</KeyCap></span><ArrowRight /></> : "No decisions waiting"}
       </Button>
     </div>
   );

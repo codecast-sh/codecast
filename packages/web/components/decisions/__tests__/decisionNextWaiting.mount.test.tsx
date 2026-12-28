@@ -130,15 +130,20 @@ test("N opens the waiting decision, and does nothing while typing, held down, wi
   await press({}, input);
   await press({ repeat: true });
   await press({ metaKey: true });
+  await press({ key: "N", shiftKey: true });
   expect(navigated).toEqual([]);
   await press({});
   expect(navigated).toEqual(["/decisions/sd-9"]);
+  // Caps Lock sends "N" without shift.
+  await press({ key: "N" });
+  expect(navigated).toEqual(["/decisions/sd-9", "/decisions/sd-9"]);
   await unmount();
 
   queue = [];
   const empty = await mount();
   expect(nextButton(empty.host)!.querySelector("kbd")).toBeNull();
+  navigated.length = 0;
   await press({});
-  expect(navigated).toEqual(["/decisions/sd-9"]);
+  expect(navigated).toEqual([]);
   await empty.unmount();
 }, 30_000);
