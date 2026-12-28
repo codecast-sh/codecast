@@ -1,8 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { LINE_STARTED_PREFIX, lineCandidates, sweepCore } from "./orgLine";
 import { roleHandsToday } from "./lib/orgCaps";
 import { lineSlugOf, normalizeLineSlug, performSetLine } from "./orgRoles";
-import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures } from "./orgLine.testkit";
+import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures, takeNow } from "./orgLine.testkit";
+
+beforeEach(takeNow);
 
 // the-line.md L2 (a scope owns a line) and L9 (the sweep starts it), driven
 // through the exported core functions against the fake db.
