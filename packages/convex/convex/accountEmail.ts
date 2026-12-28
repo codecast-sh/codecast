@@ -35,6 +35,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { redeemEmailCode, sendEmailCode } from "./lib/emailProof";
+import { accountHolds } from "./lib/userRefs";
 import { siteUrl } from "./lib/siteUrl";
 import { settleName } from "./lib/personNaming";
 
@@ -127,26 +128,24 @@ export const confirmEmailChange = mutation({
 // has none, so in both cases the person lands on a new account with nothing in
 // it. Here they name the address of the account they meant, enter the code
 // mailed to it, and the provider sign-in moves to that account. Only an empty
-// account can do this: nothing is merged, so nothing can be lost.
-
-/** Where a person's own things live. A row in any of these and the account is in use. */
-const IN_USE = ["conversations", "team_memberships", "api_tokens", "tasks", "plans", "docs", "projects"] as const;
-
-async function isEmpty(ctx: Pick<QueryCtx, "db">, userId: Doc<"users">["_id"]): Promise<boolean> {
-  for (const table of IN_USE) {
-    const row = await (ctx.db as any).query(table).withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).first();
-    if (row) return false;
-  }
-  return true;
-}
+// account can do this: nothing is merged, so nothing can be lost
+// (lib/userRefs.accountHolds says what counts as empty).
+//
+// The account being opened may never have proven its address, and a password
+// sign-up does not check one, so a stranger can have made it. The mailbox is
+// what the code proves, so an unproven account with a password is opened by a
+// password reset first: it goes to that mailbox, ends the old password and
+// proves the address.
 
 /** The provider sign-ins of an account that holds nothing else, or none when
  *  it is in use or has a password, which is a sign-in at its own address. */
 async function movableLogins(ctx: Pick<QueryCtx, "db">, user: Doc<"users">) {
   const logins = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", user._id)).collect();
   if (logins.some((login) => login.provider === "password")) return [];
-  return logins.length > 0 && (await isEmpty(ctx, user._id)) ? logins : [];
+  return logins.length > 0 && !(await accountHolds(ctx, user._id)) ? logins : [];
 }
+
+const PROVIDER_NAMES: Record<string, string> = { apple: "Apple", "apple-native": "Apple", github: "GitHub", google: "Google" };
 
 /** Whether to offer the caller to connect an existing account. */
 export const canConnectAccount = query({
@@ -178,7 +177,7 @@ export const confirmAccountConnect = mutation({
   handler: async (ctx, args): Promise<{ connected: true } | { connected: false; error: string }> => {
     const user = await me(ctx);
     const email = normalize(args.email);
-    const check = await redeemEmailCode(ctx, user, email, args.code);
+    const check = await redeemEmailCode(ctx, user, email, args.code, true);
     if (!check.ok) return { connected: false, error: check.message };
 
     const logins = await movableLogins(ctx, user);
@@ -187,14 +186,31 @@ export const confirmAccountConnect = mutation({
       .filter((other) => other._id !== user._id);
     // An earlier try may have left another empty account at the address: the one in use is meant.
     const used = [];
-    for (const other of others) if (!(await isEmpty(ctx, other._id))) used.push(other);
+    for (const other of others) if (await accountHolds(ctx, other._id)) used.push(other);
     const target = others.length === 1 ? others[0] : used.length === 1 ? used[0] : null;
     if (!target) refuse(others.length === 0 ? "No other account signs in with that address" : "More than one account has that address, so write to support");
 
+    const theirs = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", target._id)).collect();
+    const proven = !!target.emailVerificationTime || theirs.some((login) => normalize(login.emailVerified) === email);
+    if (!proven && theirs.some((login) => login.provider === "password")) {
+      refuse("That account has a password and its email was never confirmed. Reset the password on codecast.sh, then sign in with the new one");
+    }
     for (const login of logins) await ctx.db.patch(login._id, { userId: target._id });
+    // Proven from here on, so the next provider sign-in at this address joins it by itself.
+    const now = Date.now();
+    await ctx.db.patch(target._id, { emailVerificationTime: target.emailVerificationTime ?? now });
     // The empty account gives up its address, or a later sign-in there would land on it again.
     await ctx.db.patch(user._id, { email: undefined, emailVerificationTime: undefined });
     await settleName(ctx, user._id);
+    // A setup token of the empty account would connect a machine to an account nobody can open.
+    const tokens = await ctx.db.query("api_tokens").withIndex("by_user_id", (q) => q.eq("user_id", user._id)).collect();
+    for (const token of tokens) await ctx.db.delete(token._id);
+    await ctx.scheduler.runAfter(0, internal.emails.send.sendSignInAdded, {
+      email,
+      provider: [...new Set(logins.map((login) => PROVIDER_NAMES[login.provider] ?? login.provider))].join(" and "),
+      added_at: now,
+      settings_url: `${siteUrl()}/settings/accounts`,
+    });
     return { connected: true };
   },
 });

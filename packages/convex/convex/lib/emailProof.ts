@@ -38,6 +38,19 @@ function sixDigits(): string {
   return String(100000 + (n % 900000));
 }
 
+// A code that opens an existing account is guessed at by whoever asks for one,
+// from as many accounts as they like, so it is far too long to guess. No I, O,
+// 0 or 1: 32 letters, 50 bits.
+const CONNECT_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CONNECT_LENGTH = 10;
+/** Codes one address can be mailed in an hour to open its account, whoever
+ *  asks. Each takes MAX_CODE_ATTEMPTS tries, so this caps the tries too. */
+const CONNECT_CODES_PER_ADDRESS = 10;
+
+function connectCode(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(CONNECT_LENGTH)), (b) => CONNECT_LETTERS[b & 31]).join("");
+}
+
 function codeRow(ctx: Pick<MutationCtx, "db">, user: Doc<"users">) {
   return ctx.db.query("work_email_codes").withIndex("by_user", (q) => q.eq("user_id", user._id)).first();
 }
@@ -50,7 +63,7 @@ function refuse(message: string): never {
  *  still be entered. */
 export async function hasLiveCode(ctx: Pick<MutationCtx, "db">, user: Doc<"users">, now = Date.now()): Promise<boolean> {
   const row = await codeRow(ctx, user);
-  return !!row && row.email === user.email && row.expires_at > now && row.attempts < MAX_CODE_ATTEMPTS;
+  return !!row && !row.connecting && row.email === user.email && row.expires_at > now && row.attempts < MAX_CODE_ATTEMPTS;
 }
 
 /** Mails a fresh code, replacing any earlier one: to the person's account
@@ -62,8 +75,13 @@ export async function sendEmailCode(ctx: MutationCtx, user: Doc<"users">, other?
   if (!email) refuse("This account has no email address to confirm");
   const limit = await bumpWindow(ctx.db, `work-email-code:${user._id}`, CODES_PER_HOUR, 60 * 60 * 1000);
   if (!limit.ok) refuse("Too many codes this hour, try again later");
-  const code = sixDigits();
-  const row = { user_id: user._id, email, code_hash: await sha256(code), expires_at: Date.now() + CODE_TTL_MS, attempts: 0 };
+  const connecting = other?.purpose === "connecting";
+  if (connecting) {
+    const perAddress = await bumpWindow(ctx.db, `connect-code:${email}`, CONNECT_CODES_PER_ADDRESS, 60 * 60 * 1000);
+    if (!perAddress.ok) refuse("Too many codes this hour, try again later");
+  }
+  const code = connecting ? connectCode() : sixDigits();
+  const row = { user_id: user._id, email, code_hash: await sha256(code), expires_at: Date.now() + CODE_TTL_MS, attempts: 0, connecting: connecting || undefined };
   const existing = await codeRow(ctx, user);
   if (existing) await ctx.db.patch(existing._id, row);
   else await ctx.db.insert("work_email_codes", row);
@@ -76,14 +94,15 @@ export async function sendEmailCode(ctx: MutationCtx, user: Doc<"users">, other?
 export type CodeCheck = { ok: true } | { ok: false; message: string };
 
 /** Spends the code this person was mailed at `email`. Throws when there is
- *  no usable code for that address (none, another address's, expired, out of
- *  tries); returns the failed check, with the try counted, when the digits
+ *  no usable code for that address (none, another address's, one mailed for the other
+ *  purpose, expired, out of tries); returns the failed check, with the try counted, when the digits
  *  are wrong. */
-export async function redeemEmailCode(ctx: MutationCtx, user: Doc<"users">, email: string | undefined, code: string): Promise<CodeCheck> {
+export async function redeemEmailCode(ctx: MutationCtx, user: Doc<"users">, email: string | undefined, code: string, connecting = false): Promise<CodeCheck> {
   const row = await codeRow(ctx, user);
-  if (!row || !email || row.email !== email || Date.now() > row.expires_at) refuse("That code expired, send a new one");
+  if (!row || !email || !!row.connecting !== connecting || row.email !== email || Date.now() > row.expires_at) refuse("That code expired, send a new one");
   if (row.attempts >= MAX_CODE_ATTEMPTS) refuse("Too many tries, send a new code");
-  if (row.code_hash !== (await sha256(code.trim()))) {
+  const typed = connecting ? code.toUpperCase().replace(/[^A-Z0-9]/g, "") : code.trim();
+  if (row.code_hash !== (await sha256(typed))) {
     await ctx.db.patch(row._id, { attempts: row.attempts + 1 });
     return { ok: false, message: "That code is not right" };
   }

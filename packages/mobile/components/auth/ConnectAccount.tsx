@@ -39,9 +39,9 @@ export function ConnectAccount() {
   const askCode = (email: string, message = `Sent to ${email}`) =>
     appPrompt('Enter the code', {
       message,
-      placeholder: '123456',
+      placeholder: 'ABCDE23456',
       confirm: 'Connect',
-      accepts: (text) => /^\d{6}$/.test(text.trim()),
+      accepts: (text) => text.replace(/[^a-z0-9]/gi, '').length === 10,
       onSubmit: (code) => void run(async () => {
         const result = await confirm({ email, code: code.trim() });
         if (!result.connected) return askCode(email, result.error);
