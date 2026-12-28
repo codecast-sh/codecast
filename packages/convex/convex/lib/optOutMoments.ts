@@ -4,7 +4,7 @@
 // recording (lib/optOutPurge.ts purgeReplays). What stays: the signals a live judge filed, which grouping has placed
 // among other people's findings (findingGroups.ts), and so cannot be told apart from theirs.
 import type { Doc, Id } from "../_generated/dataModel";
-import { deletableAside } from "./momentText";
+import { rowText } from "./momentText";
 import { deleteHeldObjects } from "./replayWrites";
 
 type Ctx = { db: any; scheduler: any };
@@ -19,20 +19,27 @@ export async function purgeReplayMoments(ctx: Ctx, sourceId: Id<"event_sources">
     .take(MOMENTS_PER_REPLAY);
   const keys: (string | undefined)[] = [];
   let rows = 0;
+  let left = 0;
+  const take = (row: Parameters<typeof rowText>[0]) => {
+    const text = rowText(row);
+    keys.push(...text.keys);
+    left += text.left;
+  };
   for (const m of moments) {
     for (const run of await ctx.db.query("judge_runs").withIndex("by_moment", (q: any) => q.eq("moment_id", m._id)).collect()) {
       await ctx.db.delete(run._id);
       rows++;
     }
     for (const review of await ctx.db.query("agent_reviews").withIndex("by_moment", (q: any) => q.eq("moment_id", m._id)).collect()) {
-      keys.push(review.transcript_key, ...deletableAside(review));
+      take(review);
       await ctx.db.delete(review._id);
       rows++;
     }
-    keys.push(m.body_key, ...deletableAside(m));
+    take(m);
     await ctx.db.delete(m._id);
     rows++;
   }
   await deleteHeldObjects(ctx, keys);
+  if (left) console.warn(`moments of ${sourceId}/${shortId}: ${left} replaced copies stay stored while records are kept`);
   return rows;
 }
