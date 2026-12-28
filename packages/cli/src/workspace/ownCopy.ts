@@ -10,7 +10,7 @@
  *   - each commit the copy ever stood on is on GitHub, asked now, or is one the run may stand on besides: a commit of
  *     the run's own branch in this repository, or one the run made in the copy and wrote into the marker
  *   - its last commit has a name of its own, refs/codecast/kept/<run>-<copy>-<commit>, which nothing removes
- *   - no process has anything open in it
+ *   - no process has anything open in it. A system service whose files only root may see is passed over by name
  *
  * Then a plain `git worktree remove`, and the local branch the run made for the copy when it is still at that commit.
  *
@@ -28,6 +28,8 @@ import * as path from "node:path";
 /** Where a run may do this, by device id. A machine that is not named here keeps every copy. */
 const MACHINES = ["39fb0c61ff273cac"];
 export const KEPT_COPY_REF_PREFIX = "refs/codecast/kept/";
+/** System services whose open files this user may not read, as Linux B runs them. None of them works in a repository. */
+const PASSED_OVER = new Set<string>([]);
 const GITHUB = /^(https:\/\/|ssh:\/\/git@|git@)github\.com[:/]/;
 const SHA = /^[0-9a-f]{40}$/;
 /** The folders and files a package install or a build leaves; git ignores them all. */
@@ -165,24 +167,37 @@ function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string
   if (only.length) stays(`its commit ${only[0].slice(0, 12)} is nowhere else`);
 }
 
-/** Lines of a reading of /proc; null where some process could not be read. One that ended meanwhile does not count. */
-function readProcesses(command: string[]): string[] | null {
-  const r = run(command[0], command.slice(1), { ok: [0, 1, 2, 123] });
-  if (lines(r.stderr).some((l) => !/No such (file or directory|process)/.test(l))) return null;
-  return lines(r.stdout);
-}
+const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
+const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes(code(err) ?? "");
 
-/** No process of anybody's has its folder, program, an open file or a loaded file in the copy. */
-function requireNothingOpen(tree: string): void {
-  const read = (how: string[]) => {
-    const links = readProcesses([...how, "find", "/proc", "-mindepth", "2", "-maxdepth", "3", "-regextype", "posix-extended", "(", "-regex", "/proc/[0-9]+/(cwd|root|exe)", "-o", "-regex", "/proc/[0-9]+/fd/[0-9]+", ")", "-printf", "%l\\n"]);
-    const maps = links && readProcesses([...how, "sh", "-c", 'grep -hoF -- "$1" /proc/[0-9]*/maps', "sh", tree]);
-    return links && maps && { links, maps };
-  };
-  // A process of another user, and some of one's own, only root can read. This reads and nothing else.
-  const open = read([]) ?? read(["sudo", "-n"]) ?? stays("the processes of this machine cannot all be read");
-  if (!open.links.length) stays("the processes of this machine cannot be read");
-  if (open.maps.length || open.links.some((l) => l === tree || l.startsWith(`${tree}/`) || l === `${tree} (deleted)`)) stays("a process has it open");
+/**
+ * No process has its folder, program, an open file or a loaded file in the copy. Read as this user, never through sudo:
+ * a process that hides these is passed over only by name, and any other keeps the copy.
+ */
+function requireNothingOpen(tree: string, passedOver: (name: string) => boolean): void {
+  const inside = (at: string) => at === tree || at.startsWith(`${tree}/`) || at === `${tree} (deleted)`;
+  const pids = fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d));
+  if (!pids.includes(String(process.pid))) stays("the processes of this machine cannot be read");
+  for (const pid of pids) {
+    const at = `/proc/${pid}`;
+    let hidden = false;
+    const read = <T>(what: () => T): T | null => {
+      try { return what(); } catch (err) {
+        if (code(err) === "EACCES" || code(err) === "EPERM") hidden = true;
+        else if (!gone(err)) throw err;
+        return null;
+      }
+    };
+    const links = ["cwd", "root", "exe", ...(read(() => fs.readdirSync(`${at}/fd`)) ?? []).map((fd) => `fd/${fd}`)];
+    if (links.some((l) => inside(read(() => fs.readlinkSync(`${at}/${l}`)) ?? "")) || read(() => fs.readFileSync(`${at}/maps`, "utf-8"))?.includes(`${tree}/`)) stays("a process has it open");
+    if (!hidden) continue;
+    // Everybody may read this file: "pid (name) state parent ...". Kernel threads are children of process 2.
+    const stat = read(() => fs.readFileSync(`${at}/stat`, "utf-8"));
+    if (stat === null) continue;
+    const name = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
+    const parent = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
+    if (pid !== "2" && parent !== "2" && !passedOver(name)) stays(`process ${pid} (${name}) cannot be read`);
+  }
 }
 
 /** Gives the copy's last commit a name of its own, and proves the name is there. A name taken by another commit is left. */
@@ -197,7 +212,7 @@ function keepLastCommit(marker: CopyMarker, head: string): string {
 export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string };
 
 /** Removes the copy `record` marks, for the run that made it. See the top of this file for when it stays. */
-export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; nothingOpen?: (tree: string) => void } = {}): OwnCopyResult {
+export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; nothingOpen?: (tree: string) => void; passedOver?: (name: string) => boolean } = {}): OwnCopyResult {
   try {
     const machine = (deps.machine ?? thisMachine)();
     if (!machine || !MACHINES.includes(machine)) stays("a run removes no copy on this machine");
@@ -215,7 +230,8 @@ export function removeOwnCopy(record: string, runId: string, deps: { machine?: (
     requireOwn(marker, runId);
     const logs = requireNothingWritten(tree);
     if (line(tree, "rev-parse", "--verify", "HEAD^{commit}") !== head) stays("its commit changed meanwhile");
-    (deps.nothingOpen ?? requireNothingOpen)(tree);
+    if (deps.nothingOpen) deps.nothingOpen(tree);
+    else requireNothingOpen(tree, deps.passedOver ?? ((name) => PASSED_OVER.has(name)));
 
     // The logs, and cast's record of the workspace, which would make the next copy of this name read as somebody else's.
     const beside = `${record}.${new Date().toISOString().replace(/[:.]/g, "-")}`;

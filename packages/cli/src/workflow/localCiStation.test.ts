@@ -9,7 +9,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
-import { fakeSudo } from "../test-helpers/fakeSudo";
 import { pollUntil } from "../test-helpers/pollUntil";
 import { expandScriptVars } from "./commandStation";
 
@@ -396,11 +395,15 @@ describe("Local CI station: the change on top of the newest main", () => {
       git(s.repo, "update-ref", "refs/remotes/origin/main", sha);
       git(s.repo, "checkout", "-q", "codecast/change");
     };
-    onMain({ "packages/cli/src/workspace/ownCopy.ts": fs.readFileSync(path.join(import.meta.dir, "../workspace/ownCopy.ts"), "utf-8"), ".codecast/workspace.toml": "[setup]\n" }, "the rule");
+    // This machine's services are not Linux B's, so the copy main has here passes over every process it cannot read.
+    const text = fs.readFileSync(path.join(import.meta.dir, "../workspace/ownCopy.ts"), "utf-8");
+    const rule = text.replace("PASSED_OVER.has(name)", "true");
+    expect(rule).not.toBe(text);
+    onMain({ "packages/cli/src/workspace/ownCopy.ts": rule, ".codecast/workspace.toml": "[setup]\n" }, "the rule");
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
     const isMachine = (id: string) => fs.writeFileSync(path.join(home, ".codecast/.device_binding.json"), JSON.stringify({ hw: fs.readFileSync("/etc/machine-id", "utf-8").trim(), id }));
-    return { s, onMain, isMachine, env: { ...github.env, HOME: home, PATH: `${s.bin}:${fakeSudo(root)}` } };
+    return { s, onMain, isMachine, env: { ...github.env, HOME: home } };
   };
   const keptNames = (repo: string) => git(repo, "for-each-ref", "--format=%(refname)", "refs/codecast/kept/").split("\n").filter(Boolean);
 

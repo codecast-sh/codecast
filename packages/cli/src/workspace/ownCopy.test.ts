@@ -6,7 +6,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
-import { fakeSudo } from "../test-helpers/fakeSudo";
 import { listKept } from "../worktreeArchive";
 import { KEPT_COPY_REF_PREFIX, markOwnCopy, noteOwnCommits, removeOwnCopy } from "./ownCopy";
 
@@ -213,11 +212,11 @@ describe("a run's own copy stays", () => {
 });
 
 describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => {
-  const as = (sudo: string) => { saved.PATH = process.env.PATH; process.env.PATH = sudo; };
+  // Which services a machine runs differs, so all that cannot be read are passed over here, except in the last test.
+  const act = (c: Copy, passedOver = (_: string) => true) => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B, passedOver });
   for (const how of ["its folder", "an open file", "a loaded file"]) {
     test(how, async () => {
       const c = setup();
-      as(fakeSudo(root));
       const at = path.join(c.tree, "a.txt");
       const p = how === "a loaded file"
         ? spawn(process.execPath, ["-e", `const m = Bun.mmap(${JSON.stringify(at)}); console.log(m.length); setTimeout(() => console.log(m[0]), 60_000)`], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] })
@@ -225,20 +224,20 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
           : spawn("bash", ["-c", 'exec 5< "$1"; echo open; exec sleep 60 > /dev/null', "bash", at], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] });
       const ended = new Promise((done) => p.on("exit", done));
       if (p.stdout) await new Promise((done) => p.stdout!.once("data", done));
-      const act = () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B });
-      try { expectStays(c, "a process has it open", act); } finally { p.kill(); await ended; }
-      expect(act()).toMatchObject({ removed: true });
+      try { expectStays(c, "a process has it open", () => act(c)); } finally { p.kill(); await ended; }
+      expect(act(c)).toMatchObject({ removed: true });
     }, 30_000);
   }
 
-  // Root reads them all without sudo, so there is nothing to refuse.
-  test.skipIf(process.getuid?.() === 0)("processes only root can read, where sudo refuses", () => {
+  test("a process that cannot be read and is not on the list", () => {
     const c = setup();
-    as(fakeSudo(root, true));
-    // Holds on a machine where some process is not this user's, as init is everywhere but in a bare container.
-    let mine = true;
-    try { fs.readlinkSync("/proc/1/cwd"); } catch { mine = false; }
-    if (mine) return;
-    expectStays(c, "the processes of this machine cannot all be read", () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B }));
+    let hidden = false;
+    try { fs.readlinkSync("/proc/1/cwd"); } catch { hidden = true; }
+    const asked: string[] = [];
+    const none = () => act(c, (name) => { asked.push(name); return false; });
+    // Everything is this user's to read in a bare container and for root; then there is nothing to keep it for.
+    if (hidden) expectStays(c, /^process \d+ \(.+\) cannot be read$/, none);
+    else expect(none()).toMatchObject({ removed: true });
+    expect(asked.length > 0).toBe(hidden);
   });
 });
