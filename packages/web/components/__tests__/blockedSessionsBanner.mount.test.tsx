@@ -172,6 +172,12 @@ test("a session signed out on another Mac continues on an account that Mac holds
       expect(host.textContent!.includes("restarts the signed-out session")).toBe(mix.includes(onLogin));
     });
   }
+  // A Mac that is signed out itself takes over an offline one's session: the sign-in is on the Mac that runs it.
+  for (const kind of ["auth", "limit"]) {
+    await withBanner([{ ...loggedOut, label: "Laptop", device_id: "Laptop" }, { ...rented, online: false }], [parked("s1", "Rented", { pending_api_error_kind: kind })], (host) => {
+      expect(host.textContent).toContain("Sign in as me@example.com");
+    });
+  }
   // A lane that can continue still leads a mixed banner, with no sign-in.
   await withBanner([{ ...laptop, active_email: "me@example.com", launch_profile: undefined, fleet_store: undefined, profiles: [dead] }], [parked("s1", "Laptop", { pending_api_error_kind: "auth" }), parked("s2", "Laptop", { pending_api_error_kind: "limit" })], (host) => {
     expect(host.textContent).toContain("Continue 2");
