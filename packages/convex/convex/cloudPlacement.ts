@@ -463,16 +463,17 @@ export async function cloudPlacementNeeded(
  * FAILED (cloud_placement_failed_at): re-issuing that one wakes the EC2 box,
  * clears the error the human is reading and fails the same way, on every
  * laptop that comes online. It waits for a re-pick too. A host that is switched
- * off is left out, and its parked sessions go on after the reservation is
- * lifted and a laptop comes online again.
+ * off is left out. Once that is lifted, its parked sessions go on through a
+ * laptop that is online (deviceReservation.startParkedSessions, which names
+ * the one host with `onlyHostId`), else when the next laptop comes online.
  */
-export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, localDeviceId: string): Promise<number> {
+export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, localDeviceId: string, onlyHostId?: string): Promise<number> {
   const devices = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   let reissued = 0;
-  for (const host of devices.filter((d: any) => deviceWakesOnUse(d) && !isOffReservation(d))) {
+  for (const host of devices.filter((d: any) => deviceWakesOnUse(d) && !isOffReservation(d) && (!onlyHostId || d.device_id === onlyHostId))) {
     const rows = await ctx.db
       .query("conversations")
       .withIndex("by_user_cloud_placement", (q: any) => q.eq("user_id", userId).eq("cloud_placement", "pending").eq("owner_device_id", host.device_id))

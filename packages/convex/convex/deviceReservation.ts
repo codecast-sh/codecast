@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { cleanReservationPurpose, isRecordsReservation } from "@codecast/shared/contracts";
 import { releaseRecordsMachine } from "./lib/recordsHold";
+import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { sendMovesHeldFor } from "./lib/heldMoves";
 import { ownDevice } from "./lib/startQueue";
@@ -15,15 +16,30 @@ const HELD_MOVES_RECHECKS = 36;
 
 /**
  * A remote machine is no longer switched off, so the work that waited goes on:
- * queued moves are sent, and a message that waits wakes it (recoverPending). One
- * that stopped under two minutes ago still reads as online, so the scan runs
+ * sessions parked on it are started, queued moves are sent, and a message that
+ * waits wakes it (recoverPending). One that stopped under two minutes ago still reads as online, so the scan runs
  * when that reading is settled; a machine that beats by then needs no wake.
  */
 async function resumeWaitingWork(ctx: any, userId: Id<"users">, device: any) {
   const settled = Math.max(0, device.last_seen + DEVICE_ONLINE_MS - Date.now());
   await ctx.scheduler.runAfter(settled, (internal as any).cloudWake.recoverPending, { ownerUserId: userId, deviceId: device.device_id, lifted: true });
+  await ctx.scheduler.runAfter(0, (internal as any).deviceReservation.startParkedSessions, { user_id: userId, device_id: device.device_id });
   await ctx.scheduler.runAfter(0, (internal as any).deviceReservation.sendHeldMoves, { user_id: userId, device_id: device.device_id, tries: 0 });
 }
+
+/**
+ * Has a laptop that is online start the sessions parked on this one machine;
+ * the person's other machines were not touched, so nothing starts there. With
+ * no laptop online they start when one comes back (users.catchUpCameOnline).
+ */
+export const startParkedSessions = internalMutation({
+  args: { user_id: v.id("users"), device_id: v.string() },
+  handler: async (ctx, { user_id, device_id }) => {
+    const devices = await ctx.db.query("devices").withIndex("by_user_id", (q) => q.eq("user_id", user_id)).collect();
+    const laptop = devices.find((d) => !d.is_remote && Date.now() - d.last_seen < DEVICE_ONLINE_MS);
+    if (laptop) await reissueStrandedCloudSpawns(ctx, user_id, laptop.device_id, device_id);
+  },
+});
 
 export const sendHeldMoves = internalMutation({
   args: { user_id: v.id("users"), device_id: v.string(), tries: v.number() },
