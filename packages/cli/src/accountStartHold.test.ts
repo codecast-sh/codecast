@@ -180,6 +180,14 @@ describe("the first message of a spawn refused for its account", () => {
     expect(d.claims).toEqual([]);
   });
 
+  test("moved off the account it named, it reports that account, so the server takes it off the session", async () => {
+    const d = await daemon();
+    const { cc_account: _named, cc_account_required: _required, ...rest } = spawnArgs("pool-a");
+    recordAccountStart(conv, { id: "cmd-1", args: JSON.stringify({ ...rest, cc_account_left: "pool-a" }), at: 1 });
+    await d.deliver();
+    expect(d.results["cmd-1"]).toMatchObject({ cc_account_left: "pool-a" });
+  });
+
   test("starts on the account it named even when the server cannot say which that is", async () => {
     const d = await daemon();
     await d.start("cmd-1", spawnArgs("late"));
