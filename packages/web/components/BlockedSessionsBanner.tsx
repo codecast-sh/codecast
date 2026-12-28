@@ -13,7 +13,7 @@ import { useT } from "../hooks/useI18n";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
-import { blockedLanes, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { blockedLanes, loginMachine, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
@@ -234,18 +234,22 @@ export function BlockedSessionsBanner({
   // Rows show their cause only when the causes differ; otherwise the headline says it.
   const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
 
-  // The sign-in CTA's executor: the online primary (non-remote) machine — the
-  // one whose keychain holds the login and whose browser the OAuth flow opens
-  // in. Remotes run a pushed credential copy and can never sign in themselves.
-  const loginDevice = (accountData?.devices ?? []).find((d) => d.online && !d.is_remote);
-  const actedAuthIds = acted.filter((sess) => sess.pending_api_error_kind === "auth").map((sess) => sess._id);
   const devices = accountData?.devices ?? [];
+  const deviceById = new Map(devices.map((d) => [d.device_id, d]));
   const executorFor = laneExecutor(devices);
   // Accounts belong to machines, so the banner answers per group of machines
   // that hold the same ones (lib/blockedLanes): a laptop can switch while the
   // line hosts wait for their own pool to reset.
-  const lanes = blockedLanes({ sessions: revivable, executorFor: (sess) => executorFor(sess as InboxSession), pool: accountPool, now });
+  const lanes = blockedLanes({ sessions: revivable, executorFor, loginMachineFor: loginMachine(devices, now), pool: accountPool, now });
   const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
+  // Where every session stopped on login, the sign-in is the remedy. In a mixed
+  // fleet the banner leads with continue or switch, and a loud sign-in under
+  // "usage limits" reads as the wrong fix, except for a lane that waits: it has
+  // neither, and signing in is all that ends its wait before the reset.
+  const loginOnly = authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0;
+  const signIn = lanes.find((lane) => lane.signIn && (loginOnly || lane.state === "wait"))?.signIn;
+  const signInDevice = signIn && deviceById.get(signIn.device.device_id);
+  const signInIds = acted.filter((sess) => signIn?.sessionIds.includes(sess._id)).map((sess) => sess._id);
   // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
   const recoveryDevice = devices.find((d) => !d.is_remote);
   // The proposal belongs to the lane whose machines hold the account it names.
@@ -591,14 +595,9 @@ export function BlockedSessionsBanner({
         />
       )}
 
-      {/* The big sign-in CTA belongs only to a LOGIN incident — the same
-          condition that makes the headline read "blocked on login". In a mixed
-          fleet (limits + a few signed out) the remedy the banner leads with is
-          continue/switch; a loud sign-in button under "usage limits" reads as
-          the wrong fix. */}
-      {hasBlocked && authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && loginDevice && (
+      {signInDevice && (
         <div className="border-t border-sol-border/35 px-2.5 py-2">
-          <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy} />
+          <SignInCta device={signInDevice} signInAs={signIn?.email} authSessionIds={signInIds} disabled={busy} />
         </div>
       )}
 

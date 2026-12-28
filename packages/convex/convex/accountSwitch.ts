@@ -743,6 +743,9 @@ export const requestLoginFlow = mutation({
     // Sign into ONE saved profile again (its login expired): the credential
     // lands in that profile's own store and the machine's login is untouched.
     profile: v.optional(v.string()),
+    // Sign the MACHINE in as this saved login of its own, instead of the one it
+    // names: that one may be spent while this one has room (the blocked banner).
+    email: v.optional(v.string()),
     // False when the person is on another device (the phone): the machine
     // opens no browser, and the flow finishes through its code-paste URL.
     open_browser: v.optional(v.boolean()),
@@ -778,11 +781,15 @@ export const requestLoginFlow = mutation({
     }
 
     let email = target.cc_accounts?.active_email;
+    const asked = args.email;
     const profile = masks.unName(args.profile, target.device_id);
     if (profile) {
       const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
       if (!row) throw new Error(`No saved profile "${args.profile}" on that machine`);
       email = row.email;
+    } else if (asked) {
+      if (!target.cc_accounts?.profiles.some((p) => !p.pool_share_id && p.email === asked)) throw new Error("That login is not saved on that machine");
+      email = asked;
     }
     await ctx.db.patch(target._id, {
       cc_login_flow: { status: "pending" as const, email, ...(profile ? { profile } : {}), started_at: now },

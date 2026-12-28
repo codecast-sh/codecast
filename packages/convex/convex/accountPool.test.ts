@@ -113,7 +113,8 @@ describe("sharing an account into the team's pool", () => {
     expect(await targetsOf(db)).toEqual(["ashot-host", "jason-laptop", "jason-line", "line-host"]);
     const shareId = db._tables.account_shares[0]._id;
     expect((await store(db, shareId, ["line-host", "jason-line", "stranger-line"])).stored).toBe(2);
-    expect((await poolFor(db, ASHOT, "line-host")).copies).toMatchObject([{ share_id: shareId, name: "pool-claude4" }]);
+    expect((await poolFor(db, ASHOT, "line-host")).copies).toMatchObject([{ share_id: shareId, name: "pool-claude4", own: true }]);
+    expect((await poolFor(db, JASON, "jason-line")).copies).toMatchObject([{ own: false }]);
     expect((await (listPool as any)._handler(as(db, ASHOT), {}))[0].pools).toEqual(["line"]);
   });
 

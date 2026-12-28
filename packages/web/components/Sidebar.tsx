@@ -29,6 +29,8 @@ import { useConvexSync } from "../hooks/useConvexSync";
 import { useSyncProjects } from "../hooks/useSyncProjects";
 import { useSyncSavedViews } from "../hooks/useSyncSavedViews";
 import { ModSidebarSections } from "./mods/ModSidebarSections";
+import { useShownDecisionPrefs } from "../hooks/useDecisionView";
+import { decisionsHref } from "../lib/decisions/decisionRows";
 import { activeViewId, currentViewId, VIEW_ID_KEY } from "../lib/savedViews";
 import { toast } from "sonner";
 import { Layers, Users, UserMinus, Pin, PinOff, Monitor, Smartphone } from "lucide-react";
@@ -262,7 +264,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   // a route, so "selected" is a comparison against the live prefs (lib/savedViews).
   const taskPrefs = useInboxStore((s) => s.clientState.ui?.task_view);
   const docPrefs = useInboxStore((s) => s.clientState.ui?.doc_view);
-  const decisionPrefs = useInboxStore((s) => s.clientState.ui?.decision_view);
+  const decisionPrefs = useShownDecisionPrefs();
   // The stamped view wins: it stays right while you edit filters, where
   // matching would go blank. Matching is the fallback for a list that simply
   // happens to be arranged like a view you never opened.
@@ -295,7 +297,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     // Stamp which view this is, so the page can still name it after you change
     // a filter — the moment matching alone stops being able to answer.
     updateClientUI({ [pagePrefsKey]: { ...(view.prefs ?? {}), [VIEW_ID_KEY]: view._id } });
-    router.push(`/${view.page}`);
+    router.push(view.page === "decisions" ? decisionsHref(view.prefs) : `/${view.page}`);
     onMobileClose?.();
   }, [updateClientUI, router, onMobileClose]);
 
