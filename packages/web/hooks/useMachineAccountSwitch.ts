@@ -52,7 +52,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; codex?: boole
       if (announced.has(`${row._id}:done`)) return;
       announced.add(`${row._id}:done`);
       if (row.confirmed_at) return;
-      const copy = machineSwitchSuccessCopy(label);
+      const copy = machineSwitchSuccessCopy(label, opts.codex ? "codex" : "claude");
       toast.success(copy.title, { id: toastId, description: copy.description });
       return;
     }
@@ -65,7 +65,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; codex?: boole
       if (row.result === DISPATCH_REFUSED) toast.dismiss(toastId);
       else toast.error(resolved.error ?? "Switch failed", { id: toastId });
     }
-  }, [row, resolved.phase, resolved.error]);
+  }, [row, resolved.phase, resolved.error, opts.codex]);
 
   const switchTo = async (target: string, email?: string) => {
     if (!deviceId) {

@@ -1,6 +1,7 @@
 // Pure shared pieces for CC account switching — safe to import from schema.ts,
 // the mutations (accountSwitch.ts), and tests. No server/_generated imports.
 
+import { recoveryDecisionValidator } from "./lib/recoveryDecisionValidator";
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom";
@@ -557,6 +558,7 @@ export const ccAutoSwitchStateValidator = v.object({
   codex_proposal: v.optional(v.object({ profile: v.string(), from: v.string(), to: v.string(), count: v.number() })),
   codex_unmetered_hosts: v.optional(v.array(v.string())),
   codex_pending: v.optional(v.object({
+    decision: v.optional(recoveryDecisionValidator),
     resume: v.optional(v.object({ id: v.id("conversations"), owner: v.string(), parked_at: v.number(), client_id: v.optional(v.string()) })),
     command: v.id("daemon_commands"), at: v.number(), keys: v.array(v.string()), to: v.string(),
   })),
@@ -580,31 +582,9 @@ export const ccAutoSwitchStateValidator = v.object({
       bucket: v.number(),
     }),
   ),
-  // The recovery decision most recently taken or proposed, so the park card
-  // and the notification can EXPLAIN what happened instead of the account
-  // silently changing. Written by autoSwitchCheck on every switch, continue,
-  // proposal (ask-first mode) and exhaustion. `target_percent` is the chosen
-  // account's standing (usageStanding.percent); absent means stale/unknown,
-  // the same "no confident number" the meters show.
-  last_decision: v.optional(
-    v.object({
-      kind: v.union(
-        v.literal("switch"),
-        v.literal("propose"),
-        v.literal("continue"),
-        v.literal("exhausted"),
-      ),
-      at: v.number(),
-      target_email: v.optional(v.string()),
-      target_name: v.optional(v.string()),
-      target_percent: v.optional(v.number()),
-      from_email: v.optional(v.string()),
-      parked_count: v.optional(v.number()),
-      // The window whose limit pegged on the account being left, e.g.
-      // "Fable (7d)" — what the human sees on the meter that closed.
-      pegged_window: v.optional(v.string()),
-    }),
-  ),
+  last_decision: v.optional(recoveryDecisionValidator),
+  // A Codex switch must preserve Claude proposals and manual holds.
+  codex_decision: v.optional(recoveryDecisionValidator),
 });
 
 // Paced plain-continue recovery. Two park kinds (see apiErrorBanner.ts) are

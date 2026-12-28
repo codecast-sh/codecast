@@ -50,6 +50,7 @@ export function useLimitRecovery(
     lastAction: ownLogin && state?.last_action !== "manual" ? undefined : state?.last_action,
     lastActionAt: state?.last_action_at,
     decision: state?.last_decision,
+    codexDecision: state?.codex_decision,
     localRequestAt: reviveRequestedAt,
     localTarget,
     codex,

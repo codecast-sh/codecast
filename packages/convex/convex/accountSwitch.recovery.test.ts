@@ -311,6 +311,7 @@ describe("Codex limit parks through the backend handler", () => {
       codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.com" },
       continue_blocked: false,
     })]);
+    expect(f.device.cc_auto_switch_state.codex_decision).toBeUndefined();
     expect(f.device.cc_auto_switch_state.codex_pending.keys).toContain("codex:next");
     expect(f.scheduled.length).toBeGreaterThan(0);
     // Simulate the scheduled check after the daemon reports its new login.
@@ -320,6 +321,9 @@ describe("Codex limit parks through the backend handler", () => {
     // A host still reporting the old grant must not get a continue.
     expect(await f.run()).toMatchObject({ acted: "codex_continue", conversations: 1 });
     expect(f.tables.pending_messages[0].conversation_id).toBe("conversations_codex");
+    expect(f.device.cc_auto_switch_state.codex_decision).toMatchObject({
+      kind: "switch", target_name: "next", parked_count: 2, target_percent: 5,
+    });
     expect(f.device.cc_auto_switch_state.attempts.map((a: any) => a.profile)).toContain("codex:next");
     expect(f.tables.pending_messages).toHaveLength(1);
   });

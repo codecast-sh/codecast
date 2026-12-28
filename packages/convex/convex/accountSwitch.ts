@@ -443,7 +443,7 @@ export const requestAccountSwitch = mutation({
       });
       const retry = now + (resume ? 5000 : AUTO_SWITCH_COOLDOWN_MS + 5000);
       await ctx.db.patch(primary._id, { cc_auto_switch_state: {
-        ...current, codex_proposal: undefined,
+        ...current, codex_proposal: undefined, codex_decision: undefined,
         codex_pending: { command, at: now, to, resume, keys: ["codex:" + profile] },
         // A card press belongs to that session's command row. A fleet-wide
         // action would tell every other parked session it was resuming too.
@@ -1802,6 +1802,7 @@ export const autoSwitchCheck = internalMutation({
       if (changed || command?.executed_at || command?.error || now - pending.at > DAEMON_COMMAND_TTL_MS) {
         state = {
           ...state, codex_pending: undefined,
+          codex_decision: changed ? pending.decision : state.codex_decision,
           attempts: changed || (command?.executed_at && !command.error)
             ? appendAttempts(state.attempts ?? [], pending.keys, pending.at) : state.attempts,
         };
@@ -1958,7 +1959,7 @@ export const autoSwitchCheck = internalMutation({
     // move — the reason every switch/proposal is recorded with, so the park
     // card can explain the account change instead of it happening silently.
     const buildDecision = (kind: RecoveryDecisionKind, target?: DecisionTarget) =>
-      recoveryDecision(primary, kind, claudeLimit.length + authSwitch.length, now, target);
+      recoveryDecision(primary.cc_accounts, kind, claudeLimit.length + authSwitch.length, now, target);
 
     const recordAction = async (
       action: string,
@@ -2066,7 +2067,10 @@ export const autoSwitchCheck = internalMutation({
         const commandId = await ctx.db.insert("daemon_commands", codexCommand(primary, target.name, from, target.email, now));
         const retryAt = now + AUTO_SWITCH_COOLDOWN_MS + 5_000;
         const outgoing = profiles.filter(p => p.email === from).map(p => p.name);
-        state = { ...state, codex_pending: { command: commandId, at: now, keys: [codexDecision.profile, ...outgoing], to: target.email } };
+        state = { ...state, codex_pending: {
+          command: commandId, at: now, keys: [codexDecision.profile, ...outgoing], to: target.email,
+          decision: recoveryDecision(accounts, "switch", followers.length, now, target),
+        } };
         await recordAction("codex_switch:" + target.name, [], retryAt);
         await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
         return { acted: "codex_switch", profile: target.name, conversations: followers.length, commandId };
@@ -2761,6 +2765,7 @@ export const listAccountProfiles = query({
                 // the settings page read this instead of guessing from the
                 // action string.
                 last_decision: masks.decision(d.cc_auto_switch_state.last_decision, d.device_id),
+                codex_decision: masks.decision(d.cc_auto_switch_state.codex_decision, d.device_id),
               }
             : undefined,
         })),
