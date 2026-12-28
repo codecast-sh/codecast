@@ -1740,7 +1740,7 @@ export async function moveFleetToFallback(
   const { accounts: usage } = readUsageCache();
   const ownOnly = opts.ownOnly ?? (await ownAccountsOnly());
   const held = listProfiles().map((p) => withLaunchFacts(p, usage));
-  const signInFirst = ownOnly && deadLoginWithRoom(held.filter((p) => !p.pool_share_id && !p.reserved_for), held, now);
+  const signInFirst = ownOnly && !!deadLoginWithRoom(held, now);
   // A host's fleet carries only its pool copies (fleetStoreEnabled).
   const others = held
     .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id) && (!ownOnly || !p.pool_share_id || !!p.pool_own));

@@ -343,6 +343,24 @@ describe("fleet store (sandboxed $HOME)", () => {
         }
         expect(launchProfileName(now)).toBeUndefined();
       }
+      // Claude's config still names another saved login, dead and spent: the daemon waits, so the banner must ask.
+      const index = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-accounts.json"), "utf-8"));
+      const usage = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-usage.json"), "utf-8"));
+      const configFile = path.join(home, ".claude.json");
+      for (const [reserved, waits] of [[undefined, true], ["reviews", false]] as const) {
+        index.profiles.x = { email: "x@x.com", uuid: "u-x", saved_at: 1, login_expired_at: 1 };
+        index.profiles.me.reserved_for = reserved;
+        usage.accounts["u-x"] = usage.accounts["b@x.com"];
+        fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify(index));
+        fs.writeFileSync(path.join(home, ".codecast", "cc-usage.json"), JSON.stringify(usage));
+        fs.writeFileSync(configFile, JSON.stringify({ oauthAccount: { emailAddress: "x@x.com", accountUuid: "u-x" } }));
+        invalidateAccountsCache();
+        expect(getAccountsHeartbeatPayload()?.active_email).toBe("x@x.com");
+        await maintainFleetStore(now, { teamMachine: false });
+        expect([launchProfileName(now), bannerLane().signIn?.email]).toEqual(waits ? [undefined, "me@x.com"] : ["pool-mine", undefined]);
+      }
+      fs.rmSync(configFile);
+      fs.rmSync(path.join(home, ".codecast", "cc-launch.json"), { force: true });
       // Once the pooled account has room again the Mac starts on it by itself.
       fs.rmSync(path.join(home, ".codecast", "cc-usage.json"));
       invalidateAccountsCache();

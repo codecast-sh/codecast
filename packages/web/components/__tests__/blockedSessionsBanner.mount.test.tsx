@@ -153,8 +153,14 @@ test("a session signed out on another Mac continues on an account that Mac holds
   });
   // The same Mac after /logout names no account of its own, and signing in still helps.
   await withBanner([laptop, { ...rented, profiles: [dead, { ...spentCopy, pool_share_id: "s1" }] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
-    expect(host.textContent).toContain("Sign in as your Claude account");
+    expect(host.textContent).toContain("Sign in as me@example.com");
     expect(host.textContent).toContain("bea used up");
+  });
+  // Its config still names another saved login, a spent one: the sign-in is for the one with room.
+  const spentLogin = { ...dead, name: "x", email: "x@example.com", usage: spentCopy.usage };
+  await withBanner([laptop, { ...rented, active_email: "x@example.com", profiles: [dead, spentLogin, { ...spentCopy, pool_share_id: "s1" }] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as me@example.com");
+    expect(host.textContent).not.toContain("Sign in as x@example.com");
   });
   // With that Mac offline, signing in on the laptop would not bring its login back.
   await withBanner([laptop, { ...rented, online: false }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {

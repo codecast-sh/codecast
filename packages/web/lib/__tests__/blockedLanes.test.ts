@@ -196,3 +196,16 @@ test("a logged-out machine, which names no account, is offered the sign-in when 
   // A colleague's dead copy is not a login of this machine.
   expect(loggedOut({ ...me, name: "pool-me", pool_share_id: "s2" }).signIn).toBeUndefined();
 });
+
+test("the sign-in names the login it helps: the one the machine names when that has room, else another saved one", () => {
+  const login = (name: string, usage: ReturnType<typeof room>) => ({ name, email: `${name}@x.com`, login_expired_at: NOW - H, usage });
+  const spentCopy = { ...rented.profiles[0], pool_share_id: "s1" };
+  const named = (active: string | undefined, ...profiles: LaneDevice["profiles"]) => authLane({ ...rented, active_email: active, profiles }).signIn?.email;
+  expect(named("x@x.com", login("me", room(10)), login("x", spent(50)), spentCopy)).toBe("me@x.com");
+  expect(named("x@x.com", login("me", room(10)), login("x", room(20)), spentCopy)).toBe("x@x.com");
+  expect(named(undefined, login("me", room(10)), spentCopy)).toBe("me@x.com");
+  // With no other account to wait for, too.
+  expect(named("x@x.com", login("me", room(10)), login("x", spent(50)))).toBe("me@x.com");
+  // A login that is not known to be dead is the one its session stopped on.
+  expect(named("x@x.com", login("me", room(10)), { name: "x", email: "x@x.com" })).toBeUndefined();
+});

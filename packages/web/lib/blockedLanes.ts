@@ -67,8 +67,10 @@ export type BlockedLane = {
   state: "continue" | "switch" | "wait" | "offline";
   /** The machine whose login stopped sessions here, and those sessions. Set while
    *  they would continue on that login, or wait although its account has room:
-   *  then signing in brings them back before the reset. A switch needs none. */
-  signIn?: { device: LaneDevice; sessionIds: string[] };
+   *  then signing in brings them back before the reset. A switch needs none.
+   *  `email` is the saved login to sign in as, which need not be the one the
+   *  machine names; unset, it is that one. */
+  signIn?: { device: LaneDevice; sessionIds: string[]; email?: string };
   /** Accounts to move to, ranked by room; `missingOn` names lane machines without it. */
   accounts: LaneAccount[];
   /** Saved accounts that cannot take the sessions, with why. */
@@ -212,15 +214,16 @@ export function blockedLanes<S extends LaneSession>(input: {
       devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const loginOf = (s: S) => (s.pending_api_error_kind === "auth" ? input.loginMachineFor(s) : undefined);
-    // The logins a sign-in could bring back: the account the machine runs or,
-    // logged out and so naming none, the ones saved on it.
-    const loginsOf = (d: LaneDevice) => (claudeSignedOut(d, now) ? d.profiles.filter((p) => !p.pool_share_id && !p.reserved_for) : fleetProfilesOf(d));
+    // The saved login to bring a signed-out machine back on, the one it names first.
+    const loginToRevive = (d: LaneDevice) =>
+      signedOutOn(d) ? deadLoginWithRoom([...fleetProfilesOf(d), ...d.profiles], now, models) : undefined;
     const signInHelps = (d: LaneDevice) =>
-      state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && deadLoginWithRoom(loginsOf(d), d.profiles, now, models);
+      state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d);
     const signInDevice = g.sessions.map(loginOf).find((d) => !!d && signInHelps(d));
     const signIn = signInDevice && {
       device: signInDevice,
       sessionIds: g.sessions.filter((s) => loginOf(s)?.device_id === signInDevice.device_id).map((s) => s._id),
+      email: loginToRevive(signInDevice)?.email,
     };
 
     // The wait ends at the first reset of any account these machines can run.

@@ -302,18 +302,27 @@ export function canCarrySessions(
   return !p.reserved_for && !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 }
 
-/** One of `logins`, the accounts signed in on a machine, is dead with no live
- *  token behind it, and no profile the machine holds (`held`) says its account
- *  is spent or refused: signing in again is what brings its sessions back. The
- *  daemon then keeps off spent accounts and the blocked banner offers the
- *  sign-in, so both ask this. */
+/** The first login saved on a machine whose sign-in would bring its sessions
+ *  back: dead with no live token behind it, on an account no profile there says
+ *  is spent or refused. Pool copies and logins kept for one job do not count.
+ *  While there is one the daemon keeps a signed-out machine off spent accounts
+ *  and the blocked banner offers the sign-in; both ask this, of every profile. */
 export function deadLoginWithRoom<
-  P extends { email?: string; usage?: CcUsage | null; login_expired_at?: number | null; access_refused_at?: number | null; setup_token?: { expires_at: number } | null },
->(logins: readonly P[], held: readonly P[], now: number, models?: readonly string[]): boolean {
+  P extends {
+    email?: string;
+    usage?: CcUsage | null;
+    login_expired_at?: number | null;
+    access_refused_at?: number | null;
+    setup_token?: { expires_at: number } | null;
+    reserved_for?: string | null;
+    pool_share_id?: string;
+  },
+>(profiles: readonly P[], now: number, models?: readonly string[]): P | undefined {
   const barred = (p: P) => !!p.access_refused_at || isUsageExhausted(p.usage, now, models);
-  const sameAccount = (a: P, b: P) => !!a.email && a.email.trim().toLowerCase() === b.email?.trim().toLowerCase();
-  return logins.some((p) =>
-    !!p.login_expired_at && !(p.setup_token && p.setup_token.expires_at > now) && !barred(p) && !held.some((q) => sameAccount(p, q) && barred(q)));
+  const sameAccount = (a: P, b: P) => a === b || (!!a.email && a.email.trim().toLowerCase() === b.email?.trim().toLowerCase());
+  return profiles.find((p) =>
+    !p.pool_share_id && !p.reserved_for && !!p.login_expired_at && !(p.setup_token && p.setup_token.expires_at > now) &&
+    !profiles.some((q) => sameAccount(p, q) && barred(q)));
 }
 
 // ---------------------------------------------------------------------------
