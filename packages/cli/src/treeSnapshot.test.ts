@@ -168,7 +168,7 @@ describe("createTurnSnapshot", () => {
     expect((await snapshotToPush(cwd, next))!.sha).toBe(next.sha);
   });
 
-  test("an untracked .env* file nobody ignored stays out of every snapshot; one HEAD tracks is carried as it is now", async () => {
+  test("an untracked .env* file nobody ignored stays out of every snapshot; one HEAD tracks is carried as HEAD has it", async () => {
     const { cwd } = repo();
     fs.mkdirSync(path.join(cwd, "app"));
     fs.writeFileSync(path.join(cwd, "app", ".env.production"), "URL=v1\n");
@@ -180,7 +180,7 @@ describe("createTurnSnapshot", () => {
     const names = (tree: string) => git(cwd, ["ls-tree", "-r", "--name-only", tree]).split("\n").filter((n) => n.includes("env"));
     const all = (await createTurnSnapshot(cwd))!;
     expect(names(all.tree)).toEqual(["app/.env.production", "app/environment.ts"]);
-    expect(git(cwd, ["show", `${all.tree}:app/.env.production`])).toBe("URL=v2");
+    expect(git(cwd, ["show", `${all.tree}:app/.env.production`])).toBe("URL=v1");
     fs.writeFileSync(path.join(cwd, ".env.late"), "TOKEN=abc\n");
     const named = (await createTurnSnapshot(cwd, { paths: [path.join(cwd, ".env.late")] }))!;
     expect(names(named.tree)).toEqual(["app/.env.production", "app/environment.ts"]);
@@ -221,7 +221,8 @@ describe("createTurnSnapshot", () => {
     git(cwd, ["commit", "-qm", "example env"]);
     git(cwd, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
     fs.writeFileSync(env, "TOKEN=real\n");
-    const held = (await createTurnSnapshot(cwd))!;
+    // As a version that carried a tracked one's edits left it.
+    const held = (await createTurnSnapshot(cwd, { envFiles: true }))!;
     const blob = git(cwd, ["rev-parse", `${held.sha}:.env.local`]);
     git(cwd, ["rm", "-q", "--cached", ".env.local"]);
     fs.appendFileSync(path.join(cwd, ".gitignore"), ".env.local\n");

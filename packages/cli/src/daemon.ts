@@ -22331,8 +22331,11 @@ const WIP_SNAPSHOT_MAX_PUSHES_PER_PASS = 8;
  * every sibling's entry at once, so the throttle never engaged. The commit
  * bounds the known-value scan to what the next push adds. */
 const lastPushedWip = new Map<string, { tree: string; sha: string }>();
-/** checkout path -> the files and secret names holding its push back, so the log says it once per change. */
+/** checkout path -> why its push stays here, so the log says it once per change. */
 const wipHeldBack = new Map<string, string>();
+const holdBack = (cwd: string, label: string, why: string): void => {
+  if (wipHeldBack.get(cwd) !== why) wipHeldBack.set(cwd, why), log(`[WIP] not pushing ${label}: ${why}`);
+};
 /** checkout path -> why we stopped trying. A repo the user can read but not push
  * (a cloned public repo, revoked access) never becomes pushable by waiting, so one
  * permanent failure retires it rather than failing every pass forever. */
@@ -22580,10 +22583,10 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         return;
       }
       // An earlier snapshot holding a file that is ignored now must not go out behind this one.
-      const snap = await snapshotToPush(t.cwd, taken);
+      const snap = await snapshotToPush(t.cwd, taken, { remote, refused: (why) => holdBack(t.cwd, label, why) });
       if (!snap) return;
       if (snap.sha !== taken.sha) {
-        log(`[WIP] ${label}: new snapshot chain, an earlier one held an .env file or a file git now ignores (or git could not tell)`);
+        log(`[WIP] ${label}: new snapshot chain, an earlier one held a file snapshots leave out or git now ignores (or git could not tell)`);
         await record(snap);
       }
       // A known secret value (a Vault value written to a file git does not
@@ -22593,8 +22596,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       const leaks = await knownValuesInPush(t.cwd, snap.sha, last ? [snap.base, last.sha] : [snap.base], knownValueNames);
       if (leaks.length) {
         const where = leaks.map((l) => `${l.path} (${l.names.map((n) => n || "unnamed").join(", ")})`).join(", ");
-        if (wipHeldBack.get(t.cwd) !== where) log(`[WIP] not pushing ${label}: known secret values in ${where}. Move them to a gitignored file or the Vault; the snapshot chain keeps them until it restarts`);
-        wipHeldBack.set(t.cwd, where);
+        holdBack(t.cwd, label, `known secret values in ${where}. Move them to a gitignored file or the Vault; the snapshot chain keeps them until it restarts`);
         return;
       }
       wipHeldBack.delete(t.cwd);
