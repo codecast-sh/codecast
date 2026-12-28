@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pageCleanRows, CLEAN_PAGE_BYTE_BUDGET } from "./conversations";
+import { pageCleanRows, CLEAN_NEWEST_PAGE_BYTES, CLEAN_OLDER_PAGE_BYTES } from "./conversations";
 import { makeFakeDb } from "./testDb";
 
 const CONV = "conversations_1" as any;
@@ -47,10 +47,12 @@ describe("pageCleanRows", () => {
   });
 
   test("a walk past its byte budget stops at the next exchange and says where to go on", async () => {
-    const heavy = "x".repeat(CLEAN_PAGE_BYTE_BUDGET / 4);
-    const messages = Array.from({ length: 12 }, () => [wake(), ...work(heavy)]).flat();
+    const heavy = "x".repeat(CLEAN_NEWEST_PAGE_BYTES.soft / 4);
+    const messages = Array.from({ length: 28 }, () => [wake(), ...work(heavy)]).flat();
     const pages = await walk(messages, 20);
-    expect(pages.length).toBeGreaterThan(1);
+    // The newest page answers after 4 of these, and each older one walks further.
+    const older = Math.ceil(CLEAN_OLDER_PAGE_BYTES.soft / heavy.length);
+    expect(pages.length).toBe(1 + Math.ceil((28 - 4) / older));
     expect(JSON.stringify(pages).length).toBeLessThan(5_000);
   });
 

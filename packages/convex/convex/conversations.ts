@@ -2193,10 +2193,13 @@ export const getAllMessages = query({
 
 // How much raw transcript one clean page may walk. Most of it is tool output
 // the page throws away, so the walk is bounded in bytes read, like the
-// navigator's scan: past the first figure it stops at the next exchange, past
-// the second it stops where it is.
-export const CLEAN_PAGE_BYTE_BUDGET = 2_000_000;
-export const CLEAN_PAGE_HARD_BYTE_CEILING = 4_000_000;
+// navigator's scan: past the soft figure it stops at the next exchange, past
+// the hard one it stops where it is. A person waits on the newest page, so it
+// stays small. An older one is asked for when that came back thin, where the
+// round trip costs more than the reading, so it walks further (a query may
+// read 16 MiB).
+export const CLEAN_NEWEST_PAGE_BYTES = { soft: 2_000_000, hard: 4_000_000 };
+export const CLEAN_OLDER_PAGE_BYTES = { soft: 5_000_000, hard: 7_000_000 };
 const CLEAN_PAGE_MAX_DRAWABLE = 60;
 
 /**
@@ -2212,6 +2215,7 @@ export async function pageCleanRows(
   opts: { before?: number; drawable: number },
 ): Promise<{ rows: any[]; next_before: number | null; until: number | null; drawable: number }> {
   const reducer = cleanRowReducer<any>();
+  const budget = opts.before === undefined ? CLEAN_NEWEST_PAGE_BYTES : CLEAN_OLDER_PAGE_BYTES;
   let bytes = 0;
   let until: number | null = null;
   let last: number | null = null;
@@ -2230,8 +2234,8 @@ export async function pageCleanRows(
     last = m.timestamp;
     bytes += approxMessageBytes(m);
     reducer.push(m);
-    stopping = bytes >= CLEAN_PAGE_HARD_BYTE_CEILING
-      || (reducer.atBoundary && (reducer.drawable >= opts.drawable || bytes >= CLEAN_PAGE_BYTE_BUDGET));
+    stopping = bytes >= budget.hard
+      || (reducer.atBoundary && (reducer.drawable >= opts.drawable || bytes >= budget.soft));
   }
   return { rows: reducer.rows(), next_before: null, until, drawable: reducer.drawable };
 }
