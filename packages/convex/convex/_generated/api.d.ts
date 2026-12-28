@@ -944,6 +944,7 @@ import type * as orgLine from "../orgLine.js";
 import type * as orgLineMerge from "../orgLineMerge.js";
 import type * as orgPeople from "../orgPeople.js";
 import type * as orgProposals from "../orgProposals.js";
+import type * as orgRelease from "../orgRelease.js";
 import type * as orgRoleTokensSchema from "../orgRoleTokensSchema.js";
 import type * as orgRoles from "../orgRoles.js";
 import type * as orgRootSeat from "../orgRootSeat.js";
@@ -2183,6 +2184,7 @@ declare const fullApi: ApiFromModules<{
   orgLineMerge: typeof orgLineMerge;
   orgPeople: typeof orgPeople;
   orgProposals: typeof orgProposals;
+  orgRelease: typeof orgRelease;
   orgRoleTokensSchema: typeof orgRoleTokensSchema;
   orgRoles: typeof orgRoles;
   orgRootSeat: typeof orgRootSeat;
