@@ -91,6 +91,6 @@ describe("a priority card in the queue", () => {
     // The session it sits in is not named; the other session's ask still sits under its own.
     expect(container.textContent).not.toContain("Alpha");
     expect(container.textContent).toContain("Beta");
-    expect(row.getAttribute("href")).toBe(`/decisions/${CARD_ID}`);
+    expect(row.getAttribute("href")).toBe(`/decisions/${CARD_ID}?in=queue`);
   }, 30_000);
 });

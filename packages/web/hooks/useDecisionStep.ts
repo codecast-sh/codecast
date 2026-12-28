@@ -2,12 +2,12 @@
 
 import { useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { DECISION_SET_PARAM, decisionNav, decisionSetHref, parseDecisionSet, useDecisionListOrder, type DecisionSlot } from "../lib/decisions/decisionSet";
+import { decisionNav, decisionQueueHref, decisionScope, decisionSetHref, useDecisionListOrder, type DecisionScope, type DecisionSlot } from "../lib/decisions/decisionSet";
 import { withView } from "../lib/decisions/decisionRows";
 import { useAddressedDecisionView } from "./useDecisionView";
 import { useDecisionQueue } from "./useDecisionQueue";
 
-export type DecisionStep = { pos: { at: number; prev: string | null; next: string | null }; total: number; go: (ref: string | null) => void };
+export type DecisionStep = { scope: DecisionScope; pos: { at: number; prev: string | null; next: string | null }; total: number; go: (ref: string | null) => void };
 
 const SESSION_REF = "s:";
 
@@ -18,26 +18,27 @@ function useQueueOrder(): string[] {
   return useMemo(() => queue.map((q) => (q.decisionId ? q.shortId ?? q.decisionId : `${SESSION_REF}${q.conversationId}`)), [queue]);
 }
 
-// Where this decision sits in the set the address names, else the Decisions
-// list beside it (so next is the row under it there), else the queue the
-// sidebar counts, so the page always has a way through. A
-// decision answered off its set keeps its slot, so next is the one that slid
-// into it. Call it once per page, from before the answer, so the slot is
-// known when the decision leaves the set.
-export function useDecisionStep(ids: readonly (string | undefined)[]): DecisionStep {
+// Where this decision sits in what its address holds (lib/decisions/decisionSet):
+// the set it names, or the Decisions list beside it (so next is the row under it
+// there), else the queue the sidebar counts. A decision opened alone has nothing
+// to step to: null. A decision answered off its set keeps its slot, so next is
+// the one that slid into it. Call it once per page, from before the answer, so
+// the slot is known when the decision leaves the set.
+export function useDecisionStep(ids: readonly (string | undefined)[]): DecisionStep | null {
   const router = useRouter();
-  const params = useSearchParams();
-  const named = parseDecisionSet(params?.get(DECISION_SET_PARAM));
+  const scope = decisionScope(useSearchParams());
   const view = useAddressedDecisionView();
   const listOrder = useDecisionListOrder();
   const queueOrder = useQueueOrder();
   const last = useRef<DecisionSlot | null>(null);
-  const { src, set, at, prev, next, slot } = decisionNav({ named, list: listOrder, queue: queueOrder }, ids, last.current);
+  if (scope.kind === "one") return null;
+  const named = scope.kind === "set" ? scope.set : [];
+  const { set, at, prev, next, slot } = decisionNav({ named, list: listOrder, queue: queueOrder }, ids, last.current);
   last.current = slot;
   const go = (ref: string | null) => {
     if (!ref) return;
     if (ref.startsWith(SESSION_REF)) router.push(`/conversation/${ref.slice(SESSION_REF.length)}`);
-    else router.replace(withView(src === "named" ? decisionSetHref(ref, named) : `/decisions/${ref}`, view));
+    else router.replace(scope.kind === "set" ? decisionSetHref(ref, named) : withView(decisionQueueHref(ref), view));
   };
-  return { pos: { at, prev, next }, total: set.length, go };
+  return { scope, pos: { at, prev, next }, total: set.length, go };
 }
