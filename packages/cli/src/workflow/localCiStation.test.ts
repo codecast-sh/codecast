@@ -4,10 +4,11 @@
 // script, expanded as the runner expands it, in a throwaway repository whose `scripts/ci/local.ts` stands in for a
 // ratchet that is red while guard.txt says so, with a `cast` on PATH that makes and removes scratch workspaces.
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pollUntil } from "../test-helpers/pollUntil";
 import { expandScriptVars } from "./commandStation";
 
 const SCRIPT = fs.readFileSync(path.join(import.meta.dir, "../../../../.codecast/flows/change/local_ci.sh"), "utf-8");
@@ -34,7 +35,7 @@ const commit = (repo: string, files: Record<string, string>, msg: string) => {
 
 // Red while guard.txt says red, as the max-lines ratchet is while main holds an oversized file; it names the tree it
 // ran in so a test can tell the scratch workspace from the change's own.
-const FAKE_LOCAL = `import { readFileSync, writeFileSync } from "node:fs";
+const FAKE_LOCAL = `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const json = args[args.indexOf("--json") + 1];
 const green = !readFileSync("guard.txt", "utf8").startsWith("red");
@@ -46,6 +47,17 @@ if (kill) {
   process.exit(137);
 }
 console.log("ran in " + process.cwd() + " guard " + (green ? "green" : "red"));
+console.log("on main " + Bun.spawnSync(["git", "merge-base", "HEAD", "origin/main"]).stdout.toString().trim());
+// A round still running while another starts.
+const hold = process.env.HOLD_AT;
+if (hold) { writeFileSync(hold + ".in", ""); while (!existsSync(hold)) await Bun.sleep(50); }
+// What a run could leave in the scratch that exists nowhere else.
+const leave = process.env.LEAVE;
+const git = (...a) => { const r = Bun.spawnSync(["git", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
+if (leave === "file") writeFileSync("unsaved.txt", "only here");
+if (leave === "edit") writeFileSync("guard.txt", "green, edited");
+if (leave === "commit") git("commit", "-q", "--allow-empty", "-m", "own commit");
+if (leave === "branch") git("branch", "codecast/" + process.cwd().split("/").pop(), git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "own commit"));
 writeFileSync(json, JSON.stringify({ green, failing: green ? [] : [{ file: "guard.txt" }] }));
 process.exit(green ? 0 : 1);
 `;
@@ -63,7 +75,7 @@ case "$verb" in
     shift 3; branch="codecast/$name"
     while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; shift; done
     git -C "${change}" worktree add -q -b "$branch" "$dir" HEAD ;;
-  destroy) [ -d "$dir" ] || exit 1; git -C "${change}" worktree remove --force "$dir" ;;
+  destroy) echo "destroy $*" >> "${bin}/destroys"; [ -d "$dir" ] || exit 1; [ -z "\${FAKE_HELD:-}" ] || { echo "this machine keeps every workspace" >&2; exit 1; }; git -C "${change}" worktree remove --force "$dir" ;;
   *) exit 9 ;;
 esac
 `, { mode: 0o755 });
@@ -86,22 +98,41 @@ function setup(changeFiles: Record<string, string>) {
   git(repo, "checkout", "-q", "codecast/change");
   const bin = path.join(root, "bin");
   fakeCast(bin, repo);
+  // Installing packages works unless the test says otherwise; everything else is the running bun.
+  fs.writeFileSync(path.join(bin, "bun"), `#!/bin/bash\n[ "$1" = install ] && exit "\${INSTALL_EXIT:-0}"\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
   const runDir = path.join(root, "run");
   fs.mkdirSync(runDir);
   return { repo, bin, runDir, head };
 }
 
-function runStation(s: { bin: string; runDir: string; repo: string }, ctx: Record<string, string> = {}, extraEnv: Record<string, string> = {}) {
+type Setup = { bin: string; runDir: string; repo: string };
+function station(s: Setup, ctx: Record<string, string>, extraEnv: Record<string, string>) {
   const script = expandScriptVars(SCRIPT, { worktree: "change", run_dir: s.runDir, diff_base: "origin/main", default_branch: "main", ...ctx });
   const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, PATH: `${s.bin}:${process.env.PATH}`, ...extraEnv };
   delete env.CAST_STATION_OUTCOME;
-  const r = spawnSync("bash", ["-c", script], { cwd: s.repo, encoding: "utf-8", env, timeout: 60_000 });
+  return { args: ["-c", script], env };
+}
+function runStation(s: Setup, ctx: Record<string, string> = {}, extraEnv: Record<string, string> = {}) {
+  const { args, env } = station(s, ctx, extraEnv);
+  const r = spawnSync("bash", args, { cwd: s.repo, encoding: "utf-8", env, timeout: 60_000 });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
+function startStation(s: Setup, ctx: Record<string, string>, extraEnv: Record<string, string>) {
+  const { args, env } = station(s, ctx, extraEnv);
+  const p = spawn("bash", args, { cwd: s.repo, env, timeout: 60_000 });
+  let out = "";
+  for (const stream of [p.stdout, p.stderr]) stream.on("data", (d) => { out += d; });
+  return new Promise<{ code: number | null; out: string }>((done) => p.on("close", (code) => done({ code, out })));
+}
 
+const scratchDirs = (repo: string) => {
+  const at = path.join(repo, ".codecast/worktrees");
+  return fs.existsSync(at) ? fs.readdirSync(at).filter((d) => d.startsWith("localci-")) : [];
+};
+const scratchBranches = (repo: string) => git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/codecast/localci-*").split("\n").filter(Boolean);
 const scratchGone = (repo: string) => {
-  expect(fs.existsSync(path.join(repo, ".codecast/worktrees/localci-change"))).toBe(false);
-  expect(git(repo, "branch", "--list", "codecast/localci-*")).toBe("");
+  expect(scratchDirs(repo)).toEqual([]);
+  expect(scratchBranches(repo)).toEqual([]);
   expect(git(repo, "worktree", "list")).not.toContain("localci-");
 };
 
@@ -110,9 +141,11 @@ describe("Local CI station: the change on top of the newest main", () => {
     const s = setup({ "feature.txt": "new\n" });
     const r = runStation(s);
     expect(r.out).toContain("rebased onto origin/main");
-    expect(r.out).toContain("/.codecast/worktrees/localci-change guard green");
+    expect(r.out).toMatch(/\/\.codecast\/worktrees\/localci-change guard green/);
+    expect(r.out).not.toContain("Local CI left");
     expect(r.code).toBe(0);
     scratchGone(s.repo);
+    expect(fs.readFileSync(path.join(s.bin, "destroys"), "utf-8")).not.toContain("--force");
     expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
     expect(git(s.repo, "status", "--porcelain")).toBe("");
   }, 60_000);
@@ -147,13 +180,114 @@ describe("Local CI station: the change on top of the newest main", () => {
     scratchGone(s.repo);
   }, 60_000);
 
-  test("a scratch workspace a killed run left behind is cleared before the next run makes its own", () => {
+  const inTree = (r: { out: string }) => /ran in \S+\/worktrees\/(\S+) guard/.exec(r.out)?.[1];
+
+  // Nothing Local CI removes or uses again may be the only copy of something (ct-119985, ct-120026).
+  for (const [left, why] of [["an unsaved file", "it holds files that are not committed"], ["a commit of its own", "it is not at the commit Local CI left it at"], ["no record", "Local CI has no record of it"]] as const) {
+    test(`a scratch with ${left} is named and not touched, and the round makes the next one`, () => {
+      const s = setup({ "feature.txt": "new\n" });
+      runStation(s, {}, { FAKE_HELD: "1" });
+      const old = path.join(s.repo, ".codecast/worktrees/localci-change");
+      if (left === "an unsaved file") fs.writeFileSync(path.join(old, "unsaved.txt"), "only here");
+      if (left === "a commit of its own") git(old, "commit", "-q", "--allow-empty", "-m", "own commit");
+      if (left === "no record") fs.rmSync(path.join(s.repo, ".git/codecast/local-ci-scratch/localci-change.head"), { force: true });
+      const was = [git(old, "rev-parse", "HEAD"), git(old, "status", "--porcelain")];
+      const r = runStation(s);
+      expect(scratchDirs(s.repo)).toEqual(["localci-change"]);
+      expect([git(old, "rev-parse", "HEAD"), git(old, "status", "--porcelain")]).toEqual(was);
+      expect(r.out).toContain(`Local CI left its scratch workspace localci-change alone: ${why}.`);
+      expect(inTree(r)).toBe("localci-change-2");
+      expect(r.code).toBe(0);
+    }, 60_000);
+  }
+
+  test("a machine that keeps every workspace holds one scratch over three rounds, each on the newest main", () => {
     const s = setup({ "feature.txt": "new\n" });
-    git(s.repo, "worktree", "add", "-q", "-b", "codecast/localci-change", path.join(s.repo, ".codecast/worktrees/localci-change"), "HEAD");
+    for (const round of [1, 2, 3]) {
+      const main = git(s.repo, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", `main ${round}`);
+      git(s.repo, "update-ref", "refs/remotes/origin/main", main);
+      const r = runStation(s, {}, { FAKE_HELD: "1" });
+      expect(r.out).toContain("rebased onto origin/main");
+      expect(r.out).toContain(`on main ${main}`);
+      expect(r.code).toBe(0);
+      expect(inTree(r)).toBe("localci-change");
+      expect(r.out).toContain("Local CI left its scratch workspace localci-change in place: its removal was refused");
+      expect(scratchDirs(s.repo)).toEqual(["localci-change"]);
+      expect(scratchBranches(s.repo)).toEqual([]);
+    }
+    expect(fs.readFileSync(path.join(s.bin, "destroys"), "utf-8")).not.toContain("--force");
+    // Off hold, the next round uses it once more and removes it.
+    expect(inTree(runStation(s))).toBe("localci-change");
+    scratchGone(s.repo);
+  }, 60_000);
+
+  test("a scratch used again whose packages cannot be installed is left as it is, and the change runs as committed", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    // A scratch just made has no packages of an older round, so there the round goes on as before.
+    expect(inTree(runStation(s, {}, { FAKE_HELD: "1", INSTALL_EXIT: "1" }))).toBe("localci-change");
+    const r = runStation(s, {}, { INSTALL_EXIT: "1" });
+    expect(r.out).toContain(`ran in ${s.repo} guard red`);
+    expect(r.out).toContain("on its older base: the packages of its scratch workspace localci-change could not be installed");
+    expect(r.code).toBe(1);
+    expect(scratchDirs(s.repo)).toEqual(["localci-change"]);
+    // It is clean and at the commit on record, so once the install works again it is used.
+    expect(inTree(runStation(s))).toBe("localci-change");
+    scratchGone(s.repo);
+  }, 60_000);
+
+  test("a round killed as it ran left its scratch clean, so the next one uses it", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    runStation(s, {}, { KILL_LEAVING: "none" });
+    expect(scratchDirs(s.repo)).toEqual(["localci-change"]);
     const r = runStation(s);
-    expect(r.out).toContain("rebased onto origin/main");
+    expect(inTree(r)).toBe("localci-change");
     expect(r.code).toBe(0);
     scratchGone(s.repo);
+  }, 60_000);
+
+  test("two rounds of one change at once do not share a scratch", async () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const gate = path.join(s.runDir, "gate");
+    const first = startStation(s, {}, { HOLD_AT: gate });
+    await pollUntil(() => fs.existsSync(`${gate}.in`), "the first round to reach its tests");
+    const runDir = path.join(s.runDir, "second");
+    fs.mkdirSync(runDir);
+    const second = runStation({ ...s, runDir });
+    expect(inTree(second)).toBe("localci-change-2");
+    expect(second.out).toContain("Local CI left localci-change alone: another round uses it.");
+    expect(scratchDirs(s.repo)).toEqual(["localci-change"]);
+    fs.writeFileSync(gate, "");
+    const r = await first;
+    expect(inTree(r)).toBe("localci-change");
+    expect([r.code, second.code]).toEqual([0, 0]);
+    scratchGone(s.repo);
+    expect(fs.readdirSync(path.join(s.repo, ".git/codecast/local-ci-scratch"))).toEqual([]);
+  }, 60_000);
+
+  for (const [leave, why] of [["file", "it holds files that are not committed"], ["edit", "it holds files that are not committed"], ["commit", "it holds a commit Local CI did not make"]] as const) {
+    test(`a scratch workspace left with its own ${leave} stays and is named, and the verdict stands`, () => {
+      const s = setup({ "feature.txt": "new\n" });
+      const r = runStation(s, {}, { LEAVE: leave });
+      const [dir, ...more] = scratchDirs(s.repo);
+      expect(more).toEqual([]);
+      expect(r.out).toContain(`Local CI left its scratch workspace ${dir} in place: ${why}.`);
+      expect(r.code).toBe(0);
+      const at = path.join(s.repo, ".codecast/worktrees", dir);
+      if (leave === "file") expect(fs.readFileSync(path.join(at, "unsaved.txt"), "utf-8")).toBe("only here");
+      if (leave === "edit") expect(fs.readFileSync(path.join(at, "guard.txt"), "utf-8")).toBe("green, edited");
+      if (leave === "commit") expect(git(at, "log", "-1", "--format=%s")).toBe("own commit");
+      expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
+    }, 60_000);
+  }
+
+  test("a scratch branch with a commit of its own stays and is named", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const r = runStation(s, {}, { LEAVE: "branch" });
+    const [branch] = scratchBranches(s.repo);
+    expect(git(s.repo, "log", "-1", "--format=%s", branch)).toBe("own commit");
+    expect(r.out).toContain(`Local CI left its scratch branch ${branch} in place: it holds a commit that is nowhere else.`);
+    expect(scratchDirs(s.repo)).toEqual([]);
+    expect(r.code).toBe(0);
   }, 60_000);
 });
 
@@ -170,6 +304,10 @@ describe("Local CI station: before a red goes to the session", () => {
     expect(cleared.out).toContain(`--tree ${s.repo} --until `);
     expect(cleared.code).toBe(0);
     expect(runStation(s, { task_id: "ct-1" }, { CHECK_EXIT: "1" }).code).toBe(1);
+    // A check that knows --scratch-record is told where the commit its scratch was left at is kept.
+    expect(cleared.out).toContain("--scratch localci-main-change --task ct-1 --tree ");
+    const knows = runStation(red(`${CHECK}// "--scratch-record"\n`), { task_id: "ct-1" }, { CHECK_EXIT: "0" });
+    expect(knows.out).toMatch(/--scratch localci-main-change --task ct-1 --scratch-record \S+\/local-ci-scratch\/localci-main-change\.head --tree /);
     // A check that crashed judged nothing, so the red stands.
     expect(runStation(s, { task_id: "ct-1" }, { CHECK_EXIT: "2" }).code).toBe(1);
   }, 60_000);

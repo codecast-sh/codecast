@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { check, type Settled, heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runAlone, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
@@ -374,7 +374,7 @@ describe("check before a red goes to the session (--tree)", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "send-back-")));
     try {
       const repo = join(root, "repo");
-      const env = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+      const env: Record<string, string | undefined> = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
       const run = (cmd: string[], cwd = repo) => {
         const r = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
         return { code: r.exitCode, out: `${r.stdout}${r.stderr}` };
@@ -392,12 +392,12 @@ describe("check before a red goes to the session (--tree)", () => {
       run(["git", "commit", "-qam", "the change"]);
       mkdirSync(join(root, "bin"));
       // ws acquire <name> --branch <b> --start-point <sha>, ws path, ws destroy; every other verb fails, as offline.
-      writeFileSync(join(root, "bin/cast"), `#!/bin/bash\n[ "$1" = ws ] || exit 1\ncase "$2" in acquire) git worktree add -q -b "$5" "${root}/main" "$7" ;; path) echo "${root}/main" ;; destroy) git worktree remove --force "${root}/main" ;; esac\n`);
+      writeFileSync(join(root, "bin/cast"), `#!/bin/bash\n[ "$1" = ws ] || exit 1\ncase "$2" in acquire) git worktree add -q -b "$5" "${root}/main" "$7" ;; path) [ -d "${root}/main" ] && echo "${root}/main" ;; destroy) [ -z "$HELD" ] || exit 1; git worktree remove --force "${root}/main" ;; esac\n`);
       chmodSync(join(root, "bin/cast"), 0o755);
       const json = join(root, "local-ci.json");
       const failing = ["load", "both", "mine"].map((n) => fail(`packages/p/${n}.test.ts`));
       // This machine's own bun marks what it runs; bunx answers with CI's, this process's own.
-      writeFileSync(join(root, "bin/bun"), `#!/bin/bash\nexport ON_OWN_BUN=1\nexec "${process.execPath}" "$@"\n`);
+      writeFileSync(join(root, "bin/bun"), `#!/bin/bash\n[ "$1" = install ] && exit "\${INSTALL_EXIT:-0}"\nexport ON_OWN_BUN=1\nexec "${process.execPath}" "$@"\n`);
       writeFileSync(join(root, "bin/bunx"), `#!/bin/bash\necho "${process.execPath}"\n`);
       for (const f of ["bin/bun", "bin/bunx"]) chmodSync(join(root, f), 0o755);
       const ask = (files: CiFailure[], ...more: string[]) => {
@@ -417,6 +417,57 @@ describe("check before a red goes to the session (--tree)", () => {
       expect(late.code).toBe(1);
       expect(late.out).toContain("time ran out before it was run again");
       expect(run(["git", "worktree", "list"]).out).not.toContain(`${root}/main`);
+      expect(run(["git", "branch", "--list", "codecast/s"]).out.trim()).toBe("");
+
+      // Where the machine keeps every workspace, each check uses the one the last left, moved to the newest main (ct-120026).
+      const record = join(root, "records/s.head");
+      const mains = () => run(["git", "worktree", "list"]).out.split("\n").filter((l) => l.startsWith(`${root}/main`)).length;
+      env.HELD = "1";
+      try {
+        for (const round of [1, 2, 3]) {
+          const next = run(["git", "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", `main ${round}`]).out.trim();
+          run(["git", "update-ref", "refs/remotes/origin/main", next]);
+          const r = ask(failing.slice(1, 2), "--scratch-record", record);
+          expect(r.out).toContain("1 failing on main too");
+          expect(r.out).toContain("Local CI left its scratch workspace s in place: its removal was refused");
+          expect(mains()).toBe(1);
+          expect(run(["git", "-C", join(root, "main"), "rev-parse", "HEAD"]).out.trim()).toBe(next);
+          expect(readFileSync(record, "utf8").trim()).toBe(next);
+          expect(run(["git", "branch", "--list", "codecast/s"]).out.trim()).toBe("");
+        }
+        // With packages it could not install, a failure there says nothing of main, so the file goes to the session.
+        env.INSTALL_EXIT = "1";
+        const stale = ask(failing.slice(1, 2), "--scratch-record", record);
+        expect(stale.code).toBe(1);
+        expect(stale.out).toContain("0 failing on main too");
+        expect(stale.out).toContain("the packages of its scratch workspace s could not be installed");
+        expect(stale.json.failing.map((f: CiFailure) => f.file)).toEqual(["packages/p/both.test.ts"]);
+        expect(mains()).toBe(1);
+      } finally { delete env.HELD; delete env.INSTALL_EXIT; }
+      ask(failing.slice(1, 2), "--scratch-record", record);
+      expect(mains()).toBe(0);
+      expect(existsSync(record)).toBe(false);
+
+      // Nothing it removes may be the only copy of something (ct-119985).
+      const main = run(["git", "rev-parse", "origin/main"]).out.trim();
+      const scratch = () => run(["git", "worktree", "add", "-q", "-b", "codecast/s", join(root, "main"), "origin/main"]);
+      const drop = () => run([process.execPath, "-e", `const { dropScratch } = await import(${JSON.stringify(join(import.meta.dir, "local-main-check.ts"))}); console.log(dropScratch("s", ${JSON.stringify(main)}, ${JSON.stringify(join(root, "ws.log"))}).join("\\n"))`]).out;
+      scratch();
+      writeFileSync(join(root, "main/unsaved.txt"), "only here");
+      // Another's workspace of that name is neither used nor removed.
+      const taken = ask(failing.slice(0, 1)).out;
+      expect(existsSync(join(root, "main/unsaved.txt"))).toBe(true);
+      expect(taken).toContain("codecast/s exists already");
+      expect(drop()).toContain("Local CI left its scratch workspace s in place: it holds files that are not committed.");
+      expect(readFileSync(join(root, "main/unsaved.txt"), "utf8")).toBe("only here");
+      rmSync(join(root, "main/unsaved.txt"));
+      run(["git", "-C", join(root, "main"), "commit", "-q", "--allow-empty", "-m", "own commit"]);
+      expect(drop()).toContain("it holds a commit this check did not make");
+      expect(run(["git", "log", "-1", "--format=%s", "codecast/s"]).out.trim()).toBe("own commit");
+      run(["git", "-C", join(root, "main"), "reset", "-q", "--keep", main]);
+      expect(drop().trim()).toBe("");
+      expect(run(["git", "worktree", "list"]).out).not.toContain(`${root}/main`);
+      expect(run(["git", "branch", "--list", "codecast/s"]).out.trim()).toBe("");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

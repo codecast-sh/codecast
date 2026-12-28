@@ -198,7 +198,7 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     const wt = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "local-ci-trigger-")));
     const bin = path.join(wt, "bin");
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/sh\n[ "$1 $2" = "ws path" ] && echo "${wt}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/sh\n[ "$1 $2 $3" = "ws path w" ] && echo "${wt}"\n`, { mode: 0o755 });
     // The script calls `bun` by name; the running bun may be installed under another one (bunx's bun.exe).
     fs.symlinkSync(process.execPath, path.join(bin, "bun"));
     const checkFile = path.join(wt, "scripts/ci/local-main-check.ts");
