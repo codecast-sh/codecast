@@ -98,7 +98,7 @@ export async function markRunDue(ctx: any, of: RunRef): Promise<void> {
   for (const l of await leasesOfRun(ctx, of)) await ctx.db.patch(l._id, { mark_due_at: Date.now() + MARK_GRACE_MS, mark_tries: undefined, mark_error: undefined });
 }
 
-const sameStatus = (a: Pick<CommitStatus, "state" | "description">, b: Pick<CommitStatus, "state" | "description">) => a.state === b.state && a.description === b.description;
+const sameStatus = (a: { state: string; description: string }, b: { state: string; description: string }) => a.state === b.state && a.description === b.description;
 
 /**
  * Post a stored run's status on its commit. On a commit with a lease that is the lease's status, from both
