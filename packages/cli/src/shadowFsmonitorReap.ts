@@ -20,8 +20,9 @@
  * directory is a bash-edit-diff shadow when:
  *   gone:     the shadow directory no longer exists;
  *   orphaned: no Claude Code process is among its ancestors;
+ *   idle:     its session has done nothing for longer than IDLE_MS;
  *   old:      it has run longer than MAX_AGE_MS.
- * An old daemon of a live session is safe to stop: Claude's next Bash diff
+ * A daemon of a live session is safe to stop: Claude's next Bash diff
  * still comes out right without it, and it starts a fresh, small one in a new
  * shadow directory shortly after (measured on the same Mac).
  * A daemon for any other repository is never touched, and one whose git
@@ -29,14 +30,19 @@
  */
 
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { claudeConfigDirs } from "./claudeConfigDirs.js";
 import { execFileAsync } from "./proc.js";
 import { isClaudeCommand, killProcessTree, snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 
-/** One hour. A session's shadow daemon starts small and grows with time, and
- *  on a Mac with many sessions over a hundred stood idle under a limit of
- *  three hours. Two sessions on one checkout each keep their own: stopping one
- *  only makes its Claude start another and scan the checkout again. */
+/** The outer limit, for a session that keeps working: its daemon grows with time. */
 export const MAX_AGE_MS = 60 * 60_000;
+
+/** Every file change in a checkout wakes each daemon on it, and an idle session
+ *  needs none until its next Bash command: on 2026-12-28 one Mac ran 133, of
+ *  them 78 on one checkout. Working sessions on one checkout each keep their
+ *  own: stopping one only makes its Claude start another and scan again. */
+export const IDLE_MS = 10 * 60_000;
 
 /** The shadow directories live under a folder of exactly this name. */
 const SHADOW_SEGMENT = "/bash-edit-diff/";
@@ -65,7 +71,7 @@ export function isShadowGitDir(gitDir: string): boolean {
   return gitDir.includes(SHADOW_SEGMENT);
 }
 
-export type ShadowReapReason = "gone" | "orphaned" | "old";
+export type ShadowReapReason = "gone" | "orphaned" | "idle" | "old";
 
 export interface ShadowDaemon {
   row: ProcRow;
@@ -73,17 +79,34 @@ export interface ShadowDaemon {
   reason: ShadowReapReason | null;
 }
 
-/** Whether a Claude Code process is among `row`'s ancestors in this table. */
-export function claudeAncestorAlive(procs: ProcRow[], row: ProcRow): boolean {
+/** The nearest Claude Code process among `row`'s ancestors in this table. */
+export function claudeAncestor(procs: ProcRow[], row: ProcRow): number | null {
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const seen = new Set<number>();
   let cur = byPid.get(row.ppid);
   while (cur && cur.pid > 1 && !seen.has(cur.pid)) {
-    if (isClaudeCommand(cur.command)) return true;
+    if (isClaudeCommand(cur.command)) return cur.pid;
     seen.add(cur.pid);
     cur = byPid.get(cur.ppid);
   }
-  return false;
+  return null;
+}
+
+/**
+ * Since when the Claude process `pid` has been idle, from the file Claude Code
+ * keeps for each live process (`<config dir>/sessions/<pid>.json`), or null
+ * while it works or when the file does not say. A pid can have an old file in
+ * another config dir, so the latest status counts.
+ */
+export function claudeIdleSince(pid: number, configDirs: string[] = claudeConfigDirs()): number | null {
+  let latest = { at: 0, idle: false };
+  for (const dir of configDirs) {
+    try {
+      const reg = JSON.parse(fs.readFileSync(path.join(dir, "sessions", `${pid}.json`), "utf-8"));
+      if (reg.statusUpdatedAt > latest.at) latest = { at: reg.statusUpdatedAt, idle: reg.status === "idle" };
+    } catch {}
+  }
+  return latest.idle ? latest.at : null;
 }
 
 /**
@@ -94,9 +117,8 @@ export function claudeAncestorAlive(procs: ProcRow[], row: ProcRow): boolean {
 export function planShadowReap(
   procs: ProcRow[],
   gitDirs: Map<number, string>,
-  facts: { now: number; uid?: number; dirExists: (dir: string) => boolean; maxAgeMs?: number },
+  facts: { now: number; uid?: number; dirExists: (dir: string) => boolean; idleSince: (claudePid: number) => number | null },
 ): ShadowDaemon[] {
-  const maxAge = facts.maxAgeMs ?? MAX_AGE_MS;
   const out: ShadowDaemon[] = [];
   for (const row of procs) {
     if (!isFsmonitorDaemonCommand(row.command)) continue;
@@ -104,13 +126,18 @@ export function planShadowReap(
     const gitDir = gitDirs.get(row.pid);
     if (!gitDir || !isShadowGitDir(gitDir)) continue;
     const started = row.startedAt ? Date.parse(row.startedAt) : NaN;
+    const claude = claudeAncestor(procs, row);
+    const idleSince = claude === null ? null : facts.idleSince(claude);
     const reason: ShadowReapReason | null = !facts.dirExists(gitDir)
       ? "gone"
-      : !claudeAncestorAlive(procs, row)
+      : claude === null
         ? "orphaned"
-        : Number.isFinite(started) && facts.now - started > maxAge
-          ? "old"
-          : null;
+        // A daemon started since then shows work the status does not (a background agent), so its own start counts too.
+        : idleSince !== null && facts.now - Math.max(idleSince, started) > IDLE_MS
+          ? "idle"
+          : facts.now - started > MAX_AGE_MS
+            ? "old"
+            : null;
     out.push({ row, gitDir, reason });
   }
   return out;
@@ -155,6 +182,7 @@ export interface ShadowReapIo {
   readTable: () => Promise<ProcRow[]>;
   readGitDirs: (rows: ProcRow[]) => Promise<Map<number, string>>;
   dirExists: (dir: string) => boolean;
+  idleSince: (claudePid: number) => number | null;
   kill: (rows: ProcRow[]) => Promise<unknown>;
   now: () => number;
   uid?: number;
@@ -164,6 +192,7 @@ const productionIo: ShadowReapIo = {
   readTable: () => snapshotProcessTableAsync({ timeout: 30_000 }),
   readGitDirs: (rows) => readGitDirs(rows),
   dirExists: (dir) => fs.existsSync(dir),
+  idleSince: (pid) => claudeIdleSince(pid),
   kill: (rows) => killProcessTree(rows),
   now: () => Date.now(),
   uid: process.getuid?.(),
@@ -175,7 +204,7 @@ export async function reapShadowFsmonitorDaemons(io: ShadowReapIo = productionIo
   const daemons = procs.filter((p) => isFsmonitorDaemonCommand(p.command) && (io.uid === undefined || p.uid === io.uid));
   if (daemons.length === 0) return [];
   const gitDirs = await io.readGitDirs(daemons);
-  const doomed = planShadowReap(procs, gitDirs, { now: io.now(), uid: io.uid, dirExists: io.dirExists }).filter((d) => d.reason);
+  const doomed = planShadowReap(procs, gitDirs, { now: io.now(), uid: io.uid, dirExists: io.dirExists, idleSince: io.idleSince }).filter((d) => d.reason);
   if (doomed.length === 0) return [];
   await io.kill(doomed.map((d) => d.row));
   return doomed.map((d) => `stopped fsmonitor ${d.row.pid} (${d.reason}, started ${d.row.startedAt ?? "?"}) on ${d.gitDir}`);
