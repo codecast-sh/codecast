@@ -10,6 +10,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
+import { textDeletion } from "./lib/momentText";
 import { shareTail } from "./lib/poolLogins";
 import { AGENT_FINDINGS_TURN } from "@codecast/shared/contracts/agentJudges";
 
@@ -100,6 +101,7 @@ const transcriptGz = (review: string) => btoa(String.fromCharCode(...gzipSync(st
 describe("agent reviews", () => {
   const s = stubs();
   beforeEach(() => s.install());
+  afterEach(() => void (textDeletion.on = false));
   afterEach(() => s.restore());
 
   test("a bulk start queues one review per subject, which a machine leases with both turns, and files what it found", async () => {
@@ -216,6 +218,7 @@ describe("agent reviews", () => {
   }, 120_000);
 
   test("a refusal as a review starts ends every review of the moment for good, and its text and every transcript go", async () => {
+    textDeletion.on = true;
     s.objects.clear();
     const { t, ids, scope, extract } = await setup();
     // A source that keeps its bodies: nothing but this ever deletes them.
@@ -262,6 +265,7 @@ describe("agent reviews", () => {
   }, 120_000);
 
   test("a moment read again keeps only its newest body", async () => {
+    textDeletion.on = true;
     const { t, ids, scope, extract } = await setup();
     await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
     await extract();
@@ -276,6 +280,7 @@ describe("agent reviews", () => {
   }, 120_000);
 
   test("a claim handed back twice keeps one body, and a refusal leaves none", async () => {
+    textDeletion.on = true;
     for (const moment_retention of ["review", "keep"]) {
       s.objects.clear();
       const { t, ids, scope, extract } = await setup();
@@ -300,6 +305,7 @@ describe("agent reviews", () => {
   }, 120_000);
 
   test("a body whose row the daily prune already unhooked still goes at the end of its keep", async () => {
+    textDeletion.on = true;
     s.objects.clear();
     const { t, ids, scope, extract } = await setup();
     await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
@@ -315,6 +321,7 @@ describe("agent reviews", () => {
   }, 120_000);
 
   test("a source that keeps text only until its review lets it go once the review has filed, and its transcript never holds it", async () => {
+    textDeletion.on = true;
     const { t, ids, scope, extract } = await setup();
     await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
     await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
@@ -338,6 +345,7 @@ describe("agent reviews", () => {
   }, 120_000);
 
   test("under review retention the text goes when its review fails for good or is cancelled, and after 24 hours at the latest", async () => {
+    textDeletion.on = true;
     const { t, ids, scope, extract } = await setup();
     await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
     await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1", "c_2", "c_3"] });
@@ -378,6 +386,79 @@ describe("agent reviews", () => {
     await filing(t);
     expect(held(stopped)).toBe(false);
     for (const m of (await moments()).values()) expect(m.body_key).toBeUndefined();
+  }, 120_000);
+
+  test("while deletion is off nothing stored goes, and each copy stays named on its row for a later refusal", async () => {
+    // Turning it on needs @infra's word (lib/momentText.ts).
+    expect(textDeletion.on).toBe(false);
+    {
+      const { t, scope } = await setup();
+      const set = (moment_retention: "review" | "keep") => t.mutation(api.ingest.updateSource, { ...scope, source: "app", config: { moment_retention } });
+      await expect(set("review")).rejects.toThrow("deletes no stored text");
+      await set("keep");
+      textDeletion.on = true;
+      await set("review");
+      textDeletion.on = false;
+    }
+    for (const moment_retention of ["30d", "keep", "review"]) {
+      s.objects.clear();
+      const { t, ids, scope, extract } = await setup();
+      await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention } } as any));
+      await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1", "c_2"] });
+      await extract();
+      const rowsOf = (table: "moments" | "agent_reviews") => t.run((ctx) => ctx.db.query(table).collect()) as Promise<any[]>;
+      const lease = async () => (await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 }))[0];
+      const done = (review: string, o: Record<string, unknown>) => t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review, ok: false, ...o });
+      const gz = (said: string) => btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify({ turns: [[{ kind: "text", text: said }]] })))));
+      const r = await lease();
+      const at = async () => ({ review: (await rowsOf("agent_reviews")).find((x) => x.short_id === r.review)!, moment: (await rowsOf("moments")).find((x) => x.subject === r.subject)! });
+      const body: string = (await at()).moment.body_key;
+      const back = async (body_key: string) => {
+        s.objects.set(body_key, s.objects.get(body)!);
+        return await t.mutation(internal.moments.markReady, { moment_id: (await at()).moment._id, extractor_version: "b".repeat(40), extracted_at: T0, gap_ms: 0, blocks: 1, body_bytes: 1, body_key });
+      };
+      // Handed back twice, then read again.
+      expect(await back("late")).toBe(false);
+      const { moment, review } = await at();
+      await t.run((ctx) => ctx.db.patch(moment._id, { status: "extracting" }));
+      expect(await back("again")).toBe(true);
+      expect((await at()).moment).toMatchObject({ body_key: "again", aside_keys: ["late", body] });
+      // Two tries break off with different transcripts; a third stores the first one's text again, which is then in use.
+      const keys: string[] = [];
+      for (const said of ["first", "second", "first"]) {
+        if (keys.length) await lease();
+        if (keys.length === 2) await t.run((ctx) => ctx.db.patch(review._id, { attempts: 1 }));
+        await done(r.review, { error: "crash", transcript_gz: gz(said) });
+        keys.push((await at()).review.transcript_key);
+      }
+      expect(keys[2]).toBe(keys[0]);
+      expect((await at()).review).toMatchObject({ transcript_key: keys[0], aside_keys: [keys[1]] });
+      await lease();
+      await done(r.review, { refused: true, error: "left out" });
+      const refused = await at();
+      expect(refused.review).toMatchObject({ status: "cancelled", refused: true, aside_keys: [keys[1], keys[0]] });
+      expect(refused.review.transcript_key).toBeUndefined();
+      expect(refused.moment.body_key).toBeUndefined();
+      expect(refused.moment.aside_keys).toEqual(["late", body, "again"]);
+      // The other review ends without a refusal; its body goes to the list only where the source keeps text for the review.
+      const other = (await rowsOf("moments")).find((x) => x.subject !== r.subject)!;
+      await t.mutation(api.agentReviews.cancelForCli, { ...scope, source: "app" });
+      expect((await rowsOf("moments")).find((x) => x._id === other._id)!.aside_keys).toEqual(moment_retention === "review" ? [other.body_key] : undefined);
+      // The daily prune leaves a row that names copies.
+      await t.run((ctx) => ctx.db.patch(refused.moment._id, { status: "failed", due_at: 0 }));
+      await t.mutation(internal.moments.prune, {});
+      await filing(t);
+      expect((await at()).moment.aside_keys).toHaveLength(3);
+      expect([...s.objects.keys()].sort()).toEqual([body, "late", "again", keys[0], keys[1], other.body_key].sort());
+
+      // Once deletion is allowed, letting go of the same moment takes what was set aside with it.
+      textDeletion.on = true;
+      await t.mutation(internal.moments.endKeep, { moment_id: refused.moment._id, body_key: "again" });
+      await filing(t);
+      for (const k of [body, "late", "again"]) expect(s.objects.has(k)).toBe(false);
+      expect((await at()).moment.aside_keys).toBeUndefined();
+      textDeletion.on = false;
+    }
   }, 120_000);
 
   test("a filing cut off before it recorded its run runs again from the review and files nothing twice", async () => {

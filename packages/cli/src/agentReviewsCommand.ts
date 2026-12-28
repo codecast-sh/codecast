@@ -156,7 +156,7 @@ export function registerReviewsCommands(line: Command, deps: PublishDeps): void 
           if (r.next === undefined ? !r.left : !r.next) break;
         }
         console.log(`${n} review${n === 1 ? "" : "s"} ${name === "cancel" ? "cancelled" : "queued again"}.`);
-        if (noText) console.log(`${noText} skipped: the text of ${noText === 1 ? "its moment" : "their moments"} is no longer stored. Read the subjects again with cast line reviews start.`);
+        if (noText) console.log(`${noText} skipped: the text of ${noText === 1 ? "its moment" : "their moments"} can no longer be read. Read the subjects again with cast line reviews start.`);
       });
   }
 
