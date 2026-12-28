@@ -112,7 +112,7 @@ import { PalettePickHeader } from "./PalettePickPreview";
 import { PaletteQueryInput, type PaletteQueryInputHandle } from "./PaletteQueryInput";
 import { groupClass, itemClass, paletteClass, paletteInputClass } from "./paletteStyles";
 import { DecisionPalette } from "./decisions/DecisionPalette";
-import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow } from "./PaletteRows";
+import { NavIcon, PaletteSearchBar, PaletteSessionRow, PaletteSearchResultRow, PaletteTaskRow, SessionTime } from "./PaletteRows";
 import { RailIcon } from "./sidebar/RailIcon";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { formatDateSmart } from "@codecast/shared/time";
@@ -3463,7 +3463,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 />
                 <SessionIdentityLine row={identityRowOf(fav)} title={sessionCardTitle(fav)} className="flex-1" />
                 <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{fav.message_count} msgs</span>
-                <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0">{formatDateSmart(fav.updated_at, Date.now())}</span>
+                <SessionTime row={fav} />
               </CommandPrimitive.Item>
             ))}
           </CommandPrimitive.Group>
