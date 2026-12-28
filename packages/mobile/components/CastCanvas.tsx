@@ -11,7 +11,7 @@ import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { copyToClipboard } from '@/lib/clipboard';
-import { openLink } from '@/lib/links';
+import { openLink, opensInApp } from '@/lib/links';
 import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey, getActiveScheme } from '@/constants/Theme';
 import { buildCanvasShell } from '@/lib/canvasShell';
 import { CONVEX_ORIGIN } from '@/lib/convex';
@@ -130,12 +130,16 @@ export function CastCanvas({ code, live = false }: { code: string; live?: boolea
     setTimeout(() => setCopied(false), 1500);
   };
 
-  // Initial data/blank load is ours; anything else (link taps) opens
-  // externally and never navigates the canvas.
+  // Our own documents load; anything else is a tapped link, which opens through
+  // openLink (a codecast address on its own screen) and never moves the canvas.
   const onShouldStart = (req: any) => {
     const url: string = req?.url ?? '';
-    if (url === 'about:blank' || url.startsWith('data:') || url.startsWith('about:')) return true;
-    if (/^https?:/i.test(url)) void openLink(url);
+    if (/^about:(blank|srcdoc)/i.test(url)) return true;
+    if (/^(https?:|mailto:|tel:)/i.test(url)) {
+      // A screen of the app would open under the fullscreen canvas.
+      if (opensInApp(url)) setFullscreen(false);
+      void openLink(url);
+    }
     return false;
   };
 
@@ -198,7 +202,9 @@ export function CastCanvas({ code, live = false }: { code: string; live?: boolea
               // keeps that true without the setting.
               <RecordingMask style={styles.canvas}>
                 <WebViewComp
-                  originWhitelist={['about:blank', 'about:srcdoc']}
+                  // Everything reaches onShouldStart: the library hands an address
+                  // outside this list to the system browser without asking.
+                  originWhitelist={['*']}
                   source={{ html: shell }}
                   onShouldStartLoadWithRequest={onShouldStart}
                   javaScriptEnabled={true}
