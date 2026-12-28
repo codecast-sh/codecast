@@ -19,11 +19,15 @@
  *
  * Then a plain `git worktree remove`, and the local branch the run made for the copy when it is still at that commit.
  *
+ * Where no hold refuses `cast ws destroy`, that command removes the copy, and mayLetGo is asked first (ct-120471).
+ *
  * Only node's own modules, so a flow's script can run this file by itself, as the default branch has it:
  *   ownCopy.ts mark   --record <file> --run <id> --tree <path> [--branch <name>] [--run-branch <name>]
  *   ownCopy.ts made   --record <file> --run <id> <commit>...
+ *   ownCopy.ts check  --record <file> --run <id>
  *   ownCopy.ts remove --record <file> --run <id>
- * `remove` exits 0 with one line on what was removed, 1 with why the copy stays, and 3 when git stopped halfway.
+ * `check` exits 0 with nothing to say, or 1 with why the copy stays. `remove` exits 0 with one line on what was removed, 1
+ * with why the copy stays, and 3 when git stopped halfway.
  */
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -122,13 +126,18 @@ function thisMachine(): string | null {
   return binding.hw && binding.hw === fs.readFileSync("/etc/machine-id", "utf-8").trim() ? binding.id ?? null : null;
 }
 
-/** The purpose somebody reserved this machine for, or null. Read from cast's list of machines, by device id. */
-function reservedFor(machine: string): string | null {
+/**
+ * The purpose somebody reserved this machine for, or null. Read from cast's list of machines, by device id. `machine`,
+ * when given, must be the one cast says this is.
+ */
+function reservedFor(machine?: string): string | null {
   const list = JSON.parse(run("cast", ["devices", "ls", "--json"]).stdout) as { this_device?: string; devices?: Array<{ device_id?: string; reserved_for?: string | null }> };
-  const row = list.devices?.find((d) => d.device_id === machine);
-  if (list.this_device !== machine || !row) return stays("cast's list of machines does not name this one");
+  const row = list.this_device ? list.devices?.find((d) => d.device_id === list.this_device) : undefined;
+  if (!row || (machine !== undefined && machine !== list.this_device)) return stays("cast's list of machines does not name this one");
   return row.reserved_for || null;
 }
+/** A reservation says what a machine is used for; one for keeping records is about what lies on it. */
+const FOR_RECORDS = /\brecords?\b/i;
 
 function requireOwn(marker: CopyMarker, runId: string): string {
   if (!runId || marker.run !== runId) stays("another run made it");
@@ -291,6 +300,26 @@ function keepCommit(marker: CopyMarker, head: string): string {
   return ref;
 }
 
+/**
+ * Whether the run may let `cast ws destroy` take the copy `record` marks: null when it may, else why the copy stays. That
+ * command keeps what git would lose and what a hold names. It asks nobody whose copy it is, and only warns about files git
+ * ignores. Works on every system, since it reads no other process.
+ */
+export function mayLetGo(record: string, runId: string, deps: { reservedFor?: () => string | null } = {}): string | null {
+  try {
+    if (!fs.existsSync(record)) stays("no run left a marker for it");
+    const marker = readMarker(record);
+    requireOwn(marker, runId);
+    requireNoSession(marker.tree);
+    requireNothingWritten(marker.tree);
+    const purpose = (deps.reservedFor ?? reservedFor)();
+    if (purpose && FOR_RECORDS.test(purpose)) stays(`this machine is reserved: ${purpose}`);
+    return null;
+  } catch (err) {
+    return (err as Error).message || "it could not be judged";
+  }
+}
+
 export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string; partly?: true };
 
 /** Removes the copy `record` marks, for the run that made it. See the top of this file for when it stays. */
@@ -381,9 +410,12 @@ if (path.basename(process.argv[1] ?? "") === "ownCopy.ts") {
   if (!opts.record) { console.error("ownCopy: --record is missing"); process.exit(2); }
   if (verb === "mark") markOwnCopy(opts.record, { run: opts.run, tree: opts.tree, branch: opts.branch, runBranch: opts["run-branch"] });
   else if (verb === "made") noteOwnCommits(opts.record, opts.run, more);
-  else if (verb === "remove") {
+  else if (verb === "check") {
+    const why = mayLetGo(opts.record, opts.run);
+    if (why !== null) { console.log(why); process.exitCode = 1; }
+  } else if (verb === "remove") {
     const r = removeOwnCopy(opts.record, opts.run);
     console.log(r.removed ? r.line : r.why);
     process.exitCode = r.removed ? 0 : r.partly ? 3 : 1;
-  } else { console.error("ownCopy: mark, made or remove"); process.exitCode = 2; }
+  } else { console.error("ownCopy: mark, made, check or remove"); process.exitCode = 2; }
 }

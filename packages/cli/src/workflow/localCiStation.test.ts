@@ -36,7 +36,7 @@ const commit = (repo: string, files: Record<string, string>, msg: string) => {
 
 // Red while guard.txt says red, as the max-lines ratchet is while main holds an oversized file; it names the tree it
 // ran in so a test can tell the scratch workspace from the change's own.
-const FAKE_LOCAL = `import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+const FAKE_LOCAL = `import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const json = args[args.indexOf("--json") + 1];
 const green = !readFileSync("guard.txt", "utf8").startsWith("red");
@@ -58,6 +58,7 @@ if (hold) { writeFileSync(hold + ".in", ""); while (!existsSync(hold)) await Bun
 const leave = process.env.LEAVE;
 const git = (...a) => { const r = Bun.spawnSync(["git", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
 if (leave === "file") writeFileSync("unsaved.txt", "only here");
+if (leave === "ignored") { mkdirSync("node_modules", { recursive: true }); writeFileSync("node_modules/results.json", "only here"); }
 if (leave === "edit") writeFileSync("guard.txt", "green, edited");
 if (leave === "commit") git("commit", "-q", "--allow-empty", "-m", "own commit");
 if (leave === "branch") git("branch", "-f", "codecast/" + process.cwd().split("/").pop(), git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "own commit"));
@@ -89,6 +90,10 @@ esac
 `, { mode: 0o755 });
 };
 
+// The rule a run asks before it removes a scratch, which the station reads from main, and cast's list of machines for it.
+const RULE = fs.readFileSync(path.join(import.meta.dir, "../workspace/ownCopy.ts"), "utf-8");
+const devices = (reserved_for: string | null) => JSON.stringify({ this_device: "39fb0c61ff273cac", devices: [{ device_id: "39fb0c61ff273cac", reserved_for }] });
+
 /** A repo whose main goes red at `broke` and is fixed later; the change branch forks while main is red. */
 function setup(changeFiles: Record<string, string>) {
   const root = mkdtemp();
@@ -96,7 +101,7 @@ function setup(changeFiles: Record<string, string>) {
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(repo, ".gitignore"), ".codecast/worktrees/\nnode_modules/\n");
-  commit(repo, { "scripts/ci/local.ts": FAKE_LOCAL, "guard.txt": "green\n" }, "base");
+  commit(repo, { "scripts/ci/local.ts": FAKE_LOCAL, "guard.txt": "green\n", "packages/cli/src/workspace/ownCopy.ts": RULE }, "base");
   const broke = commit(repo, { "guard.txt": "red\n" }, "main goes red");
   git(repo, "checkout", "-q", "-b", "codecast/change", broke);
   const head = commit(repo, changeFiles, "the change");
@@ -116,7 +121,7 @@ function setup(changeFiles: Record<string, string>) {
 type Setup = { bin: string; runDir: string; repo: string };
 function station(s: Setup, ctx: Record<string, string>, extraEnv: Record<string, string>) {
   const script = expandScriptVars(SCRIPT, { worktree: "change", run_dir: s.runDir, run_id: "run-1", diff_base: "origin/main", default_branch: "main", ...ctx });
-  const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, PATH: `${s.bin}:${process.env.PATH}`, ...extraEnv };
+  const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, PATH: `${s.bin}:${process.env.PATH}`, FAKE_DEVICES: devices(null), ...extraEnv };
   delete env.CAST_STATION_OUTCOME;
   return { args: ["-c", script], env };
 }
@@ -384,9 +389,48 @@ describe("Local CI station: the change on top of the newest main", () => {
     }, 60_000);
   }
 
+  // Where nothing holds a copy, cast ws destroy would take it: the run asks its own rule first (ct-120471).
+  const destroys = (s: Setup) => (fs.existsSync(path.join(s.bin, "destroys")) ? fs.readFileSync(path.join(s.bin, "destroys"), "utf-8") : "");
+  for (const [what, ctx, env, why] of [
+    ["another run of the same task left", { run_id: "run-2" }, {}, "another run made it"],
+    ["with an ignored file nobody can build again", {}, { LEAVE: "ignored" }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/results.json"],
+    ["on a machine kept for records", {}, { FAKE_DEVICES: devices("records, until somebody lifts it") }, "this machine is reserved: records, until somebody lifts it"],
+    ["on a machine cast's list does not name", {}, { FAKE_DEVICES: "{}" }, "cast's list of machines does not name this one"],
+  ] as Array<[string, Record<string, string>, Record<string, string>, string]>) {
+    test(`with no hold, a copy ${what} stays and is named, and the verdict stands`, () => {
+      const s = setup({ "feature.txt": "new\n" });
+      runStation(s, {}, { FAKE_HELD: "1" });
+      const before = destroys(s);
+      const r = runStation(s, ctx, env);
+      expect(inTree(r)).toBe("local-ci-change");
+      expect(r.out).toContain(`Local CI left its scratch workspace local-ci-change in place: the run may not remove it itself: ${why}.`);
+      expect(r.code).toBe(0);
+      expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
+      expect(scratchBranches(s.repo)).toEqual(["codecast/local-ci-change"]);
+      expect(destroys(s)).toBe(before);
+    }, 60_000);
+  }
+
+  test("with no hold, a machine reserved for something else lets the run's own copy go", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    expect(runStation(s, {}, { FAKE_DEVICES: devices("Union CI") }).code).toBe(0);
+    scratchGone(s.repo);
+  }, 60_000);
+
+  test("while main has no rule, nothing is removed", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    git(s.repo, "checkout", "-q", "main");
+    git(s.repo, "rm", "-q", "packages/cli/src/workspace/ownCopy.ts");
+    git(s.repo, "update-ref", "refs/remotes/origin/main", commit(s.repo, {}, "no rule"));
+    git(s.repo, "checkout", "-q", "codecast/change");
+    const r = runStation(s);
+    expect(r.out).toContain("local-ci-change in place: the run may not remove it itself: main has no rule for it yet.");
+    expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
+    expect(destroys(s)).toBe("");
+  }, 60_000);
+
   // The run's own rule for a held machine (workspace/ownCopy.ts), read from main and run by the station's script.
   const held = (name: string, extra: Record<string, string> = {}) => ({ FAKE_HELD: "1", HELD_AS: `${name} is kept: on this host's never-touch list: records`, ...extra });
-  const devices = (reserved_for: string | null) => JSON.stringify({ this_device: "39fb0c61ff273cac", devices: [{ device_id: "39fb0c61ff273cac", reserved_for }] });
   const withRule = () => {
     const s = setup({ "feature.txt": "new\n" });
     const root = path.dirname(s.repo);
@@ -399,9 +443,8 @@ describe("Local CI station: the change on top of the newest main", () => {
       git(s.repo, "checkout", "-q", "codecast/change");
     };
     // This machine's services are not Linux B's, so the copy main has here passes over every process it cannot read.
-    const text = fs.readFileSync(path.join(import.meta.dir, "../workspace/ownCopy.ts"), "utf-8");
-    const rule = text.replace("mayPassOver(p, os.userInfo().uid)", "true");
-    expect(rule).not.toBe(text);
+    const rule = RULE.replace("mayPassOver(p, os.userInfo().uid)", "true");
+    expect(rule).not.toBe(RULE);
     onMain({ "packages/cli/src/workspace/ownCopy.ts": rule, ".codecast/workspace.toml": "[setup]\n" }, "the rule");
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
@@ -448,7 +491,7 @@ describe("Local CI station: the change on top of the newest main", () => {
     // The same folder for the run's files, as two runs of one task have.
     const r = runStation(s, { run_id: "run-2" }, held("local-ci-change", env));
     expect(inTree(r)).toBe("local-ci-change");
-    expect(r.out).toContain("and the run may not remove it itself: another run made it");
+    expect(r.out).toContain("the run may not remove it itself: another run made it");
     expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
   }, 60_000);
 

@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
 import { pollUntil } from "../test-helpers/pollUntil";
 import { listKept } from "../worktreeArchive";
-import { KEPT_COPY_REF_PREFIX, markOwnCopy, mayPassOver, noteOwnCommits, removeOwnCopy } from "./ownCopy";
+import { KEPT_COPY_REF_PREFIX, markOwnCopy, mayLetGo, mayPassOver, noteOwnCommits, removeOwnCopy } from "./ownCopy";
 
 // Each case runs many git commands, which take longer on a loaded machine.
 setDefaultTimeout(60_000);
@@ -134,6 +134,31 @@ describe("a run's own copy goes", () => {
     const r = remove(c);
     expect(r.removed && r.line).toContain(`its branch ${c.branch} stays: it moved.`);
     expect(git(c.repo, "rev-parse", c.branch)).toBe(git(c.repo, "rev-parse", "run-branch"));
+  });
+});
+
+describe("before cast ws destroy takes a copy", () => {
+  const ask = (c: Copy, run = "run-1", reserved: string | null = null) => mayLetGo(c.record, run, { reservedFor: () => reserved });
+  test("the run's own, with packages and build output in it, may go, and asking changes nothing", () => {
+    const c = setup();
+    const before = [files(c.tree), refs(c), fs.readFileSync(c.record, "utf-8")];
+    expect(ask(c)).toBeNull();
+    // A machine used for something else is no reason to keep it.
+    expect(ask(c, "run-1", "Union CI (own CI runner)")).toBeNull();
+    expect([files(c.tree), refs(c), fs.readFileSync(c.record, "utf-8")]).toEqual(before);
+  });
+  test("whatever is not the run's, cannot be built again or cannot be read keeps it", () => {
+    const c = setup();
+    expect(ask(c, "run-2")).toBe("another run made it");
+    expect(ask(c, "")).toBe("another run made it");
+    for (const why of ["records, until lifted", "Records"]) expect(ask(c, "run-1", why)).toBe(`this machine is reserved: ${why}`);
+    expect(mayLetGo(c.record, "run-1", { reservedFor: () => { throw new Error("no answer"); } })).toBe("no answer");
+    expect(mayLetGo(`${c.record}.none`, "run-1", { reservedFor: () => null })).toBe("no run left a marker for it");
+    fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}');
+    expect(ask(c)).toBe("a session worked in it");
+    fs.writeFileSync(path.join(c.cast, "state.json"), "{}");
+    c.write("dist/calls/a.webm");
+    expect(ask(c)).toBe("it holds 1 ignored file not known to be rebuildable, the first is dist/calls/a.webm");
   });
 });
 

@@ -46,8 +46,10 @@ tree=""
 scratch_log="$run_dir/local-ci-tree.log"
 # Kept beside the repository and not in the scratch: the commit Local CI left each one at, and who uses it now.
 scratch_records="$(git rev-parse --path-format=absolute --git-common-dir)/codecast/local-ci-scratch"
-# On a machine whose hold refuses cast ws destroy, a run may still remove a copy it made itself, and only by the rule in
-# packages/cli/src/workspace/ownCopy.ts. Read from the default branch, as this script is: the change's tree may be older.
+# Whether a copy may go is the rule in packages/cli/src/workspace/ownCopy.ts: a run removes only one it made itself, with
+# nothing in it that cannot be built again, and none on a machine kept for records. On a machine whose hold refuses cast ws
+# destroy, the same file removes the run's own copy where it may. Read from the default branch, as this script is: the
+# change's tree may be older.
 # The run and not its folder, which a later run of the same task uses again.
 own_run="$run_id"
 run_branch="$(git symbolic-ref -q --short HEAD)"
@@ -171,8 +173,10 @@ refresh_packages() {
 # Removes this round's scratch only while it holds nothing that exists nowhere else: no file that is not committed, no
 # commit but the ones this script made. Looked at here and not only by cast ws destroy, since an older cast removes
 # without looking. Moved back to the commit it was opened at, which origin or the change's own branch has, it needs no
-# --force. Its branch goes only once the scratch is gone. Where a hold on the machine refuses the removal, the run's own
-# rule decides (own_copy); if that keeps it too, both stay and the next round uses them again. What stays is named.
+# --force. The run's own rule is asked before anything is removed, on every machine (ct-120471): cast ws destroy does not
+# ask whose copy it is, and only warns about files git ignores. Its branch goes only once the scratch is gone. Where a
+# hold on the machine refuses the removal, the rule decides on that too; if it keeps the copy, both stay and the next
+# round uses them again. What stays is named.
 forget_inputs() {
   rm -f "${scratch_records}/${scratch}.head" "${scratch_records}/${scratch}.input/.codecast/workspace.toml"
   rmdir "${scratch_records}/${scratch}.input/.codecast" "${scratch_records}/${scratch}.input" 2>/dev/null
@@ -189,7 +193,10 @@ drop_scratch() {
   else
     record_scratch
     kept=""
-    if ! refused="$(cast ws destroy "${scratch}" 2>&1)"; then
+    if ! own="$(own_copy check --run "${own_run}" 2>&1)"; then
+      printf '%s\n' "${own}" >> "${scratch_log}"
+      kept="the run may not remove it itself: ${own:-its rule gave no answer}"
+    elif ! refused="$(cast ws destroy "${scratch}" 2>&1)"; then
       printf '%s\n' "${refused}" >> "${scratch_log}"
       kept="its removal was refused (${scratch_log})"
       # Refused by the machine's hold, which cast asks before anything else: the run's own rule decides, on the copy as
