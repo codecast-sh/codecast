@@ -7,9 +7,10 @@
  * while a live run used the tree, and deleted it five minutes later whatever it held; on one Union line host 74 idle
  * trees held commits on no origin branch (pl1327-b, Dec 22). `--force` removes it anyway and says what is lost.
  *
- * "On a remote" means reachable, after a fetch of every remote, from a remote-tracking ref or from one of the remote's
- * `refs/backup/*` refs (where a session parks commits it cannot push to a branch), fetched here under BACKUP_REFS. A
- * fetch that fails refuses: the answer would come from stale refs. A commit checked out in another worktree is held
+ * "On a remote" means reachable, after a fetch of every remote, from a ref the remote has right now: a branch, or one of
+ * its `refs/backup/*` refs (where a session parks commits it cannot push to a branch), fetched here under BACKUP_REFS.
+ * The refs on disk are no proof, since nothing prunes them (remoteNow.ts). A remote that does not answer refuses. A
+ * fetch that failed refuses only commits still in question, which it might have shown to be there. A commit checked out in another worktree is held
  * there and counts as kept: a fresh tree cut from a checkout that is ahead of origin holds that checkout's commits.
  *
  * Squash merges: a change lands on main as a new commit (the PR path squash-merges, the direct path rebases onto main
@@ -38,6 +39,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
 import { fetchRemote, waitAtMost } from "../gitFetch.js";
+import { gitRead } from "../gitRead.js";
+import { beyond, remotesNow, type RemotesNow } from "../remoteNow.js";
 import { procReading } from "../processCwds.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
@@ -130,7 +133,7 @@ export async function fetchRemotes(repoRoot: string): Promise<string | null> {
     // Refspecs named on the command line replace the configured ones, so those are named too.
     const specs = configured.length ? configured : [`+refs/heads/*:refs/remotes/${remote}/*`];
     // The wait past the limit is for a fetch that first follows another one of this repository.
-    const res = await waitAtMost(fetchRemote(repoRoot, ["--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs: FETCH_LIMIT_MS, fresh: true }), FETCH_LIMIT_MS + 30_000);
+    const res = await waitAtMost(fetchRemote(repoRoot, ["--quiet", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs: FETCH_LIMIT_MS, fresh: true }), FETCH_LIMIT_MS + 30_000);
     if (!res?.ok) failed.push(`${remote} (${!res || res.timedOut ? "timed out" : why(res)})`);
   }
   return failed.length ? `could not fetch ${failed.join(", ")}` : null;
@@ -156,14 +159,12 @@ function otherHeads(list: string, roots: readonly string[]): string[] {
   return heads;
 }
 
-/** True when origin's default branch already holds everything HEAD does (worktreeGc.ts contentAlreadyInBase). */
-async function contentOnDefault(tree: string): Promise<string | null> {
-  const ref = (await git(tree, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).catch(() => "")).trim() || "refs/remotes/origin/main";
-  const oid = (await git(tree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => "")).trim();
-  if (!oid) return null;
+/** Origin's default branch as it is now when it already holds everything HEAD does (worktreeGc.ts contentAlreadyInBase). */
+async function contentOnDefault(tree: string, main: RemotesNow["main"]): Promise<string | null> {
+  if (!main?.here) return null;
   const { contentAlreadyInBase } = await import("../worktreeGc.js");
   const { createGitCapabilityStore } = await import("../gitCapability.js");
-  return (await contentAlreadyInBase(tree, oid, createGitCapabilityStore()).catch(() => false)) ? ref.replace(/^refs\/remotes\//, "") : null;
+  return (await contentAlreadyInBase(tree, main.oid, createGitCapabilityStore()).catch(() => false)) ? main.name : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -360,19 +361,23 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
     seen.head = head;
     if (head && !opts.noRemote) {
       const fetchFailed = await (opts.fetch ?? (() => fetchRemotes(repoRoot)))();
-      if (fetchFailed) {
-        holds.push({ kind: "unchecked", key: "fetch-failed", line: `${fetchFailed}, so whether its commits are on a remote cannot be told` });
+      const now = await remotesNow(repoRoot);
+      const cannotTell = (reason: string) => holds.push({ kind: "unchecked", key: "fetch-failed", line: `${reason}, so whether its commits are on a remote cannot be told` });
+      if ("failed" in now) {
+        cannotTell(fetchFailed ?? now.failed);
       } else {
         try {
           const list = await git(repoRoot, ["worktree", "list", "--porcelain"]);
-          const not = ["--not", "--remotes", `--glob=${BACKUP_REFS}*`, ...otherHeads(list, roots)];
-          const count = Number((await git(tree, ["rev-list", "--count", "HEAD", ...not])).trim());
+          const input = beyond(["HEAD"], [...now.tips, ...otherHeads(list, roots)]);
+          const count = Number(await gitRead(tree, ["rev-list", "--count", "--stdin"], { input }));
           if (count > 0) {
-            const onMain = await contentOnDefault(tree);
+            const onMain = await contentOnDefault(tree, now.main);
             if (onMain) {
               notes.push(`its ${plural(count, "commit")} on no remote ${count === 1 ? "is" : "are"} already on ${onMain} by content (a squash merge or a rebased landing makes new commits), so ${count === 1 ? "it counts" : "they count"} as pushed`);
+            } else if (fetchFailed) {
+              cannotTell(fetchFailed);
             } else {
-              const subjects = (await git(tree, ["log", `-n${SHOWN}`, "--format=%h %s", "HEAD", ...not])).split("\n").filter(Boolean).map((s) => (s.length > 70 ? `${s.slice(0, 69)}…` : s));
+              const subjects = (await gitRead(tree, ["log", `-n${SHOWN}`, "--format=%h %s", "--stdin"], { input })).split("\n").filter(Boolean).map((s) => (s.length > 70 ? `${s.slice(0, 69)}…` : s));
               holds.push({ kind: "unpushed", line: `${plural(count, "commit")} on no remote: ${subjects.join("; ")}${count > SHOWN ? ` and ${count - SHOWN} more` : ""}`, key: `unpushed:${count}` });
             }
           }

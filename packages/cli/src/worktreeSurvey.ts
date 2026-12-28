@@ -13,9 +13,10 @@ import { SYNC_REBUILT_DIRS } from "./cloud/syncSide.js";
 import { codecastPath, homeDir } from "./codecastDir.js";
 import { readHold, treeGitDir } from "./land/hold.js";
 import { mapLimit } from "./land/scan.js";
-import { spawn } from "./proc.js";
+import { gitBuffer, gitRead } from "./gitRead.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "./secretPatterns.js";
 import { readState, type PersistedWorkspaceState } from "./workspace/contract.js";
+import { beyond, remotesLately } from "./remoteNow.js";
 import { NESTED_TREE_ROOTS } from "./workspace/destroyGuard.js";
 import { heldReason } from "./workspace/treePolicy.js";
 import { TRASH_PREFIX } from "./workspace/trash.js";
@@ -55,23 +56,7 @@ export type Survey = {
 // git
 // ---------------------------------------------------------------------------
 
-function gitBuffer(cwd: string, args: string[], o: { input?: string | Buffer; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<Buffer> {
-  // Reading a tree never writes its index or starts a file watcher, and a hook's GIT_DIR must not point elsewhere.
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
-  for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"]) delete env[k];
-  return new Promise((resolve, reject) => {
-    const child = spawn("git", ["-C", cwd, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...args], { env: { ...env, ...o.env }, stdio: ["pipe", "pipe", "pipe"], timeout: o.timeoutMs ?? 300_000 });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout!.on("data", (d: Buffer) => out.push(d));
-    child.stderr!.on("data", (d: Buffer) => err.push(d));
-    child.on("error", reject);
-    child.on("close", (code) => code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`git ${args[0]}: ${Buffer.concat(err).toString().trim().split("\n").pop() || `exit ${code}`}`)));
-    child.stdin!.on("error", () => { /* it exited before reading: its status answers */ });
-    child.stdin!.end(o.input ?? "");
-  });
-}
-export const git = async (cwd: string, args: string[], o: Parameters<typeof gitBuffer>[2] = {}) => (await gitBuffer(cwd, args, o)).toString("utf-8").trim();
+export const git = gitRead;
 export const gitTry = (cwd: string, args: string[]) => git(cwd, args).catch(() => null);
 
 /** NUL-separated names. One that is not UTF-8, or holds a newline, would come back as another name. */
@@ -236,7 +221,7 @@ const HALF_DONE = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"
 const ago = (ms: number) => ms < 2 * DAY_MS ? `${Math.floor(ms / 3_600_000)} h` : `${Math.floor(ms / DAY_MS)} days`;
 
 /**
- * Everything `tree` holds that git does not have yet, read without writing a byte anywhere; or why the tree must stay.
+ * Everything `tree` holds that git does not have yet, read without writing a byte anywhere but a fetch of origin; or why the tree must stay.
  * Cheap reasons come first, so a tree in use costs no read of its files. `estimate` takes the tracked files git's stat
  * cache calls unchanged at its word, and leaves out the worktrees inside it, which go first: enough for a dry run, never for a record.
  * `beforeRead` is called once the cheap reasons are asked, before the first file is read; it may refuse too.
@@ -337,8 +322,11 @@ async function survey(repoRoot: string, name: string, tree: string, { idleMs, no
     for (const rel of pathsOf.get(oid)!) if (body.length > MAX_SCAN_BYTES || keptOutOfGit(rel, body)) stay(`${rel} is staged and looks like a secret, or is too large to tell`);
   });
 
-  const lost = await reflogOnly(tree, gitDir, head, state?.startPoint);
-  await refuseSecretCommits(tree, [head, ...lost]);
+  // What the remotes hold now is neither lost with the tree nor looked through again; an old bookmark says nothing.
+  const remotes = await remotesLately(tree, repoRoot);
+  if ("failed" in remotes) return stay(`${remotes.failed}, so which of its commits are on a remote cannot be told`);
+  const lost = await reflogOnly(tree, gitDir, head, remotes.tips, state?.startPoint);
+  await refuseSecretCommits(tree, [head, ...lost], remotes.tips);
 
   if (await freeBytes() < bytes + DISK_FLOOR_BYTES) throw new NoRoom("the disk has no room to copy what it holds", bytes + DISK_FLOOR_BYTES);
   return { head, branch, format, files, headFiles, toGit, toStore, deleted, emptyDirs, skipped, lost, gitState, bytes, lastUsed };
@@ -351,7 +339,7 @@ const codecastDirOnDisk = () => fs.existsSync(codecastPath()) ? codecastPath() :
  * Commits the tree's own reflog names that nothing else would keep: amended, reset or rebased away. The snapshot a
  * seeded tree was cut from is left out: it is the laptop's, it carries the laptop's .env files, and a release drops it.
  */
-async function reflogOnly(tree: string, gitDir: string, head: string, startPoint?: string): Promise<string[]> {
+async function reflogOnly(tree: string, gitDir: string, head: string, onRemotes: readonly string[], startPoint?: string): Promise<string[]> {
   const oids = new Set<string>();
   for (const f of ["logs/HEAD", "ORIG_HEAD"]) {
     let text = "";
@@ -363,13 +351,13 @@ async function reflogOnly(tree: string, gitDir: string, head: string, startPoint
   if (!oids.size) return [];
   const present = (await git(tree, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: `${[...oids].join("\n")}\n` })).split("\n").filter((l) => l.endsWith(" commit")).map((l) => l.split(" ")[0]);
   if (!present.length) return [];
-  const beyond = new Set((await git(tree, ["rev-list", "--stdin"], { input: `${present.join("\n")}\n^${head}\n--not\n--remotes\n` })).split("\n"));
-  return present.filter((o) => beyond.has(o));
+  const only = new Set((await git(tree, ["rev-list", "--stdin"], { input: beyond(present, [head, ...onRemotes]) })).split("\n"));
+  return present.filter((o) => only.has(o));
 }
 
 /** Keep the tree when a commit no remote has holds a secret: the ref would hold on to it. */
-async function refuseSecretCommits(tree: string, tips: string[]): Promise<void> {
-  const listed = (await gitBuffer(tree, ["rev-list", "--objects", "--stdin"], { input: `${tips.join("\n")}\n--not\n--remotes\n` })).toString("utf-8").split("\n");
+async function refuseSecretCommits(tree: string, tips: string[], onRemotes: readonly string[]): Promise<void> {
+  const listed = (await gitBuffer(tree, ["rev-list", "--objects", "--stdin"], { input: beyond(tips, onRemotes) })).toString("utf-8").split("\n");
   const at = new Map(listed.map((l) => /^([0-9a-f]+) (.+)$/.exec(l)).filter((m) => !!m).map((m) => [m[1], m[2]] as const));
   if (!at.size) return;
   const blobs = (await git(tree, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], { input: `${[...at.keys()].join("\n")}\n` })).split("\n").map((l) => l.split(" ")).filter(([, type]) => type === "blob");

@@ -612,7 +612,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     // A host behind the laptop's base (or a fresh one) fetches it from origin itself, so the push carries only the laptop's own work.
     const catchUp = (repo: string, remote: string) => {
       if (!base || !/^[0-9a-f]{40,64}$/.test(base) || sh("git", ["-C", repo, "cat-file", "-e", `${base}^{commit}`]).ok) return;
-      sh("git", ["-C", repo, "fetch", "-q", remote, "+refs/heads/*:refs/remotes/origin/*"], { timeoutMs: 180_000 });
+      sh("git", ["-C", repo, "fetch", "-q", "--no-prune", remote, "+refs/heads/*:refs/remotes/origin/*"], { timeoutMs: 180_000 });
     };
     const hasBase = (repo: string) => !!base && /^[0-9a-f]{40,64}$/.test(base) && sh("git", ["-C", repo, "cat-file", "-e", `${base}^{commit}`]).ok;
     const tips = (repo: string) => sh("git", ["-C", repo, "for-each-ref", "--count=200", "--sort=-committerdate", "--format=%(objectname)", "refs/heads", "refs/remotes", "refs/tags"]).out.split("\n").filter(Boolean);
@@ -639,9 +639,9 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
       }
       sh("git", ["-C", bare, "config", "--unset", "gc.auto"]);
       if (checkout.ok) {
-        // The checkout's refs, copied in (pruned, so a branch origin deleted goes here too): local, quick, and they tell the
+        // The checkout's refs, copied in (nothing is pruned: gitFetch.ts says why): local, quick, and they tell the
         // laptop what the host already has.
-        sh("git", ["-C", bare, "fetch", "-q", "--prune", "--no-tags", checkout.out, "+refs/remotes/origin/*:refs/remotes/origin/*"], { timeoutMs: 120_000 });
+        sh("git", ["-C", bare, "fetch", "-q", "--no-prune", "--no-tags", checkout.out, "+refs/remotes/origin/*:refs/remotes/origin/*"], { timeoutMs: 120_000 });
       }
       const fromLaptop = origin && /^(git@|ssh:\/\/)[^\s]+$|^https:\/\/[^@\s]+$/.test(origin) ? origin : "";
       const remote = fromLaptop || (checkout.ok ? sh("git", ["-C", want, "remote", "get-url", "origin"]).out : "");

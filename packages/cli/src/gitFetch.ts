@@ -11,6 +11,10 @@
  * The running fetch is recorded in the repository's git directory. Whoever fetches next waits for it, ends it when it
  * is idle or past its limit with nobody left to do so, and removes the .keep of one that died.
  *
+ * Nothing here prunes, whatever the person's own fetch.prune says, and neither does run/hostRunner.ts: until the order
+ * that nothing may be deleted on any machine ends, a branch its remote deleted keeps its bookmark here. So a
+ * remote-tracking ref is no proof that the remote still has the branch: ask remoteNow.ts.
+ *
  * Fetches with a limit of their own that stay out of here:
  * - run/hostRunner.ts travels to a host as the source of one function, which can import nothing.
  * - ciPoolHost.ts and ciRun/command.ts hold the CI mirror's flock, and their limit ends flock alone: git goes on and finishes.
@@ -53,9 +57,13 @@ export interface FetchResult {
   timedOut: boolean;
   /** A fetch that failed had begun to receive a pack, so the next one downloads it again. */
   received: boolean;
+  /** Git's exit status: 1 when it was served and could not store every ref, 128 when it could not go through. */
+  code?: number | null;
+  /** Never started: `stop` said why. */
+  stopped?: string;
 }
 interface FetchRecord { pid?: number; startedAt: number; limitMs: number; idleMs?: number }
-interface FetchOptions { env?: NodeJS.ProcessEnv; limitMs?: number; idleMs?: number; fresh?: boolean }
+interface FetchOptions { env?: NodeJS.ProcessEnv; limitMs?: number; idleMs?: number; fresh?: boolean; /** Asked until git starts, before anything is written: why this repository gets no fetch, or null. */ stop?: () => Promise<string | null> }
 
 /** The git directory every worktree of `cwd`'s repository shares, or null outside one. */
 export async function gitCommonDir(cwd: string, env?: NodeJS.ProcessEnv): Promise<string | null> {
@@ -123,7 +131,10 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
   const file = path.join(dir, "codecast", "fetch.json");
   const claim: FetchRecord = { startedAt: Date.now(), limitMs, idleMs };
   let ahead: FetchWatch | undefined;
-  while (!claimRecord(file, claim)) {
+  for (;;) {
+    const stopped = await opts.stop?.();
+    if (stopped) return { ok: false, stderr: stopped, timedOut: false, received: false, stopped };
+    if (claimRecord(file, claim)) break;
     const held = readRecord(file);
     if (held && !ahead?.of(held)) ahead = new FetchWatch(dir, held, (held.idleMs ?? FETCH_IDLE_MS) * 1.25); // the process that runs it goes first
     if (held && (await stillRuns(held, ahead!))) await pause(POLL_MS);
@@ -145,7 +156,7 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
     }
     if (!done) end();
   };
-  const { code, stderr, timedOut } = await runGitGroup(["-C", cwd, "fetch", ...args], {
+  const { code, stderr, timedOut } = await runGitGroup(["-C", cwd, "fetch", "--no-prune", ...args], {
     env: { ...(opts.env ?? process.env), GIT_TERMINAL_PROMPT: "0" },
     timeoutMs: limitMs + 60_000, // should `tend` fail to
     unref: true,
@@ -160,10 +171,10 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
   // A fetch that succeeded removed its own .keep, and may have left git's background maintenance running.
   if (code === 0) {
     release(file, started);
-    return { ok: true, stderr, timedOut: false, received: false };
+    return { ok: true, stderr, timedOut: false, received: false, code };
   }
   const received = await settle(dir, file, started);
-  return { ok: false, stderr: ended || stderr, timedOut: !!ended || timedOut, received: received || !!watch?.received };
+  return { ok: false, stderr: ended || stderr, timedOut: !!ended || timedOut, received: received || !!watch?.received, code };
 }
 
 /**

@@ -162,20 +162,33 @@ export function defaultHostOf(hosts: CloudHost[]): CloudHost {
   );
 }
 
-interface ReservationRow {
+export interface ReservationRow {
   device_id: string;
   reserved_for?: string;
   cloud_host?: { instance_id: string } | null;
 }
 
-async function reservationRows(): Promise<ReservationRow[]> {
+export async function reservationRows(): Promise<ReservationRow[]> {
   const { convexClient } = await import("../remote/convexClient.js");
   const cc = await convexClient({ timeoutMs: 5000 });
   return cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
 }
 
+/** A machine's reservation as the server last told it. */
+export type ReservationRead = Pick<CloudHost, "reservedFor" | "reservationReadAt" | "reservationAskedAt">;
+
+/** What the server's device rows say of the machine whose rows `mine` picks, or null when they are no answer. An empty roster is what a signed-out machine gets. */
+export function reservationIn(devices: ReservationRow[] | null, mine: (d: ReservationRow) => boolean, now: number): ReservationRead | null {
+  if (!devices?.length) return null;
+  const rows = devices.filter(mine);
+  if (!rows.length) return { reservationAskedAt: now };
+  // A machine with several device rows is kept for its records when any of them says so.
+  const labels = rows.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l);
+  return { reservedFor: labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0], reservationReadAt: now };
+}
+
 /** An entry's reservation as last read, and whether the server has ever answered for it: an entry with neither a label nor a time says nothing either way. */
-export function reservationOf(h: CloudHost): Pick<RemoteHost, "reservedFor" | "reservationKnown"> {
+export function reservationOf(h: ReservationRead): Pick<RemoteHost, "reservedFor" | "reservationKnown"> {
   const known = !!(h.reservedFor || h.reservationReadAt || h.reservationAskedAt);
   return { ...(h.reservedFor ? { reservedFor: h.reservedFor } : {}), ...(known ? { reservationKnown: true } : {}) };
 }
@@ -201,16 +214,13 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
   };
   return hosts.map((host) => {
     if (!devices) return { host, told: !!host.reservedFor || now - (host.reservationReadAt ?? 0) < RESERVATION_READ_MS };
-    const mine = devices.filter((d) => d.device_id === host.deviceId || d.cloud_host?.instance_id === host.id);
-    if (!mine.length) {
-      // An empty roster is what a signed-out laptop gets, so it is no answer.
-      if (!devices.length || host.reservationAskedAt) return { host, told: false };
-      record(host.id, { reservationAskedAt: now });
-      return { host: { ...host, reservationAskedAt: now }, told: false };
+    const read = reservationIn(devices, (d) => d.device_id === host.deviceId || d.cloud_host?.instance_id === host.id, now);
+    if (!read?.reservationReadAt) {
+      if (!read || host.reservationAskedAt) return { host, told: false };
+      record(host.id, read);
+      return { host: { ...host, ...read }, told: false };
     }
-    // A machine with several device rows is kept for its records when any of them says so.
-    const labels = mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l);
-    const reservedFor = labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0];
+    const { reservedFor } = read;
     if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
     return { host: { ...host, reservedFor, reservationReadAt: now }, told: true };
   });

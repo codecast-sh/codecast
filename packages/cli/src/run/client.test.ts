@@ -249,6 +249,19 @@ describe("cast run over a local stand-in host", () => {
     expect(answer.state?.phase).toBeDefined();
   }, 60_000);
 
+  test("prep keeps the bookmark of a branch that went from the checkout, whatever fetch.prune says", () => {
+    const want = path.join(root, "bookmarks");
+    git(root, "init", "-q", "-b", "main", want);
+    git(want, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one");
+    git(want, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(want, "update-ref", "refs/remotes/origin/gone", "HEAD");
+    const { repo } = runnerJson<{ repo: string }>(["prep", want]);
+    git(want, "update-ref", "-d", "refs/remotes/origin/gone");
+    for (const key of ["fetch.prune", "remote.origin.prune"]) git(repo, "config", key, "true");
+    runnerJson(["prep", want]);
+    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes")).toBe("refs/remotes/origin/gone\nrefs/remotes/origin/main");
+  });
+
   test("a held host keeps old run folders, snapshots and runners and still settles a lost run; unheld they go", async () => {
     const list = path.join(host, ".codecast", "host-trees.json");
     const runs = path.join(host, ".codecast", "run", "runs");

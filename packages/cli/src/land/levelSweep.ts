@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gitTry } from "../wipSnapshot.js";
+import { repoHeld } from "../fetchHold.js";
 import { heldReason } from "../workspace/treePolicy.js";
 import { unshippedPaths, type LevelResult } from "./level.js";
 import { levelWithRecord, pruneLevelBases, recordLevelBases } from "./levelBases.js";
@@ -59,7 +60,7 @@ export async function levelOne(root: string, now = Date.now(), opts: { saved?: M
   if ((await gitTry(root, ["symbolic-ref", "--short", "-q", "HEAD"])) !== branch) return { root, skipped: `not on ${branch}` };
   if (now - (lastFetch.get(root) ?? 0) >= LEVEL_FETCH_MS) {
     lastFetch.set(root, now);
-    await gitTry(root, ["fetch", "--quiet", remote, branch]);
+    if (!(await repoHeld(root, gitDir))) await gitTry(root, ["fetch", "--quiet", remote, branch]);
   }
   const head = await gitTry(root, ["rev-parse", "HEAD"]);
   const up = await gitTry(root, ["rev-parse", upstream]);
