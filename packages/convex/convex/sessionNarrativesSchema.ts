@@ -32,8 +32,9 @@ export const narrativeFields = v.object({
     outcome: v.string(),
     shown: v.object(messageRef),
     end: v.union(v.literal("done"), v.literal("open"), v.literal("replaced")),
-    /** A picture in the message the outcome rests on. */
+    /** The newest picture in the messages the story rests on, and its message. Without `pictured` (before Dec 28, 2026) it is in `shown`. */
     image: v.optional(v.string()),
+    pictured: v.optional(v.object(messageRef)),
   })),
   /** What is still to come. */
   left: v.optional(v.array(line)),

@@ -51,6 +51,7 @@ function Contents({ conversationId, onJump }: { conversationId: string; onJump: 
   const nameOf = (id: string) => { const m = members?.find((u: any) => String(u._id) === id); return m?.name?.split(" ")[0] ?? m?.github_username; };
   return (
     <OverviewPanel
+      conversationId={conversationId}
       view={overviewView({ row, workState, newAsks, waiting: waiting.length })}
       first={first}
       coveredAt={row?.covered_at}
