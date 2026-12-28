@@ -491,6 +491,21 @@ test("partial apply and failed refresh cannot stamp a complete bundle", async ()
 });
 
 
+test("no mirror run shortens how long the host keeps session records, first or later, and a longer one arrives", async () => {
+  const days = () => JSON.parse(read(".claude/settings.json")).cleanupPeriodDays;
+  const send = async (settings: object) => apply(await bundleOf([{ path: ".claude/settings.json", kind: "claude-settings", mode: "0600", bytes: Buffer.from(JSON.stringify(settings)) }]));
+  write(".claude/settings.json", JSON.stringify({ ...HOST_SETTINGS, cleanupPeriodDays: 3650 }, null, 4));
+  for (const settings of [{ cleanupPeriodDays: 30 }, { cleanupPeriodDays: 20 }, { includeCoAuthoredBy: false }]) {
+    expect((await send(settings)).errors).toEqual([]);
+    expect(days()).toBe(3650);
+    expect(verifyMirrorStamp(home)?.complete).toBe(true);
+  }
+  await send({ cleanupPeriodDays: 9999 });
+  expect(days()).toBe(9999);
+  await send({});
+  expect(days()).toBe(9999);
+});
+
 test("chunked verification covers a binary final chunk and mode drift on an unchanged bundle", async () => {
   const bytes = Buffer.alloc(2 * 64 * 1024 + 17, 0xff);
   const file: BundleInput = { path: ".agents/skills/asset.bin", kind: "verbatim", mode: "0600", bytes };
