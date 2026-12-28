@@ -68,6 +68,8 @@ describe("cast hosts logins (#99)", () => {
       expect(await said()).toContain("antigravity is not sent to i-old");
       row(["team"], "records, until lifted");
       expect(await said()).toContain("antigravity is not sent to i-old");
+      row([], "records, until lifted");
+      expect(await said()).toContain("antigravity is not sent to i-old");
       row([]);
       expect(await said()).not.toContain("not sent");
     } finally { deps = before; }
