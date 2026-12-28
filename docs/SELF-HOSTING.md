@@ -357,6 +357,8 @@ cast start
 cast setup
 ```
 
+Set `web_url` to the exact address you open the web app at, and use https. The pages that read this machine's disk (Notes and Memory) and the terminal panel ask the local daemon directly, and it answers only codecast.sh, localhost and that address.
+
 ### Distribute to your team
 
 To distribute pre-built binaries like the hosted version:
