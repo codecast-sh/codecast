@@ -210,6 +210,7 @@ export function whereForNewSession(base: OrgWhere, session?: string, callerOwns 
     chain: [],
     roles: base.roles.map((r) => ({ ...r, seat: false })),
     project_context: null,
+    talk_context: undefined,
     // The cached text lists the priorities of whoever the read was for: only the caller's own terminal start
     // reuses it; a daemon launch or a resume (perhaps a teammate's session) gets today's text until its own read.
     ...(!callerOwns || base.priorities_context_for_other ? { priorities_context: undefined, priorities_context_for_other: undefined } : {}),
@@ -566,7 +567,9 @@ async function renderStableContext(opts: BuildStableContextOptions, reads: Stabl
       };
     };
     if (opts.claude === "org") return org ? { text: "", org, data: record("", []) } : undefined;
-    const orgBlock = `${org && !apart ? `\n\n${org}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
+    // How the session talks to its person decides whether they read any of it, so it leads.
+    const talk = reads.where?.talk_context;
+    const orgBlock = `${talk ? `\n\n${talk}` : ""}${org && !apart ? `\n\n${org}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
     if (prioritiesBlock) {
       const { notePrioritiesOn } = await import("./prioritiesOn.js");
       await notePrioritiesOn();
