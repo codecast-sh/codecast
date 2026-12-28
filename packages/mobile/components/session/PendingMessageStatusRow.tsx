@@ -110,10 +110,12 @@ export function PendingMessageStatusRow({
     );
   }
 
+  // A message on its way draws no line, as on web. Only a lost link says so.
+  if (!hosted || !linkDown) return null;
   return (
     <RNView style={styles.row}>
       <RNText style={[styles.text, { color: Theme.textDim }]}>
-        {hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}
+        {hostedConnectionWords(linkDown, true)}
       </RNText>
     </RNView>
   );
