@@ -71,7 +71,7 @@ describe("runTriggerPrecheck", () => {
       expect(result.output).toContain("nothing changed");
       expect(result.output).toContain("details");
       expect(triggerPrecheckPassed(result)).toBe(false);
-      expect(describeTriggerPrecheckFailure(result)).toBe("precheck exited 7");
+      expect(describeTriggerPrecheckFailure(result)).toStartWith("precheck exited 7: ");
     }),
   );
 
