@@ -63,7 +63,7 @@ export const batches = [
       row({ migration_id: "mig_a", conversation_id: "conv11", short_id: "jx7a1b2", title: "Search index rebuild", status: "done", started_at: NOW - min(9), finished_at: NOW - min(6), stage: "running on Linux - ip-172-31-40-243", verification: "branch feat/search at 3f9a1c02, destination HEAD matches, clean working tree" }),
       row({ migration_id: "mig_b", conversation_id: "conv12", short_id: "jx7c3d4", title: "Inbox digest compare", status: "done", started_at: NOW - min(8), finished_at: NOW - min(5), stage: "running on Linux - ip-172-31-40-243 (its turn was interrupted to move it)", verification: "branch feat/digest at 77b0e9d1, destination HEAD matches, clean working tree" }),
       row({ migration_id: "mig_09", conversation_id: "conv09", short_id: "jx7ds0f", title: "Eaiden codebase orientation", status: "waiting_idle", started_at: NOW - min(4), stage: "waiting for the current turn to finish (working; up to 6m more)" }),
-      row({ migration_id: "mig_c", conversation_id: "conv13", short_id: "jx7e5f6", title: "Provider key rotation", status: "transferring", started_at: NOW - min(2), stage: "pushing worktree + transcript" }),
+      row({ migration_id: "mig_c", conversation_id: "conv13", short_id: "jx7e5f6", title: "Provider key rotation", status: "transferring", started_at: NOW - min(2), stage: "copying the files and conversation" }),
       row({ migration_id: "mig_d", conversation_id: "conv14", short_id: "jx7g7h8", title: "Walkie ring focus", status: "queued" }),
       row({ migration_id: "mig_e", conversation_id: "conv15", short_id: "jx7i9j0", title: null, status: "queued" }),
     ],

@@ -56,7 +56,7 @@ import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { commandAnswer, commandMasksFor } from "./daemonCommandUtils";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
-import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
+import { liveAgentsOf } from "./lib/liveSessions";
 import { collectMigrationCandidates, SELECTOR_LIVE_CANDIDATES, UNCHECKED_REASON } from "./lib/migrationCandidates";
 export { collectMigrationCandidates };
 import { isClosedSession } from "@codecast/shared/contracts";
@@ -106,9 +106,7 @@ export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runPar
 export const MOVABILITY_CALLS = 2_000;
 
 export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean; workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
-  const live = new Set(
-    (await listLiveManagedSessions(ctx, userId)).filter((s) => s.conversation_id && isDaemonManagedRow(s)).map((s) => String(s.conversation_id)),
-  );
+  const live = await liveAgentsOf(ctx, userId, convs);
   const runs = new Map<string, any>();
   let calls = 0;
   const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) { calls++; runs.set(String(id), await ctx.db.get(id)); } };
@@ -407,6 +405,31 @@ export const cancelBatch = mutation({
 });
 
 /**
+ * "Move now": the person stops waiting for the turn. The batch's own wait drops
+ * to zero, which the runner reads on its next poll (sessionFacts), so it
+ * interrupts the turn and the destination carries it on. Only a move of one
+ * session: a batch's wait covers every row, and a resource offload promised
+ * never to cut a turn.
+ */
+export async function performMoveNow(ctx: { db: any }, userId: Id<"users">, batchId: string, now = Date.now()): Promise<{ ok: true }> {
+  const batch = await loadBatch(ctx, userId, batchId);
+  if (!batch) throw new Error("no such batch");
+  if (batch.cancelled_at) throw new Error("this move was cancelled");
+  if (batch.resource_offload || (await batchRowsOf(ctx, batchId)).length !== 1) throw new Error("only the move of a single session can skip the wait");
+  await ctx.db.patch(batch._id, { wait_for_idle_ms: 0, interrupt_on_timeout: true, updated_at: now });
+  return { ok: true };
+}
+
+export const moveNow = mutation({
+  args: { api_token: v.optional(v.string()), batch_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    return performMoveNow(ctx, userId, args.batch_id);
+  },
+});
+
+/**
  * Re-queue the failed rows of a batch and wake the executors again. Rows keep
  * their ids and attempt counts; a row whose session moved meanwhile is
  * re-validated by beginSession, not here.
@@ -632,6 +655,8 @@ export const sessionFacts = query({
     return {
       status: row.status,
       batch_cancelled: !!batch?.cancelled_at,
+      // Move now shortens the wait while the runner polls.
+      ...(batch ? { wait_for_idle_ms: batch.wait_for_idle_ms, interrupt_on_timeout: batch.interrupt_on_timeout ?? true } : {}),
       owner_device_id: conv?.owner_device_id ?? null,
       owner_online: !!owner && now - owner.last_seen < DEVICE_ONLINE_MS,
       agent_status: managed?.agent_status ?? null,
@@ -1057,6 +1082,13 @@ export const reapStale = internalMutation({
 });
 
 /**
+ * How long Run here lets a turn finish. The person is waiting on this one; past
+ * it the turn is interrupted and the laptop carries it on
+ * (queueMoveContinueIfMidTurn).
+ */
+export const RUN_HERE_WAIT_MS = 60_000;
+
+/**
  * "Run here" on a laptop. A session that lives on a cloud host comes back as
  * a move (its work and transcript transferred, then resumed here); flipping
  * ownership alone resumed the laptop's stale copy and left the host's work
@@ -1107,7 +1139,7 @@ export async function performRunHere(ctx: any, userId: Id<"users">, args: { conv
   // A row still waiting in the work queue never ran, so there is nothing to
   // migrate: the reassign below starts it on the target (workQueue.startQueuedOn).
   if (conv.start_queue_key === undefined && owner?.is_remote && conv.cloud_placement !== "pending" && target && !target.is_remote && conv.user_id.toString() === userId.toString()) {
-    const batch = await performCreateBatch(ctx, userId, { conversation_ids: [conv._id.toString()], to_device_id: args.device_id, interrupt_on_timeout: false });
+    const batch = await performCreateBatch(ctx, userId, { conversation_ids: [conv._id.toString()], to_device_id: args.device_id, wait_for_idle_ms: RUN_HERE_WAIT_MS });
     if (batch.batch_id) return { ok: true as const, command_id: batch.command_ids[0], device_id: args.device_id, label: target.label ?? "", batch_id: batch.batch_id };
     throw new Error(batch.skipped[0]?.reason ?? "this session cannot be brought back right now");
   }
