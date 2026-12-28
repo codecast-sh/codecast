@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Check, ChevronRight, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useSetupProgress, dismissSetupMeter } from "../../hooks/useSetupProgress";
-import { nextStep, stepReady, type SetupStep } from "../../lib/setupProgress";
+import { meterHidden, nextStep, stepReady, type SetupStep } from "../../lib/setupProgress";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { SetupStepAction } from "./SetupStepAction";
 import { useT } from "../../hooks/useI18n";
@@ -28,7 +28,7 @@ export function SetupBar({ steps, className }: { steps: SetupStep[]; className?:
 
 export function SetupMeter() {
   const { steps, done, total, team, ready } = useSetupProgress();
-  const dismissed = useInboxStore((s) => !!s.clientState.dismissed?.setup_meter);
+  const dismissed = useInboxStore((s) => meterHidden(s.clientState.dismissed));
   const t = useT();
   const [open, setOpen] = useState(false);
   const next = nextStep(steps);

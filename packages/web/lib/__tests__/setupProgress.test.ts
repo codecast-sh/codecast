@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   NUDGE_SNOOZES,
+  macNotifiesKey,
+  macNotifiesWrite,
   nextStep,
+  notifiedOnAnyMac,
   nudgeCountKey,
   nudgeSnoozeKey,
   pickSetupNudge,
@@ -82,6 +85,33 @@ describe("a step already done is not asked for again", () => {
   test("notifications on in the Mac app count in a browser that blocks them", () => {
     expect(step(facts({ notifications: "off", notifiedElsewhere: true }), "notifications")).toMatchObject({ done: true, state: "On in the Mac app" });
     expect(step(facts({ notifications: "off" }), "notifications")?.done).toBe(false);
+  });
+});
+
+describe("each Mac keeps its own notification answer", () => {
+  test("two Macs that differ settle instead of overwriting each other", () => {
+    const bag: Record<string, unknown> = {};
+    const macs = [["a", "granted"], ["b", "off"]] as const;
+    let writes = 0;
+    for (let round = 0; round < 5; round++) {
+      for (const [id, readiness] of macs) {
+        const write = macNotifiesWrite(bag, id, readiness);
+        if (write === null) continue;
+        bag[macNotifiesKey(id)] = write;
+        writes++;
+      }
+    }
+    expect(writes).toBe(1);
+    expect(notifiedOnAnyMac(bag)).toBe(true);
+  });
+
+  test("a Mac takes back only its own answer, and says nothing before it knows", () => {
+    const bag = { [macNotifiesKey("a")]: true, [macNotifiesKey("b")]: true };
+    expect(macNotifiesWrite(bag, "a", "off")).toBe(false);
+    expect(notifiedOnAnyMac({ ...bag, [macNotifiesKey("a")]: false })).toBe(true);
+    expect(notifiedOnAnyMac({ [macNotifiesKey("a")]: false, [`${macNotifiesKey("a")}:ts`]: 5 })).toBe(false);
+    expect(macNotifiesWrite({}, null, "granted")).toBeNull();
+    expect(macNotifiesWrite({}, "a", "unknown")).toBeNull();
   });
 });
 
