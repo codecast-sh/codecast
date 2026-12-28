@@ -321,7 +321,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   const target = original.undone_by ? await requireBatch(ctx, userId, original.undone_by.batch) : original;
   const redoing = target._id !== original._id;
   const preview: OrgUndoPreview = { batch: String(target._id), will_change: [], left_alone: [], depends: [], cannot_take_back: [] };
-  const work = { steps: [] as Step[], pages: [] as StoredRow[], homeless: new Map<string, string>(), placed: new Map<string, string[]>() };
+  const work = { steps: [] as Step[], pages: [] as StoredRow[], homeless: new Map<string, string>(), placed: new Map<string, string[]>(), unfinished: [] as Id<"org_change_batches">[] };
   const targetRows = await rowsOf(ctx, target._id);
   const firstSeq = Math.min(target.seq, ...targetRows.map((row) => row.seq));
   const later = await ctx.db.query("org_change_batches").withIndex("by_workspace_seq", (q: any) => q.eq("workspace", target.workspace).gt("seq", firstSeq)).take(CAP + 1);
@@ -331,7 +331,11 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   // The entry's own chain (its undo, the redo of that, and on) is its history, never later work that depends on it.
   const chain = new Set<string>([String(target._id)]);
   for (const batch of later.filter((b: any) => b._id !== target._id).sort((a: any, b: any) => a.seq - b.seq)) {
-    if (batch.undoes && chain.has(String(batch.undoes))) { chain.add(String(batch._id)); continue; }
+    if (batch.undoes && chain.has(String(batch.undoes))) {
+      chain.add(String(batch._id));
+      if (batch.undoing) work.unfinished.push(batch._id);
+      continue;
+    }
     const rows = await rowsOf(ctx, batch._id);
     count += rows.length;
     if (count > CAP) return { original, target, preview: { ...preview, refused: "This history window is too large to undo safely" }, ...work };
@@ -363,6 +367,8 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
     if (row.effects?.paged) {
       for (const w of row.writes ?? []) {
         const later = paged.get(w.id);
+        // A redo that went on past this page released the session again, in a newer row.
+        if (later && row.undone_by) continue;
         if (w.table === "conversations") paged.set(w.id, { write: later && follows(w, later.write) ? joined(w, later.write) : w, rows: [...(later?.rows ?? []), String(row._id)] });
       }
     }
@@ -424,7 +430,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   let worked = 0;
   for (const id of sessions) if ((await ctx.db.get(id))?.message_count) worked++;
   if (worked) preview.cannot_take_back.push({ kind: "session_worked", count: worked });
-  return { original, target, preview, steps, pages, homeless, placed };
+  return { original, target, preview, steps, pages, homeless, placed, unfinished: work.unfinished };
 }
 
 // A session's owners an undo puts back are one audited change (lib/ownersAudit),
@@ -533,15 +539,6 @@ async function recordReleased(ctx: Ctx, undoBatches: Iterable<string>, released:
   }
 }
 
-/** Is this page still the undo's to take back? Not once a later undo or redo of
- *  the same entry has the last word. */
-async function pageStands(ctx: Ctx, batch: any, row: StoredRow, redo: boolean): Promise<boolean> {
-  if (row.undone_by || (await ctx.db.get(row.batch))?.undone_by?.batch !== batch._id) return false;
-  const original = redo && row.undoes ? await ctx.db.get(row.undoes) : null;
-  const by = original ? (await ctx.db.get(original.batch))?.undone_by : null;
-  return !by || by.batch === row.batch;
-}
-
 async function undoPage(ctx: Ctx, userId: Id<"users">, batch: any, page: StoredRow, redo: boolean, placed: string[]): Promise<number> {
   const row = placed.length ? { ...page, writes: page.writes?.filter((w) => !placed.includes(w.id)) } : page;
   const step = await stepFor(ctx, userId, row, undoReader(ctx, new Map()), [], new Map());
@@ -575,7 +572,7 @@ export async function undoPagesCore(ctx: Ctx, batchId: Id<"org_change_batches">)
   if (!rest) return { changed: 0 };
   const [first, ...rows] = batch.undone_by ? [] : rest.rows;
   const row: StoredRow | null = first ? await ctx.db.get(first) : null;
-  const changed = row && await pageStands(ctx, batch, row, rest.redo) ? await undoPage(ctx, rest.by, batch, row, rest.redo, rest.placed?.find((p: any) => String(p.row) === String(first))?.ids ?? []) : 0;
+  const changed = row && !row.undone_by && (await ctx.db.get(row.batch))?.undone_by?.batch === batch._id ? await undoPage(ctx, rest.by, batch, row, rest.redo, rest.placed?.find((p: any) => String(p.row) === String(first))?.ids ?? []) : 0;
   if (rows.length) await undoLater(ctx, batchId, { ...rest, rows });
   else {
     await ctx.db.patch(batchId, { undoing: undefined });
@@ -602,6 +599,21 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
   if (plan.preview.depends.some((e) => !args.with?.includes(e._id))) throw new Error("Include the dependent entries shown in the undo preview");
   if (!plan.steps.length) throw new Error("Nothing can be restored: the records changed after this entry");
   openOrgBatch(ctx, { door: "history", gesture: redo ? "redo" : "undo", undoes: plan.target._id });
+  // This has the last word: an undo or redo of the entry that still had pages to
+  // run stops where it is, and its pages never come back later.
+  for (const id of plan.unfinished) await ctx.db.patch(id, { undoing: undefined });
+  // A retire that had not finished, the first time or in a redo, still holds
+  // sessions: the undo keeps which roles, and a redo goes on with their release
+  // in the entry it belongs to.
+  const unreleased: Array<{ role: Id<"org_roles">; fall_back?: boolean }> = [];
+  if (!redo) {
+    for (const step of plan.steps) {
+      const role = step.row.kind === "retire" ? await ctx.db.get(step.row.subject.id) : null;
+      if (role?.status !== "retired" || !(await ctx.db.query("conversations").withIndex("by_org_role", (q: any) => q.eq("org_role_id", role._id)).first())) continue;
+      unreleased.push({ role: role._id, ...(role.releasing?.fall_back === undefined ? {} : { fall_back: role.releasing.fall_back }) });
+      if (role.releasing) await ctx.db.patch(role._id, { releasing: undefined });
+    }
+  }
   for (const step of plan.steps) {
     await applyStep(ctx, userId, step, plan.target.team_id);
   }
@@ -615,8 +627,6 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
     await recordReleased(ctx, plan.steps.map((s) => String(s.row.batch)), released);
     for (const step of plan.steps) await standAgain(ctx, step.row);
   }
-  // A retire undone while its sessions were still leaving: the undo keeps which
-  // roles, and a redo goes on with the release in the entry it belongs to.
   const release: Id<"org_roles">[] = [];
   if (redo) {
     for (const u of plan.target.unreleased ?? []) {
@@ -624,16 +634,7 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
       await releaseLater(ctx, u.role, { by: userId, fall_back: u.fall_back, batch: original._id, after: batch });
       release.push(u.role);
     }
-  } else {
-    const unreleased = [];
-    for (const step of plan.steps) {
-      const role = step.row.kind === "retire" ? await ctx.db.get(step.row.subject.id) : null;
-      if (!role?.releasing) continue;
-      unreleased.push({ role: role._id, ...(role.releasing.fall_back === undefined ? {} : { fall_back: role.releasing.fall_back }) });
-      await ctx.db.patch(role._id, { releasing: undefined });
-    }
-    if (unreleased.length) await ctx.db.patch(batch, { unreleased });
-  }
+  } else if (unreleased.length) await ctx.db.patch(batch, { unreleased });
   if (plan.pages.length || release.length) await undoLater(ctx, batch, { by: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo, placed: [...plan.placed].map(([row, ids]) => ({ row: row as Id<"org_changes">, ids })), release });
   return { batch, changed: plan.steps.length, left_alone: plan.preview.left_alone.length };
 }
