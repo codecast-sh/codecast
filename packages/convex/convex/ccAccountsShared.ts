@@ -1,6 +1,7 @@
 // Pure shared pieces for CC account switching — safe to import from schema.ts,
 // the mutations (accountSwitch.ts), and tests. No server/_generated imports.
 
+import { rankForMachine, type AccountChoice } from "./lib/accountSpread";
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./lib/blockedWorkers";
@@ -1038,6 +1039,8 @@ export function decideAutoSwitch(input: {
   // The models the parked sessions run. An account's model-scoped week
   // ("Fable") is spent only for sessions on that model (limitWindows).
   models?: readonly string[];
+  // Who is on each account and which are kept for this machine (rankForMachine).
+  choice?: AccountChoice;
 }): AutoSwitchDecision {
   const { now, parkedAt, activeEmail, activeSince, profiles, attempts, models } = input;
   const allowSwitch = input.allowSwitch !== false;
@@ -1116,7 +1119,7 @@ export function decideAutoSwitch(input: {
   }
 
   if (allowSwitch) {
-    const candidates = fallbackProfiles(profiles, activeEmail, now, models).filter((p) => {
+    const candidates = rankForMachine(fallbackProfiles(profiles, activeEmail, now, models), input.choice, now).filter((p) => {
       const att = lastAttemptAt(p.name);
       if (att && att >= parkedAt) return false; // switch in flight — wait
       if (att && now - att < AUTO_SWITCH_SESSION_WINDOW_MS) {

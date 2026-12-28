@@ -33,6 +33,7 @@ import { isTeamMember } from "./privacy";
 import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 import { lineHostsRefuse } from "./ccSwitchAhead";
+import { withLimitMark } from "./lib/limitMarks";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
@@ -57,8 +58,10 @@ export function poolProfileName(email: string): string {
 
 /** The pool label that opens a share to the team's line hosts. */
 export const LINE_POOL = "line";
+/** The pool label that opens a share to all of the team's cloud hosts, line work or not. */
+export const CLOUD_POOL = "cloud";
 /** Every label a share may carry. */
-export const POOL_LABELS: readonly string[] = [LINE_POOL];
+export const POOL_LABELS: readonly string[] = [LINE_POOL, CLOUD_POOL];
 
 type HoldingDevice = Pick<Doc<"devices">, "device_id" | "is_remote" | "line_slots" | "user_id">;
 
@@ -87,12 +90,12 @@ export function servingRow(rows: Share[], device: HoldingDevice): Share | undefi
 /** May this machine hold a copy of the share? One of the owner's through
  *  servingRow (`ownerRows`: every row of the account's). A teammate's: every
  *  personal machine of a team share, and a cloud host only when the share is
- *  in the line pool and the host runs line work. A personal row reaches no
- *  one else. */
+ *  in the cloud pool, or in the line pool and the host runs line work. A
+ *  personal row reaches no one else. */
 export function deviceMayHold(share: Share, device: HoldingDevice, ownerRows: Share[] = [share]): boolean {
   if (String(device.user_id) === String(share.user_id)) return servingRow(ownerRows, device)?._id === share._id;
   if (!share.team_id) return false;
-  if (!device.is_remote) return true;
+  if (!device.is_remote || share.pools?.includes(CLOUD_POOL)) return true;
   return !!share.pools?.includes(LINE_POOL) && runsLineWork(device);
 }
 
@@ -652,6 +655,7 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
   // Shared reads when the caller overlays several machines in one query.
   reads: PoolReads = new PoolReads(ctx),
 ): Promise<P[]> {
+  const now = Date.now();
   const out: P[] = [];
   if (profiles.some((p) => p.pool_share_id)) {
     for (const p of profiles) {
@@ -672,7 +676,7 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
       // that refuses subscription access, which the heartbeat reports the same
       // way) means every copy it sealed is dead with it.
       const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
-      out.push({ ...p, usage: accountUsage(holder?.usage, p.usage), ...(dead ? { access_refused_at: dead } : {}) });
+      out.push({ ...p, usage: withLimitMark(accountUsage(holder?.usage, p.usage), share, now), ...(dead ? { access_refused_at: dead } : {}) });
     }
   } else {
     out.push(...profiles);
