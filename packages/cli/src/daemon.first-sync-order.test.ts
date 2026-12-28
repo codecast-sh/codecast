@@ -74,7 +74,7 @@ function transcript(name: string) {
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1} [redacted:known:demo]`);
 const queueIn = (name: string) => new RetryQueue({ persistPath: path.join(base, `${name}-queue.json`), droppedPath: path.join(base, `${name}-dropped.json`), initialDelayMs: 1, maxDelayMs: 5, maxAttempts: 3, persistDebounceMs: 0 });
 const pass = (t: ReturnType<typeof transcript>, service: SyncService, queue: RetryQueue, cache = {}) =>
-  processSessionFile(t.file, SID, t.cwd, service, "u", undefined, cache, queue, {}, {}, () => {});
+  processSessionFile(t.file, SID, "/nowhere/demo", service, "u", undefined, cache, queue, {}, {}, () => {});
 
 describe("until the first Vault poll answers", () => {
   test("a transcript stays unread through a long wait and a restart, then arrives once and in order", async () => {
