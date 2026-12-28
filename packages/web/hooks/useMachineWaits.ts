@@ -13,7 +13,7 @@ import { useCoarseNow } from "./useCoarseNow";
 // carries everything that time alone moves.
 const waitSig = makeCollectionSig((s: InboxSession) =>
   s && (s.has_pending || s.last_role_is_user) && !s.inbox_killed_at && !s.inbox_dismissed_at
-    ? `${s._id}|${s.owner_device_id ?? ""}|${s.has_pending ? 1 : 0}|${queueWaitSince(s) ?? ""}|${s.agent_status ?? ""}|${s.pending_api_error ? 1 : 0}|${s.title ?? ""}`
+    ? `${s._id}|${s.owner_device_id ?? ""}|${s.has_pending ? 1 : 0}|${queueWaitSince(s) ?? ""}|${s.agent_status ?? ""}|${s.pending_api_error ? 1 : 0}|${s.title ?? ""}|${s.pending_hold_reason ?? ""}`
     : "");
 
 export function useMachineWaits() {

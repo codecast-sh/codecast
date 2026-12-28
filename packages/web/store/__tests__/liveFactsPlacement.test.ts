@@ -90,6 +90,35 @@ describe("live fields re-derive from facts at the replica's clock", () => {
     expect(bucketAt(s, A, EPOCH + 2 * MIN)).toBe("needs_input");
   });
 
+  it("a live process with no status stays working after the transcript goes quiet", () => {
+    // Grok stamps a status only when a transcript line syncs. A quiet minute
+    // in the middle of a turn is still its turn.
+    const quiet = row(A, {
+      agent_type: "grok", agent_status: null as any, last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, last_heartbeat: NOW - 5 * S, daemon_alive_until: NOW + 85 * S,
+    });
+    expect(bucketAt(state({ [A]: quiet }), A, NOW)).toBe("working");
+    const dead = row(A, {
+      agent_type: "grok", agent_status: null as any, last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, last_heartbeat: NOW - 2 * MIN, daemon_alive_until: NOW - 2 * MIN,
+    });
+    expect(bucketAt(state({ [A]: dead }), A, NOW)).toBe("needs_input");
+  });
+
+  it("an open question or a blocked pin on that live process still needs you", () => {
+    const asking = row(A, {
+      agent_status: null as any, awaiting_input: true, last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, daemon_alive_until: NOW + 85 * S,
+    });
+    // An open question is its own bucket; it is still a wait on the person.
+    expect(placeInboxRows(state({ [A]: asking }), { scope: "mine", now: NOW }).placements.get(A)).toMatchObject({ bucket: "questions", work_state: "needs_input" });
+    const blocked = row(B, {
+      agent_status: null as any, thread_state_status: "blocked", last_role_is_user: false,
+      updated_at: NOW - 2 * MIN, daemon_alive_until: NOW + 85 * S,
+    });
+    expect(bucketAt(state({ [B]: blocked }), B, NOW)).toBe("needs_input");
+  });
+
   it("a daemon lapse turns an unanswered active row unresponsive: working while the daemon vouches, needs input after", () => {
     const unanswered = row(A, { agent_status: null as any, last_role_is_user: true, updated_at: NOW - 2 * MIN, daemon_alive_until: NOW + 30 * S });
     const s = state({ [A]: unanswered });

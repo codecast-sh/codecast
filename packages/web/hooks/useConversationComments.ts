@@ -6,6 +6,7 @@ import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { useConversationCommentRows } from "./useConversationCommentsSync";
 import { groupComments, isThreadResolved, threadKeyFor, type Comment, type CommentThread } from "../lib/commentThread";
 import { toast } from "sonner";
+import { conversationCommentRows } from "../lib/commentRows";
 
 // Comments funnel through the inboxStore cache like everything else. The feed
 // runs ONCE per open conversation (useConversationCommentsSync, mounted in
@@ -101,8 +102,8 @@ export function useFileComments(conversationId: string | undefined, filePath: st
   const mine = useInboxStore(
     useShallow((s) =>
       conversationId && filePath
-        ? (Object.values(s.comments) as Comment[]).filter(
-            (c) => c.conversation_id === conversationId && !c.message_id && c.file_path === filePath,
+        ? conversationCommentRows(s.comments as Record<string, Comment>, conversationId).filter(
+            (c) => !c.message_id && c.file_path === filePath,
           )
         : EMPTY_FILE_COMMENTS,
     ),
@@ -129,8 +130,8 @@ export function useFileComments(conversationId: string | undefined, filePath: st
 export function useMessageComments(conversationId: string | undefined, messageId: string) {
   const thread = useInboxStore(
     useShallow((s) =>
-      (Object.values(s.comments) as Comment[])
-        .filter((c) => c.conversation_id === conversationId && c.message_id === messageId)
+      conversationCommentRows(s.comments as Record<string, Comment>, conversationId)
+        .filter((c) => c.message_id === messageId)
         .sort((a, b) => a.created_at - b.created_at),
     ),
   );

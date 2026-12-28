@@ -1,4 +1,5 @@
 import { canSessionBecomeAgent, fromConvexAgentType, pinnedLaunchOptions, cloudAgentProviderOfConversation, isHostedAgentType, type ConvexAgentType } from "@codecast/shared/contracts";
+import { lacksAgent, type AgentMachine } from "./installedAgents";
 
 // ── Moving a session ──────────────────────────────────────────────────────────
 //
@@ -48,20 +49,23 @@ export function canMoveSessionToMachine(agentType: string | undefined): boolean 
 
 /** The agent list for each verb from one session state: the viewer's pinned
  *  agents (users.pinned_agents) plus the current one. Exported for tests. */
-export function moveAgentOptions(agentType: string | undefined, messageCount: number | undefined, pins?: readonly string[] | null): Record<MoveVerb, AgentOption[]> {
+export function moveAgentOptions(agentType: string | undefined, messageCount: number | undefined, pins?: readonly string[] | null, device?: AgentMachine): Record<MoveVerb, AgentOption[]> {
   const current = (agentType || "claude_code") as ConvexAgentType;
   const count = messageCount ?? 0;
   // Short, because it sits at the end of a row: the count is on the badge already.
   const cannotRebuild = "can't rebuild history";
-  const all = pinnedLaunchOptions(pins, fromConvexAgentType(current)).map((a) => ({ type: a.convexType, label: a.label }));
+  // Each verb starts the agent on the session's machine, so one it lacks is not offered.
+  const all = pinnedLaunchOptions(pins, fromConvexAgentType(current)).map<AgentOption>((a) => ({
+    type: a.convexType, label: a.label, ...(lacksAgent(device, a.convexType) ? { disabledReason: "not installed" } : {}),
+  }));
   return {
     switch: all.map<AgentOption>((a) =>
       a.type === current
         ? { ...a, current: true, disabledReason: "current" }
-        : canSessionBecomeAgent(a.type, count) ? a : { ...a, disabledReason: cannotRebuild },
+        : a.disabledReason || canSessionBecomeAgent(a.type, count) ? a : { ...a, disabledReason: cannotRebuild },
     ),
     fork: all.filter((a) => a.type !== current).map<AgentOption>((a) =>
-      canSessionBecomeAgent(a.type, count) ? a : { ...a, disabledReason: cannotRebuild },
+      a.disabledReason || canSessionBecomeAgent(a.type, count) ? a : { ...a, disabledReason: cannotRebuild },
     ),
     handoff: all.map<AgentOption>((a) => (a.type === current ? { ...a, current: true } : a)),
   };
