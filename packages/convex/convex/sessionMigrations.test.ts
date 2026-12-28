@@ -1,3 +1,4 @@
+import { RESUME_STILL_QUEUED } from "@codecast/shared/contracts/moveRehearsal";
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import {
@@ -10,6 +11,7 @@ import {
   performFinishSession,
   performCheckoutHolder,
   performReapStale,
+  performMoveNow,
   performRunHere,
   performRetryFailed,
 } from "./sessionMigrations";
@@ -643,6 +645,29 @@ describe("runHere", () => {
       .rejects.toThrow("already moving to MacBook; cancel that move first");
   });
 
+  test("a turn in progress gets a minute, then is interrupted; Move now drops even that", async () => {
+    const db = fixtures();
+    const { batch_id } = await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP }) as any;
+    const batch = () => db._tables.migration_batches[0];
+    expect(batch().wait_for_idle_ms).toBe(60_000);
+    expect(batch().interrupt_on_timeout).not.toBe(false);
+    await expect(performMoveNow({ db }, "someone-else" as any, batch_id)).rejects.toThrow("no such batch");
+    await performMoveNow({ db }, ME as any, batch_id, NOW);
+    expect(batch()).toMatchObject({ wait_for_idle_ms: 0, interrupt_on_timeout: true });
+    await performCancelBatch({ db }, ME as any, batch_id, NOW);
+    await expect(performMoveNow({ db }, ME as any, batch_id)).rejects.toThrow("cancelled");
+  });
+
+  test("Move now refuses a batch of several sessions and a resource offload", async () => {
+    const db = fixtures();
+    const { batchId } = await startedBatch(db);
+    await expect(performMoveNow({ db }, ME as any, batchId)).rejects.toThrow("single session");
+    const one = fixtures();
+    const { batchId: offload } = await startedBatch(one, ["c1"]);
+    one._tables.migration_batches[0].resource_offload = {};
+    await expect(performMoveNow({ db: one }, ME as any, offload)).rejects.toThrow("single session");
+  });
+
   test("a cancelled queued move no longer blocks a new one", async () => {
     const db = fixtures();
     const first = await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP });
@@ -667,6 +692,10 @@ describe("settleLateResume", () => {
     expect(rowsOf(db)[0].status).toBe("failed");
     await settleLateResume({ db }, resume, NOW + 10);
     expect(rowsOf(db)[0]).toMatchObject({ status: "done", error: undefined, finished_at: NOW + 10 });
+    // Counted as moved while the resume was still queued: its start clears that note.
+    rowsOf(db)[0].stage = `moved to box; ${RESUME_STILL_QUEUED}`;
+    await settleLateResume({ db }, resume, NOW + 20);
+    expect(rowsOf(db)[0]).toMatchObject({ status: "done", stage: "running on the destination" });
   });
 });
 

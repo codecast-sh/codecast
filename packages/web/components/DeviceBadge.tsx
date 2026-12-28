@@ -9,6 +9,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
@@ -519,6 +520,10 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
   restoredLabel: string | undefined;
   retry: () => void;
   cancel?: () => void;
+  /** A move between a cloud host and a laptop: its place in MOVE_STEPS, the end of the wait for the turn, and the way to skip it. */
+  step?: number;
+  waitEndsAt?: number | null;
+  moveNow?: () => void;
 } {
   const gesture = useInboxStore((s) =>
     conversationId ? latestSessionCommand(s.sessionCommands, (r) => r.conversation_id === conversationId && r.kind === "move") : undefined);
@@ -567,7 +572,7 @@ export function useDeviceMoveStatus(conversationId: string | undefined): {
         void requestSessionMove(conversationId, { device_id: gesture.to_device_id, is_remote: !!gesture.to_remote, label: dest }).catch(() => {});
       },
     };
-  }, [conversationId, gesture, phase, stage?.label, stage?.tone, failure, migrationSpeaks, view?.phase, view?.label, (view as any)?.detail, (view as any)?.tone, (view as any)?.cancellable, (view as any)?.startedAt, batchId]);
+  }, [conversationId, gesture, phase, stage?.label, stage?.tone, failure, migrationSpeaks, view?.phase, view?.label, (view as any)?.detail, (view as any)?.tone, (view as any)?.cancellable, (view as any)?.startedAt, (view as any)?.step, (view as any)?.waitEndsAt, (view as any)?.canMoveNow, batchId]);
 }
 
 function migrationStatus(view: MigrationMoveView, batchId: string) {
@@ -585,6 +590,9 @@ function migrationStatus(view: MigrationMoveView, batchId: string) {
     restoredLabel: undefined,
     retry: () => {},
     cancel: view.cancellable ? () => void store().cancelResourceOffload(batchId).catch(() => {}) : undefined,
+    step: view.step,
+    waitEndsAt: view.waitEndsAt,
+    moveNow: view.canMoveNow ? () => void store().moveMigrationNow(batchId).catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err))) : undefined,
   };
 }
 
@@ -599,7 +607,7 @@ export function useConversationMigration(conversationId: string | undefined, ask
     conversationId ? !!(s.sessions[conversationId]?.migration_batch_id ?? (s.conversations[conversationId] as any)?.migration_batch_id) : false);
   const sig = useInboxStore((s) => {
     const m = conversationMigrationOf(s.migrationBatches, conversationId);
-    return m ? [m.batch.batch_id, m.batch.cancelled_at, m.row.status, m.row.stage, m.row.error, m.row.started_at, m.row.finished_at, m.row.updated_at].join("|") : "";
+    return m ? [m.batch.batch_id, m.batch.cancelled_at, m.batch.wait_for_idle_ms, m.row.status, m.row.stage, m.row.error, m.row.started_at, m.row.finished_at, m.row.updated_at].join("|") : "";
   });
   const cached = useMemo(() => conversationMigrationOf(useInboxStore.getState().migrationBatches, conversationId), [conversationId, sig]);
   const live = !!cached && !isRowTerminal(cached.row.status) && !cached.batch.cancelled_at;
