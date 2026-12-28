@@ -21,13 +21,8 @@
   .cq-hide-compact { display: none !important; }
 }
 
-/* In a narrow pane the summary of a quiet row (quietRow.tsx) takes the row's
-   whole width, under its name, time and control. */
-[data-quiet-row] { container-type: inline-size; }
-@container (max-width: 640px) {
-  [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
-  [data-quiet-row] > [data-cc-row-head] > [data-message-gist] { order: 80; flex: 1 0 100%; }
-}
+/* An opened quiet row (quietRow.tsx) shows the message where its summary was. */
+[data-quiet-row][data-open] [data-message-gist] { display: none; }
 
 /* Capabilities Installed: list + reader. Viewport `lg:` would fire inside a
    280px split pane because the window is still wide — the reader column then
@@ -7945,33 +7940,9 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   border-left-color: var(--sol-class-yellow) !important;
 }
 
-/* A message from another session or a trigger firing (quietRow.tsx): a summary
-   to read and a disclosure chevron, so it keeps its own outline and may take a
-   second line. */
-.modern-style [data-sv-feed] [data-quiet-row] { margin: 4px 0; }
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] {
-  align-items: flex-start;
-  margin: 0;
-  padding: 6px 10px;
-  border: 1px solid var(--sol-border);
-  background: var(--cc-m-tint);
-}
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::before,
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::after { content: none; }
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-quiet-row-toggle] { order: 70; }
-/* The time and the control sit at the right edge, with or without a summary between. */
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-cc-row-meta] { margin-left: auto; }
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] {
-  flex: 1 1 0;
-  white-space: normal;
-  color: var(--sol-text);
-}
-
-/* In a narrow pane (the base rule is beside the other container queries at the top). */
-@container (max-width: 640px) {
-  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
-  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] { order: 80; flex: 1 0 100%; }
-}
+/* A message from another session or a trigger firing (quietRow.tsx) is a row
+   like the rest; its line of text already fills the room before the time. */
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::before { content: none; }
 
 /* ---- MODERN · HEADER -------------------------------------------------------
    One calm line: the title in the reading size, the facts as plain muted

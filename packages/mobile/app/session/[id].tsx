@@ -986,7 +986,7 @@ function QuietRow({ icon, accent, head, gist, timestamp, testID, children }: { /
           {hasTimestamp && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
           <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textDim} style={hasTimestamp ? undefined : { marginLeft: 'auto' }} />
         </RNView>
-        {!!gist && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
+        {!!gist && !open && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
       </Pressable>
       {open && <RNView style={[styles.quietRowBody, { borderLeftColor: accent + '66' }]}>{children}</RNView>}
     </RNView>
@@ -6345,16 +6345,11 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginLeft: 'auto',
   },
   quietRow: {
-    marginVertical: 3,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.border,
-    borderRadius: 8,
-    backgroundColor: Theme.bgAlt + '66',
+    marginVertical: 2,
   },
   quietRowPress: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 3,
+    paddingVertical: 6,
+    gap: 2,
   },
   quietRowHead: {
     flexDirection: 'row',
@@ -6362,17 +6357,16 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     gap: 6,
   },
   quietRowName: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '500',
-    color: Theme.textMuted,
-  },
-  quietRowGist: {
-    fontSize: 14,
-    lineHeight: 19,
     color: Theme.text,
   },
+  quietRowGist: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: Theme.textMuted,
+  },
   quietRowBody: {
-    marginHorizontal: 10,
     marginBottom: 8,
     paddingLeft: 10,
     borderLeftWidth: 2,

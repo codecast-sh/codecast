@@ -6,7 +6,7 @@
 // keeps showing its first sentence.
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { gistSource, needsGist } from "@codecast/shared/contracts/messageGist";
+import { GIST_VERSION, gistSource, needsGist } from "@codecast/shared/contracts/messageGist";
 import { action, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -34,7 +34,7 @@ export const read = internalQuery({
       // A message still queued for the session is between its sender and the session's owner.
       if (queued && message.from_user_id !== reader.userId && reader.conversation.user_id !== reader.userId) continue;
       const row = await ctx.db.query("message_gists").withIndex("by_message", (q) => q.eq("message_id", message_id)).first();
-      if (row) out.written.push({ message_id, gist: row.gist });
+      if (row?.version === GIST_VERSION) out.written.push({ message_id, gist: row.gist });
       else if ((queued || (message.role !== "assistant" && !message.is_encrypted)) && message.content && needsGist(gistSource(message.content))) out.missing.push({ message_id, text: message.content });
     }
     return out;
@@ -47,8 +47,11 @@ export const write = internalMutation({
     for (const g of args.gists) {
       // The message may have been deleted, or written by another window, mid-answer.
       if (!(await ctx.db.get(g.message_id))) continue;
-      if (await ctx.db.query("message_gists").withIndex("by_message", (q) => q.eq("message_id", g.message_id)).first()) continue;
-      await ctx.db.insert("message_gists", { conversation_id: args.conversation_id, ...g, created_at: Date.now() });
+      const kept = await ctx.db.query("message_gists").withIndex("by_message", (q) => q.eq("message_id", g.message_id)).first();
+      if (kept?.version === GIST_VERSION) continue;
+      const line = { gist: g.gist, version: GIST_VERSION, created_at: Date.now() };
+      if (kept) await ctx.db.patch(kept._id, line);
+      else await ctx.db.insert("message_gists", { conversation_id: args.conversation_id, message_id: g.message_id, ...line });
     }
   },
 });
