@@ -9,6 +9,7 @@ import type { SessionEdits } from "./attribute.js";
 import type { LevelResult } from "./level.js";
 import { saveAside, SET_ASIDE_REF_PREFIX, tellResumed } from "./setAside.js";
 import { updateSyncRecord } from "../syncLedger.js";
+import { ownReservationIs } from "../test-helpers/ownReservation.js";
 
 // What a machine reports of its checkouts, and the one ask for help a stuck level makes (ct-98780). Synthetic
 // repositories and sessions only; the config dir is a temp one, so no real transcript is read.
@@ -17,7 +18,7 @@ const base = fs.mkdtempSync(path.join(os.tmpdir(), "checkout-report-"));
 const tmp = (prefix: string) => fs.mkdtempSync(path.join(base, prefix));
 let configDir: string;
 let savedDir: string | undefined;
-beforeAll(() => { savedDir = process.env.CODECAST_DIR; configDir = tmp("checkout-config-"); process.env.CODECAST_DIR = configDir; });
+beforeAll(() => { savedDir = process.env.CODECAST_DIR; configDir = tmp("checkout-config-"); process.env.CODECAST_DIR = configDir; ownReservationIs(null); });
 afterAll(() => { if (savedDir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = savedDir; fs.rmSync(base, { recursive: true, force: true }); });
 
 const MIN = 60_000;

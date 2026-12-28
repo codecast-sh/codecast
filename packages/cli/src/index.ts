@@ -16,7 +16,6 @@ import { probeDaemonPid, readDaemonPid, versionStampPredates } from "./daemonPid
 import { stopOutdatedPids } from "./daemonRestart.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
-import { repoRootFor } from "./gitPlane.js";
 import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
 import { isOlderBackendRefusal } from "./castApi.js";
@@ -21560,6 +21559,7 @@ plan
     const plan = await cliPost("/cli/plans/get", { short_id: planId });
     if (!plan) { console.error("Plan not found"); process.exit(1); }
 
+    const { repoRootFor } = await import("./gitPlane.js");
     const cwd = (await repoRootFor(getRealCwd())) ?? getRealCwd();
     const { detectJsPackageManager } = await import("./workspace/detect.js");
     const pm = detectJsPackageManager(cwd);

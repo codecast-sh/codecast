@@ -9,6 +9,7 @@ import { pruneTree } from "../land/prune.js";
 import type { TreeReport } from "../land/scan.js";
 import { releaseSessionWorktree } from "../worktreeGc.js";
 import { acquireWorkspace, releaseWorkspace } from "./lifecycle.js";
+import { ownReservationIs } from "../test-helpers/ownReservation.js";
 
 setDefaultTimeout(60_000);
 
@@ -21,6 +22,7 @@ beforeEach(() => {
   savedDir = process.env.CODECAST_DIR;
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nested-trees-")));
   process.env.CODECAST_DIR = path.join(root, "home");
+  ownReservationIs(null);
   repo = path.join(root, "work", "repo");
   fs.mkdirSync(repo, { recursive: true });
   const origin = path.join(root, "origin.git");
