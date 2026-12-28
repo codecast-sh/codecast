@@ -209,16 +209,15 @@ export function isCodexLoginScreen(text: string): boolean {
     && /Press enter to continue|Sign in another way|Provide your own API key/i.test(text);
 }
 
-// Grok's device-code sign-in, drawn when its stored login is gone (grok 1.0.88
-// empties ~/.grok/auth.json after a revoked refresh token, jx71x5f 2026-11-18):
-//
-//   Approve in your browser to finish signing in.
-//                     DBHE-S5FR
-//   Make sure your browser shows this code.
-//   ...
-//   Waiting for approval…
+// Grok's sign-in, drawn when its stored login is gone (grok empties
+// ~/.grok/auth.json after a revoked refresh token, jx71x5f 2026-11-18): first a
+// device code to approve, and once that expired a menu ("Sign in with Grok  l"
+// over "Quit  q") with a composer under it that takes no message (jx75eyc,
+// grok 1.0.106). Only blank rows part the menu from the composer.
 export function isGrokLoginScreen(text: string): boolean {
-  return /Approve in your browser to finish signing in/i.test(text);
+  if (/Approve in your browser to finish signing in/i.test(text)) return true;
+  const rows = text.split("\n").filter((row) => row.trim());
+  return rows.some((row, i) => /^\s+Sign in with Grok\s{2,}l\s*$/.test(row) && /^\s+Quit\s{2,}q\s*$/.test(rows[i + 1] ?? "") && /^\s*╭─/.test(rows[i + 2] ?? "╭─"));
 }
 
 /** Which agent's own login screen the pane shows, or null. */
