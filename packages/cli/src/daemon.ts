@@ -29963,6 +29963,13 @@ export function syncCursorDatabase(deps: TranscriptSyncDeps, dbPath: string, ses
 export function claudeTranscriptRetrySync(syncs: Map<string, InvalidateSync>, filePath: string, sessionId: string, projectPath: string, deps: TranscriptSyncDeps): InvalidateSync {
   return transcriptRetrySync(syncs, filePath, { client: "claude", file: path.resolve(filePath), sessionId }, () => syncClaudeTranscript(deps, filePath, sessionId, projectPath));
 }
+// A hook's re-read of its session's transcript. The scope is asked every time:
+// a transcript followed before the person narrowed what syncs stops here too.
+export function syncHookTranscript(syncs: Map<string, InvalidateSync>, filePath: string, sessionId: string, deps: TranscriptSyncDeps): void {
+  const projectPath = resolveTranscriptProjectPath(filePath, path.basename(path.dirname(filePath)));
+  if (transcriptScopeRefusal(projectPath, deps.config, launchedTranscript(sessionId, filePath))) return;
+  claudeTranscriptRetrySync(syncs, filePath, sessionId, projectPath, deps).invalidate();
+}
 export function cursorDatabaseRetrySync(syncs: Map<string, InvalidateSync>, event: Pick<CursorSessionEvent, "dbPath" | "sessionId" | "workspacePath">, deps: TranscriptSyncDeps): InvalidateSync {
   return transcriptRetrySync(syncs, event.dbPath, { client: "cursorDb", file: path.resolve(event.dbPath), sessionId: event.sessionId }, () => syncCursorDatabase(deps, event.dbPath, event.sessionId, event.workspacePath));
 }
@@ -33470,19 +33477,7 @@ async function main(): Promise<void> {
     // Piggyback message sync onto hook events — fs.watch can miss events on macOS,
     // so use the reliable hook path to also trigger a transcript re-read.
     const transcriptPath = hookTranscriptFor(sessionId, data);
-    if (transcriptPath) {
-      const existingSync = fileSyncs.get(transcriptPath);
-      if (existingSync) {
-        existingSync.invalidate();
-      } else {
-        // Session file exists but watcher never saw it — bootstrap the sync
-        const parts = transcriptPath.split(path.sep);
-        const projectDirName = parts[parts.length - 2];
-        const projectPath = resolveTranscriptProjectPath(transcriptPath, projectDirName);
-
-        if (!transcriptScopeRefusal(projectPath, config, launchedTranscript(sessionId, transcriptPath))) claudeTranscriptRetrySync(fileSyncs, transcriptPath, sessionId, projectPath, transcriptDeps).invalidate();
-      }
-    }
+    if (transcriptPath) syncHookTranscript(fileSyncs, transcriptPath, sessionId, transcriptDeps);
   });
 
   function extractToolFromMessage(message: string): string {
