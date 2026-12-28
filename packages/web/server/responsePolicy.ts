@@ -91,16 +91,23 @@ const HOUR_MS = 60 * 60 * 1000;
  *    call is mostly other people's speech, guests' included, and a guest never
  *    chose to publish it, so its link travels as a card and never as a search
  *    result carrying their names and words.
+ *  - A shared conversation (/share/<token>) and a shared message
+ *    (/share/message/<token>). Shared conversations aren't meant for search
+ *    engines. Only the bare token matches: docs, plans and the other shared
+ *    kinds sit one level down (/share/doc/<token>) and stay listable. The
+ *    header leaves link previews alone, and robots.txt must keep allowing
+ *    these paths, or a crawler never sees it.
  *  - The public repo browser (/r/<owner>/<repo>/...). Its file blobs and commit
  *    lists are thin near-duplicates under one generic title; Google indexed
  *    tens of thousands of them in Oct 2026 and they dragged the whole site down
  *    in search. robots.txt keeps allowing /r/ so crawlers can see this header. */
 export function isUnindexedPath(pathname: string): boolean {
-  return /^\/(meet|share\/call|r)(\/|$)/.test(pathname);
+  return /^\/(meet|share\/call|share\/message|r)(\/|$)/.test(pathname)
+    || /^\/share\/[^/]{6,}\/?$/.test(pathname);
 }
 
 /** Pages a search engine may list: the marketing routes in sitemap.xml
- *  (lib/seoRoutes.ts), shared objects (/share/...) and published pages (/a/...),
+ *  (lib/seoRoutes.ts), shared docs, plans and the like (/share/<kind>/...) and published pages (/a/...),
  *  which are meant to travel as links. Every other page is the signed-in app,
  *  a sign-in screen or a profile: the SPA shell, which says nothing until it
  *  runs and was indexed by the tens of thousands as copies of the homepage. */
