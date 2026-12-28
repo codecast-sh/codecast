@@ -92,7 +92,7 @@ describe("a stopped change stays owed", () => {
     const run = await w.newRun({ status: "failed", fail_reason: "Cancelled by user (session jx70000): superseded", updated_at: Date.now() - 86_400_000 });
     const before = await w.get(run);
     for (const at of [Date.now() + 3_600_000, Date.now() - 1000]) {
-      await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { waits: [{ kind: "time", at, created_at: 1 }] }));
+      await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { waits: [{ id: "w1", kind: "time", at, state: at > Date.now() ? "waiting" : "met", created_at: 1 }] }));
       expect(await w.t.mutation(internal.owedChanges.sweep, {})).toBe(0);
       expect(await w.t.mutation(internal.owedChanges.look, { run_id: run })).toBe("gone");
       await w.settle();
