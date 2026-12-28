@@ -172,12 +172,13 @@ import { getToolPatchInputs } from '@codecast/convex/convex/fileChanges/embedded
 import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
 import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components/session/UserRows';
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
-import { buildCleanThread, canSetCleanChat, cleanKeepsSystemRow, sessionCleanChat, type CleanRow } from '@codecast/web/lib/cleanThread';
+import { buildCleanThread, canSetCleanChat, sessionCleanChat } from '@codecast/web/lib/cleanThread';
+import { cleanChatMessage } from '@/lib/cleanChatRows';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
-import { FOLD_KEPT_USER_KINDS, parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
+import { parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
 import type { ParsedContextBlock } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
@@ -1875,17 +1876,6 @@ function displayMessage(item: Message): Message {
   if (!out) {
     out = { ...item, content: hideMarkerPoints(stripPastedContent(item.content)) };
     displayCache.set(item, out);
-  }
-  return out;
-}
-// What a clean chat draws of an agent row: its said words and the cards for the
-// person, without the thinking and tools around them.
-const cleanCache = new WeakMap<CleanRow, Message>();
-function cleanMessage(item: Message, row: CleanRow): Message {
-  let out = cleanCache.get(row);
-  if (!out) {
-    out = { ...item, content: hideMarkerPoints(row.text), tool_calls: row.tools as Message['tool_calls'], thinking: undefined };
-    cleanCache.set(row, out);
   }
   return out;
 }
@@ -4338,12 +4328,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     }
     if (retryFold?.hidden.has(item._id)) return null;
     if (cleanRows) {
-      if (item.role === 'user') {
-        if (!FOLD_KEPT_USER_KINDS.has(userRowKinds.kinds.get(item._id)?.kind ?? 'normal')) return null;
-      } else if (item.role === 'assistant') {
-        if (!cleanRow) return null;
-        item = cleanMessage(item, cleanRow);
-      } else if (!cleanKeepsSystemRow(item.content, item.subtype)) return null;
+      const drawn = cleanChatMessage(item, cleanRows, userRowKinds.kinds.get(item._id)?.kind);
+      if (!drawn) return null;
+      item = drawn;
     }
 
     // A hosted turn's stop notice: one calm block with its move, and
