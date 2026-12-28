@@ -227,6 +227,15 @@ export const orgTables = {
       // the standing session to be treated when it completes.
       retire: v.optional(v.object({ standing_session: v.optional(v.union(v.literal("keep"), v.literal("retire"))) })),
     })),
+    // On a RETIRED role with sessions still filed under it (orgRelease.ts): who
+    // retired it, whether its area falls back to another role, the org log entry
+    // the pages join, and when the last page ran. Absent once all are released.
+    releasing: v.optional(v.object({
+      by: v.id("users"),
+      fall_back: v.optional(v.boolean()),
+      batch: v.optional(v.id("org_change_batches")),
+      at: v.number(),
+    })),
     // People who report to the role (org-roles-run-work.md R6): the role keeps
     // their goals in its brief, reads their sessions against those goals at
     // every wake, and tells them once a day at most when a high goal stalls.

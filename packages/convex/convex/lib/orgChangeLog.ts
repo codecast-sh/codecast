@@ -230,6 +230,14 @@ export function openOrgBatch(ctx: any, head: OrgBatchHead): void {
   s.batchId = undefined;
 }
 
+/** Write this transaction's rows into an entry an earlier one opened: a gesture
+ *  too large for one transaction (a retire's release pages) stays one entry. */
+export function resumeOrgBatch(ctx: any, batch: Id<"org_change_batches">): void {
+  const s = stateOf(ctx);
+  s.head = undefined;
+  s.batchId = batch;
+}
+
 /** The batch this transaction is writing into, when a row has landed. */
 export const orgBatchHead = (ctx: any): OrgBatchHead | undefined => stateOf(ctx).head;
 
