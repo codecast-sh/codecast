@@ -581,7 +581,8 @@ export const processPRSynchronizeEvent = internalAction({
 export const applyPRSynchronize = internalMutation({
   args: {
     // The delivery it applies, marked processed in the same write: applied twice, it would clear the new head's checks.
-    event_id: v.id("github_webhook_events"),
+    // Optional: an action started before this deploy sends none.
+    event_id: v.optional(v.id("github_webhook_events")),
     pr_id: v.id("pull_requests"),
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
@@ -594,8 +595,10 @@ export const applyPRSynchronize = internalMutation({
     happened_at: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; taken?: boolean }> => {
-    if ((await ctx.db.get(args.event_id))?.processed) return { ok: false, taken: true };
-    await ctx.db.patch(args.event_id, { processed: true });
+    if (args.event_id) {
+      if ((await ctx.db.get(args.event_id))?.processed) return { ok: false, taken: true };
+      await ctx.db.patch(args.event_id, { processed: true });
+    }
     const result = await patchPullRequest(ctx, args.pr_id, {
       head_sha: args.head_sha,
       base_sha: args.base_sha,

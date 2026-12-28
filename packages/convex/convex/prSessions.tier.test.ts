@@ -19,6 +19,9 @@ const discovery = {
   author_username: "ashot", created_at: 1, updated_at: 2,
 };
 
+// GitHub offering the same pull request again: a delivery of its own, since each is taken once.
+const again = { ...discovery, event_id: "event_again" };
+
 function fixture() {
   const db = makeFakeDb({
     users: [{ _id: USER, name: "Ashot", github_username: "ashot" }],
@@ -30,7 +33,7 @@ function fixture() {
     ],
     file_changes: [{ _id: "fc_1", conversation_id: COMMITTER, commit_hash: "def4567" }],
     commits: [],
-    github_webhook_events: [{ _id: "event_open", processed: false }],
+    github_webhook_events: [{ _id: "event_open", processed: false }, { _id: "event_again", processed: false }],
     pull_requests: [], pull_request_sessions: [], agent_tasks: [], reviews: [], review_comments: [], tasks: [],
   });
   const ctx = { db, scheduler: { runAfter: async () => {} } } as any;
@@ -56,7 +59,7 @@ describe("pull request link tiers", () => {
     await call(matchPRToConversation, f.ctx, discovery);
     await call(updatePRCommits, f.ctx, { pr_id: f.pr()._id, commits: [{ sha: "def4567890", message: "fix" }] });
 
-    await call(matchPRToConversation, f.ctx, discovery);
+    await call(matchPRToConversation, f.ctx, again);
     expect(f.pr().linked_session_ids).toContain(COMMITTER);
     await linkPullRequestSessions(f.ctx, f.pr()._id, [COMMITTER as any], "observed");
     expect(f.tiers()).toEqual({ [ON_BRANCH]: "observed", [COMMITTER]: "committed" });
@@ -69,7 +72,7 @@ describe("pull request link tiers", () => {
     expect(f.pr().shepherd_conversation_id).toBe(ON_BRANCH);
     await call(updatePRCommits, f.ctx, { pr_id: f.pr()._id, commits: [{ sha: "def4567890", message: "fix" }] });
     await f.db.patch(f.pr()._id, { shepherd_conversation_id: undefined });
-    await call(matchPRToConversation, f.ctx, discovery);
+    await call(matchPRToConversation, f.ctx, again);
     expect(f.pr().shepherd_conversation_id).toBe(COMMITTER);
   });
 
