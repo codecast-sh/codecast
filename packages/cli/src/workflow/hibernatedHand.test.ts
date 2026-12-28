@@ -84,7 +84,7 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
         return status ? reply({ sends: [{ created_at: Date.now(), status }] }) : down();
       }
       if (route === "/cli/read") {
-        const messages = tailAt(reads);
+        const messages = tailAt(reads)?.slice(-body.tail);
         return messages ? reply({ conversation: { id: "conv_hand" }, messages }) : down();
       }
       if (route === "/cli/work/get") return reply(tasks[body.short_id] ?? null);
@@ -252,7 +252,7 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
   const resume = () => runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, reviveGraceMs: 50, resumed: { node_id: "drive", hands: { drive: "conv_hand" } } } as unknown as RunOptions);
 
   describe.each([1, 10])("a parked hand that reads live and done for %i read(s) after a restart", (times) => {
-    beforeEach(() => { minutesAt = () => 0; });
+    beforeEach(() => { minutesAt = () => 0; tailAt = () => pinningTurn; });
 
     test("stays on the pin the run has seen it wait on, then routes on its answer", async () => {
       rowAt = (n) => ({ message_count: 90, ...(n < 3 ? working : n < 6 ? parked : n < 6 + times ? misread : n < 8 + times ? parked : answered) });
@@ -266,7 +266,6 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     test("stays on the pin when the rest of the turn that pinned is synced with the misread", async () => {
       rowAt = (n) => ({ message_count: n < 6 ? 90 : 92, ...(n < 3 ? working : n < 6 ? parked : n < 6 + times ? misread : n < 8 + times ? parked : answered) });
       pinAt = (n) => n < 8 + times ? pin : merged;
-      tailAt = () => pinningTurn;
       expect(await run()).toBe("completed");
       expect([reached("merged"), reached("stopped")]).toEqual([true, false]);
       expect(reads).toBe(8 + times);
@@ -275,14 +274,25 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     test("stays on it under a runner started again, which has not seen the wait", async () => {
       rowAt = (n) => ({ message_count: 90, ...(n <= 1 + times ? misread : n < 4 + times ? parked : answered) });
       pinAt = (n) => n < 4 + times ? pin : merged;
-      tailAt = () => pinningTurn;
       expect(await resume()).toBe("completed");
       expect([reached("merged"), reached("stopped")]).toEqual([true, false]);
       expect(calls.some((c) => c.route === "/cli/spawn" || c.route === "/cli/sessions/kill")).toBe(false);
-      // The transcript is read once: from then on the run has seen the wait.
+      // The transcript is read once for as long as it does not move.
       expect(calls.filter((c) => c.route === "/cli/read").length).toBe(1);
     }, 30000);
   });
+
+  // A turn can work on for a while after its pin.
+  test.each(["seen by this runner", "found by one started again"])("a pin that forty tool calls of its own turn follow stands (%s)", async (who) => {
+    minutesAt = () => 0;
+    const calling = Array.from({ length: 40 }, (_, i) => ({ role: "assistant", content: "", tool_calls: [{ name: "Bash" }], timestamp: after(2 + i) }));
+    tailAt = () => [...pinningTurn.slice(0, 3), ...calling, pinningTurn[3]];
+    const again = who.startsWith("found");
+    rowAt = (n) => ({ message_count: 90, ...(again || n >= 6 ? n < 9 ? misread : answered : n < 3 ? working : parked) });
+    pinAt = (n) => n < 9 ? pin : merged;
+    expect(await (again ? resume() : run())).toBe("completed");
+    expect([reached("merged"), reads]).toEqual([true, 9]);
+  }, 30000);
 
   test("a runner started again waits while the transcript cannot be read", async () => {
     minutesAt = () => 0;
@@ -365,6 +375,44 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
       // One read finds the hand, the next settles it.
       expect([reached("stopped"), reads]).toEqual([true, 2]);
     }, 30000);
+
+    // The row of a hand that ended such a turn can keep the old pin's "dormant" for a while, read needs_input, or park,
+    // before it reads done: none of that says the pin still stands, whoever runs the wait (ct-120442's review).
+    const between: Array<[string, Record<string, unknown>, number]> = [
+      ["one dormant read", { ...misread, work_state: "dormant" }, 1],
+      ["four dormant reads", { ...misread, work_state: "dormant" }, 4],
+      ["three needs_input reads", { ...misread, work_state: "needs_input" }, 3],
+      ["two parked reads", parked, 2],
+    ];
+    describe.each(between)("when it ended a further turn and %s came before done", (_what, quiet, times) => {
+      const turn = furtherTurns[0][1];
+      const TURN = 6;
+      // A run that never settles meets the station's limit here instead of hanging.
+      beforeEach(() => { minutesAt = (n) => n === 60 ? 49 * 60 : 0; });
+      test("under the runner that saw the wait", async () => {
+        rowAt = (n) => ({ message_count: n < TURN ? 90 : n === TURN ? 94 : 96, ...(n < 3 ? working : n < TURN ? parked : n === TURN ? working : n <= TURN + times ? quiet : misread) });
+        pinAt = () => pin;
+        tailAt = () => [...pinningTurn, ...turn];
+        await run();
+        expect([reached("stopped"), reads]).toEqual([true, TURN + times + 1]);
+      }, 30000);
+
+      test("under a runner started again", async () => {
+        rowAt = (n) => ({ message_count: 96, ...(n <= 1 + times ? quiet : misread) });
+        pinAt = () => pin;
+        tailAt = () => [...pinningTurn, ...turn];
+        await resume();
+        expect([reached("stopped"), reads]).toEqual([true, times + 2]);
+      }, 30000);
+
+      test("and a hand still parked on its pin goes on waiting through the same reads", async () => {
+        rowAt = (n) => ({ message_count: n < TURN ? 90 : 92, ...(n < 3 ? working : n < TURN ? parked : n <= TURN + times ? quiet : n < 14 ? misread : answered) });
+        pinAt = (n) => n < 14 ? pin : merged;
+        tailAt = () => pinningTurn;
+        expect(await run()).toBe("completed");
+        expect([reached("merged"), reads]).toEqual([true, 14]);
+      }, 30000);
+    });
 
     test("under a runner started again, when everything it can read came long after the pin", async () => {
       rowAt = () => ({ message_count: 400, ...misread });

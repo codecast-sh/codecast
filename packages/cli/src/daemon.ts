@@ -74,6 +74,7 @@ import { antigravityTranscriptTailCanceled, openAntigravityBackgroundTasks, prim
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
+import { resolveAgentPid } from "./paneAgent.js";
 import type { SwitchContinueQueue, SwitchPark } from "./switchContinues.js";
 import { governor, sampleLoad, describeLoad, readGovernorState, writeGovernorState, SAMPLE_INTERVAL_MS as GOVERNOR_SAMPLE_INTERVAL_MS } from "./loadGovernor.js";
 import { REVIVE_CANDIDATE_STATUSES, REVIVE_MAX_PER_PASS, recentRevives, isStationHandOpening, stationHandsFirst, REVIVE_MESSAGE, lastSignOfLifeMs, midWorkReviveDecision, priorRevives, recordRevive, unrecordRevive, reviveClientId, statusFileExpired } from "./midWorkRevive.js";
@@ -23697,8 +23698,9 @@ const hibernationEvidenceJobs = new Map<string, Promise<string | null>>();
 const abandonedEvidenceJobs = new Set<Promise<string | null>>();
 const HIBERNATE_ABANDONED_EVIDENCE_MAX = 4 * HIBERNATE_MAX_PER_PASS;
 const HIBERNATION_ATTEMPT_TIMEOUT_MS = 15_000;
-export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): void {
-  if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return;
+/** Whether the status was taken: false for one from before the session's park. */
+export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): boolean {
+  if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return true;
   // A parked session has no process, so a record from before its park is a replay (a spool or status file read again at
   // boot), never a wake: the session stays hibernated. Published, it put an old "dormant" over the park the boot had
   // just restored, and a run took the hand's old pin for its answer (ct-120442).
@@ -23706,7 +23708,7 @@ export function publishHookStatus(sync: SyncService, conversationId: string, ses
   if (parkedAt !== undefined && data.ts * 1000 <= parkedAt) {
     pendingOpenTaskReports.delete(sessionId);
     log(`Hook status ${data.status} for session ${sessionId.slice(0, 8)} is older than its park: still hibernated`);
-    return;
+    return false;
   }
   // A newer one wakes it, also when it says what the last record before the park said.
   if (parkedAt !== undefined && lastSentAgentStatus.get(sessionId) === "hibernated") statusChanged = true;
@@ -23725,6 +23727,7 @@ export function publishHookStatus(sync: SyncService, conversationId: string, ses
       void sync.markSessionCompleted(conversationId).catch(logConvexFailure);
     }
   }
+  return true;
 }
 const HIBERNATION_PANE_FORMAT = "#{session_id}|#{pane_id}|#{pane_pid}|#{session_name}|#{session_attached}|#{@codecast_session_id}|#{@codecast_conversation_id}|#{pane_dead}";
 
@@ -23743,31 +23746,6 @@ export function takeTargetRefusal(sessionId: string): string | null {
   const reason = lastTargetRefusal.get(sessionId) ?? null;
   lastTargetRefusal.delete(sessionId);
   return reason;
-}
-
-/**
- * The process in this pane that IS the agent, or null when nothing there
- * proves it. Either the pane's own process names the session on its command
- * line, or the pane holds exactly one other process and that one names it —
- * the shape the daemon creates, since it starts an agent inside a login shell.
- *
- * Exactly one is the point. A pane running a second thing is a pane somebody
- * is using, and the park kills the whole pane, so anything ambiguous refuses.
- */
-export function resolveAgentPid(
-  procs: ProcRow[],
-  panePid: number,
-  paneCommand: string,
-  sessionId: string,
-): number | null {
-  if (argvSessionId(paneCommand) === sessionId) return panePid;
-  // The shell's own children, not its whole tree: the agent's MCP servers and
-  // tool shells are the agent's, and counting them refused every pane whose
-  // agent had started one (2026-10-01: all six legacy panes the fleet
-  // migration picked, and the hibernation pass's argv-session-mismatch skips).
-  const under = descendantRows(procs, panePid).filter((p) => p.ppid === panePid);
-  if (under.length !== 1) return null;
-  return argvSessionId(under[0].command) === sessionId ? under[0].pid : null;
 }
 
 export async function inspectHibernationTarget(sessionId: string, tmux: string, conversationId: string, registryDir?: string): Promise<HibernationTarget | null> {
@@ -32961,8 +32939,8 @@ async function main(): Promise<void> {
         recentSessionInjections.delete(convId);
       }
 
-      publishHookStatus(syncService, convId, sessionId, data, statusChanged, !!modeChanged, settleKindChanged);
-      if (statusChanged || modeChanged || settleKindChanged) {
+      const taken = publishHookStatus(syncService, convId, sessionId, data, statusChanged, !!modeChanged, settleKindChanged);
+      if (taken && (statusChanged || modeChanged || settleKindChanged)) {
         log(`Hook status: ${data.status}${data.permission_mode ? ` mode=${data.permission_mode}` : ''} for session ${sessionId.slice(0, 8)}`);
       }
 
