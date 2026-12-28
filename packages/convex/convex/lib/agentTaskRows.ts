@@ -7,15 +7,18 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
+import { ARMED_TRIGGER_STATUSES } from "@codecast/shared/contracts/armedTrigger";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
-// Recompute conversations.armed_trigger_kind for one home from EVERY trigger
-// that injects into it (several can), and write it only when it changed — the
-// field is semantic, so each write is a sync-log action. Two functions write the
+// Recompute conversations.armed_trigger_kind for one home from every trigger
+// still armed on it (several can be), and write it only when it changed — the
+// field is semantic, so each write is a sync-log action. An ended trigger never
+// changes the answer, and a busy session keeps hundreds of them: reading those
+// too made cancels on it fail (ct-120513). Two functions write the
 // field: this one, when a trigger ends, weakens or is deleted, and
 // followArmedTrigger, when one trigger's own change settles the answer. Every
 // lifecycle transition below routes its patch through patchTask, which picks
@@ -25,7 +28,11 @@ export async function refreshArmedTriggerKind(
   ctx: TaskCtx,
   conversationId: Id<"conversations">,
 ): Promise<void> {
-  const kind = armedTriggerKindFor(await tasksOriginatedBy(ctx, conversationId));
+  const armed = await Promise.all(ARMED_TRIGGER_STATUSES.map((status) => ctx.db
+    .query("agent_tasks")
+    .withIndex("by_originating_conversation_status", (q: any) => q.eq("originating_conversation_id", conversationId).eq("status", status))
+    .collect()));
+  const kind = armedTriggerKindFor(armed.flat());
   const conv = await ctx.db.get(conversationId);
   if (!conv) return;
   if ((conv.armed_trigger_kind ?? "none") === kind) return;

@@ -143,6 +143,41 @@ describe("patchTask follows one trigger without reading its home's others", () =
   });
 });
 
+// ct-120513: a busy session keeps hundreds of ended triggers, and reading them on every cancel made cancels fail.
+test("ending or deleting a trigger reads only the triggers still armed on its home", async () => {
+  for (const end of ["cancel", "delete"]) {
+    const db = makeFakeDb({
+      conversations: [{ _id: CONV, user_id: "users_me", armed_trigger_kind: "standing" }],
+      agent_task_revisions: [],
+      agent_tasks: [
+        task({ _id: "agent_tasks_ends", schedule_type: "recurring" }),
+        task({ _id: "agent_tasks_waits" }),
+        task({ _id: "agent_tasks_runs", status: "running" }),
+        ...["completed", "failed", "cancelled", "paused"].flatMap((status) => [task({ status }), task({ status, schedule_type: "recurring" })]),
+      ],
+    });
+    const read: string[] = [];
+    const query = db.query.bind(db);
+    db.query = ((table: string) => {
+      const q = query(table);
+      if (table !== "agent_tasks") return q;
+      const withIndex = q.withIndex.bind(q);
+      q.withIndex = ((...args: any[]) => {
+        const r = (withIndex as any)(...args);
+        const collect = r.collect.bind(r);
+        r.collect = async () => { const rows = await collect(); read.push(...rows.map((t: any) => t._id)); return rows; };
+        return r;
+      }) as typeof q.withIndex;
+      return q;
+    }) as typeof db.query;
+    const row = await db.get("agent_tasks_ends");
+    if (end === "cancel") await patchTask({ db }, row, { status: "cancelled" });
+    else await deleteTaskCascade({ db }, row);
+    expect(read.sort()).toEqual(["agent_tasks_runs", "agent_tasks_waits"]);
+    expect((await db.get(CONV)).armed_trigger_kind).toBe("once");
+  }
+});
+
 describe("pinCapExceeded", () => {
   const ME = "users_me";
   const pins = (n: number) => Array.from({ length: n }, (_, i) => ({ _id: `conversations_${i}`, user_id: ME, inbox_pinned_at: 1000 + i }));

@@ -227,6 +227,8 @@ export const agentTaskTables = {
     // different account (a remote daemon's bot login) owns the trigger row.
     .index("by_created_by_conversation", ["created_by_conversation_id"])
     .index("by_originating_conversation", ["originating_conversation_id"])
+    // A session's armed triggers, without the hundreds that have ended (lib/agentTaskRows.refreshArmedTriggerKind).
+    .index("by_originating_conversation_status", ["originating_conversation_id", "status"])
     .index("by_project", ["project_id"]),
 
   // Version history + audit log for trigger edits. One row per edit — both
