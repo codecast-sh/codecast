@@ -173,7 +173,7 @@ function readProcesses(command: string[]): string[] | null {
 }
 
 /** No process of anybody's has its folder, program, an open file or a loaded file in the copy. */
-export function requireNothingOpen(tree: string): void {
+function requireNothingOpen(tree: string): void {
   const read = (how: string[]) => {
     const links = readProcesses([...how, "find", "/proc", "-mindepth", "2", "-maxdepth", "3", "-regextype", "posix-extended", "(", "-regex", "/proc/[0-9]+/(cwd|root|exe)", "-o", "-regex", "/proc/[0-9]+/fd/[0-9]+", ")", "-printf", "%l\\n"]);
     const maps = links && readProcesses([...how, "sh", "-c", 'grep -hoF -- "$1" /proc/[0-9]*/maps', "sh", tree]);

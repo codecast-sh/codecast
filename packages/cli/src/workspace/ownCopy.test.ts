@@ -6,8 +6,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
+import { fakeSudo } from "../test-helpers/fakeSudo";
 import { listKept } from "../worktreeArchive";
-import { KEPT_COPY_REF_PREFIX, markOwnCopy, noteOwnCommits, removeOwnCopy, requireNothingOpen } from "./ownCopy";
+import { KEPT_COPY_REF_PREFIX, markOwnCopy, noteOwnCommits, removeOwnCopy } from "./ownCopy";
 
 const LINUX_B = "39fb0c61ff273cac";
 const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -211,24 +212,33 @@ describe("a run's own copy stays", () => {
   });
 });
 
-// Reading every process takes root or a machine with nobody else's; where neither is so, the copy stays, which is the first test's claim.
-const readable = (() => { if (process.platform !== "linux") return false; try { requireNothingOpen("/nowhere/at/all"); return true; } catch { return false; } })();
-test("processes that cannot be read keep the copy", () => {
-  if (readable) return;
-  expect(() => requireNothingOpen("/nowhere/at/all")).toThrow(/cannot|failed|gave no answer/);
-});
-describe.skipIf(!readable)("a process keeps the copy", () => {
-  for (const how of ["its folder", "an open file"]) {
+describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => {
+  const as = (sudo: string) => { saved.PATH = process.env.PATH; process.env.PATH = sudo; };
+  for (const how of ["its folder", "an open file", "a loaded file"]) {
     test(how, async () => {
       const c = setup();
-      const inTree = how === "its folder";
-      const fd = inTree ? undefined : fs.openSync(path.join(c.tree, "a.txt"), "r");
-      const p = spawn("sleep", ["60"], { cwd: inTree ? c.tree : "/", stdio: [fd ?? "ignore", "ignore", "ignore"] });
-      if (fd !== undefined) fs.closeSync(fd);
-      const act = () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B });
+      as(fakeSudo(root));
+      const at = path.join(c.tree, "a.txt");
+      const p = how === "a loaded file"
+        ? spawn(process.execPath, ["-e", `const m = Bun.mmap(${JSON.stringify(at)}); console.log(m.length); setTimeout(() => console.log(m[0]), 60_000)`], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] })
+        : how === "its folder" ? spawn("sleep", ["60"], { cwd: c.tree, stdio: "ignore" })
+          : spawn("bash", ["-c", 'exec 5< "$1"; echo open; exec sleep 60 > /dev/null', "bash", at], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] });
       const ended = new Promise((done) => p.on("exit", done));
+      if (p.stdout) await new Promise((done) => p.stdout!.once("data", done));
+      const act = () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B });
       try { expectStays(c, "a process has it open", act); } finally { p.kill(); await ended; }
-      expect(act().removed).toBe(true);
-    });
+      expect(act()).toMatchObject({ removed: true });
+    }, 30_000);
   }
+
+  // Root reads them all without sudo, so there is nothing to refuse.
+  test.skipIf(process.getuid?.() === 0)("processes only root can read, where sudo refuses", () => {
+    const c = setup();
+    as(fakeSudo(root, true));
+    // Holds on a machine where some process is not this user's, as init is everywhere but in a bare container.
+    let mine = true;
+    try { fs.readlinkSync("/proc/1/cwd"); } catch { mine = false; }
+    if (mine) return;
+    expectStays(c, "the processes of this machine cannot all be read", () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B }));
+  });
 });

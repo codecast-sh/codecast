@@ -9,8 +9,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
+import { fakeSudo } from "../test-helpers/fakeSudo";
 import { pollUntil } from "../test-helpers/pollUntil";
-import { requireNothingOpen } from "../workspace/ownCopy";
 import { expandScriptVars } from "./commandStation";
 
 const SCRIPT = fs.readFileSync(path.join(import.meta.dir, "../../../../.codecast/flows/change/local_ci.sh"), "utf-8");
@@ -400,7 +400,7 @@ describe("Local CI station: the change on top of the newest main", () => {
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
     const isMachine = (id: string) => fs.writeFileSync(path.join(home, ".codecast/.device_binding.json"), JSON.stringify({ hw: fs.readFileSync("/etc/machine-id", "utf-8").trim(), id }));
-    return { s, onMain, isMachine, env: { ...github.env, HOME: home } };
+    return { s, onMain, isMachine, env: { ...github.env, HOME: home, PATH: `${s.bin}:${fakeSudo(root)}` } };
   };
   const keptNames = (repo: string) => git(repo, "for-each-ref", "--format=%(refname)", "refs/codecast/kept/").split("\n").filter(Boolean);
 
@@ -415,8 +415,8 @@ describe("Local CI station: the change on top of the newest main", () => {
     expect(inTree(runStation(s, {}, held("local-ci-change", env)))).toBe("local-ci-change");
   }, 60_000);
 
-  const canRead = (() => { if (process.platform !== "linux" || !fs.existsSync("/etc/machine-id")) return false; try { requireNothingOpen("/nowhere/at/all"); return true; } catch { return false; } })();
-  test.skipIf(!canRead)("on the held machine that may, each round removes its own copy and names the commit it tested", () => {
+  const onLinux = process.platform === "linux" && fs.existsSync("/etc/machine-id");
+  test.skipIf(!onLinux)("on the held machine that may, each round removes its own copy and names the commit it tested", () => {
     const { s, env, onMain, isMachine } = withRule();
     isMachine("39fb0c61ff273cac");
     for (const round of [1, 2]) {
@@ -434,7 +434,7 @@ describe("Local CI station: the change on top of the newest main", () => {
     expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
   }, 60_000);
 
-  test.skipIf(!canRead)("on that machine a copy refused for another reason than the hold stays", () => {
+  test.skipIf(!onLinux)("on that machine a copy refused for another reason than the hold stays", () => {
     const { s, env, isMachine } = withRule();
     isMachine("39fb0c61ff273cac");
     const r = runStation(s, {}, { ...env, FAKE_HELD: "1", HELD_AS: "a run still uses local-ci-change" });
