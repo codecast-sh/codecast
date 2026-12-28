@@ -5,11 +5,13 @@
 // yet still names the session. A process's exec environment never changes,
 // so each one is read once per process generation.
 import fs from "node:fs";
+import path from "node:path";
 import { darwinExecStrings, darwinProcess, darwinProgram } from "./darwinProcess.js";
 import { AGENT_START_JITTER_MS, type ProcessInfo } from "./resourceMonitor.js";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { execFileAsync } from "./proc.js";
 import { noTerminal } from "./psTerminal.js";
+import { tmuxSocketDir } from "./tmuxRoute.js";
 
 /** The variables that name the session a process works for (sessionIdFromEnv reads them). */
 export const SESSION_ENV_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"];
@@ -52,15 +54,38 @@ export function pickEnv(strings: Iterable<string>): Env {
   return out;
 }
 
-function readEnv(pid: number): Env | null {
+function readEnvStrings(pid: number): string[] | null {
   try {
-    if (process.platform === "linux") return pickEnv(fs.readFileSync(`/proc/${pid}/environ`, "latin1").split("\0"));
-    if (process.platform === "darwin") {
-      const exec = darwinExecStrings(pid);
-      return exec ? pickEnv(exec.env) : null;
-    }
+    if (process.platform === "linux") return fs.readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
+    if (process.platform === "darwin") return darwinExecStrings(pid)?.env ?? null;
   } catch {}
   return null;
+}
+
+function readEnv(pid: number): Env | null {
+  const strings = readEnvStrings(pid);
+  return strings && pickEnv(strings);
+}
+
+/**
+ * Whether the environment a tmux server was started with puts it on the default
+ * socket tmux answers from under `env`. tmux takes the socket TMUX names, else
+ * `default` under TMUX_TMPDIR, else under /tmp. False whenever that cannot be
+ * shown: a kill rests on it. An environment without PATH was hidden by the
+ * kernel or overwritten, and a socket directory that is gone names nothing.
+ */
+export function onDefaultTmuxSocket(pid: number, env: NodeJS.ProcessEnv = process.env, read: (pid: number) => string[] | null = readEnvStrings): boolean {
+  const strings = read(pid);
+  const value = (key: string) => strings?.find((s) => s.startsWith(`${key}=`))?.slice(key.length + 1);
+  if (!value("PATH")) return false;
+  const socket = value("TMUX")?.split(",")[0] || path.join(tmuxSocketDir({ TMUX_TMPDIR: value("TMUX_TMPDIR") }), "default");
+  if (!path.isAbsolute(socket)) return false;
+  try {
+    const real = (p: string) => path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
+    return real(socket) === real(path.join(tmuxSocketDir(env), "default"));
+  } catch {
+    return false;
+  }
 }
 
 /**
