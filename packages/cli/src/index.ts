@@ -4714,7 +4714,7 @@ accountsCmd
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
-        subNote
+        subNote + (await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)
       );
       return;
     }
@@ -4748,7 +4748,7 @@ accountsCmd
       ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not continued — add --include-subagents to continue them)`
       : "";
     if (count === 0) {
-      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${c.reset}`);
+      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${(await import("./triggerAgentCli.js")).leftPinnedNote(probe.left_pinned)}${c.reset}`);
       return;
     }
     if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
@@ -4759,7 +4759,7 @@ accountsCmd
     const restartNote = (result.restarted ?? 0) > 0
       ? ` (${result.restarted} restarted first so they run on the current account)`
       : "";
-    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}`);
+    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}${(await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)}`);
   });
 
 // The active account's usage windows, from the daemon's cache (no provider
@@ -16046,7 +16046,9 @@ withMessageEventOptions(trigger.command("add"))
   .option("--project <ref>", "A codecast project this trigger feeds (short id, id or title substring): each run is a turn in the project's main session, found at the firing, and pausing the project pauses it. With --spawn, runs start fresh sessions instead. A path here is read as --project-path")
   .option("--project-path <path>", "Project path for agent cwd")
   .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline, and happen in that machine's copy of this folder unless --project-path names one")
-  .option("--agent <type>", "Agent type: claude (default) or codex", "claude")
+  .option("--agent <type>", `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`)
+  .option("--account <name>", "Run on this saved Claude account (cast accounts ls), claude only. A machine that no longer has it fails the run on the trigger's log. A run never starts on another account")
+  .option("--profile <id>", "Run under this Claude provider profile, claude only. Same rule as --account: a profile the machine lacks fails the run")
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
@@ -16097,6 +16099,7 @@ Examples:
       process.exit(1);
     }
     const precheckMode = options.precheckMode !== undefined ? parsePrecheckMode(options.precheckMode) : undefined;
+    const agentType = await (await import("./triggerAgentCli.js")).triggerAgentOrExit(options);
     if (options.precheck && options.on) {
       console.error("--precheck gates scheduled runs (--in, --every); an --on trigger fires on its event and never runs it. Drop one of them.");
       process.exit(1);
@@ -16286,7 +16289,9 @@ Examples:
           created_by_session_ref: parentRef,
           target_conversation_id,
           project_path: projectPath,
-          agent_type: options.agent,
+          agent_type: agentType,
+          cc_account: options.account || undefined,
+          claude_profile: options.profile || undefined,
           model: options.model,
           agent_definition: options.as || undefined,
           // Bind the task to one machine: only that device's scheduler
@@ -16349,9 +16354,9 @@ function triggerScheduleText(t: any): string {
 }
 
 /** Where a trigger's runs go: into its bound session, or a fresh agent on its model. */
-function triggerRunsIn(t: any): string {
+async function triggerRunsIn(t: any): Promise<string> {
   if (t.project_id && !t.project_spawn) return "project main session";
-  return t.originating_conversation_id ? "inline" : `${t.agent_type || "claude"}/${t.model || "default"}`;
+  return t.originating_conversation_id ? "inline" : (await import("@codecast/shared/contracts/triggerAgent")).triggerAgentLabel(t);
 }
 
 trigger
@@ -16425,7 +16430,7 @@ trigger
         const statusStr = `${color}${t.status.padEnd(10)}${c.reset}`;
         // Prefer the haiku-distilled name (display_title, generated
         // server-side): the stored title is usually prompt.slice(0,60).
-        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(triggerScheduleText(t))}  ${fmt.muted(triggerRunsIn(t))}`);
+        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(triggerScheduleText(t))}  ${fmt.muted(await triggerRunsIn(t))}`);
         if (!options.long) continue;
         if (t.display_summary) console.log(`            ${fmt.muted(t.display_summary.slice(0, 100))}`);
         if (t.last_run_summary) console.log(`            ${fmt.muted(`last: ${t.last_run_summary.slice(0, 80)}`)}`);
@@ -16463,7 +16468,7 @@ trigger
       ? `into ${String(t.originating_conversation_id).slice(0, 7)}${t.originating_conversation_title ? ` (${t.originating_conversation_title})` : ""}`
       : t.project_id && !t.project_spawn
         ? "into the project's main session"
-        : `a fresh ${triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
+        : `a fresh ${await triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
     if (t.watch) console.log(`  ${fmt.muted("watch")}     ${t.watch_alert_id ? "overdue" : "on"}`);
@@ -16608,7 +16613,9 @@ withMessageEventOptions(trigger.command("update"))
   .option("--project-path <path>", "Project path for agent cwd")
   .addOption(new Option("--project <path>").hideHelp())
   .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, in that machine's copy of the folder, with the same id and history")
-  .option("--agent <type>", "Agent type: claude or codex")
+  .option("--agent <type>", `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`)
+  .option("--account <name>", "Run on this saved Claude account (claude only); \"\" removes the pin. A run already started keeps the pin it began with")
+  .option("--profile <id>", "Run under this Claude provider profile (claude only); \"\" removes the pin. A run already started keeps the pin it began with")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
   .option("--watch", "Keep a recurring precheck running under heavy load and alert the owner when more than three intervals overdue.")
@@ -16688,7 +16695,11 @@ withMessageEventOptions(trigger.command("update"))
     if (options.safe) body.mode = "propose";
     else if (options.mode !== undefined) body.mode = options.mode;
     if ((options.projectPath ?? options.project) !== undefined) body.project_path = options.projectPath ?? options.project;
-    if (options.agent !== undefined) body.agent_type = options.agent;
+    // The same check as `cast trigger add`, so an edit cannot save what an add would refuse.
+    const agentType = await (await import("./triggerAgentCli.js")).triggerAgentOrExit({ ...options, safe: body.mode === "propose" });
+    if (options.agent !== undefined) body.agent_type = agentType ?? options.agent;
+    if (options.account !== undefined) body.cc_account = options.account;
+    if (options.profile !== undefined) body.claude_profile = options.profile;
     if (options.model !== undefined) body.model = options.model;
     if (options.maxRuntime !== undefined) body.max_runtime_ms = parseDurationFlag("--max-runtime", options.maxRuntime);
     if (options.watch !== undefined) body.watch = options.watch;
@@ -16725,7 +16736,7 @@ withMessageEventOptions(trigger.command("update"))
     }
 
     if (Object.keys(body).length === 1) {
-      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--watch/--no-watch/--for/--spawn/--parent/--thread/--wake.");
+      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--account/--profile/--model/--max-runtime/--precheck/--precheck-mode/--watch/--no-watch/--for/--spawn/--parent/--thread/--wake.");
       process.exit(1);
     }
 

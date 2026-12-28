@@ -38,20 +38,24 @@ export type ClaudeProfileLaunch = ClaudeProfileChoice & {
 };
 
 /** The conversation row fields a profile is read from. */
-export type ClaudeProfileRow = { claude_profile?: string | null; claude_profile_model?: string | null; profile_unknown?: string[] };
+export type ClaudeProfileRow = { cc_pin_fixed?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; profile_unknown?: string[] };
 
 /** The server calls this needs, as SyncService has them. */
 export type ClaudeProfileServer = ProfileServer<ClaudeProfileRow>;
 
 /** The message names the id and nothing about the machine. Terminal for a
- *  message being delivered: a retry finds the same missing profile. */
+ *  message being delivered: a retry finds the same missing profile. A trigger's pinned profile (`fixed`) is its owner's:
+ *  the message, which sessions and notices carry on to whoever reads them, names no id. `profileId` keeps it for the log. */
 export class ClaudeProfileUnavailableError extends UndeliverableMessageError {
-  constructor(profileId: string) {
+  constructor(readonly profileId: string, readonly fixed = false) {
     const named = isClaudeProviderProfileId(profileId) ? ` "${profileId}"` : "";
-    super(`Claude provider profile${named} is not on this machine. Restore it, or start a new session.`);
+    super(fixed ? FIXED_PROFILE_GONE : `Claude provider profile${named} is not on this machine. Restore it, or start a new session.`);
     this.name = "ClaudeProfileUnavailableError";
   }
 }
+
+/** What a session says when the profile its trigger pinned is not on this machine: no id, which is the trigger owner's business. */
+export const FIXED_PROFILE_GONE = "The profile this trigger is pinned to is not on this machine. Restore it, or change the trigger's profile";
 
 /** The server could not say whether the conversation has a profile, and this
  *  machine has no record of it. Not terminal for a message (it stays queued and
@@ -78,6 +82,9 @@ const answers = createProfileAnswers<ClaudeProfileRow>({
   lookupError: () => new ClaudeProfileLookupError(),
 });
 const recordAnswer = answers.record;
+
+/** The profile a trigger's run was registered on, for the day the server cannot be read (a pinned run is never moved to another login). */
+export const rememberClaudeProfile = (conversationId: string, choice: ClaudeProfileChoice): void => recordAnswer(null, conversationId, choice);
 
 /** The profile a conversation runs under, or null. The server row is the
  *  record: it is read (strictly) at every launch, and each answer it gives is
@@ -155,8 +162,14 @@ export async function resolveClaudeProfile(
   try {
     return await findClaudeProfile(choice);
   } catch (err) {
-    if (conversationId && err instanceof ClaudeProfileUnavailableError) await server?.setSessionError?.(conversationId, err.message);
-    throw err;
+    if (!(err instanceof ClaudeProfileUnavailableError)) throw err;
+    // The session is read by whoever may open it, and a trigger's profile is its owner's: the id stays out of what it says,
+    // and out of the error every caller passes on. The row says whether the pin is fixed, read here when the caller has none
+    // (a message to a dead session, a resume, a transcript write), and a row that cannot be read is taken as fixed.
+    const fixed = (known ?? (conversationId ? await server?.getProjectInfo?.(conversationId, { strict: true }).catch(() => ({ cc_pin_fixed: true } as ClaudeProfileRow)) : null))?.cc_pin_fixed === true;
+    const said = fixed ? new ClaudeProfileUnavailableError(err.profileId, true) : err;
+    if (conversationId) await server?.setSessionError?.(conversationId, said.message);
+    throw said;
   }
 }
 
@@ -208,7 +221,7 @@ export async function claudeProfileProjectsDir(server: ClaudeProfileServer, conv
  *  session already says why), anything else still throws. */
 export function claudeProfileRefused(err: unknown, log: (line: string) => void): false {
   if (!(err instanceof ClaudeProfileUnavailableError)) throw err;
-  log(`Not resuming: ${err.message}`);
+  log(`Not resuming: ${err.message}${err.fixed ? ` (profile "${err.profileId}")` : ""}`); // the id is the owner's: here it stays on this machine
   return false;
 }
 

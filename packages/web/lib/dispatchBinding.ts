@@ -151,6 +151,8 @@ const CALLER_REPORTED_ACTIONS = new Set([
   "removeCallGuest",
   // The meeting link field takes its stub back, puts the link back and says the server's words (calls MeetingBotField).
   "sendMeetingBot",
+  // The trigger form stays open with the server's reason in it (app/triggers/page).
+  "editTriggerChecked",
   // Re-ask: the button reads "Re-ask refused" with the server's words on hover (components/line/widgets/ReaskRun).
   "reaskDecision",
   "trialReask",

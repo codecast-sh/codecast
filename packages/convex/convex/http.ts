@@ -49,6 +49,7 @@ import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
 import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
+import { updateStatusArg } from "./lib/deviceUpdate";
 import { recordHeartbeat } from "./lib/recordHeartbeat";
 import {
   serve as repoPublicServe,
@@ -2428,13 +2429,8 @@ http.route({
         update_checked_for: typeof update_checked_for === "number" ? update_checked_for : undefined,
         can_self_update: typeof can_self_update === "boolean" ? can_self_update : undefined,
         distribution: ["installer", "brew", "npm", "source"].includes(distribution) ? distribution : undefined,
-        update_status: update_status && (update_status.state === "installing" || update_status.state === "failed")
-          ? {
-              state: update_status.state,
-              error: typeof update_status.error === "string" ? update_status.error.slice(-500) : undefined,
-              at: typeof update_status.at === "number" ? update_status.at : undefined,
-            }
-          : undefined,
+        update_status: updateStatusArg(update_status),
+        run_pins: body.run_pins === true ? true : undefined,
         team_host: team_host && typeof team_host.key === "string" && typeof team_host.linux_user === "string"
           ? { key: team_host.key, linux_user: team_host.linux_user }
           : undefined,

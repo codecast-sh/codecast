@@ -7,7 +7,7 @@ const CONV = "conversations_profiled";
 const PARKED_AT = 1_700_000_000_000;
 
 // A brief is the rung after a recent rebuild.
-function seed(devices: Record<string, unknown>[], mode: "rebuild" | "brief") {
+function seed(devices: Record<string, unknown>[], mode: "rebuild" | "brief", extra: Record<string, unknown> = {}) {
   return makeFakeDb({
     conversations: [{
       _id: CONV,
@@ -27,6 +27,7 @@ function seed(devices: Record<string, unknown>[], mode: "rebuild" | "brief") {
       pending_api_error_kind: "context",
       pending_api_error_at: PARKED_AT,
       ...(mode === "brief" ? { context_recovered_at: Date.now() - 60_000, context_recovery_mode: "rebuild" } : {}),
+      ...extra,
     }],
     messages: [],
     pending_messages: [],
@@ -68,4 +69,12 @@ describe("context recovery of a Claude provider profile session", () => {
       expect((await db.query("daemon_commands").collect()).length).toBeGreaterThan(0);
     });
   }
+
+  test("a trigger's pinned profile that the machine lacks is refused on the session without its id, which the session's readers do not own", async () => {
+    const db = seed([laptop([])], "rebuild", { cc_pin_fixed: true });
+    expect(await apply(db, "rebuild")).toEqual({ recovered: false });
+    const said = ((await db.get(CONV as any)) as any).session_error;
+    expect(said).toContain("The profile this trigger is pinned to");
+    expect(said).not.toContain("claude-go");
+  });
 });

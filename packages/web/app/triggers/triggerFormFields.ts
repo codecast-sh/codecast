@@ -6,14 +6,15 @@
 // trigger runs is for the account that runs it alone (convex agentTasks
 // assertMayRewrite), so a teammate's save was refused for a field never touched.
 import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
+import { triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
 
-export type TriggerRunValues = { prompt: string; title: string; mode: "propose" | "apply"; agent: "claude" | "codex"; project: string };
+export type TriggerRunValues = { prompt: string; title: string; mode: "propose" | "apply"; agent: string; project: string };
 
 /** A stored trigger as the form shows it: the starting values an edit is
  *  compared against. A new trigger starts in apply mode on claude. */
 export function runValuesOf(t: { prompt?: string; title?: string; mode?: string; agent_type?: string; project_path?: string } | undefined): TriggerRunValues {
   if (!t) return { prompt: "", title: "", mode: "apply", agent: "claude", project: "" };
-  return { prompt: t.prompt ?? "", title: t.title ?? "", mode: t.mode === "apply" ? "apply" : "propose", agent: t.agent_type === "codex" ? "codex" : "claude", project: t.project_path ?? "" };
+  return { prompt: t.prompt ?? "", title: t.title ?? "", mode: t.mode === "apply" ? "apply" : "propose", agent: triggerClientOf(t.agent_type) ?? "claude", project: t.project_path ?? "" };
 }
 
 export function triggerFormFields(init: TriggerRunValues, now: TriggerRunValues, opts: { isEdit: boolean; hosted: boolean }): Record<string, any> {
