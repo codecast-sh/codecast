@@ -34,6 +34,25 @@ describe("dormantWakeLabel", () => {
 });
 
 describe("sessionTriggerRows", () => {
+  test("indexes a roster once and preserves order without duplicate matches", () => {
+    let reads = 0;
+    const tasks = [
+      task({ _id: "spawn" }),
+      task({ _id: "both", originating_conversation_id: "s1", created_by_conversation_id: "s1" }),
+      task({ _id: "other", originating_conversation_id: "s2" }),
+    ];
+    const rows = tasks.map((value) => ({ get task() { reads++; return value; }, unread: false })) as TriggerRow[];
+    for (let i = 0; i < 20; i++) {
+      const selected = sessionTriggerRows(rows, { _id: "s1", agent_task_id: "spawn" } as never);
+      expect(selected).toEqual([rows[0], rows[1]]);
+      selected.pop();
+    }
+    expect(reads).toBeLessThanOrEqual(3);
+    const moved = [{ task: { ...tasks[0], originating_conversation_id: "s2" }, unread: false }];
+    expect(sessionTriggerRows(moved as TriggerRow[], { _id: "s1" } as never)).toEqual([]);
+    expect(sessionTriggerRows(moved as TriggerRow[], { _id: "s2" } as never)).toEqual(moved);
+  });
+
   test("keeps the rows the session originates, created, or was spawned by", () => {
     const rows = [
       { task: task({ _id: "a", originating_conversation_id: "s1" }), unread: false },

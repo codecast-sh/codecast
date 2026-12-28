@@ -8,7 +8,10 @@ import { machineChipKey, workProjectChipKey, workspaceChipKeyOf } from "./workPr
 export function getProjectName(gitRoot?: string, projectPath?: string): string {
   const path = gitRoot || projectPath;
   if (!path) return "unknown";
-  return path.split("/").filter(Boolean).pop() || "unknown";
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  if (end === 0) return "unknown";
+  return path.slice(path.lastIndexOf("/", end - 1) + 1, end);
 }
 
 // Label/project view counts over the panel's "active" sessions. ONE source for
