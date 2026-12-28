@@ -9,7 +9,8 @@ import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { drainStartQueue, enqueueStartSession, startQueuedOn } from "./lib/startQueue";
-import { drainFleet } from "./subagentFleet";
+import { admitSubagent, drainFleet } from "./subagentFleet";
+import { internal } from "./_generated/api";
 import { unplacedRunMachine } from "./workflow_runs";
 import { queueTrialRun } from "./lineTrial";
 import { lineHeld, slotRuns } from "./lib/linePlacement";
@@ -565,8 +566,10 @@ describe("after a refusal nothing is left to start the session another way", () 
     });
     await t.run(async (ctx: any) => { await drainFleet(ctx, user); });
     const row = await t.run((ctx: any) => ctx.db.get(refused));
-    expect(row.session_error).toMatch(/reserved for its records.*Its first message was not sent: do the thing/s);
-    expect((await pendingOf(t, refused)).filter((m: any) => m.status === "pending")).toEqual([]);
+    expect(row.session_error).toMatch(/reserved for its records/);
+    expect(row.session_error).not.toMatch(/do the thing/);
+    expect((await pendingOf(t, refused)).map((m: any) => [m.content, m.status])).toEqual([["do the thing", "undeliverable"]]);
+    expect(row.has_pending_messages).toBeFalsy();
     expect(await t.run(async (ctx: any) => (await ctx.db.query("subagent_slots").collect()).map((r: any) => String(r.conversation_id)))).toEqual([String(next)]);
     expect((await starts()).slice(before)).toEqual(["lap"]);
   });
@@ -577,10 +580,12 @@ describe("after a refusal nothing is left to start the session another way", () 
     await t.run(async (ctx: any) => {
       await ctx.db.patch(id, { owner_device_id: undefined, start_queue_key: 1, start_queue: { at: 1, rank: 0, device: "rec", start: { agentType: "claude", projectPath: PATH, targetDeviceId: "rec" } } });
       await ctx.db.insert("pending_messages", { conversation_id: id, from_user_id: user, content: "the brief", status: "pending", created_at: 1, retry_count: 0 } as any);
+      await ctx.db.patch(id, { has_pending_messages: true });
     });
     await t.run(async (ctx: any) => { await drainStartQueue(ctx, user); });
     const pending = await pendingOf(t, id);
     expect(pending.map((m: any) => [m.content, m.status])).toEqual([["the brief", "undeliverable"]]);
+    expect((await t.run((ctx: any) => ctx.db.get(id))).has_pending_messages).toBe(false);
   });
 });
 
@@ -599,4 +604,70 @@ test("a --spawn trigger's last summary survives its refusals and reaches its nex
   const run = await claim();
   expect(run).toMatchObject({ status: "running", last_run_summary: "found two things" });
   expect(await summary()).toBe("found two things");
+});
+
+describe("the last review points", () => {
+  test("a purpose with a line break still makes a one-line refusal, so a repeated claim changes nothing", async () => {
+    const { t, user, livingOn, reserve } = await setup();
+    await reserve("rec", "records\nuntil the review\tends");
+    const elsewhere = await livingOn("lap");
+    const task = await t.run((ctx: any) => ctx.db.insert("agent_tasks", { user_id: user, title: "a check", prompt: "look", schedule_type: "recurring", mode: "apply", status: "scheduled", retry_count: 0, run_count: 1, created_at: 1, run_at: 1, created_device_id: "rec", created_by_conversation_id: elsewhere, last_run_summary: "earlier" } as any));
+    const claim = () => t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: task, daemon_id: "d1" });
+    const summary = async () => (await t.run((ctx: any) => ctx.db.get(task))).last_run_summary;
+    await claim();
+    const once = await summary();
+    expect(once).toBe("Not started: rec is reserved for its records (records until the review ends) and takes no new work. Choose another machine with --device <another machine>.\nearlier");
+    await claim();
+    expect(await summary()).toBe(once);
+  });
+
+  test("thirty workers waiting for a records machine are turned away in one drain, the open one behind them starts, and the rest of the mutation stands", async () => {
+    const { t, user, livingOn, starts } = await setup();
+    const parent = await livingOn("lap");
+    const other = await livingOn("lap");
+    const waiting: any[] = [];
+    for (let i = 0; i < 30; i++) waiting.push(await livingOn("lap"));
+    const open = await livingOn("lap");
+    const before = (await starts()).length;
+    await t.run(async (ctx: any) => {
+      for (const [n, id] of waiting.entries()) await ctx.db.patch(id, { owner_device_id: undefined, parent_conversation_id: parent, subagent_slot: "queued", subagent_slot_at: n + 1, subagent_caps: { per_session: 1 }, subagent_slot_device: "rec", subagent_queued_start: { agentType: "claude", projectPath: PATH, targetDeviceId: "rec", createdAt: n + 1, prompt: `brief ${n}` } });
+      await ctx.db.patch(open, { owner_device_id: undefined, parent_conversation_id: parent, subagent_slot: "queued", subagent_slot_at: 100, subagent_caps: { per_session: 1 }, subagent_slot_device: "lap", subagent_queued_start: { agentType: "claude", projectPath: PATH, targetDeviceId: "lap", createdAt: 100 } });
+    });
+    const started = await t.run(async (ctx: any) => {
+      await ctx.db.patch(other, { title: "settled" });
+      return drainFleet(ctx, user);
+    });
+    expect(started).toEqual([String(open)]);
+    const rows = await t.run(async (ctx: any) => Promise.all(waiting.map((id) => ctx.db.get(id))));
+    expect(rows.every((r: any) => /reserved for its records/.test(r.session_error) && r.subagent_slot === undefined)).toBe(true);
+    expect((await t.run((ctx: any) => ctx.db.get(other))).title).toBe("settled");
+    expect((await starts()).slice(before)).toEqual(["lap"]);
+    const kept = await t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.status === "undeliverable").length);
+    expect(kept).toBe(30);
+  });
+
+  test("a spawned worker refused there is reported neither started nor waiting", async () => {
+    const { t, user, livingOn } = await setup();
+    const id = await livingOn("lap");
+    await t.run((ctx: any) => ctx.db.patch(id, { owner_device_id: undefined }));
+    const out = await t.run((ctx: any) => admitSubagent(ctx, id, user, { device: "rec", caps: { per_session: 4, per_machine: 4 } as any, start: { agentType: "claude", projectPath: PATH, targetDeviceId: "rec", createdAt: 1 } as any }));
+    expect(out).toEqual({ queued: false });
+    expect((await t.run((ctx: any) => ctx.db.get(id))).session_error).toMatch(/reserved for its records/);
+  });
+
+  test("a session held for a cast machine that is reserved for its records keeps its waiting message on the row", async () => {
+    const { t, user, livingOn } = await setup();
+    const id = await livingOn("lap");
+    const machine = await t.run(async (ctx: any) => {
+      await ctx.db.patch(id, { owner_device_id: undefined, has_pending_messages: true });
+      await ctx.db.insert("pending_messages", { conversation_id: id, from_user_id: user, content: "start here", status: "pending", created_at: 1, retry_count: 0 } as any);
+      return ctx.db.insert("cast_machines", { user_id: user, region: "r", status: "ready", device_id: "rec", held_conversation_ids: [id], launch_attempts: 0, created_at: 1, updated_at: 1 } as any);
+    });
+    await t.mutation(internal.castMachines.startHeld, { machine_id: machine, tries: 0 } as any);
+    const row = await t.run((ctx: any) => ctx.db.get(id));
+    expect(row.session_error).toMatch(/reserved for its records/);
+    expect(row.has_pending_messages).toBe(false);
+    const msgs = await t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => String(m.conversation_id) === String(id)));
+    expect(msgs.map((m: any) => m.status)).toEqual(["undeliverable"]);
+  });
 });

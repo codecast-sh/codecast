@@ -16,7 +16,7 @@ import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
-import { RecordsRefusal, recordsRefusalOn, refuseNewWorkOn } from "./recordsMachine";
+import { keepRefusedWords, RecordsRefusal, recordsRefusalOn, refuseNewWorkOn } from "./recordsMachine";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -121,11 +121,7 @@ export async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: 
     await ctx.db.patch(conv._id, { session_error: err instanceof Error ? err.message : String(err), updated_at: now });
     // Out of the queue and owned by no machine, its waiting messages would be any machine's to claim, and a claim
     // starts the session: refused for a machine reserved for its records, they stay on the row, undeliverable.
-    if (err instanceof RecordsRefusal) {
-      for (const m of await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).collect()) {
-        await ctx.db.patch(m._id, { status: "undeliverable" });
-      }
-    }
+    if (err instanceof RecordsRefusal) await keepRefusedWords(ctx, conv._id);
     return null;
   }
   const m = device ? machines.find((x) => x.device.device_id === device) : undefined;

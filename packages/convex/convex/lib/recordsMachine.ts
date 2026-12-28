@@ -13,8 +13,10 @@ type DeviceRow = { device_id?: string; label?: string | null; reserved_for?: str
 /** Why `device` takes no new work, or null when it may. */
 export function recordsRefusal(device: DeviceRow): string | null {
   if (!device || !isRecordsReservation(device)) return null;
-  const name = device.label || device.device_id || "This machine";
-  return `${name} is reserved for its records (${device.reserved_for!.trim()}) and takes no new work. Choose another machine with --device <another machine>.`;
+  // One line, whatever the name and the purpose hold: a trigger's summary finds it again by that line (withoutRefusal).
+  const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+  const name = oneLine(device.label || device.device_id || "This machine");
+  return `${name} is reserved for its records (${oneLine(device.reserved_for!)}) and takes no new work. Choose another machine with --device <another machine>.`;
 }
 
 /** recordsRefusal for the machine `deviceId` of `userId`; null when it is not theirs or not known. */
@@ -60,4 +62,20 @@ export async function triggerRefusalOnRecords(ctx: Ctx, task: { user_id: Id<"use
   if (!refusal) return null;
   const session = task.created_by_conversation_id ? await ctx.db.get(task.created_by_conversation_id) : null;
   return session?.owner_device_id === task.created_device_id ? null : `Not started: ${refusal}`;
+}
+
+/**
+ * A start refused here leaves no message another machine could claim, which would start the session there instead:
+ * the row's waiting messages, and the first message the start would have sent (`first`), stay on the row as
+ * undeliverable, readable and retried only by a person. The row's pending flag is settled as its messages' own
+ * transitions settle it (clearHasPendingIfQuiet).
+ */
+export async function keepRefusedWords(ctx: Ctx, conversationId: Id<"conversations">, first?: { author: Id<"users">; content: string }): Promise<void> {
+  const waiting = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending")).collect();
+  for (const m of waiting) await ctx.db.patch(m._id, { status: "undeliverable" });
+  if (first?.content) {
+    await ctx.db.insert("pending_messages", { conversation_id: conversationId, from_user_id: first.author, content: first.content, status: "undeliverable", created_at: Date.now(), retry_count: 0 });
+  }
+  const { clearHasPendingIfQuiet } = await import("../pendingMessages");
+  await clearHasPendingIfQuiet(ctx, conversationId);
 }

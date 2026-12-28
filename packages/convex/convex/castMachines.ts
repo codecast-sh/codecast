@@ -12,6 +12,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
 // AWS before every launch or wake, AWS keys that can only touch instances
 // carrying CAST_MACHINE_TAG, and a model proxy (castMachineProxy) so our model
 // key never sits on a machine a person controls.
+import { keepRefusedWords } from "./lib/recordsMachine";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -74,10 +75,13 @@ export const CAST_MACHINE_HOME = "/home/ubuntu";
 
 async function startPiOn(ctx: { db: any }, userId: Id<"users">, conversationId: Id<"conversations">, deviceId: string) {
   await ctx.db.patch(conversationId, { project_path: CAST_MACHINE_HOME });
+  let refused = false;
   await enqueueStartSession(ctx, userId, {
     conversationId, agentType: "pi", projectPath: CAST_MACHINE_HOME, targetDeviceId: deviceId, callerUserId: userId, createdAt: Date.now(),
-    onRefusal: () => {},
+    onRefusal: () => { refused = true; },
   });
+  // Unowned, its waiting messages would be any open machine's to claim: they stay on the row (keepRefusedWords).
+  if (refused) await keepRefusedWords(ctx, conversationId);
 }
 
 /**
