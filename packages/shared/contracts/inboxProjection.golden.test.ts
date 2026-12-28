@@ -179,6 +179,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v50 (ct-117011): a session with no messages whose start was refused needs
   // input though its brief is queued (refused-start). No older fixture moved.
   50: "ae1823eb233b04c7",
+  // v51 (ct-120153): a subagent its parent's end released holds no nested seat
+  // once finished (finishedChild). No fixture row is released from a parent, so none moved.
+  51: "ae1823eb233b04c7",
 };
 
 type Expected = {
