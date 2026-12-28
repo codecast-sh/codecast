@@ -74,7 +74,7 @@ function cast(args: string[], stdin = "", env: Record<string, string> = {}): Pro
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(import.meta.dir, "../../cli/src/main.ts"), ...args], {
       cwd: home,
-      env: { PATH: process.env.PATH, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_NO_AUTOSTART: "1", NO_COLOR: "1", ...env } as unknown as NodeJS.ProcessEnv,
+      env: { PATH: process.env.PATH, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1", ...env } as unknown as NodeJS.ProcessEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     child.stdin.end(stdin);
