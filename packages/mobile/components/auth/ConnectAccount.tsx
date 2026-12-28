@@ -40,9 +40,10 @@ export function ConnectAccount() {
       placeholder: 'ABCDE23456',
       confirm: 'Connect',
       accepts: (text) => text.replace(/[^a-z0-9]/gi, '').length === 10,
+      input: 'capitals',
       onSubmit: (code) => void run(async () => {
         const result = await confirm({ email, code: code.trim() });
-        if (!result.connected) return askCode(email, result.error);
+        if (!result.connected) return askCode(email, `${result.error}\nSent to ${email}`);
         // The empty account is gone, and lib/auth signs the phone out of it.
         appAlert('Account connected', 'Sign in the same way once more to open it.');
       }),
@@ -53,6 +54,7 @@ export function ConnectAccount() {
       placeholder: 'you@example.com',
       confirm: 'Send code',
       accepts: (text) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text.trim()),
+      input: 'email',
       onSubmit: (email) => void run(async () => askCode((await request({ email })).sent_to)),
     });
 
