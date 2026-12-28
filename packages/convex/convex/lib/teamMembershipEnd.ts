@@ -114,6 +114,10 @@ export async function handOnEscalatedWaits(ctx: { db: any }, userId: Id<"users">
 }
 const ESCALATIONS_PER_LEAVE = 200;
 
+/** The secrets a team's admins reach, after someone became one, stopped being one or left: in pages, since a team can hold a thousand. */
+export const settleVaultRole = (ctx: { scheduler: any }, userId: Id<"users">, teamId: Id<"teams">, actor: Id<"users">, what: { was_admin: boolean; left: boolean }) =>
+  ctx.scheduler.runAfter(0, internal.vaultAccess.settleMember, { user_id: userId, team_id: teamId, actor, ...what, cursor: null });
+
 // End one user's membership in one team, and everything that rides on it:
 // the roster row, chat state (reads, follows, room seats, queued pushes), the
 // directory mappings that would keep stamping new conversations with the team,
@@ -148,7 +152,10 @@ export async function endMembership(
   if (rows.length && !opts.teamDeleted) {
     for (const m of await ctx.db.query("team_group_members").withIndex("by_team_user", (q: any) => q.eq("team_id", teamId).eq("user_id", userId)).collect()) await ctx.db.delete(m._id);
   }
-  if (vaultWork) await ctx.runMutation(internal.vaultAccess.afterLeave, { user_id: userId, team_id: teamId, snapshot: vault, actor });
+  if (vaultWork) {
+    await ctx.runMutation(internal.vaultAccess.afterLeave, { user_id: userId, team_id: teamId, snapshot: vault, actor });
+    await settleVaultRole(ctx, userId, teamId, actor, { was_admin: rows.some((r: any) => r.role === "admin"), left: true });
+  }
   if (rows.length) await scheduleSeatSync(ctx as any, teamId, "member_left");
   if (rows.length) {
     await recordAuthorityEvent(ctx, {

@@ -15,14 +15,17 @@ import { namerFor } from "./personNaming";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import {
   accessOf,
+  ADMINS_NAME,
+  adminsOnlyAccess,
   atLeast,
+  grantTo,
   hasManager,
   isRestricted,
   MAX_GRANTS,
   normalizeAccess,
   roleIn,
   ROLE_LABEL,
-  type GrantRole,
+  type AccessInput,
   type AccessSummary,
   type SecretAccess,
   type VaultRole,
@@ -67,7 +70,7 @@ export async function vaultAccessFor(ctx: Ctx, userId: Id<"users">): Promise<Vau
     roleOf: (row) => {
       if (row.workspace === personal) return "manage";
       const team = teamOf(row);
-      return team ? roleIn(row.access as SecretAccess | undefined, String(userId), team.groups) : "none";
+      return team ? roleIn(row.access as SecretAccess | undefined, String(userId), team.groups, team.admin) : "none";
     },
     isAdminOf: (row) => !!teamOf(row)?.admin,
     groupsOf: (row) => teamOf(row)?.groups ?? new Set(),
@@ -84,12 +87,10 @@ export async function groupPeople(ctx: Ctx, groupId: Id<"team_groups">): Promise
   return rows.map((r) => r.user_id);
 }
 
-/** Everyone in the team, by id. */
-async function teamPeople(ctx: Ctx, teamId: string): Promise<Id<"users">[]> {
+/** Everyone in the team, with their role in it. */
+async function teamRoster(ctx: Ctx, teamId: string): Promise<Doc<"team_memberships">[]> {
   const id = ctx.db.normalizeId("teams", teamId);
-  if (!id) return [];
-  const rows: Doc<"team_memberships">[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", id)).collect();
-  return rows.map((r) => r.user_id);
+  return id ? await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", id)).collect() : [];
 }
 
 /**
@@ -101,14 +102,17 @@ export async function peopleWith(ctx: Ctx, row: Pick<SecretRow, "workspace" | "a
   if (row.workspace.startsWith("user:")) return [row.workspace.slice(5) as Id<"users">];
   const teamId = teamOfWorkspace(row.workspace);
   if (!teamId) return [];
-  const members = await teamPeople(ctx, teamId);
+  const roster = await teamRoster(ctx, teamId);
+  const members = roster.map((r) => r.user_id);
   const access = accessOf(row as { access?: SecretAccess });
   if (atLeast(access.team, need)) return members;
   const out = new Set<string>();
   const memberSet = new Set(members.map(String));
   for (const g of access.grants) {
     if (!atLeast(g.role, need)) continue;
-    if (g.to.user) {
+    if (g.to.admins) {
+      for (const r of roster) if (r.role === "admin") out.add(String(r.user_id));
+    } else if (g.to.user) {
       if (memberSet.has(String(g.to.user))) out.add(String(g.to.user));
     } else if (g.to.group) {
       for (const u of await groupPeople(ctx, g.to.group as Id<"team_groups">)) if (memberSet.has(String(u))) out.add(String(u));
@@ -120,10 +124,8 @@ export async function peopleWith(ctx: Ctx, row: Pick<SecretRow, "workspace" | "a
 /** The team's admins: the managers of last resort. */
 export async function teamAdmins(ctx: Ctx, workspace: string): Promise<Id<"users">[]> {
   const teamId = teamOfWorkspace(workspace);
-  const id = teamId ? ctx.db.normalizeId("teams", teamId) : null;
-  if (!id) return [];
-  const rows: Doc<"team_memberships">[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", id)).collect();
-  return rows.filter((r) => r.role === "admin").map((r) => r.user_id);
+  if (!teamId) return [];
+  return (await teamRoster(ctx, teamId)).filter((r) => r.role === "admin").map((r) => r.user_id);
 }
 
 /** Whether the access leaves someone able to manage the row: a manage grant to an empty group manages nothing. */
@@ -142,7 +144,9 @@ export async function accessSummary(ctx: Ctx, row: Pick<SecretRow, "access">, na
   const access = accessOf(row as { access?: SecretAccess });
   const grants = [];
   for (const g of access.grants) {
-    if (g.to.group) {
+    if (g.to.admins) {
+      grants.push({ to: { admins: true as const }, role: g.role, name: ADMINS_NAME });
+    } else if (g.to.group) {
       const group: Doc<"team_groups"> | null = await ctx.db.get(g.to.group as Id<"team_groups">);
       if (!group) continue;
       grants.push({ to: { group: String(g.to.group) }, role: g.role, name: group.name, people: (await groupPeople(ctx, group._id)).length });
@@ -158,15 +162,15 @@ export { isRestricted };
 // ── Writing access ───────────────────────────────────────────────────────────
 
 
-/** Access as a client sends it: the team's role and grants by group or user id. */
+/** Access as a client sends it: the team's role and grants by group or user id, or to the admins. */
 export const accessInputValidator = v.object({
   team: v.union(v.literal("manage"), v.literal("use"), v.literal("none")),
   grants: v.array(v.object({
-    to: v.object({ group: v.optional(v.string()), user: v.optional(v.string()) }),
+    to: v.object({ group: v.optional(v.string()), user: v.optional(v.string()), admins: v.optional(v.literal(true)) }),
     role: v.union(v.literal("use"), v.literal("manage")),
   })),
 });
-export type AccessInput = { team: VaultRole; grants: { to: { group?: string; user?: string }; role: GrantRole }[] };
+export type { AccessInput };
 
 type StoredAccess = NonNullable<SecretRow["access"]>;
 
@@ -187,11 +191,15 @@ export async function accessForWrite(
 ): Promise<{ access: StoredAccess } | { error: string }> {
   const teamId = teamOfWorkspace(workspace);
   if (!teamId) return { error: "A personal secret is yours alone: access applies to a team's secrets" };
-  const members = new Set((await teamPeople(ctx, teamId)).map(String));
+  const roster = await teamRoster(ctx, teamId);
+  const members = new Set(roster.map((r) => String(r.user_id)));
+  const isAdmin = (id: Id<"users">) => roster.some((r) => r.role === "admin" && String(r.user_id) === String(id));
   const grants: StoredAccess["grants"] = [];
   for (const g of input.grants) {
-    if (!!g.to.group === !!g.to.user) return { error: "Each grant names one group or one person" };
-    if (g.to.group) {
+    if ([g.to.group, g.to.user, g.to.admins].filter(Boolean).length !== 1) return { error: "Each grant names one group, one person or the admins" };
+    if (g.to.admins) {
+      grants.push({ to: { admins: true }, role: g.role, by, at: now });
+    } else if (g.to.group) {
       const id = ctx.db.normalizeId("team_groups", g.to.group);
       const group: Doc<"team_groups"> | null = id ? await ctx.db.get(id) : null;
       if (!group || String(group.team_id) !== teamId) return { error: "That group is not in this secret's team: pick one from its Access list" };
@@ -204,14 +212,22 @@ export async function accessForWrite(
   }
   if (grants.length > MAX_GRANTS) return { error: `A secret holds at most ${MAX_GRANTS} grants: grant a group instead` };
   let access = normalizeAccess({ team: input.team, grants: grants as any }) as unknown as StoredAccess;
-  if (keep && !atLeast(roleIn(access as any, String(keep), await groupIdsOf(ctx, teamId, keep)), "manage")) {
+  if (keep && !atLeast(roleIn(access as any, String(keep), await groupIdsOf(ctx, teamId, keep), isAdmin(keep)), "manage")) {
     access = normalizeAccess({ team: access.team, grants: [...access.grants, { to: { user: keep }, role: "manage", by, at: now }] as any }) as unknown as StoredAccess;
   }
   // A fill never locks out the person who asked for it, while they are still in the team.
-  if (keepUse && members.has(String(keepUse)) && !atLeast(roleIn(access as any, String(keepUse), await groupIdsOf(ctx, teamId, keepUse)), "use")) {
+  if (keepUse && members.has(String(keepUse)) && !atLeast(roleIn(access as any, String(keepUse), await groupIdsOf(ctx, teamId, keepUse), isAdmin(keepUse)), "use")) {
     access = normalizeAccess({ team: access.team, grants: [...access.grants, { to: { user: keepUse }, role: "use", by, at: now }] as any }) as unknown as StoredAccess;
   }
   return { access };
+}
+
+/**
+ * What a team secret that names nobody lands with: only the admins in a team
+ * whose Vault is admins only, else nothing (open to the team).
+ */
+export async function defaultAccessFor(ctx: Ctx, teamId: Id<"teams"> | undefined): Promise<AccessInput | null> {
+  return teamId && (await ctx.db.get(teamId))?.vault_admins_only ? adminsOnlyAccess() : null;
 }
 
 async function groupIdsOf(ctx: Ctx, teamId: string, userId: Id<"users">): Promise<Set<string>> {
@@ -276,7 +292,7 @@ export const fillNeed = (row: Pick<SecretRow, "status">, need: "use" | "manage")
 /** A stored access as a write's input, for carrying a request's proposal onto its fill. */
 export const accessInputOf = (a: StoredAccess): AccessInput => ({
   team: a.team,
-  grants: a.grants.map((g) => ({ to: g.to.group ? { group: String(g.to.group) } : { user: String(g.to.user) }, role: g.role })),
+  grants: a.grants.map((g) => ({ to: grantTo(g.to), role: g.role })),
 });
 
 /** What one viewer may see of a row beyond its metadata: their role, who has access, the asks they may answer. */

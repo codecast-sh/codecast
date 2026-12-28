@@ -58,7 +58,9 @@ Switching Ask first on takes one click. Switching it off asks you to confirm, sh
 
 A team secret is open to everyone on the team until you say otherwise. For the few that only some people should touch (payroll, a bank login, the production database), open the secret and go to **Access**. It works like sharing a document: **Everyone in the team** has a role (**Can manage**, **Can use** or **No access**), and **Add people or groups** gives someone more. **Can use** lets that person and their agents read the value; **Can manage** also lets them replace it, edit it, delete it and change who can use it. You can also restrict a new secret when you add it, under **Who can use it**.
 
-Every change shows who gains and who loses access before you confirm, and opening a secret wider asks for a passkey when the secret has Passkey on. Groups, such as *Payments* or *Infra*, live in **Settings › Vault groups**; your team's admins make them and set who is in them, and everyone can see them.
+Every change shows who gains and who loses access before you confirm, and opening a secret wider asks for a passkey when the secret has Passkey on. Groups, such as *Payments* or *Infra*, live in **Settings › Vault access**; your team's admins make them and set who is in them, and everyone can see them.
+
+To close the whole Vault to everyone but your team's admins, an admin turns on **Admins only** in **Settings › Vault access**. Every secret that was open to the team closes, and new ones start closed; whoever adds one keeps access to it. Secrets you had already restricted keep the people you chose, and you can still open any single secret to more people. Turning it off leaves closed secrets closed.
 
 Someone without access sees the secret's name, a lock, and who has it, nothing more. **Ask for access** sends its managers a request, and an agent that needs it asks the same way. The request lands in the managers' queue, where they give it **For their session**, **Always**, or **Decline**.
 

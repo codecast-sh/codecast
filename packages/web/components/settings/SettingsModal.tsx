@@ -127,7 +127,7 @@ const GROUPS: { label: string; sections: NavDef[] }[] = [
     label: "Workspace",
     sections: [
       { id: "team", label: "Team", icon: Users, desc: "Members, identity and the features your team runs", keywords: "members invite roles icon org statuses delete team remove team" },
-      { id: "vault-groups", label: "Vault groups", icon: Users, desc: "Named sets of people a Vault secret can be restricted to", keywords: "vault secrets groups access permissions roles restricted rbac who can use payments" },
+      { id: "vault-groups", label: "Vault access", icon: Users, desc: "Who the team's Vault opens to: admins only, or named groups", keywords: "vault secrets admins only lock groups access permissions roles restricted rbac who can use payments" },
       { id: "managed-devices", label: "Managed devices", icon: ShieldCheck, desc: "Deploy codecast to your team's Macs with an MDM, and the policy they carry", adminOnly: true, keywords: "mdm jamf kandji intune mosyle enrollment profile pkg installer policy restrictions fleet it admin" },
       { id: "access-log", label: "Access log", icon: ScrollText, desc: "Every open, export, download and staff read of your team's regulated data", regulatedOnly: true, keywords: "audit hipaa access log compliance views exports downloads staff reads" },
       { id: "account-pool", label: "Account pool", icon: Layers, desc: "Claude accounts your team shares, and who spends them", keywords: "shared pool team claude accounts usage tokens who spent" },

@@ -18,6 +18,8 @@ export const VAULT_SIDE_EFFECTS: Record<string, (ctx: HandlerCtx, userId: Id<"us
     const row: any = await ctx.db.get(opsRowId(ctx, "secrets", id) as any);
     return await (ctx as any).runMutation(api.secrets.request, { name: row.name, why, ...(String(row.workspace).startsWith("team:") ? { team_id: String(row.workspace).slice(5) } : {}) });
   }),
+  setVaultAdminsOnly: async (ctx, userId, [teamId, on]: [string, boolean]) =>
+    refuseOnError(await (ctx as any).runMutation(api.vaultAccess.setAdminsOnly, { team_id: teamId, on })),
   createVaultGroup: async (ctx, userId, [teamId, name]: [string, string]) =>
     refuseOnError(await (ctx as any).runMutation(api.vaultAccess.createGroup, { team_id: teamId, name })),
   renameVaultGroup: async (ctx, userId, [groupId, name]: [string, string]) => isServerId(groupId) ? refuseOnError(await (ctx as any).runMutation(api.vaultAccess.renameGroup, { group_id: groupId, name })) : undefined,
