@@ -14,6 +14,7 @@
  */
 
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
+import { AGY_NO_UPDATES_SH } from "../agyUpdates.js";
 import { INSTALLABLE_CLIENTS, type InstallableClient } from "../remote/agentAuth.js";
 import { clientInstallSnippet, HOST_TOOLS_PATH, NODE_FLOOR_MAJOR, nodeInstallSnippet, safeVersion } from "../cloud/hostTools.js";
 export { NODE_22_VERSION } from "../cloud/hostTools.js";
@@ -52,6 +53,7 @@ export function agentCliInstallScript(versions: Partial<Record<InstallableClient
   const lines: string[] = [];
   lines.push(`set -euo pipefail
 ${HOST_TOOLS_PATH}
+${AGY_NO_UPDATES_SH}
 node_installed=0; node_err=""
 ${nodeInstallSnippet(NODE_FLOOR_MAJOR)}`);
   for (const client of INSTALLABLE_CLIENTS) {

@@ -97,14 +97,24 @@ function spellings(p: string): string[] {
 /** `p` with the symlinks of whatever part of it exists resolved, so two ways to write one path compare equal. */
 export const realSpelling = (p: string): string => spellings(p).at(-1)!;
 
+/** Why the whole host is held, or null: `hold.host`, or a list that cannot be read. */
+export function hostHeldReason(): string | null {
+  return hostHeldBy(readTreePolicy());
+}
+
+function hostHeldBy(policy: ReturnType<typeof readTreePolicy>): string | null {
+  if ("unreadable" in policy) return `this host's never-touch list cannot be read (${treePolicyFile()}: ${policy.unreadable})`;
+  return policy.hold.host ? `on this host's never-touch list: ${policy.hold.host}` : null;
+}
+
 /**
  * Why nothing may touch `target`, a tree or folder, or null when the never-touch list does not cover it. `ownFiles`: the
  * caller writes only files of `target` itself, so a held tree standing inside it does not count.
  */
 export function heldReason(target: string, ownFiles = false): string | null {
   const policy = readTreePolicy();
-  if ("unreadable" in policy) return `this host's never-touch list cannot be read (${treePolicyFile()}: ${policy.unreadable})`;
-  if (policy.hold.host) return `on this host's never-touch list: ${policy.hold.host}`;
+  const host = hostHeldBy(policy);
+  if (host || "unreadable" in policy) return host;
   if (!policy.hold.paths.length) return null;
   const at = spellings(target);
   const hit = policy.hold.paths.find((h) => spellings(h.path).some((held) => at.some((t) => within(t, held) || (!ownFiles && within(held, t)))));

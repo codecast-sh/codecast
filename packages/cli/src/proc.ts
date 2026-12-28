@@ -56,6 +56,27 @@ export function withWindowsHide(args: unknown[]): unknown[] {
   return out;
 }
 
+const NAMES_AGY = /(^|[\s"'`/\\;&|(=])agy(\.exe)?(?=$|[\s"'`;&|)])/;
+
+/** Whether a command and its arguments run the Antigravity CLI: as the binary itself, or named in a shell line. */
+export const runsAgy = (command: unknown, args: unknown): boolean =>
+  [command, ...(Array.isArray(args) ? args : [])].some((a) => typeof a === "string" && NAMES_AGY.test(a));
+
+/**
+ * The arguments every call here runs with: windowsHide, and agy's own environment when it runs agy. agyUpdates.ts reads
+ * this host's never-touch list, so it is loaded only then: every `cast` start loads this file (bootGraph.guard.test.ts).
+ */
+function childArgs(args: unknown[]): unknown[] {
+  const out = withWindowsHide(args);
+  if (!runsAgy(args[0], args[1])) return out;
+  const add = (require("./agyUpdates.js") as typeof import("./agyUpdates.js")).agyEnv();
+  if (!Object.keys(add).length) return out;
+  const at = out.findIndex((a, i) => i > 0 && !!a && typeof a === "object" && !Array.isArray(a));
+  const opts = out[at] as cp.SpawnOptions;
+  out[at] = { ...opts, env: { ...(opts.env ?? process.env), ...add } };
+  return out;
+}
+
 // A synchronous child process blocks the whole event loop for its lifetime:
 // timers, delivery, heartbeats all freeze until it exits. Individually cheap
 // calls become a multi-second stall when a sweep runs hundreds back to back
@@ -75,19 +96,19 @@ function describeSpawnArgs(args: unknown[]): string {
 function wrapSync<T extends (...args: never[]) => unknown>(name: string, fn: T): T {
   const wrapped = (...args: unknown[]) =>
     timeSync("SLOW-SYNC-SPAWN", SLOW_SYNC_SPAWN_MS, name, () => describeSpawnArgs(args), () =>
-      (fn as unknown as (...a: unknown[]) => unknown)(...withWindowsHide(args)));
+      (fn as unknown as (...a: unknown[]) => unknown)(...childArgs(args)));
   return wrapped as unknown as T;
 }
 
 function wrap<T extends (...args: never[]) => unknown>(fn: T): T {
-  const wrapped = (...args: unknown[]) => (fn as unknown as (...a: unknown[]) => unknown)(...withWindowsHide(args));
+  const wrapped = (...args: unknown[]) => (fn as unknown as (...a: unknown[]) => unknown)(...childArgs(args));
   // promisify(execFile)/promisify(exec) resolve {stdout, stderr} only via the
   // promisify.custom implementation on the ORIGINAL function; a bare wrapper
   // would fall back to generic promisification and break destructuring.
   const custom = (fn as Record<symbol, unknown>)[promisify.custom as unknown as symbol];
   if (typeof custom === "function") {
     Object.defineProperty(wrapped, promisify.custom, {
-      value: (...args: unknown[]) => (custom as (...a: unknown[]) => unknown)(...withWindowsHide(args)),
+      value: (...args: unknown[]) => (custom as (...a: unknown[]) => unknown)(...childArgs(args)),
       enumerable: false,
     });
   }
