@@ -7,18 +7,20 @@
 
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { internal } from "./_generated/api";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { findSecret } from "./secrets";
 import {
   accessForWrite,
   accessInputValidator,
+  defaultAccessFor,
   groupPeople,
   stillManaged,
   teamOfWorkspace,
   vaultAccessFor,
 } from "./lib/secretAccess";
-import { afterAccessChange, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
+import { afterAccessChange, narrowToAdminsPage, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
 import { recordSecretEvent } from "./lib/secretApprovals";
 import { closeAsks } from "./lib/secretAccessAsks";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -26,7 +28,7 @@ import { consumePresence } from "./lib/presence";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { displayName } from "./lib/displayNames";
 import { personNamer } from "./lib/personNaming";
-import { accessChange, accessOf, isRestricted } from "@codecast/shared/contracts/secretAccess";
+import { accessChange, accessOf, adminsOnlyAccess, grantKey, isRestricted } from "@codecast/shared/contracts/secretAccess";
 
 type SecretRow = Doc<"secrets">;
 
@@ -65,9 +67,9 @@ export const setAccess = mutation({
     const set = await accessForWrite(ctx, row.workspace, args.access, userId, now, keepsManage(args.access, userId, manages));
     if ("error" in set) return set;
     // Grants that already existed keep who made them and when.
-    const kept = new Map((row.access?.grants ?? []).map((g) => [g.to.group ? `g:${g.to.group}` : `u:${g.to.user}`, g]));
+    const kept = new Map((row.access?.grants ?? []).map((g) => [grantKey(g.to), g]));
     set.access.grants = set.access.grants.map((g) => {
-      const had = kept.get(g.to.group ? `g:${g.to.group}` : `u:${g.to.user}`);
+      const had = kept.get(grantKey(g.to));
       return had && had.role === g.role ? had : g;
     });
     const change = accessChange(accessOf(row as any), set.access as any);
@@ -336,6 +338,75 @@ export const deleteGroup = mutation({
     await ctx.db.delete(group._id);
     await recordAuthorityEvent(ctx, { kind: "vault_group_deleted", actor_user_id: actor, team_id: group.team_id, detail: { before: { group: group.name } } } as any);
     return { deleted: true, secrets: reached.length };
+  },
+});
+
+// ── Admins only ──────────────────────────────────────────────────────────────
+
+/** What turning on admins only would do, for its confirm: the secrets it narrows, and who loses use. An admin's. */
+export const adminsOnlyPreview = query({
+  args: { team_id: v.id("teams") },
+  handler: async (ctx, args) => {
+    const admin = await requireAdmin(ctx, args.team_id);
+    if (typeof admin !== "string") return null;
+    const workspace = `team:${String(args.team_id)}`;
+    const rows = (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).collect()).filter((r) => !r.managed_by);
+    const open = rows.filter((r) => !isRestricted(r.access as any));
+    const keeps = await usersWithUse(ctx, { workspace, access: adminsOnlyAccess() as any });
+    const namer = personNamer(ctx, admin as Id<"users">);
+    const loses = [];
+    for (const id of await usersWithUse(ctx, { workspace })) {
+      const user = keeps.has(id) ? null : await ctx.db.get(id as Id<"users">);
+      if (user && !user.is_bot) loses.push(namer.name(user));
+    }
+    return { open: open.length, restricted: rows.length - open.length, loses };
+  },
+});
+
+/**
+ * A team's Vault opens to its admins only (teams.vault_admins_only): every
+ * secret open to the whole team narrows to the admins, in pages, and one added
+ * later that names nobody lands the same way (defaultAccessFor). Off changes
+ * only what lands next: opening a secret again is a widening, made on the
+ * secret itself.
+ */
+export const setAdminsOnly = mutation({
+  args: { team_id: v.id("teams"), on: v.boolean() },
+  handler: async (ctx, args) => {
+    const admin = await requireAdmin(ctx, args.team_id);
+    if (typeof admin !== "string") return { error: "Only the team's admins, signed in to the app, change who the Vault opens to" };
+    const actor = admin as Id<"users">;
+    const was = !!(await ctx.db.get(args.team_id))?.vault_admins_only;
+    if (was !== args.on) {
+      await ctx.db.patch(args.team_id, { vault_admins_only: args.on });
+      await recordAuthorityEvent(ctx, { kind: "vault_admins_only_changed", actor_user_id: actor, team_id: args.team_id, detail: { before: { on: was }, after: { on: args.on } } } as any);
+    }
+    // On again finishes what an interrupted run left open.
+    if (args.on) await ctx.scheduler.runAfter(0, internal.vaultAccess.narrowToAdmins, { team_id: args.team_id, actor, cursor: null });
+    return { on: args.on };
+  },
+});
+
+export const narrowToAdmins = internalMutation({
+  args: { team_id: v.id("teams"), actor: v.id("users"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args) => {
+    // Turned off, or the team is gone: the rest stays as it is.
+    const access = await defaultAccessFor(ctx, args.team_id);
+    if (!access) return;
+    const page = await narrowToAdminsPage(ctx, args.team_id, access, args.actor, args.cursor);
+    if (!page.done) await ctx.scheduler.runAfter(0, internal.vaultAccess.narrowToAdmins, { ...args, cursor: page.cursor });
+  },
+});
+
+/** A person became an admin, stopped being one, or left (teams.setMemberRole, endMembership): what follows on the secrets the admins reach. */
+export const settleMember = internalMutation({
+  args: { user_id: v.id("users"), team_id: v.id("teams"), was_admin: v.boolean(), left: v.boolean(), actor: v.id("users"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args) => {
+    if (!(await ctx.db.get(args.team_id))) return;
+    const who = displayName(await ctx.db.get(args.user_id));
+    const detail = args.left ? `${who}: left the team` : `${who}: ${args.was_admin ? "no longer an admin" : "now an admin"}`;
+    const page = await settleMemberPage(ctx, { userId: args.user_id, teamId: args.team_id, wasAdmin: args.was_admin, left: args.left, actor: args.actor, detail }, args.cursor);
+    if (!page.done) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleMember, { ...args, cursor: page.cursor });
   },
 });
 

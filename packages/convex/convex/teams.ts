@@ -7,7 +7,7 @@ import { api, internal } from "./_generated/api";
 import { ownersModelOnMemo } from "./lib/inboxOwners";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTeamAdmin, shareATeam } from "./privacy";
-import { dropOwnerRow, endMembership, ownerGrantHolds, teamGrants } from "./lib/teamMembershipEnd";
+import { dropOwnerRow, endMembership, ownerGrantHolds, settleVaultRole, teamGrants } from "./lib/teamMembershipEnd";
 import { pauseTeamDms } from "./lib/slackPersonalAccess";
 import { INVITE_CODE_TTL_MS, inviteIsPending, inviteRowFor, recordAdminRemoval, removedSinceCodeIssued } from "./lib/teamInvites";
 import { GITHUB, githubHeaders, githubOrgOwnership, isGithubLogin } from "./lib/githubRest";
@@ -152,6 +152,7 @@ export const getUserTeams = query({
           apps_full_access: team.apps_full_access,
           // Huddles record by default (setRecordHuddles).
           record_huddles: team.record_huddles,
+          vault_admins_only: team.vault_admins_only,
           // Managed policy (Team settings > Managed devices).
           policy: team.policy,
           role: m.role,
@@ -1135,6 +1136,7 @@ export const setMemberRole = mutation({
       kind: "team_member_role_changed", actor_user_id: authUserId, team_id: teamId, target_user_id: args.member_user_id,
       detail: { before: { role: memberMembership.role }, after: { role: args.role } },
     });
+    if (memberMembership.role !== args.role) await settleVaultRole(ctx, args.member_user_id, teamId, authUserId, { was_admin: memberMembership.role === "admin", left: false });
     const memberUser = await ctx.db.get(args.member_user_id);
     if (memberUser?.team_id?.toString() === teamId.toString()) {
       await ctx.db.patch(args.member_user_id, { role: args.role });

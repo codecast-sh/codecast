@@ -1,13 +1,14 @@
 import { useAction } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
+import type { GrantTo } from "@codecast/shared/contracts/secretAccess";
 import type { LoginPayload, SecretKind, SecretMeta } from "@codecast/shared/contracts/secrets";
 import type { VaultScope } from "./useSyncSecrets";
 import { useInboxStore } from "../store/inboxStore";
 import { useSampleVault } from "../components/secrets/sampleVault";
 import { vaultFailure } from "../components/secrets/vaultModel";
 
-/** One person or group a new value is restricted to; `role` is Can use unless a proposal said Can manage. */
-export type OnlyPick = { to: { group: string } | { user: string }; name: string; role?: "use" | "manage" };
+/** The admins, a person or a group a new value is restricted to; `role` is Can use unless a proposal said Can manage. */
+export type OnlyPick = { to: GrantTo; name: string; role?: "use" | "manage" };
 
 /** Paint the row, create it, and settle the stub on the answer. Resolves with the error sentence, or null. A sample Vault adds it to the sample. */
 export function useCreate(scope: VaultScope) {

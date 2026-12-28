@@ -122,6 +122,7 @@ export function projectPrincipalTeam(team: Record<string, any>, membership: Reco
     ...(team.apps_install !== undefined ? { apps_install: team.apps_install } : {}),
     ...(team.apps_full_access !== undefined ? { apps_full_access: team.apps_full_access } : {}),
     ...(team.record_huddles !== undefined ? { record_huddles: team.record_huddles } : {}),
+    ...(team.vault_admins_only !== undefined ? { vault_admins_only: team.vault_admins_only } : {}),
     role: membership.role,
     joined_at: membership.joined_at,
     visibility: currentMembershipVisibility(membership),
