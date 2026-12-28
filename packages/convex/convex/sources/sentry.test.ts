@@ -12,7 +12,7 @@ import * as tokenConnectorsModule from "../tokenConnectors";
 import * as ingestModule from "../ingest";
 import * as sentry from "./sentry";
 import { sentryWebhook, setEventGroupStatus } from "../lib/sentryHttp";
-import { fromRrweb, replayIssues } from "@codecast/shared/replay";
+import { fromRrweb, readVendorCapture, replayIssues } from "@codecast/shared/replay";
 import {
   SENTRY_POLL,
   SENTRY_REPLAY,
@@ -417,6 +417,16 @@ describe("replays", () => {
       ["error", "Payment failed", "/checkout", 2_100],
       ["request", "POST api.example.com/pay answers 500", "/checkout", 2_200],
     ]);
+  });
+
+  test("a performance span stamped in seconds, as Sentry's recorder writes it, keeps the recording on its own clock", async () => {
+    const span = { ...SEG1[2], timestamp: (R0 + 2_150) / 1000 };
+    const s = sentryReplayRoutes({ pages: [[SEG0], [[SEG1[0], SEG1[1], span]]] });
+    const rec = await readSentryReplay(s.fetchImpl, "tok", TARGET, REPLAY_ID);
+    const read = readVendorCapture(rec.events);
+    expect(read.end_t).toBe(2_150);
+    expect(read.events.map((e) => [e.type, e.t])).toEqual([["nav", 0], ["click", 2_000], ["console", 2_100], ["network", 2_150]]);
+    expect(replayIssues(read.events).map((i) => [i.kind, i.t])).toEqual([["error", 2_100], ["request", 2_150]]);
   });
 
   test("a segment list past the byte budget keeps what was read and says so; a refusal fails the import", async () => {
