@@ -12,9 +12,12 @@ import { normalizeHandle } from "@codecast/convex/convex/lib/phoneHandle";
 
 export type { MyPhone };
 export type PhoneTextKinds = Partial<Pick<MyPhone, "text_decisions" | "text_blocked" | "text_deploy_failed" | "text_from_team">>;
+export type TokenPairing = { pairing_id: string; token: string; expires_at: number; line: string };
 export type PairingStart = { code: string; expires_at: number; line: string | null };
 
 export type PhoneSettingsSliceActions = {
+  startPhoneTokenPairing: () => Promise<TokenPairing>;
+  cancelPhoneTokenPairing: (pairingId: string) => Promise<boolean>;
   /** Issue a code for `handle` (any spelling the server accepts; the draft
    *  holds it normalized). Resolves with the code to show; rejects with the
    *  server's words (a bad number, too many codes). */
@@ -31,6 +34,9 @@ type PhoneDraft = PhoneSettingsSliceState;
 
 export function createPhoneSettingsSlice(): PhoneSettingsSliceActions {
   return {
+    // Only the inbound text changes myPhone. The dispatch result stays in memory.
+    startPhoneTokenPairing: asyncAction(function () {}) as unknown as PhoneSettingsSliceActions["startPhoneTokenPairing"],
+    cancelPhoneTokenPairing: asyncAction(function (_pairingId: string) {}) as unknown as PhoneSettingsSliceActions["cancelPhoneTokenPairing"],
     startPhonePairing: asyncAction(function (this: PhoneDraft, handle: string) {
       const normalized = normalizeHandle(handle);
       if (this.myPhone && normalized && !normalized.includes("@")) {
@@ -48,6 +54,7 @@ export function createPhoneSettingsSlice(): PhoneSettingsSliceActions {
       this.myPhone.verified = false;
       this.myPhone.opted_out = false;
       this.myPhone.pairing_until = null;
+      this.myPhone.pairing_id = null;
     }) as unknown as PhoneSettingsSliceActions["unpairPhone"],
     setPhoneTextKinds: asyncAction(function (this: PhoneDraft, kinds: PhoneTextKinds) {
       if (!this.myPhone) return;

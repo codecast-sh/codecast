@@ -402,6 +402,8 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setVoiceIdEnabled: never("settings: turning it off deletes every voice sample, which the server cannot bring back"),
   setDictationEnabled: never("settings: the same switch in Settings › Voice turns it back"),
   setReadAloud: never("settings: the same switch in Settings › Voice turns it back"),
+  cancelPhoneTokenPairing: never("settings: a revoked token cannot be restored"),
+  startPhoneTokenPairing: never("settings: the server issues a one-time token"),
   startPhonePairing: never("settings: a pairing code is issued and rate limited by the server; it cannot be taken back"),
   unpairPhone: never("settings: unpairing deletes the phone link; pairing again needs a new code texted from the phone"),
   setPhoneTextKinds: never("settings: the same switch in Settings › Phone turns it back"),
