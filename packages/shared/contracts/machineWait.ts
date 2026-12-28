@@ -122,7 +122,8 @@ export type MachineWait<Row> = {
  *  so the line holds steady while a loaded machine comes and goes. A session
  *  with nothing queued that closed that turn itself waits on nothing: its
  *  process can end before the last transcript line syncs, which leaves
- *  last_role_is_user true for good. A session
+ *  last_role_is_user true for good. Nor does one a person stashed: they put it
+ *  away without an answer, and only a message queued since is owed. A session
  *  mid turn, at a prompt or parked on an account banner holds its own queue:
  *  that is no machine's delay. `agent_status` is the trusted status
  *  (deriveLiveAt). */
@@ -136,12 +137,13 @@ export function machineWaitSince(row: MachineWaitRow & QueueWaitRow & {
   last_heartbeat?: number | null;
   inbox_killed_at?: number | null;
   inbox_dismissed_at?: number | null;
+  inbox_stashed_at?: number | null;
 }): number | null {
   if (row.inbox_killed_at || row.inbox_dismissed_at || row.start_queue_key != null || isHostedAgentType(row.agent_type)) return null;
   if (row.awaiting_input || row.pending_api_error || row.agent_status === "permission_blocked") return null;
   if (row.agent_status && ACTIVE_AGENT_STATUSES.has(row.agent_status)) return null;
   if (row.has_pending_messages) return queueWaitSince(row);
-  if (!row.is_unresponsive || closedItsTurn(row)) return null;
+  if (row.inbox_stashed_at || !row.is_unresponsive || closedItsTurn(row)) return null;
   return Math.max(row.last_turn_at ?? row.updated_at ?? 0, row.last_heartbeat ?? 0) || null;
 }
 
