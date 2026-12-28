@@ -8,12 +8,11 @@ import { fmt } from '@platform/cli-kit/colors';
 import { formatCheckLine, runDoctor, type DoctorCheck } from '@platform/cli-kit/doctor';
 
 import { readLocalCredential } from '../../../cli/src/ccKeychain';
-import { NARRATIVE_MODEL } from '../../../convex/convex/lib/sessionNarrative';
 import { evalsApiKey } from '../adapters/apiCall';
 import { apiConfig } from '../adapters/convo';
 import { codecastFreezeStore } from '../adapters/freezes';
 import { hasSnapshot, loadLabel, loadSnapshot } from '../adapters/resolver';
-import { CALL_MODEL, PROD_DEFAULT_MODEL, PROSE_MODEL, sendsThinkingOff, STRONG_MODEL } from '../models';
+import { CALL_MODEL, NARRATIVE_MODEL, PROD_DEFAULT_MODEL, PROSE_MODEL, sendsThinkingOff, STRONG_MODEL } from '../models';
 import { DRY_RUN_SCRIPT, homePaths, LABELS_REMOTE, REPO_ROOT } from '../paths';
 import { surfaces } from '../registry';
 import { INTENT_READ_MODEL } from '../surfaces/intentRead/meta';
@@ -33,7 +32,7 @@ const git = (cwd: string, args: string[]) => spawnSync('git', args, { cwd, encod
  * line's ground step and codecast's automatic review of a pull request on STRONG_MODEL
  * (lineGround.ts, lib/automaticReview.ts; doctor.test.ts holds the second), the two that replay a person's
  * own Claude Code session (cast decide, the review station) on that person's default, the
- * session overview on NARRATIVE_MODEL (lib/sessionNarrative.ts), and
+ * session overview on NARRATIVE_MODEL (lib/sessionNarrativeModel.ts), and
  * the intent segment's read on the model its station names (intentRead.test.ts holds them).
  */
 const PROD_CALL_MODEL: Record<string, string> = {
