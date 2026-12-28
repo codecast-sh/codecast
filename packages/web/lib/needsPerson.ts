@@ -63,7 +63,7 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   if (!accounts || !person || limited.length === 0) return { rows: blocked, atReset: false };
   if (recoveryModeOf({ cc_auto_switch: person.auto_switch, cc_recovery_ask: person.ask_first, cc_auto_continue: person.auto_continue }) !== "auto") return { rows: blocked, atReset: false };
   const executorFor = laneExecutor(accounts);
-  const waiting = blockedLanes({ sessions: limited, executorFor, loginMachineFor: loginMachine(accounts), pool, now }).filter((lane) => lane.state === "wait");
+  const waiting = blockedLanes({ sessions: limited, executorFor, loginMachineFor: loginMachine(accounts, now), pool, now }).filter((lane) => lane.state === "wait");
   const spent = new Set(waiting.filter((lane) => lane.keptOff.length === 0).flatMap((lane) => lane.sessionIds));
   const signInEnds = new Set(waiting.filter((lane) => lane.signIn).flatMap((lane) => lane.sessionIds));
   const rows = blocked.filter((s) => s.pending_api_error_kind !== "limit" || signInEnds.has(s._id)

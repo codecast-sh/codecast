@@ -111,17 +111,29 @@ function inventoryKey(d: LaneDevice, now: number): string {
   return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
 }
 
-/** Which machine's login a session ran on. A remote on a pushed copy of the
- *  primary's can never sign in itself. A session whose own Mac is offline can be
- *  taken over by the primary (laneExecutor), but signing in there does nothing
- *  for the login that stopped it. */
-export function loginMachine<D extends LaneDevice>(devices: readonly D[]): (s: { owner_device_id?: string | null }) => D | undefined {
+// The profiles that are the account a machine runs: its own login and the
+// pool's copy of the same account can both be here, one dead and one live.
+const fleetProfilesOf = (d: LaneDevice, now: number) => d.profiles.filter((p) => isFleetProfile(p, d, now));
+
+/** Nothing can continue on a machine that runs on no account, or on one whose login is dead. */
+const signedOutOn = (d: LaneDevice, now: number) => claudeSignedOut(d, now) || fleetProfilesOf(d, now).some((p) => profileNeedsSignIn(p, now));
+
+/** The machine to sign in on for a session, and whether that sign-in restarts
+ *  the session once it stopped on login (completeLoginFlow). */
+export type SignInMachine = { device: LaneDevice; restarts: boolean };
+
+/** Whose login a session needs. A remote on a pushed copy of the primary's can
+ *  never sign in itself. A session whose own machine is offline is taken over by
+ *  the primary (laneExecutor): signing in there does nothing for the login that
+ *  stopped it, so it is asked for only when the primary is signed out itself. */
+export function loginMachine(devices: readonly LaneDevice[], now: number): (s: { owner_device_id?: string | null }) => SignInMachine | undefined {
   const primary = devices.find((d) => d.online && !d.is_remote);
   return (s) => {
-    if (!s.owner_device_id) return primary;
     const owner = devices.find((d) => d.device_id === s.owner_device_id);
-    if (!owner) return undefined;
-    return runsPushedLogin({ is_remote: owner.is_remote, cc_accounts: owner }) ? primary : owner.online && !owner.is_remote ? owner : undefined;
+    if (!s.owner_device_id || (owner && runsPushedLogin({ is_remote: owner.is_remote, cc_accounts: owner }))) return primary && { device: primary, restarts: true };
+    if (owner?.online) return owner.is_remote ? undefined : { device: owner, restarts: true };
+    // The sign-in leaves a cloud host's sessions to that host; they can be continued here once it is done.
+    return primary && signedOutOn(primary, now) ? { device: primary, restarts: !owner?.is_remote } : undefined;
   };
 }
 
@@ -129,7 +141,7 @@ export function blockedLanes<S extends LaneSession>(input: {
   sessions: readonly S[];
   executorFor: (session: S) => LaneDevice | undefined;
   /** Given, the lanes say where a sign-in helps (loginMachine). */
-  loginMachineFor?: (session: S) => LaneDevice | undefined;
+  loginMachineFor?: (session: S) => SignInMachine | undefined;
   pool: readonly LanePoolRow[];
   now: number;
 }): BlockedLane[] {
@@ -153,17 +165,12 @@ export function blockedLanes<S extends LaneSession>(input: {
     const fleetUsageOf = (d: LaneDevice) => d.profiles.find((p) => isFleetProfile(p, d, now))?.usage;
     const fleetEmails = [...new Set(devices.map(fleetEmailOf).filter((e): e is string => !!e))];
     const fleetUsage = devices.map(fleetUsageOf).find((u) => !!u);
-    // The profiles that are the account a machine runs: its own login and the
-    // pool's copy of the same account can both be here, one dead and one live.
-    const fleetProfilesOf = (d: LaneDevice) => d.profiles.filter((p) => isFleetProfile(p, d, now));
-    // Nothing can continue on a machine that runs on no account, or on one whose login is dead.
-    const signedOutOn = (d: LaneDevice) => claudeSignedOut(d, now) || fleetProfilesOf(d).some((p) => profileNeedsSignIn(p, now));
 
     // Switch targets: what auto-switch itself would rank on each machine. Off a
     // dead login, the live copy of that same account is one of them.
     const options: LaneAccount[] = [];
     for (const d of devices) {
-      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now)), signedOutOn(d) ? undefined : fleetEmailOf(d), now, models);
+      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
       for (const p of candidates) {
         const k = p.email ? `email:${p.email}` : `name:${p.name}`;
         const existing = options.find((o) => o.key === k);
@@ -198,7 +205,7 @@ export function blockedLanes<S extends LaneSession>(input: {
 
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
     const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models));
-    const signedOut = devices.length > 0 && devices.every(signedOutOn);
+    const signedOut = devices.length > 0 && devices.every((d) => signedOutOn(d, now));
     const holdsUsable = devices.some((d) => d.profiles.some((p) => !!p.email && usableOn(d, p, now)));
     const mustMove = signedOut ? holdsUsable : limitOnly && fleetSpent;
     const state: BlockedLane["state"] =
@@ -208,14 +215,14 @@ export function blockedLanes<S extends LaneSession>(input: {
     const stoppedOnLogin = g.sessions.filter((s) => s.pending_api_error_kind === "auth");
     // The saved login to bring a signed-out machine back on, the one it names first.
     const loginToRevive = (d: LaneDevice) =>
-      signedOutOn(d) ? deadLoginWithRoom([...fleetProfilesOf(d), ...d.profiles], now) : undefined;
+      signedOutOn(d, now) ? deadLoginWithRoom([...fleetProfilesOf(d, now), ...d.profiles], now) : undefined;
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const signInHelps = (d: LaneDevice) =>
-      state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d);
-    const signInDevice = (state === "wait" ? g.sessions : stoppedOnLogin).map(loginOf).find((d) => !!d && signInHelps(d));
+      state === "continue" ? !fleetProfilesOf(d, now).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d);
+    const signInDevice = (state === "wait" ? g.sessions : stoppedOnLogin).map((s) => loginOf(s)?.device).find((d) => !!d && signInHelps(d));
     const signIn = signInDevice && {
       device: signInDevice,
-      sessionIds: stoppedOnLogin.filter((s) => loginOf(s)?.device_id === signInDevice.device_id).map((s) => s._id),
+      sessionIds: stoppedOnLogin.filter((s) => { const on = loginOf(s); return on?.restarts && on.device.device_id === signInDevice.device_id; }).map((s) => s._id),
       email: loginToRevive(signInDevice)?.email,
     };
 

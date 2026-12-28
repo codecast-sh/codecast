@@ -332,7 +332,7 @@ describe("fleet store (sandboxed $HOME)", () => {
     /** What the blocked banner says of a session stopped there, from the daemon's own heartbeat. */
     const bannerLane = (...models: string[]) => {
       const device = { device_id: "mac", label: "Mac", is_remote: false, online: true, ...getAccountsHeartbeatPayload()! } as LaneDevice;
-      return blockedLanes({ sessions: (models.length ? models : [undefined]).map((model, i) => ({ _id: `s${i || ""}`, owner_device_id: "mac", pending_api_error_kind: "auth", model })), executorFor: () => device, loginMachineFor: loginMachine([device]), pool: [], now })[0];
+      return blockedLanes({ sessions: (models.length ? models : [undefined]).map((model, i) => ({ _id: `s${i || ""}`, owner_device_id: "mac", pending_api_error_kind: "auth", model })), executorFor: () => device, loginMachineFor: loginMachine([device], now), pool: [], now })[0];
     };
 
     it("a logged-out Mac whose own account has room keeps its sign-in after the daemon's tick", async () => {
