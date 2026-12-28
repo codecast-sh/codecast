@@ -350,7 +350,7 @@ export async function applyEnvironment(ledger: ParityLedger, plan: EnvPlan, deps
       if (!mirrorErrors.size) ledger.scope.push(`the config mirror stopped: ${(e as Error).message}`);
     }
   }
-  for (const { repo, remote } of landed) {
+  for (const { repo, remote } of home?.signInsOnly ? [] : landed) {
     const spec = resolveHostSpec({ repoRoot: repo.root, home: deps.home });
     if (!spec.packages.length && !spec.services.length && !spec.run.length) continue;
     const key = ledger.plan("repo", `${repo.name}: [host] setup`, { detail: [spec.packages.length && `${spec.packages.length} packages`, spec.services.length && `${spec.services.length} services`, spec.run.length && `${spec.run.length} commands`].filter(Boolean).join(", ") });
@@ -456,6 +456,11 @@ export const OS_ONLY_COMMANDS: Record<string, string> = {
 };
 
 export function settleHome(ledger: ParityLedger, plan: EnvPlan, home: ReadyHostHomeReport, cloudId: string): void {
+  // A machine kept for its records: only its sign-ins were renewed, and nothing of the plan was put there.
+  if (home.signInsOnly) {
+    ledger.settleWhere((i) => i.area === "config" || i.area === "login" || i.area === "tool" || i.area === "mcp", "skipped", { reason: home.signInsOnly });
+    return;
+  }
   // Config: the mirror throws when it cannot write; the probe checks each file.
   for (const i of ledger.all()) if (i.area === "config" && i.status === "planned") ledger.settle(i.key, "carried");
 
