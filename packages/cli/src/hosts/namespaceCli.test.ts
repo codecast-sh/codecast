@@ -99,7 +99,7 @@ describe("cast hosts create --provider namespace", () => {
     expect(fake.calls().find((c) => c[1] === "create")).toEqual([
       "devbox", "create", "--name", "cast-box", "--size", "s", "--no_checkout", "--image", "builtin:default", "--auto_stop_idle_timeout", "5m",
     ]);
-    expect(readHosts()).toEqual([{ ...REGISTERED(fake.home), maxRunMinutes: 240, logins: NEW_HOST_LOGINS }]);
+    expect(readHosts()).toEqual([{ ...REGISTERED(fake.home), maxRunMinutes: 240, setupUnfinished: true, logins: NEW_HOST_LOGINS }]);
     expect(lines).toContain("Registered box123. Resume setup with: cast hosts provision box123");
     expect(registeredHostId(lines.at(-1)!)).toBe("box123");
   });
