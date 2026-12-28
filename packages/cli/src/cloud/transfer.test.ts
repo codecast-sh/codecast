@@ -375,14 +375,15 @@ await program.parseAsync(process.argv);
     // reads the version over execFileSync ssh, which the PATH-shimmed fake ssh never sees).
     const currentCast = () => "cast current on the host";
     let work: string;
+    const prepare = async (lines: string[] = []) => ({ lines, prepared: await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) }) });
     beforeEach(() => {
       work = path.join(dir, "work");
-      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid" }]);
+      // The server has answered that nobody reserved it: a host never asked about counts as kept for its records.
+      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid", reservationReadAt: Date.now() }]);
     });
 
     test("the hostGit command runs BEFORE any git clone/fetch, records the probe in the registry, and the checkout follows", async () => {
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.repoPath).toBe(path.join(work, "laptop repo"));
       expect(prepared.deviceId).toBe("0123456789abcdef");
       expect(prepared.git?.access).toEqual({ origin, read: true, write: true });
@@ -403,6 +404,16 @@ await program.parseAsync(process.argv);
       expect(lines.some((l) => l.includes("cast hosts key"))).toBe(false);
     }, 30_000);
 
+    test("a host whose reservation was never read gets the checkout and no git setup", async () => {
+      writeHosts([{ ...readHosts()[0]!, reservationReadAt: undefined }]);
+      const { lines, prepared } = await prepare();
+      expect(prepared.git).toBeUndefined();
+      expect(sshLog().some((l) => l.includes(JSON.stringify(HOST_GIT_REMOTE_COMMAND).slice(1, -1)))).toBe(false);
+      expect(fs.existsSync(path.join(home, ".codecast/git/id_ed25519.pub"))).toBe(false);
+      expect(lines.some((l) => l.includes("its reservation could not be read yet"))).toBe(true);
+      expect(git(prepared.repoPath, "rev-parse", "HEAD")).toBe(git(publisher, "rev-parse", "HEAD"));
+    }, 30_000);
+
     test("prepareCloudHost is fetch-only: an existing checkout on another branch keeps its HEAD while origin/main advances", async () => {
       const repoPath = path.join(work, "laptop repo");
       git(dir, "clone", "-q", origin, repoPath);
@@ -418,8 +429,7 @@ await program.parseAsync(process.argv);
 
     test("a transport-failing hostGit step is non-fatal: prepareCloudHost still returns the checkout", async () => {
       process.env.CLOUD_TEST_FAIL_HOSTGIT = "1";
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.repoPath).toBe(path.join(work, "laptop repo"));
       expect(prepared.git).toBeUndefined();
       expect(lines.some((l) => l.startsWith("host git setup skipped: host git setup on") && l.includes("Connection refused"))).toBe(true);
@@ -433,8 +443,7 @@ await program.parseAsync(process.argv);
 case "$*" in *ls-remote*) echo "git@github.com: Permission denied (publickey)." >&2; exit 128;; esac
 exec ${realGit} "$@"
 `, { mode: 0o755 });
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.git?.access).toEqual({ origin, read: false, write: false, error: "git@github.com: Permission denied (publickey)." });
       expect(lines).toContain(`host has no push access to ${origin} (git@github.com: Permission denied (publickey).) — cast hosts key ${hostId}`);
       expect(fs.existsSync(path.join(prepared.repoPath, "app.txt"))).toBe(true);
