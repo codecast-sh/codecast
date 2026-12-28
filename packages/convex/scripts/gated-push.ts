@@ -11,7 +11,8 @@
 //   1. wait until everything the backend bundles (the functions directory,
 //      packages/shared and platform/packages) has been quiet for QUIET_MS;
 //   2. refuse while the tree is behind origin/main (a snapshot push from a
-//      stale tree deletes newer functions from prod, the 2026-07-15 outage);
+//      stale tree deletes newer functions from prod, the 2026-07-15 outage), and
+//      while `git fetch` fails, since only main as it is now can tell;
 //   3. take a signature of every file that ships;
 //   4. run the whole-program typecheck (`cast check convex`; a plain tsc when
 //      cast is not on PATH) and stop on any error;
@@ -82,8 +83,8 @@ export type PushChanges = { adds: string[]; drops: string[]; read_at?: number };
 
 export type GateIO = {
   now: () => number;
-  /** Is HEAD a superset of `base`? */
-  treeIsFresh: () => Promise<boolean>;
+  /** Is HEAD a superset of `base`? "unfetched" when `base` could not be fetched, so nobody can say. */
+  treeIsFresh: () => Promise<boolean | "unfetched">;
   /** The ref freshness is judged against, for the log. Defaults to origin/main. */
   base?: string;
   signature: () => Promise<string>;
@@ -104,7 +105,8 @@ export class Gate {
   private lastChangeAt: number;
   private retryAt = 0;
   private busy = false;
-  private wasStale = false;
+  /** Why the tree could not be taken for fresh at the last try, logged once until it changes. */
+  private notFresh: string | null = null;
   pushes = 0;
 
   constructor(private io: GateIO) {
@@ -120,23 +122,25 @@ export class Gate {
   }
 
   /** One turn of the loop. Returns what it did, for the log and the tests. */
-  async tick(): Promise<"idle" | "quiet" | "stale" | "errors" | "refused" | "pushed" | "failed" | "moved"> {
+  async tick(): Promise<"idle" | "quiet" | "stale" | "unfetched" | "errors" | "refused" | "pushed" | "failed" | "moved"> {
     if (this.busy || !this.dirty) return "idle";
     const now = this.io.now();
     if (now - this.lastChangeAt < QUIET_MS || now < this.retryAt) return "quiet";
     this.busy = true;
     try {
-      if (!(await this.io.treeIsFresh())) {
-        if (!this.wasStale) {
-          const base = this.io.base ?? "origin/main";
-          this.io.log(`REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`);
-        }
-        this.wasStale = true;
+      const fresh = await this.io.treeIsFresh();
+      if (fresh !== true) {
+        const base = this.io.base ?? "origin/main";
+        const why = fresh === "unfetched"
+          ? `REFUSING to push: 'git fetch' of ${base} failed, so nobody can say whether this tree is behind it. Trying again every ${STALE_RETRY_MS / 1000}s; the push resumes on its own.`
+          : `REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`;
+        if (this.notFresh !== why) this.io.log(why);
+        this.notFresh = why;
         this.retryAt = this.io.now() + STALE_RETRY_MS;
-        return "stale";
+        return fresh === "unfetched" ? "unfetched" : "stale";
       }
-      if (this.wasStale) this.io.log("Tree is fresh again.");
-      this.wasStale = false;
+      if (this.notFresh) this.io.log("Tree is fresh again.");
+      this.notFresh = null;
 
       const before = await this.io.signature();
       const check = await this.io.typecheck();
@@ -224,12 +228,13 @@ async function baseRemote(): Promise<string> {
   return (r.code === 0 && r.stdout.trim()) || "origin";
 }
 
-function treeIsFreshAgainst(remote: string): () => Promise<boolean> {
+export function treeIsFreshAgainst(remote: string, root = ROOT, fetchTimeoutMs = 20_000): GateIO["treeIsFresh"] {
   return async () => {
-    // Offline (fetch fails or hangs under load), judge by the last-known
-    // <remote>/main rather than blocking local dev — the same rule dev.sh applies.
-    await run(["git", "fetch", remote, "--quiet"], { cwd: ROOT, timeoutMs: 20_000 });
-    const r = await run(["git", "merge-base", "--is-ancestor", `${remote}/main`, "HEAD"], { cwd: ROOT, timeoutMs: 30_000 });
+    // The last-known <remote>/main says nothing about what landed since, so a
+    // failed or hanging fetch is no answer.
+    const fetched = await run(["git", "fetch", remote, "--quiet"], { cwd: root, timeoutMs: fetchTimeoutMs });
+    if (fetched.code !== 0) return "unfetched";
+    const r = await run(["git", "merge-base", "--is-ancestor", `${remote}/main`, "HEAD"], { cwd: root, timeoutMs: 30_000 });
     return r.code === 0;
   };
 }
