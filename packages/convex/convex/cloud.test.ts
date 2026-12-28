@@ -4,6 +4,7 @@ import { BROWSER_SYNC_PENDING_CAP, claimSharedCheckout, commandOutcome, pickOnli
 import { requestRemoteWake, wakeDevicesFor } from "./cloudWake";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { resumeConversationSession } from "./daemonCommandUtils";
+import { enqueuePendingMessage } from "./pendingMessages";
 
 const now = 1_000_000_000;
 const online = now - 10_000;
@@ -21,6 +22,12 @@ describe("wakeDevicesFor — which sleeping hosts a local daemon should boot", (
       { device_id: "awake", last_seen: online, is_remote: true, wake_requested_at: now },
       { device_id: "laptop", last_seen: asleep, is_remote: false, wake_requested_at: now },
     ], now)).toEqual([]);
+  });
+  test("a remote that is switched off never wakes; any other reservation wakes as before", () => {
+    const listed = (reserved_for?: string) =>
+      wakeDevicesFor([{ device_id: "box", last_seen: asleep, is_remote: true, wake_requested_at: now - 1000, reserved_for }], now).map((d) => d.device_id);
+    for (const purpose of ["off", "off: x"]) expect(listed(purpose)).toEqual([]);
+    for (const purpose of [undefined, "records, until lifted", "ci: pool"]) expect(listed(purpose)).toEqual(["box"]);
   });
 });
 
@@ -55,6 +62,25 @@ describe("requestRemoteWake — stamping the device when work queues for a sleep
     const remote = await d.get("dev1");
     expect(wakeDevicesFor([remote], remote.last_seen + DEVICE_ONLINE_MS)).toEqual([{ device_id: "box", label: null }]);
     expect((await d.get("dev2")).wake_requested_at).toBeUndefined();
+  });
+  test("a remote that is switched off is never stamped", async () => {
+    const d = db([{ _id: "dev1", user_id: user, device_id: "box", is_remote: true, last_seen: asleep, reserved_for: "off" }]);
+    const before = structuredClone(await d.get("dev1"));
+    expect(await requestRemoteWake({ db: d } as any, { user_id: user, owner_device_id: "box" })).toBe(false);
+    expect(await d.get("dev1")).toEqual(before);
+    expect(d._patched).toHaveLength(0);
+  });
+  test("a message to a session on a machine that is switched off is kept pending, and the machine's row stays as it is", async () => {
+    const d = makeFakeDb({
+      devices: [{ _id: "dev1", user_id: user, device_id: "box", is_remote: true, last_seen: asleep, reserved_for: "off: x" }],
+      conversations: [{ _id: "conv1", user_id: user, short_id: "jx1", session_id: "s1", status: "active", owner_device_id: "box" }],
+      pending_messages: [], session_owners: [], managed_sessions: [],
+    });
+    const before = structuredClone(await d.get("dev1"));
+    const id = await enqueuePendingMessage({ db: d } as any, await d.get("conv1"), user, { content: "for later", human: true });
+    expect(await d.get(id as any)).toMatchObject({ status: "pending", content: "for later" });
+    expect((await d.get("conv1")).has_pending_messages).toBe(true);
+    expect(await d.get("dev1")).toEqual(before);
   });
 });
 

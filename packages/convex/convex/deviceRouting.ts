@@ -26,6 +26,11 @@ export const DEVICE_ONLINE_MS = 2 * 60 * 1000;
 export { pathUnderRoot, platformCanOpenPath, pathHome } from "@codecast/shared/contracts";
 import { pathUnderRoot, platformCanOpenPath, deviceServesPath, machineGoneQuiet, cloudHostBootable, isReservedDevice } from "@codecast/shared/contracts";
 
+/** A machine a person switched off: its reservation is exactly "off" or starts with "off:". Nothing wakes it by itself while that stands; its wake stamp, messages and sessions stay for when it is lifted. */
+export function isOffReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^off(:|$)/i.test(d?.reserved_for?.trim() ?? "");
+}
+
 /** A machine kept for its records: its reservation starts with "records" (dataSync.ts holds the shared folders while one is). This copy goes once packages/shared has the same function. */
 export function isRecordsReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
   return /^records/i.test(d?.reserved_for?.trim() ?? "");

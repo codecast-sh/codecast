@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { requestRemoteWake, wakeDevicesFor } from "./cloudWake";
-import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { CloudWakeAwsError } from "./cloudWakeAws";
 import { claimCloudWake, cloudWakeFailure, finishCloudWake, getCloudWakeHostForConversation, performCloudWake, reconcileCloudWakes, recoverPendingCloudWake, scheduleCloudWake } from "./cloudWake";
 
@@ -259,5 +259,91 @@ describe("AWS action integration", () => {
   test("unknown failures never persist raw exception details", () => {
     expect(cloudWakeFailure(new Error("secret-text"))).toEqual({ error: "WakeFailed", retryable: false });
     expect(cloudWakeFailure(new CloudWakeAwsError("NetworkError"))).toEqual({ error: "NetworkError", retryable: true });
+  });
+});
+
+describe("a machine that is switched off", () => {
+  const conversation = { _id: "conv", user_id: "user1", owner_device_id: "box", has_pending_messages: true };
+  const message = { _id: "pending", conversation_id: "conv", status: "pending" };
+  const copy = async (f: ReturnType<typeof fixture>) => structuredClone(await f.row());
+
+  test("isOffReservation reads exactly \"off\" or a purpose that starts with \"off:\"", () => {
+    for (const reserved_for of ["off", " OFF ", "off: x", "Off:x"]) expect(isOffReservation({ reserved_for })).toBe(true);
+    for (const reserved_for of ["office", "offline tests", "records, until lifted", "ci: pool", "", null, undefined]) expect(isOffReservation({ reserved_for })).toBe(false);
+    expect(isOffReservation(null)).toBe(false);
+    expect(isOffReservation(undefined)).toBe(false);
+  });
+
+  test("scheduleCloudWake plans nothing for it and plans an open one", async () => {
+    const off = fixture({ reserved_for: "off" });
+    const before = await copy(off);
+    expect(await scheduleCloudWake(off.ctx, await off.row(), off.args.requestAt)).toBe(false);
+    expect(await off.row()).toEqual(before);
+    expect(off.scheduled).toHaveLength(0);
+
+    const open = fixture();
+    expect(await scheduleCloudWake(open.ctx, await open.row(), open.args.requestAt)).toBe(true);
+    expect(open.scheduled.map((s) => s.fn)).toEqual(["cloudWake:wake"]);
+  });
+
+  test("recoverPendingCloudWake leaves its row alone while a message waits, and wakes an open one", async () => {
+    const seed = (f: ReturnType<typeof fixture>) => {
+      f.ctx.db._tables.conversations = [{ ...conversation }];
+      f.ctx.db._tables.pending_messages = [{ ...message }];
+      return f;
+    };
+    const off = seed(fixture({ wake_requested_at: undefined, reserved_for: "off: x" }));
+    const before = await copy(off);
+    expect(await recoverPendingCloudWake(off.ctx, off.args)).toBe(false);
+    expect(await off.row()).toEqual(before);
+    expect(off.scheduled).toHaveLength(0);
+
+    const open = seed(fixture({ wake_requested_at: undefined }));
+    expect(await recoverPendingCloudWake(open.ctx, open.args)).toBe(true);
+    expect((await open.row()).wake_requested_at).toBeGreaterThan(open.device.last_seen);
+    expect(open.scheduled.map((s) => s.fn)).toEqual(["cloudWake:wake"]);
+  });
+
+  test("a wake planned before it was switched off never starts it, and is planned anew once that is lifted", async () => {
+    const f = fixture();
+    process.env.CAST_CLOUD_WAKE_AWS_ACCESS_KEY_ID = "dedicated-test-key";
+    process.env.CAST_CLOUD_WAKE_AWS_SECRET_ACCESS_KEY = "dedicated-test-secret";
+    let starts = 0;
+    const start = async () => { starts++; return { status: "starting" as const }; };
+    const ctx = { runMutation: async (fn: any, args: any) => getFunctionName(fn) === "cloudWake:claim" ? claimCloudWake(f.ctx, args) : finishCloudWake(f.ctx, args) };
+    await scheduleCloudWake(f.ctx, await f.row(), f.args.requestAt);
+    const plan = (await f.row()).cloud_wake;
+
+    await f.ctx.db.patch("dev1", { reserved_for: "off" });
+    expect(await claimCloudWake(f.ctx, f.args)).toEqual({ claimed: false, reason: "Reserved" });
+    expect((await f.row()).cloud_wake).toBeUndefined();
+    // The same through the action, with the plan back on the row.
+    await f.ctx.db.patch("dev1", { cloud_wake: plan });
+    expect(await performCloudWake(ctx, f.args, start)).toEqual({ claimed: false, reason: "Reserved" });
+    expect(starts).toBe(0);
+    expect((await f.row()).cloud_wake).toBeUndefined();
+    expect((await f.row()).wake_requested_at).toBe(f.args.requestAt);
+
+    await f.ctx.db.patch("dev1", { reserved_for: undefined });
+    const planned = f.scheduled.length;
+    await reconcileCloudWakes(f.ctx);
+    expect(f.scheduled.slice(planned).map((s) => [s.fn, s.args])).toEqual([["cloudWake:wake", f.args]]);
+    expect((await claimCloudWake(f.ctx, f.args)).claimed).toBe(true);
+  });
+
+  test.each([
+    ["with a wake stamp", {}],
+    ["with no wake stamp", { wake_requested_at: undefined }],
+    ["with a plan that is due", { cloud_wake: { request_at: 1, attempt: 1, status: "pending", next_attempt_at: 1 }, wake_requested_at: 1, last_seen: 0 }],
+  ])("reconcileCloudWakes schedules nothing for it and leaves its row: %s", async (_name, overrides) => {
+    const off = fixture({ ...overrides, reserved_for: "off" });
+    const before = await copy(off);
+    await reconcileCloudWakes(off.ctx);
+    expect(await off.row()).toEqual(before);
+    expect(off.scheduled).toHaveLength(0);
+
+    const open = fixture(overrides);
+    await reconcileCloudWakes(open.ctx);
+    expect(open.scheduled).toHaveLength(1);
   });
 });
