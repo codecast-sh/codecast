@@ -1,8 +1,11 @@
-import { beforeEach, expect, test } from "bun:test";
-import { rankAccounts, REVIEWS_DEFAULTS } from "./agentReviewsHost";
-import { ownReservationIs } from "./test-helpers/ownReservation.js";
-
-beforeEach(() => ownReservationIs(null));
+import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { checkoutFor, rankAccounts, REVIEWS_DEFAULTS } from "./agentReviewsHost";
+import { isolateCodecastDir } from "./test-helpers/codecastDir";
+import { ownReservationIs } from "./test-helpers/ownReservation";
 
 const NOW = Date.UTC(2026, 9, 21, 8, 41);
 const HOUR = 3_600_000;
@@ -59,3 +62,43 @@ test("a review session may reach the gateway's loopback port, and only loopback 
   expect(gatewayPorts({ A: "http://localhost:5200/x", B: "http://127.0.0.1:5200" })).toEqual([5200]);
   expect(gatewayPorts({ XRUN_API_URL: "https://server-api.fly.dev", OTHER: "http://10.0.0.5:4100", K: "secret" })).toEqual([]);
 });
+
+// A run's old checkout is what the review read. On a held machine it stays, and the next review works in its own.
+test.each([
+  ["its host", JSON.stringify({ hold: { host: "kept" } }), null],
+  ["a list that cannot be read", "{ not json", null],
+  ["the machine's records label", null, "records, until further notice"],
+  ["a reservation never read", null, "unread"],
+  ["nothing", null, null],
+] as const)("an old review checkout, held by %s", async (what, list, label) => {
+  const state = isolateCodecastDir();
+  const data = process.env.XDG_DATA_HOME; // where the review checkouts are
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-checkouts-"));
+  process.env.XDG_DATA_HOME = path.join(dir, "data");
+  const root = path.join(dir, "app");
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { encoding: "utf-8" }).trim();
+  const next = () => { git("commit", "-q", "--allow-empty", "-m", "next"); git("update-ref", "refs/remotes/origin/main", "HEAD"); git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"); };
+  const said: string[] = [];
+  const checkout = () => checkoutFor(root, new Set(), Date.now(), (l) => said.push(l));
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main", root]);
+    next();
+    const old = await checkout();
+    fs.writeFileSync(path.join(old, "left-by-a-review.txt"), "notes");
+    if (list) fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), list);
+    ownReservationIs(label);
+    next();
+    const newer = await checkout();
+    await checkout();
+    expect(newer).not.toBe(old);
+    expect(fs.existsSync(path.join(newer, ".git"))).toBe(true);
+    const held = what !== "nothing";
+    expect(fs.existsSync(path.join(old, "left-by-a-review.txt"))).toBe(held);
+    expect(git("worktree", "list").includes(old)).toBe(held);
+    expect(said).toEqual(held ? [expect.stringContaining(`the old checkout ${old} stays: `)] : []);
+  } finally {
+    if (data === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = data;
+    state.restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);

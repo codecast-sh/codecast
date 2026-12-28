@@ -170,8 +170,14 @@ const git = (cwd: string, args: string[]): Promise<{ status: number; stdout: str
 
 let fetchedAt = new Map<string, number>();
 
-/** A worktree of `root`'s repository at its origin's default branch as of now, made once per commit; older ones no run uses are removed. */
-export async function checkoutFor(root: string, inUse: Set<string>, now = Date.now()): Promise<string> {
+/** Checkouts already named in the log as staying, so each is said once. */
+const saidStays = new Set<string>();
+
+/**
+ * A worktree of `root`'s repository at its origin's default branch as of now, made once per commit; older ones no run
+ * uses are removed, unless the repository or this machine is held (fetchHold.ts).
+ */
+export async function checkoutFor(root: string, inUse: Set<string>, now = Date.now(), log: (line: string) => void = () => {}): Promise<string> {
   if ((fetchedAt.get(root) ?? 0) < now - 30 * 60_000) {
     const dir = await gitCommonDir(root);
     if (dir && !(await fetchStopped(root, dir))) await git(root, [...SPARING_FETCH, "origin"]);
@@ -191,6 +197,12 @@ export async function checkoutFor(root: string, inUse: Set<string>, now = Date.n
   for (const other of fs.readdirSync(checkoutsDir())) {
     const p = path.join(checkoutsDir(), other);
     if (other === name || !other.startsWith(`${path.basename(root)}-`) || inUse.has(p)) continue;
+    const held = await repoHeld(root, (await gitCommonDir(root)) ?? root);
+    if (held) {
+      if (!saidStays.has(p)) log(`[REVIEWS] the old checkout ${p} stays: ${held}`);
+      saidStays.add(p);
+      continue;
+    }
     await git(root, ["worktree", "remove", "--force", p]);
   }
   return dir;
@@ -534,7 +546,7 @@ export async function tickReviews(deps: ReviewsTickDeps): Promise<{ handed: numb
       if (!account) throw new Error("no saved profile has room");
       const root = cfg.roots?.[claim.source] ?? claim.judge.root;
       if (!root || !fs.existsSync(root)) throw new Error(`the judge's repo is not on this machine (${root || "no root"}); set it with cast line reviews run --root ${claim.source}=<path>`);
-      const checkout = await checkoutFor(root, inUse, now());
+      const checkout = await checkoutFor(root, inUse, now(), deps.log);
       inUse.add(checkout);
       const gatewayEnv = claim.judge.agent.gateway ? await gatewayFor(root, claim.judge.agent.gateway, deps.log) : {};
       startRun(claim, account, { checkout, gatewayEnv, harness, castDir });
