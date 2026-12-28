@@ -4,11 +4,12 @@
 // that (ciLeases.ts): pending the moment a commit is queued, again when a host claims it, and what a lease that ends
 // without a verdict means (superseded, not triggered, abandoned). A workflow that must know the
 // verdict (Union's deploy.yml) reads the commit's status with its own GITHUB_TOKEN, whoever dispatched it, and a
-// branch ruleset can require the context. The status is a copy for GitHub's readers: codecast's own decisions read
+// branch ruleset can require the context. A post GitHub refused, one that got no answer and one whose job has not
+// started are made again every few minutes until GitHub took them (repostDue). The status is a copy for GitHub's readers: codecast's own decisions read
 // commit_ci (deployTargetsCi.ts deployCiRows).
 
 import { v } from "convex/values";
-import { internalAction, internalQuery } from "./functions";
+import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { GITHUB, rest } from "./lib/githubRest";
@@ -19,6 +20,8 @@ import { installationRoutingRepoTo } from "./githubApp";
 import { getInstallationToken } from "./lib/githubAppToken";
 
 export type CommitStatus = { state: "pending" | "success" | "failure" | "error"; description: string; context: string };
+/** How long a lease's change may wait for GitHub to take its status before the check posts it again. */
+export const MARK_GRACE_MS = 2 * 60_000;
 export type RunKind = NonNullable<Doc<"commit_ci">["run_kind"]>;
 
 /**
@@ -82,13 +85,16 @@ export const post = internalAction({
   },
 });
 
+/** How long GitHub may take to answer a status post. */
+const POST_LIMIT_MS = 15_000;
+
 /** Mint the installation's token and post `status` on the commit, linking the commit's CI page. */
 export async function sendStatus(ctx: any, installationId: number, repository: string, sha: string, status: CommitStatus): Promise<{ posted: boolean; reason?: string; state?: string }> {
   const minted: { token: string; permissions?: Record<string, string> } = await getInstallationToken(ctx, { installation_id: installationId });
   const refusal = statusesRefusal(minted.permissions);
   if (refusal) return { posted: false, reason: refusal };
   const target_url = `${siteUrl()}/ci/${repository}/${sha}`;
-  const r = await rest(`${GITHUB}/repos/${repository}/statuses/${sha}`, minted.token, { method: "POST", body: { ...status, target_url } });
+  const r = await rest(`${GITHUB}/repos/${repository}/statuses/${sha}`, minted.token, { method: "POST", body: { ...status, target_url }, timeout_ms: POST_LIMIT_MS });
   if (r.status >= 300) return { posted: false, reason: `GitHub answered ${r.status}: ${r.text ?? JSON.stringify(r.json ?? "").slice(0, 200)}` };
   return { posted: true, state: status.state };
 }
@@ -164,25 +170,128 @@ export const leaseForPost = internalQuery({
 /** The newest change across a commit's leases and its runner row: a post that saw an older one posts again. */
 const stamp = (r: { leases: Doc<"ci_leases">[]; row: Doc<"commit_ci"> | null }) => Math.max(0, r.row?.updated_at ?? 0, ...r.leases.map((l) => l.updated_at));
 
+type LeaseRead = { lease: Doc<"ci_leases">; leases: Doc<"ci_leases">[]; row: Doc<"commit_ci"> | null; name: string | null; installation_id: number | null };
+type Sent = { posted: boolean; reason?: string; state?: string };
+
+/** What of a lease its status is made from: a heartbeat changes the row, never this. */
+const markOf = (l: Pick<Doc<"ci_leases">, "status" | "conclusion" | "host">) => JSON.stringify([l.status, l.conclusion ?? null, l.host ?? null]);
+
 /** Post a lease's commit status as its leases and verdict stand when this runs; a pool that names no runner posts nothing. */
+async function postMark(ctx: any, leaseId: Id<"ci_leases">): Promise<Sent> {
+  const readLease = (): Promise<LeaseRead | null> => ctx.runQuery(internal.ciStatus.leaseForPost, { lease_id: leaseId });
+  let read = await readLease();
+  if (!read) return { posted: false, reason: "no such lease" };
+  // Leaves on the leases what came of it: GitHub's mark, or why it has none.
+  const settle = (r: LeaseRead, came: { posted?: CommitStatus; error?: string; never?: boolean }) => ctx.runMutation(internal.ciStatus.settleMark, {
+    leases: r.leases.map((l) => ({ id: l._id, mark: markOf(l) })),
+    ...(came.posted ? { posted: { state: came.posted.state, description: came.posted.description } } : {}),
+    ...(came.error ? { error: came.error.slice(0, 300) } : {}),
+    ...(came.never ? { never: true } : {}),
+  });
+  const refuse = async (r: LeaseRead, reason: string, never = false): Promise<Sent> => {
+    await settle(r, { error: reason, never });
+    return { posted: false, reason };
+  };
+  if (!read.name) return await refuse(read, "the pool names no runner (registerPool name)", true);
+  if (read.installation_id === null) return await refuse(read, `codecast's GitHub App does not route ${read.lease.repository} to this team`);
+  // Each change of a lease schedules its own post, and they run side by side: a claim's "running" can reach GitHub
+  // after the finish that followed it seconds later. So a post reads the commit's leases again once GitHub answered,
+  // and posts again while any moved on meanwhile: the last status GitHub holds is the commit's state as it stands.
+  for (let round = 0; ; round++) {
+    const status = commitStatusFrom(read.leases, read.row, read.name!);
+    if (!status) return { posted: false, reason: "no lease at that commit" };
+    let sent: Sent;
+    try {
+      sent = await sendStatus(ctx, read.installation_id!, read.lease.repository, read.lease.sha, status);
+    } catch (err) {
+      await settle(read, { error: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
+    if (!sent.posted) return await refuse(read, sent.reason ?? "GitHub did not take it");
+    await settle(read, { posted: status });
+    const now = await readLease();
+    if (!now || stamp(now) === stamp(read) || round >= 4) return sent;
+    read = now;
+  }
+}
+
 export const postLease = internalAction({
   args: { lease_id: v.id("ci_leases") },
-  handler: async (ctx, args): Promise<{ posted: boolean; reason?: string; state?: string }> => {
-    type Read = { lease: Doc<"ci_leases">; leases: Doc<"ci_leases">[]; row: Doc<"commit_ci"> | null; name: string | null; installation_id: number | null } | null;
-    let read: Read = await ctx.runQuery(internal.ciStatus.leaseForPost, { lease_id: args.lease_id });
-    if (!read) return { posted: false, reason: "no such lease" };
-    if (!read.name) return { posted: false, reason: "the pool names no runner (registerPool name)" };
-    if (read.installation_id === null) return { posted: false, reason: `codecast's GitHub App does not route ${read.lease.repository} to this team` };
-    // Each change of a lease schedules its own post, and they run side by side: a claim's "running" can reach GitHub
-    // after the finish that followed it seconds later. So a post reads the commit's leases again once GitHub answered,
-    // and posts again while any moved on meanwhile: the last status GitHub holds is the commit's state as it stands.
-    for (let round = 0; ; round++) {
-      const status = commitStatusFrom(read.leases, read.row, read.name!);
-      if (!status) return { posted: false, reason: "no lease at that commit" };
-      const sent = await sendStatus(ctx, read.installation_id!, read.lease.repository, read.lease.sha, status);
-      const now: Read = await ctx.runQuery(internal.ciStatus.leaseForPost, { lease_id: args.lease_id });
-      if (!sent.posted || !now || stamp(now) === stamp(read) || round >= 4) return sent;
-      read = now;
+  handler: async (ctx, args): Promise<Sent> => await postMark(ctx, args.lease_id),
+});
+
+/**
+ * Record what came of a post on the leases it was made from. Taken by GitHub, a lease is no longer due, unless it
+ * changed after the post read it: that change's status is still to come. A refusal keeps it due; `never` is a pool
+ * whose leases post nothing at all.
+ */
+export const settleMark = internalMutation({
+  args: {
+    leases: v.array(v.object({ id: v.id("ci_leases"), mark: v.string() })),
+    posted: v.optional(v.object({ state: v.string(), description: v.string() })),
+    error: v.optional(v.string()),
+    never: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args): Promise<null> => {
+    for (const { id, mark } of args.leases) {
+      const row: Doc<"ci_leases"> | null = await ctx.db.get(id);
+      if (!row) continue;
+      const settled = (!!args.posted || !!args.never) && markOf(row) === mark;
+      await ctx.db.patch(id, {
+        ...(args.posted ? { posted: { ...args.posted, at: Date.now() } } : {}),
+        ...(settled ? { mark_due_at: undefined, mark_tries: undefined } : {}),
+        mark_error: args.error,
+      });
     }
+    return null;
+  },
+});
+
+/** The wait before a status is posted again, doubling with each try up to an hour. */
+const againIn = (tries: number) => Math.min(MARK_GRACE_MS * 2 ** tries, 60 * 60_000);
+/** Tries before a status is given up, about four hours in: a commit GitHub does not have, an App that lost its access. */
+export const MARK_TRIES_MAX = 8;
+/** Commits one pass posts, one request each. */
+const REPOST_MAX = 10;
+
+/** The leases whose status is due again, one per commit and kind of run, each put off to its next try before it is made. */
+export const takeDueMarks = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<Id<"ci_leases">[]> => {
+    const now = Date.now();
+    const due: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_mark_due", (q: any) => q.gt("mark_due_at", 0).lte("mark_due_at", now)).take(REPOST_MAX);
+    const picked = new Map<string, Id<"ci_leases">>();
+    for (const l of due) {
+      const tries = (l.mark_tries ?? 0) + 1;
+      if (tries > MARK_TRIES_MAX) {
+        console.error(`ci status: ${l.repository} ${l.sha.slice(0, 10)} never got its status after ${MARK_TRIES_MAX} tries: ${l.mark_error ?? "no answer recorded"}`);
+        await ctx.db.patch(l._id, { mark_due_at: undefined });
+        continue;
+      }
+      await ctx.db.patch(l._id, { mark_due_at: now + againIn(tries), mark_tries: tries });
+      picked.set(`${l.workspace} ${l.repository} ${l.sha} ${leaseRunKind(l)}`, l._id);
+    }
+    return [...picked.values()];
+  },
+});
+
+/**
+ * The check behind every post (crons.ts): a lease whose latest change GitHub has not taken MARK_GRACE_MS on is posted
+ * again. It posts from the cron's own run rather than scheduling a job per post, so it also catches a post still
+ * waiting in the queue of scheduled jobs. Posting twice is harmless: GitHub reads the newest status of a context.
+ */
+export const repostDue = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ due: number; posted: number }> => {
+    const ids: Id<"ci_leases">[] = await ctx.runMutation(internal.ciStatus.takeDueMarks, {});
+    let posted = 0;
+    for (const id of ids) {
+      try {
+        if ((await postMark(ctx, id)).posted) posted++;
+      } catch (err) {
+        console.error(`ci status: a post made again failed: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+    return { due: ids.length, posted };
   },
 });

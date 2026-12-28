@@ -95,6 +95,7 @@ describe("postLease", () => {
         const lease = reads.shift();
         return { lease, leases: [lease], row: null, name: "union-ci", installation_id: 7 };
       },
+      runMutation: async () => null,
     } as any;
     const sent: string[] = [];
     globalThis.fetch = (async (_url: string, init: any) => { sent.push(JSON.parse(init.body).state); return new Response("{}", { status: 201 }); }) as any;

@@ -294,6 +294,7 @@ import type * as ipRateLimit from "../ipRateLimit.js";
 import type * as issuePush from "../issuePush.js";
 import type * as issueSync from "../issueSync.js";
 import type * as issueSyncSchema from "../issueSyncSchema.js";
+import type * as jobLag from "../jobLag.js";
 import type * as judgeRetire from "../judgeRetire.js";
 import type * as judgeReview from "../judgeReview.js";
 import type * as kaneoWebhooks from "../kaneoWebhooks.js";
@@ -1534,6 +1535,7 @@ declare const fullApi: ApiFromModules<{
   issuePush: typeof issuePush;
   issueSync: typeof issueSync;
   issueSyncSchema: typeof issueSyncSchema;
+  jobLag: typeof jobLag;
   judgeRetire: typeof judgeRetire;
   judgeReview: typeof judgeReview;
   kaneoWebhooks: typeof kaneoWebhooks;
