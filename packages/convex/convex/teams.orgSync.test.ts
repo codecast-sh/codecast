@@ -6,6 +6,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
+import { githubConnectOffer } from "@codecast/shared/contracts/githubScopes";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -146,6 +147,19 @@ describe("GitHub org sync", () => {
     await expect(w.sync()).rejects.toThrow(said);
     expect(await w.invites()).toEqual([]);
     expect(requests).toEqual(["/user/memberships/orgs/acme"]);
+  });
+
+  test("a sign-in GitHub refuses is forgotten, so Settings offers to connect again", async () => {
+    const w = await world();
+    // What Settings reads to decide whether to show the connect step.
+    const offer = async () => githubConnectOffer(await w.as(w.ids.ada).query(api.users.getCurrentUser), "read:org");
+    globalThis.fetch = (async () => new Response("{}", { status: 503 })) as any;
+    await expect(w.sync()).rejects.toThrow(/did not confirm/);
+    expect(await offer()).toBeNull(); // an outage forgets nothing
+    globalThis.fetch = (async () => new Response("{}", { status: 401 })) as any;
+    await expect(w.sync()).rejects.toThrow(/connect GitHub again/);
+    expect(await offer()).toBe("connect");
+    expect((await w.t.run((ctx) => ctx.db.get(w.ids.ada)))!.github_access_token).toBeUndefined();
   });
 
   test.each(["", "a/b", "acme?x=1", "acme#", "..", "-acme", "a".repeat(40)])("the name %p is refused before any request", async (name) => {
