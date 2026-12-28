@@ -151,6 +151,11 @@ test("a session signed out on another Mac continues on an account that Mac holds
     expect(host.textContent).toContain("bea used up");
     expect(host.textContent).not.toContain("me used up");
   });
+  // The same Mac after /logout names no account of its own, and signing in still helps.
+  await withBanner([laptop, { ...rented, profiles: [dead, { ...spentCopy, pool_share_id: "s1" }] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as your Claude account");
+    expect(host.textContent).toContain("bea used up");
+  });
   // With that Mac offline, signing in on the laptop would not bring its login back.
   await withBanner([laptop, { ...rented, online: false }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
     expect(host.textContent).not.toContain("Sign in as");

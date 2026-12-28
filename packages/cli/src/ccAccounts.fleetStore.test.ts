@@ -314,6 +314,22 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(launchProfileName(now)).toBe("pool-mine-2");
     });
 
+    it("a Mac logged out of a login it once had starts on its owner's spent account, never on a colleague's with room", async () => {
+      const dir = path.join(home, ".codecast");
+      fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "me@x.com", uuid: "u-me", saved_at: 1, login_expired_at: 1 } } }));
+      fs.writeFileSync(path.join(dir, "cc-active.json"), JSON.stringify({ key: "u-me", since: 1 }));
+      fs.writeFileSync(path.join(dir, "cc-usage.json"), JSON.stringify({
+        accounts: { "b@x.com": { fetched_at: now, weekly: { percent: 100, resets_at: now + 86_400_000 } } },
+      }));
+      invalidateAccountsCache();
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBeUndefined();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain('"me" is signed out');
+      expect(launchProfileName(now)).toBe("pool-mine");
+    });
+
     it("a dead login hands over to the pool's copy of the same account", async () => {
       fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "b@x.com", saved_at: 1, login_expired_at: 1 } } }));
       invalidateAccountsCache();

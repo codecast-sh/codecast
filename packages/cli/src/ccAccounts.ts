@@ -1694,12 +1694,14 @@ export function fleetLoginDead(name: string, login: string | null, now = Date.no
 /** Move the fleet off a dead account onto the one auto-switch would pick
  *  (fallbackProfiles: reachable, not spent, most headroom). Staying would fail
  *  every session launched on the store, and a run that dies on its first turn
- *  never parks, so the server's auth recovery never sees it. Returns what it
- *  did, naming the sign-in the dead account needs; null when the account is
+ *  never parks, so the server's auth recovery never sees it. With no login of
+ *  its own the machine takes a spent account too (startOnOwnPool). Returns what
+ *  it did, naming the sign-in the dead account needs; null when the account is
  *  not dead or nothing else can carry the fleet. */
 async function failFleetOver(dead: string, login: string | null, now: number, teamMachine?: boolean): Promise<string | null> {
   if (!fleetLoginDead(dead, login, now)) return null;
-  const state = await moveFleetToFallback(dead, now, { ownOnly: await ownAccountsOnly(teamMachine) });
+  const ownOnly = await ownAccountsOnly(teamMachine);
+  const state = await moveFleetToFallback(dead, now, { ownOnly, orSpent: ownOnly });
   const why = readProfileIndex().profiles[dead]?.access_refused_at
     ? `"${dead}"'s organization refuses subscription access`
     : `"${dead}" is signed out (cast accounts signin ${dead})`;

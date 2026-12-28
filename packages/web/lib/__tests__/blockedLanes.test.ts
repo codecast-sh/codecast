@@ -180,3 +180,19 @@ test("a wait on spent accounts still offers the sign-in when the dead login's ow
   expect(withLogin({ usage: spent(50) }).signIn).toBeUndefined();
   expect(withLogin({ usage: room(10), access_refused_at: NOW - H }).signIn).toBeUndefined();
 });
+
+test("a logged-out machine, which names no account, is offered the sign-in when a login saved on it has room", () => {
+  const me = { name: "me", email: "me@x.com", login_expired_at: NOW - H, usage: room(10) };
+  const spentCopy = { ...rented.profiles[0], pool_share_id: "s1" };
+  const loggedOut = (...profiles: LaneDevice["profiles"]) => authLane({ ...rented, profiles: [...profiles, spentCopy] });
+  const lane = loggedOut(me);
+  expect([lane.state, lane.resumesOn, lane.signIn?.device.device_id, lane.signIn?.sessionIds]).toEqual(["wait", "spent@x.com", "rented", ["a"]]);
+  expect(loggedOut({ ...me, usage: undefined }).signIn).toBeDefined();
+  // Nothing to gain: the account is spent, on its own reading or its pool copy's, or refused, or kept for one job.
+  expect(loggedOut({ ...me, usage: spent(50) }).signIn).toBeUndefined();
+  expect(loggedOut({ ...me, usage: undefined }, { name: "pool-me", email: "me@x.com", usage: spent(50), setup_token: live, pool_share_id: "s2" }).signIn).toBeUndefined();
+  expect(loggedOut({ ...me, access_refused_at: NOW - H }).signIn).toBeUndefined();
+  expect(loggedOut({ ...me, reserved_for: "reviews" }).signIn).toBeUndefined();
+  // A colleague's dead copy is not a login of this machine.
+  expect(loggedOut({ ...me, name: "pool-me", pool_share_id: "s2" }).signIn).toBeUndefined();
+});

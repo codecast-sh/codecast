@@ -17,6 +17,8 @@ export type LaneProfile = {
   access_refused_at?: number | null;
   login_expired_at?: number | null;
   setup_token?: { expires_at: number };
+  /** Set on a copy from an account pool, never on a login saved on the machine. */
+  pool_share_id?: string;
   /** No line host is moved onto it, as the server says. */
   line_refused?: boolean;
 };
@@ -210,11 +212,13 @@ export function blockedLanes<S extends LaneSession>(input: {
       devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const loginOf = (s: S) => (s.pending_api_error_kind === "auth" ? input.loginMachineFor(s) : undefined);
-    // The dead login's account, unless its last reading was spent or its organization refuses it.
-    const deadWithRoom = (d: LaneDevice) => {
-      const own = fleetProfilesOf(d);
-      return own.some((p) => profileNeedsSignIn(p, now)) && !own.some((p) => p.access_refused_at || isUsageExhausted(p.usage, now, models));
-    };
+    // The logins a sign-in could bring back: the account the machine runs or,
+    // logged out and so naming none, the ones saved on it.
+    const loginsOf = (d: LaneDevice) => (claudeSignedOut(d, now) ? d.profiles.filter((p) => !p.pool_share_id && !p.reserved_for) : fleetProfilesOf(d));
+    const barred = (p: LaneProfile) => !!p.access_refused_at || isUsageExhausted(p.usage, now, models);
+    // One is dead and its account is, on no profile here, known to be spent or refused.
+    const deadWithRoom = (d: LaneDevice) => loginsOf(d).some((p) =>
+      profileNeedsSignIn(p, now) && !barred(p) && !d.profiles.some((q) => !!p.email && emailKey(q.email) === emailKey(p.email) && barred(q)));
     const signInHelps = (d: LaneDevice) =>
       state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && deadWithRoom(d);
     const signInDevice = g.sessions.map(loginOf).find((d) => !!d && signInHelps(d));
