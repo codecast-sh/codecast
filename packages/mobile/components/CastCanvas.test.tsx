@@ -3,9 +3,12 @@ import { beforeAll, expect, mock, test } from 'bun:test';
 import React from 'react';
 
 const asked: string[][] = [];
+/** Links opened through the app, and links handed straight to the system browser. */
+const opened: string[] = [];
+const system: string[] = [];
 const BYTES = 'data:image/png;base64,UkVBREVS';
 const box = (name: string) => name;
-mock.module('react-native', () => ({ View: 'View', TouchableOpacity: 'TouchableOpacity', StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } }));
+mock.module('react-native', () => ({ View: 'View', TouchableOpacity: 'TouchableOpacity', StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 }, Platform: { OS: 'ios' }, ActivityIndicator: 'ActivityIndicator', Text: 'Text', Linking: { canOpenURL: async () => true, openURL: async (url: string) => { system.push(url); } } }));
 mock.module('@/components/CoverModal', () => ({ CoverModal: ({ visible, children }: any) => (visible ? children : null) }));
 mock.module('@/components/RecordingMask', () => ({ RecordingMask: ({ children }: any) => children }));
 mock.module('@/components/Themed', () => ({ Text: 'Text' }));
@@ -13,7 +16,7 @@ mock.module('expo-haptics', () => ({ impactAsync() {}, ImpactFeedbackStyle: {} }
 mock.module('@expo/vector-icons/FontAwesome', () => ({ default: 'FontAwesome' }));
 mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0 }) }));
 mock.module('@/lib/clipboard', () => ({ copyToClipboard() {} }));
-mock.module('@/lib/links', () => ({ openLink() {} }));
+mock.module('@/lib/links', () => ({ openLink: async (url: string) => { opened.push(url); }, opensInApp: (url: string) => url.startsWith('https://codecast.sh/') }));
 mock.module('@/lib/convex', () => ({ CONVEX_ORIGIN: 'https://convex.test' }));
 mock.module('@/lib/optionalNative', () => ({ optionalNative: () => box('WebView') }));
 mock.module('@/constants/Theme', () => {
@@ -33,13 +36,15 @@ beforeAll(async () => {
 });
 
 const TOKEN = 'ab'.repeat(16);
-async function documentOf(code: string): Promise<string> {
+let r: import('react-test-renderer').ReactTestRenderer;
+const shown = () => r.root.findAllByType('WebView' as any).length;
+async function webViewOf(code: string): Promise<any> {
   asked.length = 0;
-  let r!: import('react-test-renderer').ReactTestRenderer;
   await TestRenderer.act(async () => { r = TestRenderer.create(<CastCanvas code={code} live />); });
   await TestRenderer.act(async () => { r.root.findAllByType('TouchableOpacity' as any)[0]!.props.onPress(); });
-  return r.root.findByType('WebView' as any).props.source.html;
+  return r.root.findByType('WebView' as any).props;
 }
+const documentOf = async (code: string): Promise<string> => (await webViewOf(code)).source.html;
 
 test('a canvas without a script draws a closed picture with the bytes its reader may open', async () => {
   expect(await documentOf(`<img src="https://codecast.sh/i/${TOKEN}">`)).toContain(BYTES);
@@ -53,4 +58,22 @@ test('a canvas with a script never gets one: a grey box says why, and nothing is
   expect(html).not.toContain(TOKEN);
   expect(decodeURIComponent(html.replace(/%(?![0-9a-f]{2})/gi, '%25'))).toContain('Closed picture: not shown where a script runs');
   expect(asked.flat()).toEqual([]);
+});
+
+test('a tapped link opens through the app, never the system browser, and the canvas stays', async () => {
+  const { createOnShouldStartLoadWithRequest } = await import('react-native-webview/lib/WebViewShared');
+  const props = await webViewOf('<a href="https://codecast.sh/tasks/ct-4102">task</a><script>1</script>');
+  const loads: Array<[string, boolean]> = [];
+  const ask = createOnShouldStartLoadWithRequest((ok, url) => { loads.push([url, ok]); }, props.originWhitelist, props.onShouldStartLoadWithRequest);
+  const urls = ['about:blank', 'about:srcdoc', 'https://codecast.sh/tasks/ct-4102', 'mailto:alex@acme.dev', 'data:text/html,x', 'file:///etc/hosts'];
+  const press = (url: string) => TestRenderer.act(async () => { ask({ nativeEvent: { url, lockIdentifier: 1 } } as any); });
+  await press('https://example.com/');
+  expect(shown()).toBe(1);
+  loads.length = opened.length = 0;
+  for (const url of urls) await press(url);
+  expect(loads).toEqual(urls.map((url, i) => [url, i < 2]));
+  expect(opened).toEqual(['https://codecast.sh/tasks/ct-4102', 'mailto:alex@acme.dev']);
+  expect(system).toEqual([]);
+  // Its screen would open under the canvas, so the canvas is gone.
+  expect(shown()).toBe(0);
 });
