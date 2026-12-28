@@ -503,7 +503,6 @@ const ASK_FIRST_CARD: KeyAccessCard = {
   purpose: "run",
   why: "Count the webhooks stuck in the production retry queue.",
   session: { title: MS.vault.title },
-  outside: [],
   hours: 12,
 };
 

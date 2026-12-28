@@ -741,7 +741,7 @@ async function tellAskers(ctx: any, askers: Id<"conversations">[], from: Id<"use
     if (!conversation) continue;
     if (isHostedAgentType(conversation.agent_type) && String(from) !== String(conversation.user_id)) continue;
     // The line is the Vault's own fixed notice, so it records nobody's input into the session.
-    await enqueuePendingMessage(ctx, conversation, from, { content, client_id: clientId, human: true, wake_cause: "approval", server_notice: true });
+    await enqueuePendingMessage(ctx, conversation, from, { content, client_id: clientId, human: true, wake_cause: "approval" });
     delivered = true;
   }
   return delivered;
@@ -1279,7 +1279,7 @@ export const recordReads = internalMutation({
     grant: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<SecretNeedsApproval | { error: string } | null> => {
-    // Access, outside input and Ask first, judged on the rows as they are now, before any value leaves.
+    // Access and Ask first, judged on the rows as they are now, before any value leaves.
     const rows = (await Promise.all(args.ids.map((id) => ctx.db.get(id)))).filter((r): r is SecretRow => !!r);
     const held = await readGate(ctx, args.user_id, rows, args.kind, args.conversation_id, args.purpose ?? "get", args.why);
     if (held) return held;

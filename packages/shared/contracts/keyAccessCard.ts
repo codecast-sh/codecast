@@ -99,8 +99,6 @@ export type KeyAccessCard = {
   /** The reason as the session gave it (`--why`). */
   why?: string;
   session: { title?: string; short_id?: string };
-  /** People and roles without access whose text is in the session. */
-  outside: string[];
   /** How long an approval lasts at most. */
   hours: number;
 };
@@ -124,15 +122,12 @@ export function keyAccessTitle(card: Pick<KeyAccessCard, "secrets" | "why">): st
 }
 
 export function keyAccessBody(card: KeyAccessCard): string {
-  const { secrets, outside } = card;
+  const { secrets } = card;
   const many = secrets.length > 1;
   const noun = `${many ? "these" : "this"} ${secretNoun(secrets)}`;
   const it = many ? "them" : "it";
   const reach = `Approving lets it use ${noun} for anything ${many ? "they open" : "the " + secretNoun(secrets) + " opens"}, whatever reason it gave.`;
-  const risk = outside.length
-    ? `Some text in this session came from people or agents who may not use ${noun}, and that text could steer what the session does with ${it}. ${reach}`
-    : `${reach} ${many ? "They are" : "It is"} set to need a person's yes in every session.`;
-  const again = outside.length ? `, or if text arrives from someone else who may not use ${it}` : "";
+  const risk = `${reach} ${many ? "They are" : "It is"} set to need a person's yes in every session.`;
   const site = card.purpose === "signin" ? secrets.find((s) => s.sites?.[0])?.sites?.[0] : undefined;
   const said = plainClaim(card.why);
   const reason = said && saysWhy(said) && titleReason(said) === said
@@ -144,10 +139,9 @@ export function keyAccessBody(card: KeyAccessCard): string {
   const who = [title && quoted(title, NAME_MAX), card.session.short_id && (title ? `(${card.session.short_id})` : card.session.short_id)].filter(Boolean).join(" ") || "a session";
   return [
     `**Risk:** ${risk}`,
-    `**Approve:** only this session can read ${it}, until it ends or for ${card.hours} hours, whichever is sooner. It asks again if ${many ? "a" : "the"} value changes${again}.`,
+    `**Approve:** only this session can read ${it}, until it ends or for ${card.hours} hours, whichever is sooner. It asks again if ${many ? "a" : "the"} value changes.`,
     `**Deny:** the session does not get ${it}. It can ask again later.`,
     reason,
-    ...(outside.length ? [`**Who may not use ${it} but has text here:** ${joinNames(outside.map((n) => cut(plainClaim(n), NAME_MAX) || "someone"))}.`] : []),
     `${FOOT}${joinNames(secrets.map((s) => `${s.name} (${s.short_id})`))}, by ${who}.`,
   ].join("\n\n");
 }

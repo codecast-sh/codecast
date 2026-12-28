@@ -11,7 +11,6 @@ import { roleFor } from "./secretAccess";
 import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { keyAccessBody, keyAccessTitle, keyRecordNote, type KeyAccessCard } from "@codecast/shared/contracts/keyAccessCard";
 import { redactSecrets } from "../redact";
-import { displayName } from "./displayNames";
 
 type Ctx = { db: any };
 type SecretRow = Doc<"secrets">;
@@ -62,8 +61,6 @@ export async function recordSecretEvent(
 async function mayApprove(ctx: Ctx, approval: Doc<"secret_approvals">, userId: Id<"users"> | undefined): Promise<boolean> {
   if (!userId) return false;
   if (approval.workspace.startsWith("user:") && approval.workspace !== `user:${userId}`) return false;
-  // Never a person whose input made the read ask (lib/secretReadGate.ts).
-  if (approval.outside?.some((o) => String(o) === String(userId))) return false;
   const conversation = await ctx.db.get(approval.conversation_id);
   if (!conversation) return false;
   if (String(conversation.user_id) !== String(userId) && !(await isSessionOwner(ctx, conversation._id, userId))) return false;
@@ -187,14 +184,13 @@ const pendingOn = async (ctx: Ctx, decisionId: Id<"session_decisions">) => {
 export async function approvalCard(
   ctx: Ctx,
   secrets: SecretRow[],
-  ask: { purpose: SecretReadPurpose; why?: string; outside: Id<"users">[]; conversation: { title?: string; short_id?: string } | null },
+  ask: { purpose: SecretReadPurpose; why?: string; conversation: { title?: string; short_id?: string } | null },
 ): Promise<{ question: string; context_md: string }> {
   const card: KeyAccessCard = {
     secrets: secrets.map((r) => ({ name: r.name, short_id: r.short_id, kind: r.kind, restricted: isRestricted(r.access as any), sites: r.sites })),
     purpose: ask.purpose,
     why: ask.why === undefined ? undefined : redactSecrets(ask.why),
     session: { title: ask.conversation?.title, short_id: ask.conversation?.short_id },
-    outside: await Promise.all(ask.outside.map(async (id) => displayName(await ctx.db.get(id)))),
     hours: SECRET_APPROVAL_TTL_MS / 3_600_000,
   };
   return { question: keyAccessTitle(card), context_md: keyAccessBody(card) };
@@ -222,7 +218,6 @@ export async function refreshApprovalDecision(ctx: Ctx, decisionId: Id<"session_
   const { question, context_md } = await approvalCard(ctx, pending.map((p) => p.secret), {
     purpose: said?.purpose ?? first.purpose ?? "get",
     why: said?.why ?? (first.purpose ? first.why : reasonInContext(decision.context_md)),
-    outside: distinctIds(pending.map((p) => p.approval.outside)),
     conversation: await ctx.db.get(decision.conversation_id),
   });
   const touch_id = pending.some((p) => p.secret.touch_id) || undefined;
@@ -231,9 +226,6 @@ export async function refreshApprovalDecision(ctx: Ctx, decisionId: Id<"session_
   }
   return true;
 }
-
-/** Every id in these lists once, in order. */
-export const distinctIds = (lists: (Id<"users">[] | undefined)[]): Id<"users">[] => [...new Map(lists.flatMap((l) => l ?? []).map((id) => [String(id), id])).values()];
 
 /**
  * What the secrets of a Vault card open, from their records, for this viewer.

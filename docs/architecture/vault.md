@@ -357,20 +357,11 @@ so a purged or restored neighbour never widens it, to its rotation, and its
 reached before. `recordRedactionSync` judges every
 row again before a value leaves.
 
-**Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
-records, once per session and person, everyone other than the session's runner
-(`conversation.user_id`) whose message entered it (`enqueuePendingMessage`). A
-session's outside input also counts the sessions it came from
-(`parent_conversation_id`, `forked_from`, `spawned_by_conversation_id`,
-`handed_off_from_conversation_id`, eight at most), their runners and what they
-recorded. A message from another session brings that session's people, copied
-into the receiving session at the send (`recordOutsideInput`), so a read walks
-only its own lineage. An agent read of a
-restricted secret from a session holding input from someone without use on it
-files the Ask first card, whose body names those people (never as who asked), and an
-approval covers only the people it named. Who approves any read card needs use
-on every secret it covers and is never a person it names. The boundary for a
-secret that must survive a hostile message is Ask first with a passkey.
+**Teammates' instructions.** Text from someone without use on a restricted
+secret never makes a session's read ask: whoever runs the session has use, and
+that is enough (Ashot, 2026-12-28; the card it used to file asked often and
+decided nothing). A secret that must not be read without a person's yes is
+marked Ask first; with a passkey on it, that holds against a hostile message.
 
 **Asking for access.** A read of a secret its caller cannot use says who
 manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
@@ -847,16 +838,9 @@ use it.
 - Approving an Ask first decision from the phone or the desktop app takes the
   hand-off through `/confirm`, a browser round trip per approval.
 
-- Access is a tripwire against a teammate's message, not a boundary: an
-  agent that unsets its session variable or names another of its person's
-  sessions reads without the outside-input card; a session started without its
-  parent link, a lineage longer than eight sessions, and system relays that
-  carry a teammate's words under the owner's id (`tellRole`, decision
-  handoffs) or what an agent reads by itself (a task, a doc, a PR comment) are
-  not counted. A session give stands when someone without access writes into
-  the session after it (nobody there could approve a re-ask), and the Vault's
-  own ready and declined lines record no input. Ask first with a passkey is the
-  boundary.
+- Access does not guard against a teammate's message: an agent reads whatever
+  its person may use, whoever's words are in the session. Ask first with a
+  passkey is the boundary.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape
   redaction. A server-side known-value pass at ingest would close it.
