@@ -199,7 +199,7 @@ const quotedTitle = (conv: Conv) => `"${(titleLine(conv.title) || "this session"
  *  roster can't name them (a second-party owner) falls back to the
  *  session's own people. */
 async function postCard(ctx: Ctx, conv: Conv, card: { question: string; options: Array<{ label: string; description: string }>; blocking: boolean; silent?: boolean; default_option?: number }): Promise<{ id: Id<"session_decisions">; short_id?: string }> {
-  const base = { session_id: conv.session_id, category: "access", ...card };
+  const base = { session_id: String(conv._id), category: "access", ...card };
   let asked = await askCore(ctx, { userId: conv.user_id }, { ...base, to: [String(conv.user_id)] });
   if (asked?.error && String(asked.error).startsWith("--to")) asked = await askCore(ctx, { userId: conv.user_id }, base);
   if (asked?.error) throw new Error(String(asked.error));
