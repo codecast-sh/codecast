@@ -37,7 +37,7 @@ import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
 import { readPart, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { findConversationByAnyRefWhere, sessionIdConflict } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
@@ -179,11 +179,15 @@ export async function findSecret(
  * The session a request or a read names, when the caller owns it; else none.
  * A teammate's shared session is viewable, never the caller's to act from:
  * naming it would wake it with a "human" line, notify its people and put the
- * read on its record.
+ * read on its record. An id that fits several of the caller's own is refused:
+ * an Ask first approval belongs to one session.
  */
-async function resolveConversation(ctx: any, userId: Id<"users">, ref?: string): Promise<Doc<"conversations"> | null> {
-  if (!ref) return null;
-  return (await findConversationByAnyRefWhere(ctx, ref, (c: any) => isConversationOwner(ctx, userId, c))) as any;
+async function resolveConversation(ctx: any, userId: Id<"users">, ref?: string): Promise<{ conversation: Doc<"conversations"> | null } | { error: string }> {
+  if (!ref) return { conversation: null };
+  const isCallers = (c: any) => isConversationOwner(ctx, userId, c);
+  const conflict = await sessionIdConflict(ctx, ref, isCallers);
+  if (conflict) return { error: conflict };
+  return { conversation: (await findConversationByAnyRefWhere(ctx, ref, isCallers)) as any };
 }
 
 // ── Who answers for a sign-in's sites ────────────────────────────────────────
@@ -1116,7 +1120,9 @@ export const request = mutation({
     const why = args.why?.trim() || undefined;
     const problem = metaProblem({ name, env, sites, note: why });
     if (problem) return { error: problem };
-    const conversation = await resolveConversation(ctx, userId, args.conversation);
+    const asking = await resolveConversation(ctx, userId, args.conversation);
+    if ("error" in asking) return asking;
+    const { conversation } = asking;
     const now = Date.now();
     if (args.renew) {
       // Only an explicit renewal replaces a value: a plain ask for a name that exists is told it exists.
@@ -1262,7 +1268,9 @@ export const readTargets = internalQuery({
       }
       rows.push({ id: row._id, short_id: row.short_id, name: row.name, kind: row.kind, workspace: row.workspace, ...valueRefOf(row), env: row.env, sites: row.sites, sites_by_token: row.sites_by_token, value_updated_at: valueVersion(row) });
     }
-    const conversation = await resolveConversation(ctx, args.user_id, args.conversation);
+    const asking = await resolveConversation(ctx, args.user_id, args.conversation);
+    if ("error" in asking) return asking;
+    const { conversation } = asking;
     return { rows, conversation_id: conversation?._id };
   },
 });
