@@ -171,6 +171,7 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
   cast devices update <device>|--all    update codecast there now
   cast devices rm <device>|--stale      clear offline machines from the list
   cast devices set <device> hooks off   a snippet or machine setting; stable solo|team|off
+  cast devices set <device> app_push on|off       pushing through the codecast GitHub App; on needs a person's word
   cast devices key <device> set <provider>        a provider key, sealed to that machine
   cast devices login <device> <provider> [--start] a cloud agent sign-in there
   cast devices setup <device> browser|computer    agent tool setup there
