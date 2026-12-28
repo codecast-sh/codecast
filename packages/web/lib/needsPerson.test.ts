@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { blockedLanes, type LanePoolRow } from "./blockedLanes";
 import { blockedForPerson, laneExecutor, RECOVERY_TIME_MS, waitsForPerson, type RecoveryAccounts } from "./needsPerson";
+import type { HeldRow } from "./machineWait";
 
 const now = Date.parse("2026-12-28T05:20:00Z");
 const usage = (percent: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + 3_600_000 } });
@@ -79,4 +80,16 @@ test("only a machine that is offline asks for its waiting sessions", () => {
   const machines: Record<string, any> = { off: { online: false }, slow: { online: true, loop_freeze_1h_ms: 3_000_000 }, up: { online: true } };
   const waits = ["off", "slow", "up", "gone"].map((deviceId) => ({ deviceId, rows: [], since: 0 }));
   expect(waitsForPerson(waits, (id) => machines[id]).map((w) => w.deviceId)).toEqual(["off", "gone"]);
+});
+
+test("a wait on an online machine asks for the person only where a press of theirs lets the message go", () => {
+  const held = (id: string, over: HeldRow) => ({ row: { _id: id, has_pending: true, ...over }, since: 1 });
+  const wait = (deviceId: string, ...rows: ReturnType<typeof held>[]) => ({ deviceId, rows, since: 0 });
+  const up = () => ({ online: true });
+  const agentMissing = held("agent", { pending_hold_reason: "antigravity is not installed on this machine; start the conversation again to send it" });
+  const slow = held("slow", {});
+  const failing = held("failing", { pending_hold_reason: "resuming this session keeps failing" });
+  const signIn = held("sign-in", { send_held: "agy is signed out on this machine" });
+  const waits = waitsForPerson([wait("a", slow, agentMissing), wait("b", slow, failing, signIn)], up);
+  expect(waits).toEqual([{ deviceId: "a", rows: [agentMissing], since: 1 }]);
 });
