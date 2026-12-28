@@ -22540,6 +22540,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         env: gitEnvFor((await repoRootFor(t.cwd)) ?? t.cwd),
       });
       if (res.ok) {
+        if (res.aside) log(`[WIP] ${label}: the snapshot went out under a kept name, ${res.aside}`);
         lastPushedWip.set(t.cwd, { tree: snap.tree, sha: snap.sha });
         wipPushBackoff.clear(t.cwd);
         pushed++;

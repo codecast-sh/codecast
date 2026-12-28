@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,10 +8,13 @@ import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 import { createTurnSnapshot } from "./treeSnapshot.js";
 import { createWipSnapshot, knownValuesInPush, pushWipSnapshot, wipRef } from "./wipSnapshot.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 import { orphanWipPushes, reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 
 // Real git, real processes: a push that never ends is a property of git's own children (ct-117143).
 setDefaultTimeout(90_000);
+
+beforeEach(() => ownReservationIs(null));
 
 const tmps: string[] = [];
 const tmpdir = (name: string) => {
