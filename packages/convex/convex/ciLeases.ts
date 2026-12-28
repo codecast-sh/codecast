@@ -24,6 +24,7 @@ import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, 
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
+import { MARK_GRACE_MS } from "./ciStatus";
 import { routedTeamFor, runnerMainCiRun } from "./ciVerdicts";
 import { recordCiRun } from "./ingest";
 import { noteRunnerMainRun } from "./mainRedRunner";
@@ -246,9 +247,10 @@ export const hasLandingLease = internalQuery({
 /**
  * Post the lease's state on its commit as the GitHub status `codecast/<pool name>` (ciStatus.ts): pending from the
  * moment it is queued, so a reader on GitHub knows the commit waits for a verdict. Scheduled, so the write that changed
- * the lease never waits on GitHub.
+ * the lease never waits on GitHub; marked due, so a post that is lost or late is made again (ciStatus.repostDue).
  */
 async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> {
+  await ctx.db.patch(lease, { mark_due_at: Date.now() + MARK_GRACE_MS, mark_tries: undefined, mark_error: undefined });
   await ctx.scheduler.runAfter(0, internal.ciStatus.postLease, { lease_id: lease });
 }
 
