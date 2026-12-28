@@ -1,19 +1,18 @@
-import { spawn, execSync } from "./proc.js";
+import { randomUUID } from "crypto";
+import { spawn } from "./proc.js";
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
 import { ConvexHttpClient } from "convex/browser";
 import { hasTmux, tmuxExecSync } from "./tmux.js";
 import { routeTmuxArgs } from "./tmuxRoute.js";
-import { agentLaunchLine, clientAcceptsBracketedPaste, pasteTextIntoPane } from "./tmuxPaste.js";
+import { agentLaunchLine } from "./tmuxPaste.js";
 import type { Config } from "./config/types.js";
 import { readAuthConfig } from "./config/readAuthConfig.js";
 import { resolveClaudeInstall, stableClaudeBinary } from "./stableClaudeBinary.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
+import { manageClaudeSession, wrapClaudeArgs } from "./claudeWrapperSession.js";
 
 const CONFIG_DIR = defaultConfigDir();
-const INBOX_DIR = path.join(CONFIG_DIR, "inbox");
 const CONVEX_URL = process.env.CONVEX_URL || "https://convex.codecast.sh";
 
 // `Config` (the ~/.codecast/config.json shape) is unified in ./config/types.ts —
@@ -30,13 +29,7 @@ function readConfig(): Config | null {
   }
 }
 
-function ensureInboxDir(): void {
-  if (!fs.existsSync(INBOX_DIR)) {
-    fs.mkdirSync(INBOX_DIR, { recursive: true, mode: 0o700 });
-  }
-}
-
-const LOG_FILE = "/tmp/codecast-claude.log";
+const LOG_FILE = path.join(CONFIG_DIR, "claude-wrapper.log");
 
 function log(message: string): void {
   const timestamp = new Date().toISOString();
@@ -44,125 +37,12 @@ function log(message: string): void {
   fs.appendFileSync(LOG_FILE, line);
 }
 
-function getTtyPath(): string | null {
-  try {
-    const tty = execSync("tty", { encoding: "utf-8", stdio: ["inherit", "pipe", "pipe"] }).trim();
-    if (tty && tty !== "not a tty" && fs.existsSync(tty)) {
-      return tty;
-    }
-  } catch {
-    // Fall through to alternative methods
-  }
-
-  if (process.stdin.isTTY) {
-    try {
-      const psOutput = execSync(`ps -p ${process.pid} -o tty=`, { encoding: "utf-8" }).trim();
-      if (psOutput && psOutput !== "?" && psOutput !== "??") {
-        const ttyPath = psOutput.startsWith("/dev/") ? psOutput : `/dev/${psOutput}`;
-        if (fs.existsSync(ttyPath)) {
-          return ttyPath;
-        }
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  return null;
-}
-
-function getTmuxPane(): string | null {
-  const tmuxPane = process.env.TMUX_PANE;
-  if (tmuxPane) {
-    return tmuxPane;
-  }
-  return null;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function pasteClaudeMessage(target: string, content: string): Promise<void> {
-  await pasteTextIntoPane(
-    async (args) => tmuxExecSync(args),
-    target,
-    content,
-    clientAcceptsBracketedPaste("claude"),
-  );
-}
-
-export type InjectionAction = { op: "key"; key: string } | { op: "paste"; text: string } | { op: "sleep"; ms: number };
-
-// What to send to the pane for one pending message, in order. Poll answers follow the
-// daemon's tmux path (injectViaTmuxInner in daemon.ts): a free-text answer declines the
-// menu ONCE (Escape) and is typed at the prompt; otherwise the option keys are pressed and
-// `poll.text`, if any, is typed into the field the last option opened. See pollDeclineText
-// for why the decline must not happen per step. Unlike the daemon, the wrapper does not
-// check that the menu is still on screen before pressing keys.
-export function planInjection(content: string): { poll: boolean; actions: InjectionAction[] } {
-  const actions: InjectionAction[] = [];
-  const key = (k: string) => actions.push({ op: "key", key: k });
-  const paste = (text: string) => actions.push({ op: "paste", text });
-  const wait = (ms: number) => actions.push({ op: "sleep", ms });
-
-  const poll = parsePollMessage(content);
-  if (!poll) {
-    // Clear any stale input before injecting to prevent submitting draft text
-    key("Escape"); wait(100);
-    key("C-u"); wait(100);
-    paste(content); wait(150);
-    key("Enter");
-    return { poll: false, actions };
-  }
-
-  const declineText = pollDeclineText(poll);
-  if (declineText !== null) {
-    key("Escape"); wait(500);
-    if (declineText) {
-      paste(declineText); wait(150);
-      key("Enter");
-    }
-    return { poll: true, actions };
-  }
-
-  for (const step of pollMenuSteps(poll)) {
-    key(step.key); wait(500);
-  }
-  if (poll.text) {
-    wait(300);
-    paste(poll.text); wait(150);
-    key("Enter");
-  }
-  return { poll: true, actions };
-}
-
-// The text a poll answer carries, for a transport that can only write text (no keys):
-// the free-text answer, or null when the message is not a poll or carries keys only.
-export function pollAnswerText(content: string): string | null {
-  const poll = parsePollMessage(content);
-  if (!poll) return null;
-  return (poll.text || pollDeclineText(poll) || "").trim() || null;
-}
-
-async function injectIntoPane(target: string, content: string): Promise<boolean> {
-  const plan = planInjection(content);
-  for (const action of plan.actions) {
-    if (action.op === "key") tmuxExecSync(["send-keys", "-t", target, action.key]);
-    else if (action.op === "paste") await pasteClaudeMessage(target, action.text);
-    else await sleep(action.ms);
-  }
-  return plan.poll;
-}
-
-export async function runClaudeWrapper(args: string[]): Promise<void> {
+export async function runClaudeWrapper(givenArgs: string[]): Promise<void> {
   const config = readConfig();
   if (!config?.auth_token) {
     console.error("Error: Not authenticated. Run 'cast auth' first.");
     process.exit(1);
   }
-
-  ensureInboxDir();
 
   const claudePath = findClaudeBinary();
   if (!claudePath) {
@@ -172,331 +52,49 @@ export async function runClaudeWrapper(args: string[]): Promise<void> {
 
   log(`Starting managed Claude session`);
   log(`Claude binary: ${claudePath}`);
-  log(`Args: ${args.join(" ")}`);
-
-  const sessionId = extractSessionIdFromArgs(args) || generateSessionId();
-  log(`Session ID: ${sessionId}`);
+  const { args, sessionId } = wrapClaudeArgs(givenArgs);
+  log(`Session ID: ${sessionId ?? "left to claude"}`);
 
   const client = new ConvexHttpClient(config.convex_url || CONVEX_URL);
+  const manage = async (tmuxSession?: string) =>
+    sessionId ? await manageClaudeSession({ client, sessionId, apiToken: config.auth_token!, tmuxSession, log }) : null;
 
-  let tmuxSessionName: string | undefined;
-  if (process.env.TMUX) {
-    try {
-      tmuxSessionName = tmuxExecSync(["display-message", "-p", "#{session_name}"], { timeout: 2000, encoding: "utf-8" }).trim();
-    } catch {}
-  }
-
-  try {
-    await client.mutation("managedSessions:registerManagedSession" as any, {
-      session_id: sessionId,
-      pid: process.pid,
-      tmux_session: tmuxSessionName,
-      api_token: config.auth_token,
-    });
-    log(`Registered managed session${tmuxSessionName ? ` (tmux: ${tmuxSessionName})` : ""}`);
-  } catch (err) {
-    log(`Warning: Failed to register managed session: ${err}`);
-  }
-
-  const ttyPath = getTtyPath();
-  log(`TTY path: ${ttyPath || "none"}`);
-
-  // Check if we're already in tmux
-  const existingTmuxPane = getTmuxPane();
-  tmuxSessionName = undefined;
-
-  // If not in tmux, create a tmux session for reliable message injection
-  if (!existingTmuxPane && process.stdin.isTTY && hasTmux()) {
-    tmuxSessionName = `codecast-${sessionId.slice(0, 8)}`;
+  // Outside tmux, run claude in a tmux session of its own, so the daemon can type messages into it.
+  if (!process.env.TMUX_PANE && process.stdin.isTTY && hasTmux()) {
+    const tmuxSessionName = `codecast-${(sessionId ?? randomUUID()).slice(0, 8)}`;
     log(`Not in tmux, creating session: ${tmuxSessionName}`);
-
-    // Create tmux session and run claude inside it
-    const tmuxCmd = [
-      "tmux", "new-session", "-d", "-s", tmuxSessionName, "-n", "claude",
-      claudePath, ...args
-    ].map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
-
     try {
       tmuxExecSync(["new-session", "-d", "-s", tmuxSessionName, "-n", "claude", "-x", "200", "-y", "50"]);
-      const envVars = `CODECAST_MANAGED_SESSION='${sessionId}' CODECAST_SESSION_ID='${sessionId}'`;
-      const launchLine = `${envVars} ${claudePath} ${args.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ")}`;
+      const quoted = [claudePath, ...args].map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
+      const launchLine = sessionId ? `CODECAST_MANAGED_SESSION='${sessionId}' CODECAST_SESSION_ID='${sessionId}' ${quoted}` : quoted;
       tmuxExecSync(["send-keys", "-t", tmuxSessionName, agentLaunchLine(launchLine), "Enter"]);
       log(`Created tmux session and started Claude`);
 
-      // Attach to the tmux session
       const attach = spawn("tmux", routeTmuxArgs(["attach-session", "-t", tmuxSessionName])[0], {
         stdio: "inherit",
       });
-
-      attach.on("exit", async (code) => {
+      attach.on("exit", (code) => {
         log(`Tmux attach exited with code ${code}`);
-        // Clean up tmux session
         try {
-          tmuxExecSync(["kill-session", "-t", tmuxSessionName!]);
+          tmuxExecSync(["kill-session", "-t", tmuxSessionName]);
         } catch {}
         process.exit(code ?? 0);
       });
 
-      // Set up message polling with tmux injection
-      const pollForMessages = async () => {
-        try {
-          const messages = await client.query("managedSessions:getPendingMessagesForSession" as any, {
-            session_id: sessionId,
-            api_token: config.auth_token,
-          });
-
-          for (const msg of messages as any[]) {
-            log(`Delivering message: ${msg.content.slice(0, 50)}...`);
-            try {
-              const wasPoll = await injectIntoPane(tmuxSessionName!, msg.content);
-              log(wasPoll
-                ? `Injected poll response via tmux to session ${tmuxSessionName}`
-                : `Injected via tmux paste to session ${tmuxSessionName}`);
-
-              await client.mutation("managedSessions:markMessageDelivered" as any, {
-                message_id: msg._id,
-                api_token: config.auth_token,
-              });
-              log(`Message delivered and marked`);
-            } catch (err) {
-              log(`Failed to inject: ${err}`);
-            }
-          }
-        } catch {}
-      };
-
-      let activeSessionId = sessionId;
-
-      const sendHeartbeat = async () => {
-        try {
-          await client.mutation("managedSessions:heartbeat" as any, {
-            session_id: activeSessionId,
-            api_token: config.auth_token,
-          });
-        } catch {}
-      };
-
-      setInterval(pollForMessages, 2000);
-      setInterval(sendHeartbeat, 30000);
-
-      // Watch for conversation ID and discover real session ID
-      const claudeDir = path.join(os.homedir(), ".claude", "projects");
-      if (fs.existsSync(claudeDir)) {
-        let conversationId: string | null = null;
-        let realSessionDiscovered = false;
-        const watcher = fs.watch(claudeDir, { recursive: true }, async (_eventType, filename) => {
-          if (!filename || !filename.endsWith(".jsonl") || conversationId) return;
-          const match = filename.match(/([0-9a-f-]{36})\.jsonl$/);
-          if (match) {
-            const claudeSessionId = match[1];
-            log(`Session file detected: ${claudeSessionId}`);
-
-            // Rename tmux session to use real session ID
-            if (!realSessionDiscovered && claudeSessionId !== sessionId && tmuxSessionName) {
-              realSessionDiscovered = true;
-              const newTmuxName = `codecast-${claudeSessionId.slice(0, 8)}`;
-              try {
-                tmuxExecSync(["rename-session", "-t", tmuxSessionName!, newTmuxName]);
-                log(`Renamed tmux session ${tmuxSessionName} -> ${newTmuxName}`);
-                tmuxSessionName = newTmuxName;
-              } catch (err) {
-                log(`Failed to rename tmux session: ${err}`);
-              }
-
-              // Re-register managed session with real ID
-              try {
-                await client.mutation("managedSessions:updateManagedSessionId" as any, {
-                  old_session_id: sessionId,
-                  new_session_id: claudeSessionId,
-                  api_token: config.auth_token,
-                });
-                activeSessionId = claudeSessionId;
-                log(`Updated managed session ID: ${sessionId.slice(0, 8)} -> ${claudeSessionId.slice(0, 8)}`);
-              } catch (err) {
-                log(`Failed to update managed session ID: ${err}`);
-              }
-            }
-
-            setTimeout(async () => {
-              try {
-                const result = await client.query("managedSessions:getConversationBySessionId" as any, {
-                  claude_session_id: claudeSessionId,
-                  api_token: config.auth_token,
-                });
-                if (result?.conversation_id && !conversationId) {
-                  conversationId = result.conversation_id;
-                  log(`Found conversation: ${conversationId}`);
-                  const activeSessionId = realSessionDiscovered ? claudeSessionId : sessionId;
-                  await client.mutation("managedSessions:updateSessionConversation" as any, {
-                    session_id: activeSessionId,
-                    conversation_id: conversationId,
-                    api_token: config.auth_token,
-                  });
-                  log(`Linked managed session to conversation`);
-                }
-              } catch {}
-            }, 2000);
-          }
-        });
-        attach.on("exit", () => watcher.close());
-      }
-
-      return; // Early return - tmux handles everything
+      await manage(tmuxSessionName);
+      return; // the attached terminal ends the process
     } catch (err) {
       log(`Failed to create tmux session: ${err}`);
       // Fall through to direct spawn
     }
   }
 
+  // An id inherited from the session this was started in is not this claude's.
+  const { CODECAST_MANAGED_SESSION: _managed, CODECAST_SESSION_ID: _session, ...env } = process.env;
   const claude = spawn(claudePath, args, {
     stdio: "inherit",
-    env: {
-      ...process.env,
-      CODECAST_MANAGED_SESSION: sessionId,
-      CODECAST_SESSION_ID: sessionId,
-    },
+    env: sessionId ? { ...env, CODECAST_MANAGED_SESSION: sessionId, CODECAST_SESSION_ID: sessionId } : env,
   });
-
-  let conversationId: string | null = null;
-  let pollInterval: NodeJS.Timeout | null = null;
-  let heartbeatInterval: NodeJS.Timeout | null = null;
-
-  const tmuxPane = getTmuxPane();
-  log(`Tmux pane: ${tmuxPane || "none"}`);
-
-  const injectMessage = async (content: string): Promise<boolean> => {
-    if (tmuxPane) {
-      try {
-        const wasPoll = await injectIntoPane(tmuxPane, content);
-        log(wasPoll
-          ? `Injected poll response via tmux to pane ${tmuxPane}`
-          : `Injected via tmux paste to pane ${tmuxPane}`);
-        return true;
-      } catch (err) {
-        log(`Failed to inject via tmux: ${err}`);
-        return false;
-      }
-    }
-
-    if (!ttyPath) {
-      log("No TTY path or tmux pane available for injection");
-      return false;
-    }
-
-    try {
-      const fd = fs.openSync(ttyPath, "w");
-      // A poll's free-text answer goes out as its text, never as the raw __cc_poll JSON.
-      fs.writeSync(fd, (pollAnswerText(content) ?? content) + "\n");
-      fs.closeSync(fd);
-      log("Injected via TTY file write");
-      return true;
-    } catch (err) {
-      log(`Failed to inject message: ${err}`);
-      return false;
-    }
-  };
-
-  const pollForMessages = async () => {
-    try {
-      const messages = await client.query("managedSessions:getPendingMessagesForSession" as any, {
-        session_id: sessionId,
-        api_token: config.auth_token,
-      });
-
-      for (const msg of messages as any[]) {
-        log(`Delivering message: ${msg.content.slice(0, 50)}...`);
-
-        if (await injectMessage(msg.content)) {
-          await client.mutation("managedSessions:markMessageDelivered" as any, {
-            message_id: msg._id,
-            api_token: config.auth_token,
-          });
-          log(`Message delivered and marked`);
-        }
-      }
-    } catch {
-      // Ignore errors during polling
-    }
-  };
-
-  let activeSessionId = sessionId;
-
-  const sendHeartbeat = async () => {
-    try {
-      await client.mutation("managedSessions:heartbeat" as any, {
-        session_id: activeSessionId,
-        api_token: config.auth_token,
-      });
-    } catch {
-      // Ignore heartbeat errors
-    }
-  };
-
-  pollInterval = setInterval(pollForMessages, 2000);
-  heartbeatInterval = setInterval(sendHeartbeat, 30000);
-
-  const updateSessionIdIfNeeded = async (claudeSessionId: string) => {
-    if (claudeSessionId === sessionId || activeSessionId !== sessionId) return;
-    try {
-      await client.mutation("managedSessions:updateManagedSessionId" as any, {
-        old_session_id: sessionId,
-        new_session_id: claudeSessionId,
-        api_token: config.auth_token,
-      });
-      activeSessionId = claudeSessionId;
-      log(`Updated managed session ID: ${sessionId.slice(0, 8)} -> ${claudeSessionId.slice(0, 8)}`);
-    } catch (err) {
-      log(`Failed to update managed session ID: ${err}`);
-    }
-  };
-
-  const linkConversation = async (claudeSessionId: string) => {
-    if (conversationId) return;
-
-    await updateSessionIdIfNeeded(claudeSessionId);
-
-    try {
-      const result = await client.query("managedSessions:getConversationBySessionId" as any, {
-        claude_session_id: claudeSessionId,
-        api_token: config.auth_token,
-      });
-
-      if (result?.conversation_id) {
-        conversationId = result.conversation_id;
-        log(`Found conversation: ${conversationId}`);
-
-        await client.mutation("managedSessions:updateSessionConversation" as any, {
-          session_id: activeSessionId,
-          conversation_id: conversationId,
-          api_token: config.auth_token,
-        });
-        log(`Linked managed session to conversation`);
-      }
-    } catch (err) {
-      log(`Failed to link conversation: ${err}`);
-    }
-  };
-
-  const watchForConversationId = () => {
-    const claudeDir = path.join(os.homedir(), ".claude", "projects");
-    if (!fs.existsSync(claudeDir)) return;
-
-    const watcher = fs.watch(claudeDir, { recursive: true }, async (_eventType, filename) => {
-      if (!filename || !filename.endsWith(".jsonl") || conversationId) return;
-
-      const match = filename.match(/([0-9a-f-]{36})\.jsonl$/);
-      if (match) {
-        const claudeSessionId = match[1];
-        log(`Session file detected: ${claudeSessionId}`);
-
-        setTimeout(() => linkConversation(claudeSessionId), 2000);
-      }
-    });
-
-    claude.on("exit", () => watcher.close());
-  };
-
-  watchForConversationId();
 
   process.on("SIGINT", () => {
     log("Received SIGINT, forwarding to Claude");
@@ -508,22 +106,11 @@ export async function runClaudeWrapper(args: string[]): Promise<void> {
     claude.kill("SIGTERM");
   });
 
+  const managed = manage(currentTmuxSession());
+
   claude.on("exit", async (code, signal) => {
     log(`Claude exited with code ${code}, signal ${signal}`);
-
-    if (pollInterval) clearInterval(pollInterval);
-    if (heartbeatInterval) clearInterval(heartbeatInterval);
-
-    try {
-      await client.mutation("managedSessions:unregisterManagedSession" as any, {
-        session_id: activeSessionId,
-        api_token: config.auth_token,
-      });
-      log(`Unregistered managed session`);
-    } catch (err) {
-      log(`Warning: Failed to unregister session: ${err}`);
-    }
-
+    await (await managed)?.stop(true);
     process.exit(code ?? 0);
   });
 
@@ -533,27 +120,17 @@ export async function runClaudeWrapper(args: string[]): Promise<void> {
   });
 }
 
+/** The tmux session this process runs in, if any. */
+function currentTmuxSession(): string | undefined {
+  if (!process.env.TMUX) return undefined;
+  try {
+    return tmuxExecSync(["display-message", "-p", "#{session_name}"], { timeout: 2000, encoding: "utf-8" }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Same binary the daemon launches: the fixed-path copy on macOS, else the install. */
 function findClaudeBinary(): string | null {
   return stableClaudeBinary({ warn: (m) => log(m) }) ?? resolveClaudeInstall();
-}
-
-function extractSessionIdFromArgs(args: string[]): string | null {
-  const resumeIndex = args.indexOf("--resume");
-  if (resumeIndex !== -1 && args[resumeIndex + 1]) {
-    return args[resumeIndex + 1];
-  }
-
-  for (const arg of args) {
-    if (arg.startsWith("--resume=")) {
-      return arg.split("=")[1];
-    }
-  }
-
-  return null;
-}
-
-function generateSessionId(): string {
-  const hex = () => Math.random().toString(16).slice(2, 10);
-  return `${hex()}${hex()}-${hex().slice(0, 4)}-${hex().slice(0, 4)}-${hex().slice(0, 4)}-${hex()}${hex()}${hex().slice(0, 4)}`;
 }
