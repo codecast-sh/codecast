@@ -143,6 +143,10 @@ test("a session signed out on another Mac continues on an account that Mac holds
     expect(host.textContent).toContain("Sign in as");
     expect(host.textContent).not.toContain("laptop@example.com");
   });
+  // With that Mac offline, signing in on the laptop would not bring its login back.
+  await withBanner([laptop, { ...rented, online: false }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).not.toContain("Sign in as");
+  });
 }, 60_000);
 
 test("sessions still queued when their continue stamp expires read as working everywhere, not blocked", async () => {

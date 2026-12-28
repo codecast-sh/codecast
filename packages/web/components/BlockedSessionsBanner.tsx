@@ -5,7 +5,7 @@ import { useMutation } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { AlertTriangle, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { actedBlockedConversations, blockedHeadlineCause, runsOwnFleet, skippedBlockedWorkers } from "@codecast/convex/convex/ccAccountsShared";
+import { actedBlockedConversations, blockedHeadlineCause, skippedBlockedWorkers } from "@codecast/convex/convex/ccAccountsShared";
 import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
 import { contextWindowTokens, formatCountdown, pendingProposal, restartShareOfRemaining, type MachineWait } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
@@ -14,7 +14,7 @@ import { useT } from "../hooks/useI18n";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
-import { blockedLanes, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { blockedLanes, restartBatches, sessionMachines, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
@@ -238,27 +238,18 @@ export function BlockedSessionsBanner({
   // Rows show their cause only when the causes differ; otherwise the headline says it.
   const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
 
-  // The online primary (non-remote) machine, whose keychain holds the login a
-  // remote runs a pushed copy of: such a remote can never sign in itself.
-  const loginDevice = (accountData?.devices ?? []).find((d) => d.online && !d.is_remote);
   const devices = accountData?.devices ?? [];
   const deviceById = new Map(devices.map((d) => [d.device_id, d]));
-  // A remote on a pushed copy of the primary's login is revived through the
-  // primary; a cloud host on its own fleet store (the line pool) runs and is
-  // judged on its own accounts, the routing insertSwitchCommands applies.
-  const executorFor = (sess: { owner_device_id?: string | null }) => {
-    const owner = sess.owner_device_id ? deviceById.get(sess.owner_device_id) : undefined;
-    return owner && owner.online && (!owner.is_remote || runsOwnFleet({ is_remote: true, cc_accounts: owner })) ? owner : loginDevice;
-  };
+  const machines = sessionMachines(devices);
+  const { executorFor } = machines;
   // Accounts belong to machines, so the banner answers per group of machines
   // that hold the same ones (lib/blockedLanes): a laptop can switch while the
   // line hosts wait for their own pool to reset.
-  const lanes = blockedLanes({ sessions: revivable, executorFor: (sess) => executorFor(sess as InboxSession), pool: accountPool, now });
+  const lanes = blockedLanes({ sessions: revivable, ...machines, pool: accountPool, now });
   const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
-  // The sign-in goes to the machine the stopped sessions run on, and only when no account it holds can take them.
-  const signInLane = lanes.find((lane) => lane.signInOn);
-  const signInDevice = signInLane?.signInOn && deviceById.get(signInLane.signInOn.device_id);
-  const signInIds = acted.filter((sess) => sess.pending_api_error_kind === "auth" && laneOf.get(sess._id) === signInLane).map((sess) => sess._id);
+  const signIn = lanes.find((lane) => lane.signIn)?.signIn;
+  const signInDevice = signIn && deviceById.get(signIn.device.device_id);
+  const signInIds = acted.filter((sess) => signIn?.sessionIds.includes(sess._id)).map((sess) => sess._id);
   // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
   const recoveryDevice = devices.find((d) => !d.is_remote);
   // The proposal belongs to the lane whose machines hold the account it names.

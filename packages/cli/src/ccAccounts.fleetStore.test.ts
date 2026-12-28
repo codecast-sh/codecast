@@ -10,6 +10,7 @@ import {
   fleetBearer,
   fleetLoginDead,
   maintainFleetStore,
+  moveFleetToFallback,
   setLaunchProfile,
   fleetStoreDir,
   invalidateAccountsCache,
@@ -276,6 +277,49 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(await maintainFleetStore(now, { teamMachine: false })).toContain("from its owner's pool");
       expect(launchProfileName(now)).toBe("pool-mine");
       expect(getAccountsHeartbeatPayload()).toMatchObject({ fleet_store: true, launch_profile: "pool-mine" });
+    });
+
+    it("the stub /logout leaves, or a credential with no Claude login in it, is a signed-out Mac", async () => {
+      fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+      for (const left of [login("", 0), { mcpOAuth: { server: { accessToken: "x" } } }]) {
+        fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+        fs.rmSync(path.join(home, ".codecast", "cc-launch.json"), { force: true });
+        invalidateAccountsCache();
+        addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+        const blob: any = left;
+        if (blob.claudeAiOauth) blob.claudeAiOauth.refreshToken = "";
+        fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify(blob));
+        expect(await maintainFleetStore(now, { teamMachine: false })).toContain("from its owner's pool");
+      }
+    });
+
+    it("a signed-out Mac whose owner's account is refused never moves onto a colleague's", async () => {
+      const refuse = () => {
+        const file = path.join(home, ".codecast", "cc-accounts.json");
+        const index = JSON.parse(fs.readFileSync(file, "utf-8"));
+        index.profiles["pool-mine"].access_refused_at = now;
+        fs.writeFileSync(file, JSON.stringify(index));
+        invalidateAccountsCache();
+      };
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      await maintainFleetStore(now, { teamMachine: false });
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      refuse();
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBe("pool-mine");
+      addCopy("pool-mine-2", "c@x.com", "account_shares_c", true);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain("refuses subscription access");
+      expect(launchProfileName(now)).toBe("pool-mine-2");
+    });
+
+    it("a dead login hands over to the pool's copy of the same account", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "b@x.com", saved_at: 1, login_expired_at: 1 } } }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      setLaunchProfile("me", undefined, now);
+      expect((await moveFleetToFallback("me", now, { ownOnly: true }))?.profile).toBe("pool-mine");
     });
 
     it("a Mac signed into its own login stays on it whatever copies it holds", async () => {

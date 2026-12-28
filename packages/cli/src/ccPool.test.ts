@@ -182,6 +182,20 @@ describe("the shared account pool on two machines", () => {
     expect(readFleetState()?.profile).toBe("jason");
   });
 
+  it("taking an owner's copy back from a signed-out Mac empties the store rather than using a colleague's", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    const [copy] = (await s.drawer.state())!.copies;
+    const colleague = { ...copy, share_id: "s9", email: "colleague@x.com", name: "pool-colleague", own: false };
+    const pass = (copies: PoolState["copies"]) => runPoolPass({ ...s.drawer, state: async () => ({ seal: [], copies }) }, cfg(drawerHome), NOW);
+    await pass([{ ...copy, own: true }, colleague]);
+    await putFleetOn("pool-claude4", NOW);
+    expect((await pass([colleague]))[0]).toContain("emptied the fleet store");
+    expect(readFleetState()).toBeNull();
+  });
+
   it("taking it back does not log sessions out when the machine's own account is only at its limit", async () => {
     const s = server();
     use(holderHome);

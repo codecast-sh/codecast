@@ -56,8 +56,9 @@ export function ContinueAccountPicker({
   const target = accounts.find((a) => a.key === value);
   const currentEmails = [...new Set(machines.map((m) => m.email).filter((e): e is string => !!e))];
   const from = currentEmails.length <= 2 ? currentEmails.map(shortEmail).join(" + ") || "current" : `${currentEmails.length} accounts`;
-  // Machines on no account have nothing to move from or stay on.
-  const noAccount = currentEmails.length === 0 && !!target;
+  // Machines on no account, or moving off a dead login onto a live copy of the
+  // same account, have nothing to move from or stay on.
+  const noAccount = !!target && currentEmails.every((email) => email === target.email);
   const pick = (key: string) => {
     onChange(key);
     setOpen(false);
