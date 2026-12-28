@@ -24,6 +24,7 @@ import { addTeamMember } from "./teams";
 import { deliver } from "./emails/send";
 import { confirmNewEmail, verifyEmail } from "./emails/templates";
 import { emailProven, workDomain } from "./lib/workDomain";
+import { humanMembers } from "./lib/teamSeats";
 import { CODE_TTL_MS, confirmEmailCode, sendEmailCode } from "./lib/emailProof";
 
 export { workDomain };
@@ -142,7 +143,6 @@ export const teamsForMyDomain = query({
     const open: Array<{ _id: Id<"teams">; name: string; icon?: string; icon_color?: string; member_count: number; request: "none" | "pending" | "declined" }> = [];
     for (const team of teams) {
       if (team.deleted_at || (await isMember(ctx, userId, team._id))) continue;
-      const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", team._id)).collect();
       const request = await ctx.db
         .query("team_join_requests")
         .withIndex("by_user_team", (q) => q.eq("user_id", userId).eq("team_id", team._id))
@@ -152,7 +152,7 @@ export const teamsForMyDomain = query({
         name: team.name,
         icon: team.icon,
         icon_color: team.icon_color,
-        member_count: members.length,
+        member_count: (await humanMembers(ctx, team._id)).length,
         request: request?.status === "pending" ? "pending" : request?.status === "declined" ? "declined" : "none",
       });
     }
