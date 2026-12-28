@@ -500,6 +500,7 @@ export const poolForDevice = query({
         // The login stays for the daemon. A person who hides it is named by their name, and the machine shows the copy by `label`.
         email: share.email, hidden: masks?.shareLabel(String(share._id)) !== undefined, label: masks?.profileLabel(String(share._id)),
         name: poolProfileName(await loginFor(namerFor(ctx, userId), share.email, contributor)),
+        own: ownShare, // the daemon starts a signed-out machine on these only
         contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // never an address the device's owner may not read
         tier: holder?.tier,
         subscription: holder?.subscription,

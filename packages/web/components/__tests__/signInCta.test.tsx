@@ -10,10 +10,10 @@ const client = offlineConvexClient("https://example.convex.cloud");
 
 type Device = Parameters<typeof SignInCta>[0]["device"];
 
-function render(device: Device) {
+function render(device: Device, signInAs?: string) {
   return renderToStaticMarkup(
     <ConvexProvider client={client}>
-      <SignInCta device={device} authSessionIds={["s1", "s2"]} disabled={false} />
+      <SignInCta device={device} signInAs={signInAs} authSessionIds={["s1", "s2"]} disabled={false} />
     </ConvexProvider>,
   );
 }
@@ -38,6 +38,12 @@ describe("SignInCta account labeling", () => {
     });
     expect(html).toContain("Sign in as claude6@example.com");
     expect(html).not.toContain("claude4@example.com");
+  });
+
+  test("a saved login with room is named instead of the machine's spent one", () => {
+    const html = render({ device_id: "d1", active_email: "spent@example.com" }, "room@example.com");
+    expect(html).toContain("Sign in as room@example.com");
+    expect(html).not.toContain("spent@example.com");
   });
 
   test("the pending spinner names the account the flow belongs to", () => {
