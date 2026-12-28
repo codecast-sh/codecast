@@ -12,7 +12,7 @@ import { useCoarseNow } from "./useCoarseNow";
 // a settled row wakes nobody. The stamps are the wait's own; the clock below
 // carries everything that time alone moves.
 const waitSig = makeCollectionSig((s: InboxSession) =>
-  s && (s.has_pending || s.last_role_is_user) && !s.inbox_killed_at && !s.inbox_dismissed_at
+  s && (s.has_pending || (s.last_role_is_user && !s.inbox_stashed_at)) && !s.inbox_killed_at && !s.inbox_dismissed_at
     ? `${s._id}|${s.owner_device_id ?? ""}|${s.has_pending ? 1 : 0}|${queueWaitSince(s) ?? ""}|${s.agent_status ?? ""}|${s.pending_api_error ? 1 : 0}|${s.title ?? ""}`
     : "");
 

@@ -21,6 +21,7 @@ export type PinRow = LiveRow & {
 export type WaitRow = PinRow & {
   pending_api_error?: boolean | null;
   inbox_killed_at?: number | null;
+  inbox_stashed_at?: number | null;
   start_queue_key?: number | null;
   cloud_placement?: string | null;
   migration_batch_id?: string | null;
@@ -38,6 +39,7 @@ function waitSinceAt(row: WaitRow, now: number, pending_since = row.pending_sinc
     thread_state_status: row.thread_state_status,
     pending_api_error: row.pending_api_error,
     inbox_killed_at: row.inbox_killed_at,
+    inbox_stashed_at: row.inbox_stashed_at,
     start_queue_key: row.start_queue_key,
     cloud_placement: row.cloud_placement,
     migration_batch_id: row.migration_batch_id,
