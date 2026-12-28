@@ -40,7 +40,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
+import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, assertHearsRepository, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
 
@@ -2363,6 +2363,7 @@ export async function applyTaskUpdate(
   );
   if (changed.length === 0) return { ok: true, changed };
   if (actor.person) await assertMayRewrite(ctx, task, changed, actor.userId);
+  if (changed.includes("project_path") || changed.includes("event_filter")) await assertHearsRepository(ctx, task.user_id, edited.project_path, edited.event_filter);
   // Any edit, the prompt included, is the hosted owner's (hostedOwnerRefusal),
   // on the anchors the routine has now and the ones this edit moves it to.
   const anchorRefusal = await hostedOwnerRefusal(ctx, actor.userId, [
