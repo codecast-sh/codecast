@@ -164,7 +164,7 @@ describe("an older post that lands last", () => {
   test("a pending GitHub took last, and the pass sent after it refused: the pass is posted again", async () => {
     const w = await world(running);
     slow(w, finish(w), GitHub.takes, GitHub.refuses);
-    expect(await w.t.action(internal.ciStatus.postLease, { lease_id: w.lease })).toMatchObject({ posted: false });
+    await expect(w.t.action(internal.ciStatus.postLease, { lease_id: w.lease })).rejects.toThrow("403");
     expect(w.sent.map((s) => s.state)).toEqual(["pending", "success", "success"]);
     expect((await w.row()).posted.state).toBe("pending");
     w.github(GitHub.takes);
