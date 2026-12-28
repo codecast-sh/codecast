@@ -49,10 +49,8 @@ describe("connecting an existing account", () => {
     await knownCode(s);
     expect(await s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).toEqual({ connected: true });
     expect(await ownerOf(s)).toBe(s.original);
-    // The empty account keeps no address, so a later sign-in cannot land on it.
-    const left = (await s.t.run((ctx) => ctx.db.get(s.fresh)))!;
-    expect([left.email, left.emailVerificationTime]).toEqual([undefined, undefined]);
-    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
+    // The empty account is gone, so a later sign-in cannot land on it.
+    expect(await s.t.run((ctx) => ctx.db.get(s.fresh))).toBeNull();
   });
 
   test("a wrong code moves nothing and costs a try", async () => {
@@ -153,6 +151,55 @@ describe("connecting an existing account", () => {
     await s.t.run((ctx) => ctx.db.insert("api_tokens", { user_id: s.fresh, token_hash: "t", name: "setup", created_at: 1, last_used_at: 1 } as any));
     expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(true);
     await s.t.run((ctx) => ctx.db.insert("team_join_requests", { team_id: s.team, user_id: s.fresh, status: "pending", created_at: 1 }));
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
+  });
+
+  test("where the emptied account is still signed in, its sign-in is told it ended and can make nothing", async () => {
+    const s = await setup();
+    const { session, live } = await s.t.run(async (ctx) => ({
+      session: await ctx.db.insert("authSessions", { userId: s.fresh, expirationTime: Date.now() + 1e9 }),
+      live: await ctx.db.insert("authSessions", { userId: s.original, expirationTime: Date.now() + 1e9 }),
+    }));
+    await s.t.run((ctx) => ctx.db.insert("api_tokens", { user_id: s.fresh, token_hash: "t", name: "setup", created_at: 1, last_used_at: 1 } as any));
+    const old = s.t.withIdentity({ subject: `${s.fresh}|${session}` });
+    expect(await old.query(api.accountEmail.signInEnded, {})).toBe(false);
+    await old.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
+    await knownCode(s);
+    expect(await old.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).toEqual({ connected: true });
+
+    expect(await old.query(api.accountEmail.signInEnded, {})).toBe(true);
+    await expect(old.mutation(api.teams.createTeam, { name: "Lost" })).rejects.toThrow("Not authenticated");
+    await expect(old.mutation(api.apiTokens.createSetupToken, {})).rejects.toThrow();
+    expect(await old.mutation(api.buckets.webCreate, { name: "Lost" }).then(() => "made", () => "refused")).toBe("refused");
+    const left = await s.t.run(async (ctx) => ({
+      teams: (await ctx.db.query("teams").collect()).length,
+      tokens: (await ctx.db.query("api_tokens").collect()).length,
+      buckets: (await ctx.db.query("inbox_buckets").collect()).length,
+      sessions: (await ctx.db.query("authSessions").collect()).map((row) => row._id),
+    }));
+    expect(left).toEqual({ teams: 1, tokens: 0, buckets: 0, sessions: [live] });
+
+    // The account it moved to is untouched, also from a token whose session row is gone.
+    const mine = s.t.withIdentity({ subject: `${s.original}|${session}` });
+    expect(await mine.query(api.accountEmail.signInEnded, {})).toBe(false);
+    expect(await mine.mutation(api.teams.createTeam, { name: "Kept" })).toBeTruthy();
+  });
+
+  test("a free wallet is not something held, money in one is", async () => {
+    const s = await setup();
+    const wallet = await s.t.run((ctx) => ctx.db.insert("wallets", { user_id: s.fresh, plan: "free", period_start: 1, period_end: 2, period_cap_usd: 1, period_cost_usd: 0, period_reserved_usd: 0, topup_usd: 0 } as any));
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(true);
+    await s.t.run((ctx) => ctx.db.patch(wallet, { topup_usd: 5 }));
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
+  });
+
+  test.each([
+    ["a connected Google account", "google_installations", "scope_user_id"],
+    ["a synced folder", "data_folders", "user_id"],
+    ["an inbox label", "inbox_buckets", "user_id"],
+  ] as const)("%s is something held", async (_label, table, field) => {
+    const s = await setup();
+    await s.t.run((ctx) => ctx.db.insert(table as any, { [field]: s.fresh } as any));
     expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
   });
 });

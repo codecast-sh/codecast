@@ -6,7 +6,6 @@ import { humanizeConvexError } from '@codecast/shared/contracts';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { Text } from '@/components/Themed';
 import { FontSize, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt } from '@/lib/popups';
 
 /**
@@ -17,7 +16,6 @@ import { appAlert, appPrompt } from '@/lib/popups';
  */
 export function ConnectAccount() {
   const Theme = useTheme();
-  const { signOut } = useAuth();
   const { data: offered } = useQueryNoThrow(api.accountEmail.canConnectAccount, {});
   const request = useMutation(api.accountEmail.requestAccountConnect);
   const confirm = useMutation(api.accountEmail.confirmAccountConnect);
@@ -45,9 +43,8 @@ export function ConnectAccount() {
       onSubmit: (code) => void run(async () => {
         const result = await confirm({ email, code: code.trim() });
         if (!result.connected) return askCode(email, result.error);
-        appAlert('Account connected', 'Sign in the same way once more to open it.', [
-          { text: 'Sign in again', onPress: () => void signOut() },
-        ]);
+        // The empty account is gone, and lib/auth signs the phone out of it.
+        appAlert('Account connected', 'Sign in the same way once more to open it.');
       }),
     });
 

@@ -12,6 +12,7 @@ import { getDevicePushToken } from './devicePushToken';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { clearProtectedInboxMemory, useInboxStore } from '@codecast/web/store/inboxStore';
 import { purgeLocalCache } from '@codecast/web/store/idbCache';
+import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { parseAccessIdentity } from './cachePrincipal';
 import { openPrincipalDispatchOutbox } from './dispatchOutbox';
 import * as SplashScreen from 'expo-splash-screen';
@@ -366,6 +367,14 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     if (pushToken) await clearPushToken({ push_token: pushToken }).catch(() => {});
     await convexSignOut();
   }, [convexSignOut, clearPushToken]);
+
+  // The server knows this sign-in but not its account: the account was deleted,
+  // or removed when its person connected another one, here or on the web. Asked
+  // only once the user row is missing.
+  const { data: ended } = useQueryNoThrow(api.accountEmail.signInEnded, isAuthenticated && currentUser === null ? {} : 'skip');
+  useEffect(() => {
+    if (ended === true) void signOut();
+  }, [ended, signOut]);
 
   const enableBiometric = useCallback(async () => {
     await SecureStore.setItemAsync(BIOMETRIC_ENABLED_KEY, 'true');

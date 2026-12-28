@@ -34,6 +34,8 @@ import { mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { purgeAccountPass } from "./accountDelete";
+import { subjectEnded } from "./lib/endedSignIn";
 import { redeemEmailCode, sendEmailCode } from "./lib/emailProof";
 import { accountHolds } from "./lib/userRefs";
 import { siteUrl } from "./lib/siteUrl";
@@ -128,8 +130,9 @@ export const confirmEmailChange = mutation({
 // account from before proof was recorded has none, so each lands the person on
 // a new account with nothing in it. Here they name the address of the account they meant, enter the code
 // mailed to it, and the provider sign-in moves to that account. Only an empty
-// account can do this: nothing is merged, so nothing can be lost
-// (lib/userRefs.accountHolds says what counts as empty).
+// account can do this, since nothing is merged (lib/userRefs.accountHolds says
+// what counts as empty). The empty account is removed with the move, and
+// wherever it was still signed in is signed out (lib/endedSignIn).
 //
 // The account being opened may never have proven its address, and a password
 // sign-up does not check one, so a stranger can have made it. The mailbox is
@@ -154,6 +157,16 @@ export const canConnectAccount = query({
     const userId = await getAuthUserId(ctx);
     const user = userId ? await ctx.db.get(userId) : null;
     return !!user && (await movableLogins(ctx, user)).length > 0;
+  },
+});
+
+/** Whether the caller's sign-in outlived its account, so the app should send
+ *  them to the login page. */
+export const signInEnded = query({
+  args: {},
+  handler: async (ctx): Promise<boolean> => {
+    const identity = await ctx.auth.getUserIdentity();
+    return !!identity && (await subjectEnded(ctx.db, identity.subject));
   },
 });
 
@@ -199,12 +212,12 @@ export const confirmAccountConnect = mutation({
     // Proven from here on, so the next provider sign-in at this address joins it by itself.
     const now = Date.now();
     await ctx.db.patch(target._id, { emailVerificationTime: target.emailVerificationTime ?? now });
-    // The empty account gives up its address, or a later sign-in there would land on it again.
-    await ctx.db.patch(user._id, { email: undefined, emailVerificationTime: undefined });
-    await settleName(ctx, user._id);
-    // A setup token of the empty account would connect a machine to an account nobody can open.
-    const tokens = await ctx.db.query("api_tokens").withIndex("by_user_id", (q) => q.eq("user_id", user._id)).collect();
-    for (const token of tokens) await ctx.db.delete(token._id);
+    // Nobody can open the empty account now, so it goes at once with its setup
+    // tokens and sessions. Any rows past one pass follow in the background.
+    if (await purgeAccountPass(ctx, user._id)) {
+      if (await ctx.db.get(user._id)) await ctx.db.delete(user._id);
+      await ctx.scheduler.runAfter(0, internal.accountDelete.purgeAccount, { user_id: user._id });
+    }
     await ctx.scheduler.runAfter(0, internal.emails.send.sendSignInAdded, {
       email,
       provider: [...new Set(logins.map((login) => PROVIDER_NAMES[login.provider] ?? login.provider))].join(" and "),

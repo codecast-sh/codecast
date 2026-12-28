@@ -1,4 +1,5 @@
-import { query, mutation, type QueryCtx, type MutationCtx } from "./_generated/server";
+import { query, mutation as rawMutation, type QueryCtx, type MutationCtx } from "./_generated/server";
+import { liveSignInMutation } from "./lib/endedSignIn";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -13,6 +14,8 @@ import {
   runLocalCommand,
 } from "./localFirstCommands";
 import { grantedView, unauthenticatedView } from "./smallViewContracts";
+
+const mutation = liveSignInMutation(rawMutation);
 
 export const BUCKETS_VIEW_CONTRACT_ID = "buckets.principal/v2";
 /** The stamped-log-ts client contract; same envelope, deeper coverage. */

@@ -1,6 +1,6 @@
 // The way out of an empty account a provider sign-in opened (components/ConnectAccount):
-// an address, the code mailed to it, then sign in again. A wrong code stays on
-// the code step; the last step still shows once the server stops offering it.
+// an address, then the code mailed to it. A wrong code stays on the code step.
+// Once connected the account is gone, and EndedSignIn signs the window out.
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import type { Root } from "react-dom/client";
@@ -17,20 +17,24 @@ afterAll(() => closeDomWindow(dom.window as any));
 
 const { getFunctionName } = await import("convex/server");
 let offered: boolean | undefined = true;
+let ended = false;
+let signedOut = 0;
 let answer: (name: string) => any = () => ({});
 const calls: Array<[string, any]> = [];
 const convex = { ...(await import("convex/react")) };
 mock.module("convex/react", () => ({
   ...convex,
-  useQueries: (queries: Record<string, unknown>) => Object.fromEntries(Object.keys(queries).map((k) => [k, offered])),
+  useQueries: (queries: Record<string, any>) => Object.fromEntries(Object.entries(queries).map(([k, q]) => [k, getFunctionName(q.query) === "accountEmail:signInEnded" ? ended : offered])),
   useMutation: (ref: any) => async (args: any) => { const name = getFunctionName(ref); calls.push([name, args]); return answer(name); },
 }));
-mock.module("../../hooks/useCodecastSignOut", () => ({ useCodecastSignOut: () => async () => {} }));
+mock.module("../../hooks/useCodecastSignOut", () => ({ useCodecastSignOut: () => () => { signedOut++; return new Promise<void>(() => {}); } }));
 
 const { ConnectAccount } = await import("../ConnectAccount");
+const { EndedSignIn } = await import("../EndedSignIn");
+const { endedSignInHref } = await import("../../lib/endedSignIn");
 
 let root: Root;
-const render = () => act(async () => root.render(<ConnectAccount />));
+const render = () => act(async () => root.render(<><ConnectAccount /><EndedSignIn /></>));
 const text = () => document.body.textContent ?? "";
 const button = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
 const click = (label: string) => act(async () => { button(label)!.click(); await new Promise((r) => setTimeout(r, 0)); });
@@ -44,6 +48,8 @@ beforeEach(() => {
   document.body.innerHTML = "<div id='root'></div>";
   root = createRoot(document.getElementById("root")!);
   offered = true;
+  ended = false;
+  signedOut = 0;
   calls.length = 0;
 });
 
@@ -53,7 +59,7 @@ test("nothing shows until the server offers it", async () => {
   expect(text()).toBe("");
 });
 
-test("address, a wrong code, the right one, then sign in again", async () => {
+test("address, a wrong code, the right one, then the login page", async () => {
   let right = false;
   answer = (name) => name === "accountEmail:requestAccountConnect" ? { sent_to: "sam@home.example" } : right ? { connected: true } : { connected: false, error: "That code is not right" };
   await render();
@@ -64,12 +70,16 @@ test("address, a wrong code, the right one, then sign in again", async () => {
   await type("ZZZZZ99999");
   await click("Connect");
   expect(text()).toContain("That code is not right");
+  expect(endedSignInHref()).toBe("/login");
+  expect(signedOut).toBe(0);
   right = true;
   await type("ABCDE23456");
   await click("Connect");
   expect(calls.at(-1)).toEqual(["accountEmail:confirmAccountConnect", { email: "sam@home.example", code: "ABCDE23456" }]);
   offered = false;
+  ended = true;
   await render();
-  expect(text()).toContain("Account connected");
-  expect(button("Sign in again")).toBeTruthy();
+  expect(text()).toBe("");
+  expect(signedOut).toBe(1);
+  expect(endedSignInHref()).toBe("/login?reason=connected");
 });
