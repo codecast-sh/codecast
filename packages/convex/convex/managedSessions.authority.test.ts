@@ -141,12 +141,12 @@ describe("managed session identity and liveness", () => {
     expect(await (heartbeatBatch as any)._handler(ctx, { sessions: [{ session_id: "target", agent_status: "working" }] })).toMatchObject({ updated: 0 });
     unchanged(ctx);
   });
-  test("a runner can relink and rotate its own session ID", async () => {
+  test("a runner can relink its own session, and a session with a conversation keeps its ID", async () => {
     const ctx = fixture(CALLER);
     ctx.db._tables.managed_sessions[0].user_id = CALLER;
     await (updateSessionConversation as any)._handler(ctx, { session_id: "target", conversation_id: "conv" });
-    expect(await (updateManagedSessionId as any)._handler(ctx, { old_session_id: "target", new_session_id: "resumed" })).toEqual({ found: true, updated: true });
-    expect(ctx.db._tables.conversations[0].session_id).toBe("resumed");
-    expect(ctx.db._tables.managed_sessions[0].session_id).toBe("resumed");
+    await expect((updateManagedSessionId as any)._handler(ctx, { old_session_id: "target", new_session_id: "resumed" })).rejects.toThrow("already has a conversation");
+    expect(ctx.db._tables.conversations[0].session_id).toBe("target");
+    expect(ctx.db._tables.managed_sessions[0].session_id).toBe("target");
   });
 });
