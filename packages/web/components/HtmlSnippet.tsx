@@ -1,4 +1,5 @@
-import { lazy, Suspense, useRef, useState, useMemo, type ReactNode } from "react";
+import { Suspense, useRef, useState, useMemo, type ReactNode } from "react";
+import { lazy } from "../lib/lazyNamed";
 import { sanitizeCanvasHtml } from "../lib/canvasSanitize";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { CodeBlock } from "./CodeBlock";

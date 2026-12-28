@@ -1,4 +1,4 @@
-import { lazy, Suspense, ReactNode } from "react";
+import { Suspense, ReactNode } from "react";
 import { BootFallback } from "@/components/BootFallback";
 import { ReloadOutsideApp } from "@/components/ReloadOutsideApp";
 import { RouteFallback } from "@/components/RouteFallback";
@@ -10,7 +10,7 @@ import { SettingsLayout } from "./layouts/SettingsLayout";
 import DashboardShell from "./layouts/DashboardShell";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useMentionLinkNavigation } from "@/hooks/useMentionLinkNavigation";
-import { lazyNamed } from "../lib/lazyNamed";
+import { lazy, lazyNamed } from "../lib/lazyNamed";
 
 const MarketingLayout = lazyNamed(() => import("./layouts/MarketingLayout"), "MarketingLayout");
 const Landing = lazy(() => import("@/app/(marketing)/page"));

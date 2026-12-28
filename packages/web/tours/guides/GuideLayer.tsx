@@ -1,7 +1,8 @@
 "use client";
 // Mounted once in the dashboard layout: when the running tour is a guide, its
 // player covers the app. The guides' scenes load only then.
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
+import { lazy } from "../../lib/lazyNamed";
 import { useInboxStore } from "../../store/inboxStore";
 import { tourById } from "../registry";
 

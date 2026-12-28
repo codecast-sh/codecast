@@ -1,4 +1,5 @@
-import { Suspense, lazy, type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import { lazy } from "./lazyNamed";
 import { CodeBlock } from "../components/CodeBlock";
 import { MermaidDiagram } from "../components/MermaidDiagram";
 import { tryRenderCanvas } from "../components/HtmlSnippet";

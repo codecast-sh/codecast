@@ -1,6 +1,5 @@
-import { lazy } from "react";
 import type { LazyExoticComponent, ComponentType } from "react";
-import { lazyNamed } from "../lib/lazyNamed";
+import { lazy, lazyNamed } from "../lib/lazyNamed";
 
 /**
  * routes.manifest.ts — PROPOSED single source of truth for web routing (Wave 1 seed).
