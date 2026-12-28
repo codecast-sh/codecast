@@ -1,0 +1,26 @@
+{
+  "name": "review-note comment-hides-a-trap",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:comment-hides-a-trap"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:comment-hides-a-trap",
+    "title": "review-note comment-hides-a-trap"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/comment-hides-a-trap.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "cf3dbd56-35ca-5cd0-98e3-6d19903a962d",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}

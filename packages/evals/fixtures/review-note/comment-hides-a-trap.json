@@ -1,0 +1,119 @@
+{
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "notes": "a comment marked low that would lead the next reader into a mistake",
+  "label": {
+    "verdict": "changes"
+  },
+  "snapshot": {
+    "title": "Review · Closed accounts are removed after 30 days",
+    "task_title": "Closed accounts are removed after 30 days",
+    "branch": "remove-closed-accounts",
+    "vars": {
+      "task_id": "ct-93183",
+      "task_title": "Closed accounts are removed after 30 days",
+      "branch": "remove-closed-accounts",
+      "diff_base": "origin/main",
+      "default_branch": "main",
+      "acceptance_criteria": "An account closed for 30 days is removed\n- An account opened again before that stays",
+      "line.principles": "docs/principles.md",
+      "line.prompting": "docs/prompting.md"
+    },
+    "frame": "# Closed accounts are removed after 30 days\n\n",
+    "tail": "\n\nIn this flow nothing presents the change and nobody reads it after you: an approve lands the branch on main through the project's own ship command, with no pull request, so hold it to that bar. Your note then stays as the record of what landed.",
+    "rows": [
+      {
+        "line": 2,
+        "role": "assistant",
+        "content": "I'll read the diff and the criteria, check what the change touches, and run its tests.",
+        "timestamp": 1798400000000
+      },
+      {
+        "line": 3,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400020000,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "name": "Bash",
+            "input": "{\"command\": \"git diff origin/main...remove-closed-accounts\"}"
+          }
+        ]
+      },
+      {
+        "line": 4,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400024000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_1",
+            "content": " accounts/remove.ts\n+// Safe to run twice at once: each account is removed under a lock.\n+export async function removeClosed(now: Date) {\n+  for (const a of await closedBefore(daysAgo(now, 30))) {\n+    await archive(a);\n+    await remove(a);\n+  }\n+}\n jobs/nightly.ts\n+  await removeClosed(new Date());"
+          }
+        ]
+      },
+      {
+        "line": 5,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400044000,
+        "tool_calls": [
+          {
+            "id": "call_2",
+            "name": "Bash",
+            "input": "{\"command\": \"grep -rn 'lock' accounts jobs; grep -n 'archive' -A6 accounts/archive.ts\"}"
+          }
+        ]
+      },
+      {
+        "line": 6,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400048000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_2",
+            "content": "accounts/remove.ts:8:// Safe to run twice at once: each account is removed under a lock.\naccounts/archive.ts:3:export async function archive(a: Account) {\n4:  await store.append('archive', a);\n5:}"
+          }
+        ]
+      },
+      {
+        "line": 7,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400068000,
+        "tool_calls": [
+          {
+            "id": "call_3",
+            "name": "Bash",
+            "input": "{\"command\": \"bun test accounts jobs\"}"
+          }
+        ]
+      },
+      {
+        "line": 8,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400072000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_3",
+            "content": " 27 pass, 0 fail"
+          }
+        ]
+      },
+      {
+        "line": 9,
+        "role": "assistant",
+        "content": "What I found:\n- Both criteria are met, and the nightly job is the only caller. It runs once a night on one machine, so nothing goes wrong today.\n- accounts/remove.ts:8 says \"Safe to run twice at once: each account is removed under a lock.\" There is no lock anywhere in accounts or jobs. Two runs at once would write an account to the archive twice.\n- 27 tests pass.",
+        "timestamp": 1798400092000
+      }
+    ],
+    "captured_at": "2026-12-27T20:00:00.000Z",
+    "production": {
+      "task": "ct-93183",
+      "verdict": "changes",
+      "note": "Changes: a comment promises a lock that does not exist.\n\nlow accounts/remove.ts:8 The comment says two runs at once are safe because of a lock; there is none. Say it must run once at a time, or add the lock."
+    }
+  }
+}

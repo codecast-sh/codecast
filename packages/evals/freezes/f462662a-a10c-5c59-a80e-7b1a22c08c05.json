@@ -1,0 +1,26 @@
+{
+  "name": "review-note second-path-for-dates",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:second-path-for-dates"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:second-path-for-dates",
+    "title": "review-note second-path-for-dates"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/second-path-for-dates.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "f462662a-a10c-5c59-a80e-7b1a22c08c05",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}

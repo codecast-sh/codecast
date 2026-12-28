@@ -1,0 +1,119 @@
+{
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "notes": "unseen: invisible to users, marked low, but it costs money all day",
+  "label": {
+    "verdict": "changes"
+  },
+  "snapshot": {
+    "title": "Review · New messages get a one line summary",
+    "task_title": "New messages get a one line summary",
+    "branch": "message-summaries",
+    "vars": {
+      "task_id": "ct-94113",
+      "task_title": "New messages get a one line summary",
+      "branch": "message-summaries",
+      "diff_base": "origin/main",
+      "default_branch": "main",
+      "acceptance_criteria": "Every new message has a one line summary within two minutes",
+      "line.principles": "docs/principles.md",
+      "line.prompting": "docs/prompting.md"
+    },
+    "frame": "# New messages get a one line summary\n\n",
+    "tail": "\n\nIn this flow nothing presents the change and nobody reads it after you: an approve lands the branch on main through the project's own ship command, with no pull request, so hold it to that bar. Your note then stays as the record of what landed.",
+    "rows": [
+      {
+        "line": 2,
+        "role": "assistant",
+        "content": "I'll read the diff and the criteria, check what the change touches, and run its tests.",
+        "timestamp": 1798400000000
+      },
+      {
+        "line": 3,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400020000,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "name": "Bash",
+            "input": "{\"command\": \"git diff origin/main...message-summaries\"}"
+          }
+        ]
+      },
+      {
+        "line": 4,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400024000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_1",
+            "content": " messages/summaries.ts\n+export async function summarizeDue() {\n+  for (const m of await recentMessages({ hours: 24 })) await model.summarize(m);\n+}\n jobs/index.ts\n+  every('1m', summarizeDue);"
+          }
+        ]
+      },
+      {
+        "line": 5,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400044000,
+        "tool_calls": [
+          {
+            "id": "call_2",
+            "name": "Bash",
+            "input": "{\"command\": \"grep -n 'summary' messages/summaries.ts messages/store.ts; bun test messages\"}"
+          }
+        ]
+      },
+      {
+        "line": 6,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400048000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_2",
+            "content": "messages/store.ts:51:  summary?: string;\n 16 pass, 0 fail"
+          }
+        ]
+      },
+      {
+        "line": 7,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400068000,
+        "tool_calls": [
+          {
+            "id": "call_3",
+            "name": "Bash",
+            "input": "{\"command\": \"bun scripts/count-calls.ts --minutes 3 --messages 200\"}"
+          }
+        ]
+      },
+      {
+        "line": 8,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400072000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_3",
+            "content": "minute 1: 200 model calls\nminute 2: 200 model calls\nminute 3: 200 model calls"
+          }
+        ]
+      },
+      {
+        "line": 9,
+        "role": "assistant",
+        "content": "What I found:\n- The criterion is met: a new message has its summary within a minute.\n- messages/summaries.ts:9 goes through every message of the last 24 hours on each run and never looks at whether a summary exists. With 200 messages that is 200 model calls a minute, all day; the results are the same each time.\n- Nobody reading messages would see a difference. 16 tests pass.",
+        "timestamp": 1798400092000
+      }
+    ],
+    "captured_at": "2026-12-27T20:00:00.000Z",
+    "production": {
+      "task": "ct-94113",
+      "verdict": "changes",
+      "note": "Changes: the same messages are summarized again every minute.\n\nlow messages/summaries.ts:9 Skip messages that have a summary; each run now pays for all of the last 24 hours."
+    }
+  }
+}

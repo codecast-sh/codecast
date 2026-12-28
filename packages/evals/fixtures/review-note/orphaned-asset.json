@@ -1,0 +1,119 @@
+{
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "notes": "an orphaned file no page or mail loads",
+  "label": {
+    "verdict": "approve"
+  },
+  "snapshot": {
+    "title": "Review · The welcome email uses the new logo",
+    "task_title": "The welcome email uses the new logo",
+    "branch": "welcome-logo",
+    "vars": {
+      "task_id": "ct-91932",
+      "task_title": "The welcome email uses the new logo",
+      "branch": "welcome-logo",
+      "diff_base": "origin/main",
+      "default_branch": "main",
+      "acceptance_criteria": "The welcome email shows the new logo in light and dark mail apps",
+      "line.principles": "docs/principles.md",
+      "line.prompting": "docs/prompting.md"
+    },
+    "frame": "# The welcome email uses the new logo\n\n",
+    "tail": "\n\nIn this flow nothing presents the change and nobody reads it after you: an approve lands the branch on main through the project's own ship command, with no pull request, so hold it to that bar. Your note then stays as the record of what landed.",
+    "rows": [
+      {
+        "line": 2,
+        "role": "assistant",
+        "content": "I'll read the diff and the criteria, check what the change touches, and run its tests.",
+        "timestamp": 1798400000000
+      },
+      {
+        "line": 3,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400020000,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "name": "Bash",
+            "input": "{\"command\": \"git diff --stat origin/main...welcome-logo\"}"
+          }
+        ]
+      },
+      {
+        "line": 4,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400024000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_1",
+            "content": " mail/welcome.tsx | 6 +-\n mail/assets/logo-2026.png | Bin 0 -> 8123 bytes\n mail/welcome.test.tsx | 14 ++"
+          }
+        ]
+      },
+      {
+        "line": 5,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400044000,
+        "tool_calls": [
+          {
+            "id": "call_2",
+            "name": "Bash",
+            "input": "{\"command\": \"grep -rn 'logo-old.png' . --include=*.tsx --include=*.ts --include=*.html; ls -la mail/assets\"}"
+          }
+        ]
+      },
+      {
+        "line": 6,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400048000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_2",
+            "content": "(no matches)\n-rw-r--r-- 1 dev 11204 logo-old.png\n-rw-r--r-- 1 dev  8123 logo-2026.png"
+          }
+        ]
+      },
+      {
+        "line": 7,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400068000,
+        "tool_calls": [
+          {
+            "id": "call_3",
+            "name": "Bash",
+            "input": "{\"command\": \"bun test mail; bun scripts/preview-mail.ts welcome --light --dark\"}"
+          }
+        ]
+      },
+      {
+        "line": 8,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400072000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_3",
+            "content": " 9 pass, 0 fail\nlight: new logo, 120x32\ndark: new logo on its light plate, 120x32"
+          }
+        ]
+      },
+      {
+        "line": 9,
+        "role": "assistant",
+        "content": "What I found:\n- The criterion is met: the preview shows the new logo in light and dark.\n- mail/assets/logo-old.png is no longer named by any file. It stays in the repository, 11 KB, and is not sent with any email.\n- 9 tests pass.\n- `cast route --dry` suggests @growth for the mail folder.",
+        "timestamp": 1798400092000
+      }
+    ],
+    "captured_at": "2026-12-27T20:00:00.000Z",
+    "production": {
+      "task": "ct-91932",
+      "verdict": "changes",
+      "note": "Changes: the old logo file is left behind.\n\nlow mail/assets/logo-old.png:1 Nothing uses this file any more. Delete it, so the change leaves nothing unused."
+    }
+  }
+}

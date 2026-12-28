@@ -1,0 +1,26 @@
+{
+  "name": "review-note unseen-test-claims-more",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:unseen-test-claims-more"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:unseen-test-claims-more",
+    "title": "review-note unseen-test-claims-more"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/unseen-test-claims-more.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "2c34b2ae-68f4-5331-b6b6-8191b3a000b0",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}

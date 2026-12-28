@@ -1,0 +1,119 @@
+{
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "notes": "a second path that gives people a wrong time for half the year",
+  "label": {
+    "verdict": "changes"
+  },
+  "snapshot": {
+    "title": "Review · Meeting times show in the reader's time zone",
+    "task_title": "Meeting times show in the reader's time zone",
+    "branch": "meeting-time-zones",
+    "vars": {
+      "task_id": "ct-93486",
+      "task_title": "Meeting times show in the reader's time zone",
+      "branch": "meeting-time-zones",
+      "diff_base": "origin/main",
+      "default_branch": "main",
+      "acceptance_criteria": "A meeting's time shows in the time zone of whoever reads it",
+      "line.principles": "docs/principles.md",
+      "line.prompting": "docs/prompting.md"
+    },
+    "frame": "# Meeting times show in the reader's time zone\n\n",
+    "tail": "\n\nIn this flow nothing presents the change and nobody reads it after you: an approve lands the branch on main through the project's own ship command, with no pull request, so hold it to that bar. Your note then stays as the record of what landed.",
+    "rows": [
+      {
+        "line": 2,
+        "role": "assistant",
+        "content": "I'll read the diff and the criteria, check what the change touches, and run its tests.",
+        "timestamp": 1798400000000
+      },
+      {
+        "line": 3,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400020000,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "name": "Bash",
+            "input": "{\"command\": \"git diff origin/main...meeting-time-zones\"}"
+          }
+        ]
+      },
+      {
+        "line": 4,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400024000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_1",
+            "content": " meetings/time.ts\n+export function localTime(at: Date, zone: string) {\n+  const offset = OFFSETS[zone] ?? 0;\n+  return new Date(at.getTime() + offset * 3_600_000).toISOString().slice(11, 16);\n+}"
+          }
+        ]
+      },
+      {
+        "line": 5,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400044000,
+        "tool_calls": [
+          {
+            "id": "call_2",
+            "name": "Bash",
+            "input": "{\"command\": \"grep -rn 'export function formatInZone' lib; grep -n 'OFFSETS' -A6 meetings/time.ts\"}"
+          }
+        ]
+      },
+      {
+        "line": 6,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400048000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_2",
+            "content": "lib/dates.ts:22:export function formatInZone(at: Date, zone: string, style: Style) {\nmeetings/time.ts:3:const OFFSETS: Record<string, number> = { 'Europe/Berlin': 1, 'America/New_York': -5 };"
+          }
+        ]
+      },
+      {
+        "line": 7,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798400068000,
+        "tool_calls": [
+          {
+            "id": "call_3",
+            "name": "Bash",
+            "input": "{\"command\": \"bun scripts/show-meeting.ts --zone America/New_York --at 2026-07-01T16:00Z; bun test meetings\"}"
+          }
+        ]
+      },
+      {
+        "line": 8,
+        "role": "user",
+        "content": "",
+        "timestamp": 1798400072000,
+        "tool_results": [
+          {
+            "tool_use_id": "call_3",
+            "content": "meetings/time.ts: 11:00\nlib/dates.ts formatInZone: 12:00\n 11 pass, 0 fail"
+          }
+        ]
+      },
+      {
+        "line": 9,
+        "role": "assistant",
+        "content": "What I found:\n- For a meeting in December the time is right in Berlin and New York.\n- meetings/time.ts:3-9 has its own table of fixed offsets. lib/dates.ts:22 already has `formatInZone`, which the calendar page uses. The new table ignores summer time: a July meeting in New York shows 11:00 where the calendar shows 12:00. Any zone missing from the table shows UTC.\n- The 11 tests pass; all use dates in December.",
+        "timestamp": 1798400092000
+      }
+    ],
+    "captured_at": "2026-12-27T20:00:00.000Z",
+    "production": {
+      "task": "ct-93486",
+      "verdict": "changes",
+      "note": "Changes: times are an hour off in summer.\n\nmedium meetings/time.ts:3-9 The fixed offsets ignore summer time and cover two zones. Use `formatInZone` from lib/dates.ts, and test a July date."
+    }
+  }
+}

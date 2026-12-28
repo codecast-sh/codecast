@@ -1,0 +1,26 @@
+{
+  "name": "review-note stale-comment-harmless",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:stale-comment-harmless"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "review-note:stale-comment-harmless",
+    "title": "review-note stale-comment-harmless"
+  },
+  "asOf": "2026-12-27T20:00:00.000Z",
+  "trigger": {
+    "type": "review-note"
+  },
+  "meta": {
+    "surface": "review-note",
+    "visibility": "public",
+    "snapshot": "fixtures/review-note/stale-comment-harmless.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "152c6556-5a3d-598e-858d-11e40b62c671",
+  "createdAt": "2026-12-28T21:00:00.000Z"
+}
