@@ -139,7 +139,7 @@ export const sourceConfigValidator = v.object({
   allowed_origins: v.optional(v.array(v.string())),
   /** Where moment bodies are kept (learning-loop.md LL7): host by default, codecast when a person chooses it. */
   moment_storage: v.optional(v.union(v.literal("host"), v.literal("codecast"))),
-  /** How long codecast-stored bodies are kept: 30d by default, keep for as long as the moment exists (decision sd-555), review until its last agent review has filed or failed (24h at most). */
+  /** How long codecast-stored bodies are kept: 30d by default, keep for as long as the moment exists (decision sd-555), review until its last agent review has filed or failed (24h at most; refused while no stored text is deleted, lib/momentText.ts). */
   moment_retention: v.optional(v.union(v.literal("30d"), v.literal("keep"), v.literal("review"))),
   /** Where its judges make model calls (shared JUDGE_BACKENDS): api by default, or subscription on the extracting machine's Claude Code login. */
   judge_on: v.optional(v.union(v.literal("api"), v.literal("subscription"))),

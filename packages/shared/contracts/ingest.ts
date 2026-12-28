@@ -59,7 +59,7 @@ export const SOURCE_CONFIG_FIELDS: readonly SourceConfigField[] = [
   // learning-loop.md LL7: a moment can carry customer conversations, so its
   // body stays on the extractor's host unless a person chooses codecast.
   { key: "moment_storage", flag: "moment-storage", list: false, providers: KEYED_SOURCE_PROVIDERS, help: "Where moment bodies are kept: host (the default) or codecast", pattern: new RegExp(`^(${MOMENT_STORAGES.join("|")})$`), what: `one of ${MOMENT_STORAGES.join(", ")}` },
-  { key: "moment_retention", flag: "moment-retention", list: false, providers: KEYED_SOURCE_PROVIDERS, help: "How long codecast-stored bodies are kept: 30d (the default), keep, or review (deleted once its agent reviews have filed or failed, 24h at most)", pattern: new RegExp(`^(${MOMENT_RETENTIONS.join("|")})$`), what: `one of ${MOMENT_RETENTIONS.join(", ")}` },
+  { key: "moment_retention", flag: "moment-retention", list: false, providers: KEYED_SOURCE_PROVIDERS, help: "How long codecast-stored bodies are kept: 30d (the default), keep, or review (until its agent reviews have filed or failed, 24h at most; not available while codecast keeps records and deletes no stored text)", pattern: new RegExp(`^(${MOMENT_RETENTIONS.join("|")})$`), what: `one of ${MOMENT_RETENTIONS.join(", ")}` },
   { key: "judge_on", flag: "judge-on", list: false, providers: KEYED_SOURCE_PROVIDERS, help: "Where its judges make model calls: api (the default, on the team's model budget) or subscription (the Claude Code login of the machine that extracts)", pattern: new RegExp(`^(${JUDGE_BACKENDS.join("|")})$`), what: `one of ${JUDGE_BACKENDS.join(", ")}` },
 ];
 

@@ -35,7 +35,7 @@ import { MOMENTS_30D_ROOT, MOMENTS_KEPT_ROOT, replaysBucketFromEnv } from "./lib
 import { sha256Hex } from "./lib/hash";
 import { liveBodyKey, readKeptBody, readKeptJson } from "./lib/momentBody";
 import { putChunk } from "./lib/replayChunks";
-import { deleteHeldObjects } from "./lib/replayWrites";
+import { letGo, textDeletion } from "./lib/momentText";
 import { retireSignals } from "./judgeRetire";
 import { embedFinding, momentEvidence } from "./findingGroups";
 import { firstSentence } from "@codecast/shared/contracts/judges";
@@ -194,7 +194,7 @@ export const claimForCli = action({
     for (const { review, judge, moment } of leased) {
       const body = await readKeptBody(liveBodyKey(moment, Date.now()));
       if (!body) {
-        await ctx.runMutation(internal.agentReviews.settle, { review_id: review._id, status: "failed", error: moment.storage === "codecast" ? "its moment's text is no longer stored: read the moment again" : "its moment's body is not kept in codecast (an agent judge reads a moment its source stores in codecast)" });
+        await ctx.runMutation(internal.agentReviews.settle, { review_id: review._id, status: "failed", error: moment.storage === "codecast" ? "its moment's text can no longer be read: read the moment again" : "its moment's body is not kept in codecast (an agent judge reads a moment its source stores in codecast)" });
         continue;
       }
       const source = await ctx.runQuery(internal.agentReviews.sourceName, { source_id: review.source_id });
@@ -247,8 +247,8 @@ export const renewForCli = mutation({
 const reviewsOf = (ctx: any, momentId: Id<"moments">): Promise<Doc<"agent_reviews">[]> => ctx.db.query("agent_reviews").withIndex("by_moment", (q: any) => q.eq("moment_id", momentId)).collect();
 
 /**
- * The product refused a moment: its text goes, with every transcript any
- * review of it kept, and the ones still queued are cancelled with it. One
+ * The product refused a moment: its text is let go (lib/momentText.ts), with every transcript any
+ * review of it kept, finished ones too, and the ones still queued are cancelled with it. One
  * running now is cancelled as it is handed back (settle).
  */
 async function momentRefused(ctx: any, momentId: Id<"moments">, error: string | undefined): Promise<void> {
@@ -256,7 +256,7 @@ async function momentRefused(ctx: any, momentId: Id<"moments">, error: string | 
   for (const o of reviews) {
     await ctx.db.patch(o._id, { refused: true, transcript_key: undefined, transcript_bytes: undefined, ...(o.status === "queued" ? { status: "cancelled", error, updated_at: Date.now() } : {}) });
   }
-  await deleteHeldObjects(ctx, reviews.map((o) => o.transcript_key));
+  for (const o of reviews) await letGo(ctx, o._id, [o.transcript_key]);
   await dropMomentText(ctx, momentId);
 }
 
@@ -336,7 +336,7 @@ export const doneForCli = action({
       const bucket = replaysBucketFromEnv();
       if (bucket) {
         const sent = Uint8Array.from(atob(args.transcript_gz), (c) => c.charCodeAt(0));
-        const bytes = h.source.config?.moment_retention === "review" ? withoutWhatItRead(sent) : sent;
+        const bytes = textDeletion.on && h.source.config?.moment_retention === "review" ? withoutWhatItRead(sent) : sent;
         const keep = h.source.config?.moment_retention === "keep";
         transcriptKey = `${keep ? MOMENTS_KEPT_ROOT : MOMENTS_30D_ROOT}${h.review.source_id}/reviews/${h.review.short_id}-${(await sha256Hex(args.transcript_gz)).slice(0, 16)}.json.gz`;
         await putChunk(bucket, transcriptKey, bytes);
@@ -477,7 +477,7 @@ export const settle = internalMutation({
     const r = await ctx.db.get(args.review_id);
     if (!r || r.status !== "running" || (args.device_id && r.claim_device !== args.device_id)) {
       // The transcript was stored before this: one no row names would never go.
-      if (r?.transcript_key !== args.transcript_key) await deleteHeldObjects(ctx, [args.transcript_key]);
+      await letGo(ctx, args.review_id, [args.transcript_key]);
       return false;
     }
     const now = Date.now();
@@ -485,8 +485,6 @@ export const settle = internalMutation({
     // Refused while this one ran: it is not tried again, files nothing and keeps no transcript.
     const status = r.refused ? "cancelled" : asked;
     const kept = transcript_key && !r.refused ? { transcript_key, transcript_bytes } : {};
-    // An earlier try's transcript gives way to this one, and nothing else names it.
-    if (transcript_key) await deleteHeldObjects(ctx, [r.refused ? transcript_key : r.transcript_key !== transcript_key ? r.transcript_key : undefined]);
     await ctx.db.patch(r._id, {
       ...rest,
       ...kept,
@@ -496,6 +494,8 @@ export const settle = internalMutation({
       ...(status === "done" ? { error: undefined, ...(file ? { file } : {}) } : {}),
       updated_at: now,
     });
+    // An earlier try's transcript gives way to this one, and nothing else names it; one of a refused moment is not kept.
+    if (transcript_key) await letGo(ctx, r._id, [r.transcript_key, transcript_key]);
     if (refused) await momentRefused(ctx, r.moment_id, args.error);
     if (status === "failed") await reviewOver(ctx, r);
     if (status === "done" && file) await ctx.scheduler.runAfter(0, internal.agentReviews.fileReview, { review_id });

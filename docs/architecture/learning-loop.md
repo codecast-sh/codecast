@@ -219,8 +219,11 @@ same door errors and deploys use, `POST /cli/ingest/<key>`):
   review, a body goes as soon as the last agent review of it has filed,
   failed for good or been cancelled, and 24 hours after it was read at the
   latest, reviewed or not; a review's transcript is then kept without the
-  page and without what its tools returned. Either way the row holds only
-  what indexes it, and a host-kept body reaches the server only in hand, to
+  page and without what its tools returned. Codecast is keeping records for
+  now, so none of this deletes anything: review cannot be set, and a copy
+  let go of stays stored, named on its row (`aside_keys`) and read by
+  nothing, until @infra allows deletion (`lib/momentText.ts`). Either way
+  the row holds only what indexes it, and a host-kept body reaches the server only in hand, to
   be judged, and is never written there.
 
 ## LL8. Judges and the call node
@@ -244,9 +247,11 @@ A codecast judge is a model call step: one prompt, one answer, no tools.
   address beside its env is asked for the subject right before each review
   starts, since a moment's text waits in the queue and the product may no
   longer let it out. It answers with an env for that one session, or refuses.
-  A refusal ends every queued review of the moment for good and deletes its
-  text and every transcript kept of it. No answer starts nothing, and the
-  review waits its turn again.
+  A refusal ends every queued review of the moment for good and lets go of
+  its text and every transcript kept of it, finished reviews' included.
+  Nothing starts without an answer: a gateway that cannot be reached or says
+  the product is unavailable (429, 502, 503, 504) leaves the review waiting its turn, and any
+  other error for a subject costs that review a try.
 - **Its decision.** Every run is a `judge_runs` row: the judge, its version,
   the moment, the expectations versions, the findings, the cost, and why it
   failed or was skipped. That row is the judge step's decision, which the

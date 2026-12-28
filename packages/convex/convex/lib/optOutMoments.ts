@@ -4,6 +4,7 @@
 // recording (lib/optOutPurge.ts purgeReplays). What stays: the signals a live judge filed, which grouping has placed
 // among other people's findings (findingGroups.ts), and so cannot be told apart from theirs.
 import type { Doc, Id } from "../_generated/dataModel";
+import { deletableAside } from "./momentText";
 import { deleteHeldObjects } from "./replayWrites";
 
 type Ctx = { db: any; scheduler: any };
@@ -24,11 +25,11 @@ export async function purgeReplayMoments(ctx: Ctx, sourceId: Id<"event_sources">
       rows++;
     }
     for (const review of await ctx.db.query("agent_reviews").withIndex("by_moment", (q: any) => q.eq("moment_id", m._id)).collect()) {
-      keys.push(review.transcript_key);
+      keys.push(review.transcript_key, ...deletableAside(review));
       await ctx.db.delete(review._id);
       rows++;
     }
-    keys.push(m.body_key);
+    keys.push(m.body_key, ...deletableAside(m));
     await ctx.db.delete(m._id);
     rows++;
   }
