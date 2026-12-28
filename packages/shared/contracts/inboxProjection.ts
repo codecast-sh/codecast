@@ -1147,6 +1147,8 @@ export interface WorkingSetRow extends InboxVisibilityRow, RollupRow {
   /** Under the owners model: when a person released it from its parent (the nested seat). */
   parent_released_at?: number | null;
   implicit_owner?: string | null;
+  /** The agent's pin. A released subagent that declared `done` is history. */
+  thread_state_status?: string | null;
   wait_up_at?: number | null;
   wait_up_count?: number | null;
   wait_up_person?: string | null;
@@ -1294,12 +1296,19 @@ export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: numb
 }
 
 /** The nested window's seat: a subagent the viewer runs, released from its
- *  parent (parent_released_at, which only a person's release writes), that
- *  they own as its implicit starter. The server's by_user_subagent_released
- *  range reads exactly these. A child whose parent died has no seat: its
- *  wait escalates to its person instead. */
+ *  parent (parent_released_at: a person released it, or its parent ended),
+ *  that they own as its implicit starter. The server's
+ *  by_user_subagent_released range reads exactly these. A child whose parent
+ *  died with no release has no seat: its wait escalates to its person
+ *  instead. One that declared the turn over (`done`) is history and holds
+ *  no seat here: a dead parent used to seat it whenever its process still
+ *  had a heartbeat, and finished reviewers filled the inbox. A wait that
+ *  reached the viewer still holds the escalated seat. */
 export function nestedSeat(row: WorkingSetRow, viewer: ViewerRef): boolean {
   if (!viewer || !underOwnersModel(row) || row.is_subagent !== true || row.parent_released_at == null) return false;
+  // A done pin holds no nested seat. A wait that reached the viewer keeps
+  // the escalated seat, which is the one that lists it.
+  if (row.thread_state_status === "done") return false;
   const me = viewer.toString();
   return String(row.user_id ?? "") === me && String(row.implicit_owner ?? "") === me;
 }

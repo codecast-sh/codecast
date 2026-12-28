@@ -9567,6 +9567,10 @@ export async function scanInboxConversations(
             q.eq(q.field("org_role_id"), undefined),
             q.neq(q.field("role_started"), true),
             q.or(q.eq(q.field("author_user_id"), undefined), q.eq(q.field("author_user_id"), userId)),
+            // A `done` pin is history (shared nestedSeat). Leaving it in the
+            // take filled the cap with finished reviewers and crowded out a
+            // child that is still parked or working.
+            q.neq(q.field("thread_state_status"), "done"),
           ))
           .take(INBOX_WINDOW_CAPS.nested + 1),
         ctx.db

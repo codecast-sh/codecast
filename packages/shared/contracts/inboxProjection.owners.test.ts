@@ -202,6 +202,15 @@ describe("membership: only owned rows, nested ones included, nothing rides", () 
     const released = { ...on(sub, false), user_id: "me", implicit_owner: "me", parent_released_at: EPOCH - HOUR };
     expect(inWorkingSet(released, EPOCH, "me")).toEqual(["nested"]);
     expect(inWorkingSet({ ...released, owned_by_me: true }, EPOCH, "me")).toEqual(["nested", "owned"]);
+    // A released child that declared the turn over is history. A dead parent's
+    // heartbeat used to seat finished reviewers here. A wait that reached the
+    // viewer holds the escalated seat, and a pin that is not done, or an
+    // owner row, still holds its own.
+    expect(inWorkingSet({ ...released, thread_state_status: "done" }, EPOCH, "me")).toEqual([]);
+    expect(inWorkingSet({ ...released, thread_state_status: "done", owned_by_me: true }, EPOCH, "me")).toEqual(["owned"]);
+    expect(inWorkingSet({ ...released, thread_state_status: "done", wait_up_count: 4, wait_up_person: "me", wait_up_at: EPOCH - HOUR }, EPOCH, "me")).toEqual(["escalated"]);
+    expect(inWorkingSet({ ...released, thread_state_status: "dormant" }, EPOCH, "me")).toEqual(["nested"]);
+    expect(inWorkingSet({ ...released, thread_state_status: "blocked" }, EPOCH, "me")).toEqual(["nested"]);
     expect(inWorkingSet(on(sub), EPOCH, "me")).toEqual(["owned"]);
     // Never another viewer's, never one run elsewhere, and never a child whose
     // parent died without a release (its wait escalates instead).
