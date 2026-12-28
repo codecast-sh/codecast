@@ -154,6 +154,17 @@ describe("a placed run's refreeze", () => {
     expect([git(w.tree, "rev-parse", "HEAD"), w.read("a.txt")]).toEqual([next, "one\nfixed twice\nthree\n"]);
   }, 180_000);
 
+  test("a fix main already holds is refused with why, and the branch stays as it was", async () => {
+    const w = await placedWorld("landed");
+    w.edit("a.txt", "one\nfixed\nthree\n");
+    git(w.laptop, "commit", "-qam", "the fix, on main");
+    git(w.laptop, "push", "-q", "origin", "main");
+    git(w.laptop, "fetch", "-q", "origin");
+    const main = git(w.laptop, "rev-parse", "origin/main");
+    await expect(w.sendBack()).rejects.toThrow(`already on main at ${main.slice(0, 10)}, so nothing was sent`);
+    expect(git(w.origin, "rev-parse", w.branch)).toBe(w.first);
+  }, 180_000);
+
   describe("in a worktree the run itself rebased onto main", () => {
     async function rebase(w: Awaited<ReturnType<typeof placedWorld>>) {
       const from = git(w.tree, "rev-parse", "HEAD");
