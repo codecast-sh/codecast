@@ -5718,6 +5718,18 @@ export function isFavoriteInStore(
   );
 }
 
+// What listFavorites sends of a session. The session row answers first: a
+// session whose conversation was never opened has only a stub there.
+const FAVORITE_FIELDS = ["title", "session_id", "updated_at", "message_count", "agent_type"] as const;
+function favoriteEntry(state: { conversations?: Record<string, any>; sessions?: Record<string, any> }, id: string): any {
+  const entry = { ...state.conversations?.[id] };
+  for (const f of FAVORITE_FIELDS) {
+    const value = state.sessions?.[id]?.[f];
+    if (value != null) entry[f] = value;
+  }
+  return entry;
+}
+
 // The favorites list with `id` in or out of it; the same list when it already agrees.
 function withFavoriteMembership(list: any[], id: string, on: boolean, entry: any): any[] {
   const idx = list.findIndex((f) => f?._id === id);
@@ -5733,7 +5745,7 @@ function reconcileFavoritesWithLocks(list: any[], state: any): any[] {
   for (const [key, lock] of Object.entries(state.pending ?? {}) as [string, any][]) {
     if (lock?.type !== "field" || !key.startsWith("conversations:") || !key.endsWith(":is_favorite")) continue;
     const id = key.slice("conversations:".length, -":is_favorite".length);
-    out = withFavoriteMembership(out, id, !!lock.value, state.conversations?.[id]);
+    out = withFavoriteMembership(out, id, !!lock.value, favoriteEntry(state, id));
   }
   return out;
 }
@@ -12247,7 +12259,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (this.sessions[id]) (this.sessions[id] as any).is_favorite = next;
     if (!this.conversations[id]) this.conversations[id] = { _id: id } as any;
     (this.conversations[id] as any).is_favorite = next;
-    this.favorites = withFavoriteMembership(this.favorites as any[], id, next, this.conversations[id]);
+    this.favorites = withFavoriteMembership(this.favorites as any[], id, next, favoriteEntry(this, id));
   }),
 
   // The folder-transfer strip's Cancel paints at once; the

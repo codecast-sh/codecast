@@ -20,6 +20,7 @@ import { stripMarkdown } from "@codecast/shared/contracts/plainText";
 import { highlightMatch, getSnippet } from "../lib/searchHighlight";
 import { SearchOrigin } from "./search/SearchOrigin";
 import { StampTime } from "./StampTime";
+import { sessionActivityAt } from "../lib/sessionActivityAt";
 import { DeviceIcon, deviceDisplayName, type Device } from "./DeviceBadge";
 import { type SessionStanding } from "../lib/instantSessionSearch";
 import { SESSION_STATUS, statusOfStanding, type StatusRow } from "../lib/sessionStatus";
@@ -185,6 +186,13 @@ function ProjectChip({ directory }: { directory?: string | null }) {
  *  whose, how many messages, age. */
 // Memoized: a key re-ranks the list, and the sessions that stay on it keep
 // their row (the palette hands each a stable onSelect).
+/** A session's last activity at a row's end; nothing when no time is known. */
+export function SessionTime({ row }: { row: Parameters<typeof sessionActivityAt>[0] }) {
+  const at = sessionActivityAt(row);
+  if (at === undefined) return null;
+  return <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0"><StampTime ts={at} format={formatDateSmart} /></span>;
+}
+
 export const PaletteSessionRow = memo(function PaletteSessionRow({ conv, bucket, standing, device, onSelect }: {
   conv: PaletteSessionRowConv;
   bucket: { name: string } | null;
@@ -234,7 +242,7 @@ export const PaletteSessionRow = memo(function PaletteSessionRow({ conv, bucket,
       {messages !== null && (
         <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0" data-palette-messages={messages}>{messages} msgs</span>
       )}
-      <span className="text-meta text-sol-text-dim tabular-nums flex-shrink-0"><StampTime ts={conv.updated_at} format={formatDateSmart} /></span>
+      <SessionTime row={conv} />
     </CommandPrimitive.Item>
   );
 });
