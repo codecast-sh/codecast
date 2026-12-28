@@ -30,6 +30,7 @@ import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } 
 import type { RunSpecWire, RunStateWire } from "./hostRunner.js";
 import { callRunner, collect, InfraError, lastLine, runnerCommand, runnerJsonAsync, runnerProgram, type Transport } from "./transport.js";
 import { GIT_PUSH } from "../gitPush.js";
+import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { dropRecord, newRunId, pruneRecords, readRecord, runsDir, saveRecord, type RunRecord } from "./records.js";
 
 export * from "./transport.js";
@@ -486,6 +487,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     id,
     host: input.host,
     repo: prep.repo,
+    caller: sessionIdFromEnv() ?? plan.seedCwd,
     seedCwd: plan.seedCwd,
     cwdRel: plan.cwdRel,
     argv: plan.argv,
