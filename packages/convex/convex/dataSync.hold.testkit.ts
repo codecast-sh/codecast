@@ -1,4 +1,5 @@
-// What the hold's tests share (dataSync.hold.test.ts, dataSync.holdOff.test.ts):
+// What the hold's tests share (dataSync.hold.test.ts, dataSync.holdOff.test.ts,
+// dataSync.holdOlder.test.ts):
 // a server with people, tokens and machines, each machine driven by the client
 // every machine runs, the real syncOnce over a small adapter in place of
 // convexApi.ts, with a temp home of its own.
@@ -70,6 +71,21 @@ export async function world() {
     }
     return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: sent });
   };
+  /** The same by the backend from before the hold: it writes the fields it knows onto the row, always at a new seq, and leaves the rest. */
+  const olderPut = (who: Awaited<ReturnType<typeof person>>, device_id: string, changes: Array<[string, string | null]>) => t.run(async (ctx) => {
+    for (const [rel, body] of changes) {
+      const last = await ctx.db.query("data_files").withIndex("by_user_seq", (q) => q.eq("user_id", who.user)).order("desc").first();
+      const prev = await ctx.db.query("data_files").withIndex("by_user_folder_rel", (q) => q.eq("user_id", who.user).eq("folder", FOLDER).eq("rel", rel)).first();
+      const storage_id = body === null ? undefined : await ctx.storage.store(new Blob([body]));
+      const row = {
+        sha256: body === null ? prev!.sha256 : sha(body), size: body === null ? 0 : Buffer.byteLength(body), mtime: Date.now(), deleted: body === null,
+        storage_id, device_id, seq: Math.max((last?.seq ?? 0) + 1, Date.now()),
+      };
+      if (prev) await ctx.db.patch(prev._id, row);
+      else await ctx.db.insert("data_files", { user_id: who.user, folder: FOLDER, rel, ...row });
+      if (prev?.storage_id && prev.storage_id !== storage_id) await ctx.storage.delete(prev.storage_id);
+    }
+  });
 
   /** One machine: its own home, the real client, a page of three unless told otherwise. */
   const machine = (api_token: string, device_id: string, limit: number | undefined = 3) => {
@@ -127,7 +143,7 @@ export async function world() {
       },
     };
   };
-  return { t, person, put, text, machine };
+  return { t, person, put, olderPut, text, machine };
 }
 
 /** Ana with machines a and b level on the given files, and a third machine reserved for records unless told otherwise. */

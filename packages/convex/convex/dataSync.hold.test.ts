@@ -29,7 +29,8 @@ describe("while the hold is on", () => {
     await a.sync();
     await b.sync();
     expect(b.read("dir/new.txt")).toBe("new");
-    expect((await ana.file("dir/new.txt")).is_new).toBe(true);
+    const row = await ana.file("dir/new.txt");
+    expect(row.new_seq).toBe(row.seq);
     expect(await ana.held()).toEqual([]);
   });
 
@@ -340,6 +341,27 @@ describe("the held list", () => {
     await ana.hold(false);
     await put(ana, "a", [["y.txt", "replaces two"]]);
     await matches(5);
+  });
+
+  test("27. a deletion that is sent again is listed and counted once, and a later one after the file came back is another", async () => {
+    const { t, ana, put } = await level({ "x.txt": "one" });
+    const { seq } = await ana.file("x.txt");
+    const gone = async (device: string) => expect(await put(ana, device, [["x.txt", null]])).toEqual({ seqs: [seq] });
+    const matches = async (entries: number) => {
+      expect(kinds(await ana.list())).toEqual(Array(entries).fill("deleted x.txt"));
+      expect(await t.query(api.dataSync.heldTotals, { api_token: ana.plain })).toEqual({ entries, bytes: 0 });
+    };
+    await gone("a");
+    const [first] = await ana.held();
+    await gone("a");
+    await matches(1);
+    expect(await ana.held()).toEqual([first]);
+    expect((await ana.file("x.txt")).on_hold).toBe(true);
+    await gone("b");
+    await matches(2);
+    await put(ana, "a", [["x.txt", "one"]]);
+    await gone("a");
+    await matches(3);
   });
 
   test("26. a commit reads a few entries of a path, however many lapsed deletions and changed versions it has", async () => {
