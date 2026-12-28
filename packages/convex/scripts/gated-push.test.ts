@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, watcherMarkArgs } from "./gated-push";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, treeIsFreshAgainst, watcherMarkArgs } from "./gated-push";
 
 // The pusher's contract, driven with fakes: a push happens only for a quiet,
 // fresh, green tree, and a tree that moved under the push goes around again.
 
-function harness(over: Partial<{ fresh: boolean; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null }> = {}) {
+function harness(over: Partial<{ fresh: boolean | "unfetched"; unheld: string | null; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null }> = {}) {
   let now = 1_000_000;
   let sig = "a";
   const log: string[] = [];
@@ -12,10 +16,11 @@ function harness(over: Partial<{ fresh: boolean; check: CheckResult; pushCode: n
   // Each push's diff and record, in order, beside the push calls above.
   const around: string[] = [];
   const recorded: Array<PushChanges | null> = [];
-  const state = { fresh: true, check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, ...over };
+  const state = { fresh: true as boolean | "unfetched", unheld: null as string | null, onDiff: () => {}, check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, ...over };
   const gate = new Gate({
     now: () => now,
     treeIsFresh: async () => state.fresh,
+    holdProblem: async () => state.unheld,
     base: over.base,
     signature: async () => sig,
     typecheck: async () => { calls.typecheck += 1; return state.check; },
@@ -25,7 +30,7 @@ function harness(over: Partial<{ fresh: boolean; check: CheckResult; pushCode: n
       if (state.sigDuringPush !== null) sig = state.sigDuringPush;
       return state.pushCode;
     },
-    diff: async () => { around.push("diff"); return state.changes; },
+    diff: async () => { around.push("diff"); state.onDiff(); return state.changes; },
     record: async (changes) => { around.push("record"); recorded.push(changes); },
     log: (l) => log.push(l),
   });
@@ -163,6 +168,82 @@ describe("gated convex push", () => {
   });
 });
 
+describe("a fetch that fails", () => {
+  test("nothing is pushed on the last known main; it says so once, tries again at the usual interval, and recovers", async () => {
+    const h = harness({ fresh: "unfetched" });
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.calls).toEqual({ push: 0, typecheck: 0 });
+    h.advance(STALE_RETRY_MS - 1);
+    expect(await h.gate.tick()).toBe("quiet");
+    h.advance(1);
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.log.filter((l) => l.includes("'git fetch' of origin/main failed"))).toHaveLength(1);
+    expect(h.log.some((l) => l.includes("BEHIND"))).toBe(false);
+    h.state.fresh = true;
+    h.advance(STALE_RETRY_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+    // The next spell is logged again.
+    h.state.fresh = "unfetched";
+    h.gate.onChange("teams.ts");
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.log.filter((l) => l.includes("'git fetch' of origin/main failed"))).toHaveLength(2);
+  });
+
+  test("the real question to git: no answer while the remote is gone, though the last known main is an ancestor", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gated-fetch-"));
+    try {
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" });
+      git(dir, "init", "-q", "--bare", "-b", "main", "origin.git");
+      git(dir, "clone", "-q", "origin.git", "work");
+      const work = join(dir, "work");
+      git(work, "checkout", "-q", "-B", "main");
+      git(work, "commit", "-q", "--allow-empty", "-m", "base");
+      git(work, "push", "-q", "origin", "main");
+      const fresh = treeIsFreshAgainst("origin", work);
+      expect(await fresh()).toBe(true);
+      renameSync(join(dir, "origin.git"), join(dir, "away.git"));
+      expect(await fresh()).toBe("unfetched");
+      renameSync(join(dir, "away.git"), join(dir, "origin.git"));
+      expect(await fresh()).toBe(true);
+      git(dir, "clone", "-q", "origin.git", "other");
+      git(join(dir, "other"), "commit", "-q", "--allow-empty", "-m", "landed");
+      git(join(dir, "other"), "push", "-q", "origin", "main");
+      expect(await fresh()).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a tree without the hold on shared data folders", () => {
+  test("is refused before the typecheck, said once, and goes out once the hold is back", async () => {
+    const h = harness({ unheld: "REFUSING to push: no hold" });
+    expect(await h.gate.tick()).toBe("unheld");
+    h.advance(STALE_RETRY_MS);
+    expect(await h.gate.tick()).toBe("unheld");
+    expect(h.calls).toEqual({ push: 0, typecheck: 0 });
+    expect(h.around).toEqual([]);
+    expect(h.log).toEqual(["REFUSING to push: no hold"]);
+    h.state.unheld = null;
+    h.gate.onChange("dataSync.ts");
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+  });
+
+  test("that lost the hold during the typecheck is refused right before the push", async () => {
+    const h = harness();
+    h.state.onDiff = () => { h.state.unheld = "REFUSING to push: no hold"; };
+    expect(await h.gate.tick()).toBe("unheld");
+    expect(h.calls).toEqual({ push: 0, typecheck: 1 });
+    expect(h.around).toEqual(["diff"]);
+    h.state.onDiff = () => {};
+    h.state.unheld = null;
+    h.advance(STALE_RETRY_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+  });
+});
+
 describe("every push says what it changes on prod and is recorded", () => {
   test("the diff runs before the push and the push is recorded with it after", async () => {
     const h = harness();
@@ -217,7 +298,7 @@ describe("the record runs after the tree is read again", () => {
   test("a save while the push is being recorded is not taken for a mid-push edit", async () => {
     let sig = "a";
     const gate = new Gate({
-      now: () => 1_000_000, treeIsFresh: async () => true, signature: async () => sig,
+      now: () => 1_000_000, treeIsFresh: async () => true, holdProblem: async () => null, signature: async () => sig,
       typecheck: async () => ({ errors: 0, diagnostics: "" }), push: async () => 0,
       diff: async () => ({ adds: [], drops: [] }),
       record: async () => { sig = "b"; },

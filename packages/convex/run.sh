@@ -14,6 +14,16 @@
 # for their team's objects. The Convex dashboard is admin-key access too and
 # is not recorded here.
 set -e
+# `convex run --push` sends this tree's code to the deployment first, with none
+# of deploy.sh's checks, and the CLI's own refusal knows only cloud production.
+# It is the one option of `run` and `data` that pushes (convex 1.36.1; --watch
+# only follows a query). Refused before anything is started or a key is read.
+for a in "$@"; do
+    case "$a" in --push|--push=*)
+        echo "run.sh: --push would send this tree's code to production with none of the checks a deploy makes. Code goes out through packages/convex/deploy.sh only; nothing was run." >&2
+        exit 2 ;;
+    esac
+done
 # For now the production key is for deploy.sh alone, reading included. Until
 # that ends this script goes on for a person at their own terminal, who is asked
 # first, and for the run and the person named below. Every other caller is

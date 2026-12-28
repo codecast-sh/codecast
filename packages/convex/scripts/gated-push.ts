@@ -11,11 +11,14 @@
 //   1. wait until everything the backend bundles (the functions directory,
 //      packages/shared and platform/packages) has been quiet for QUIET_MS;
 //   2. refuse while the tree is behind origin/main (a snapshot push from a
-//      stale tree deletes newer functions from prod, the 2026-07-15 outage);
+//      stale tree deletes newer functions from prod, the 2026-07-15 outage),
+//      while `git fetch` fails, since only main as it is now can tell, and
+//      while the tree lacks the hold on shared data folders (hold-guard.ts);
 //   3. take a signature of every file that ships;
 //   4. run the whole-program typecheck (`cast check convex`; a plain tsc when
 //      cast is not on PATH) and stop on any error;
-//   5. push once (`convex dev --once --typecheck disable`);
+//   5. look for the hold again, then push once (`convex dev --once
+//      --typecheck disable`);
 //   6. take the signature again. If it moved, the push may have bundled a
 //      mid-edit state, so it is dirty again and goes around once more.
 // Around the push it also says what prod gains and loses: before it, the
@@ -79,8 +82,10 @@ export type PushChanges = { adds: string[]; drops: string[]; read_at?: number };
 
 export type GateIO = {
   now: () => number;
-  /** Is HEAD a superset of `base`? */
-  treeIsFresh: () => Promise<boolean>;
+  /** Is HEAD a superset of `base`? "unfetched" when `base` could not be fetched, so nobody can say. */
+  treeIsFresh: () => Promise<boolean | "unfetched">;
+  /** Why the tree may not go out without the hold on shared data folders; null when it carries it (hold-guard.ts). */
+  holdProblem: () => Promise<string | null>;
   /** The ref freshness is judged against, for the log. Defaults to origin/main. */
   base?: string;
   signature: () => Promise<string>;
@@ -99,7 +104,8 @@ export class Gate {
   private lastChangeAt: number;
   private retryAt = 0;
   private busy = false;
-  private wasStale = false;
+  /** Why the last try was refused before its typecheck or push, logged once until it changes. */
+  private refused: string | null = null;
   pushes = 0;
 
   constructor(private io: GateIO) {
@@ -115,23 +121,20 @@ export class Gate {
   }
 
   /** One turn of the loop. Returns what it did, for the log and the tests. */
-  async tick(): Promise<"idle" | "quiet" | "stale" | "errors" | "pushed" | "failed" | "moved"> {
+  async tick(): Promise<"idle" | "quiet" | "stale" | "unfetched" | "unheld" | "errors" | "pushed" | "failed" | "moved"> {
     if (this.busy || !this.dirty) return "idle";
     const now = this.io.now();
     if (now - this.lastChangeAt < QUIET_MS || now < this.retryAt) return "quiet";
     this.busy = true;
     try {
-      if (!(await this.io.treeIsFresh())) {
-        if (!this.wasStale) {
-          const base = this.io.base ?? "origin/main";
-          this.io.log(`REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`);
-        }
-        this.wasStale = true;
-        this.retryAt = this.io.now() + STALE_RETRY_MS;
-        return "stale";
-      }
-      if (this.wasStale) this.io.log("Tree is fresh again.");
-      this.wasStale = false;
+      const base = this.io.base ?? "origin/main";
+      const fresh = await this.io.treeIsFresh();
+      if (fresh === "unfetched") return this.refuse("unfetched", `REFUSING to push: 'git fetch' of ${base} failed, so nobody can say whether this tree is behind it. Trying again every ${STALE_RETRY_MS / 1000}s; the push resumes on its own.`);
+      if (!fresh) return this.refuse("stale", `REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`);
+      const unheld = await this.io.holdProblem();
+      if (unheld) return this.refuse("unheld", unheld);
+      if (this.refused) this.io.log("The tree can go out again.");
+      this.refused = null;
 
       const before = await this.io.signature();
       const check = await this.io.typecheck();
@@ -146,6 +149,9 @@ export class Gate {
       this.dirty = false;
       this.io.log("Typecheck green.");
       const changes = await this.io.diff();
+      // The typecheck can take minutes, and the push bundles the files as they are now.
+      const lost = await this.io.holdProblem();
+      if (lost) return this.refuse("unheld", lost);
       this.io.log("Pushing to prod…");
       const code = await this.io.push();
       // Read the tree before recording, so a save while the record runs is not taken for a mid-push edit.
@@ -170,6 +176,15 @@ export class Gate {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Nothing goes out; the same tree is tried again after a minute, or sooner on the next save. */
+  private refuse<T extends "stale" | "unfetched" | "unheld">(kind: T, why: string): T {
+    if (this.refused !== why) this.io.log(why);
+    this.refused = why;
+    this.dirty = true;
+    this.retryAt = this.io.now() + STALE_RETRY_MS;
+    return kind;
   }
 }
 
@@ -209,14 +224,22 @@ async function baseRemote(): Promise<string> {
   return (r.code === 0 && r.stdout.trim()) || "origin";
 }
 
-function treeIsFreshAgainst(remote: string): () => Promise<boolean> {
+export function treeIsFreshAgainst(remote: string, root = ROOT): GateIO["treeIsFresh"] {
   return async () => {
-    // Offline (fetch fails or hangs under load), judge by the last-known
-    // <remote>/main rather than blocking local dev — the same rule dev.sh applies.
-    await run(["git", "fetch", remote, "--quiet"], { cwd: ROOT, timeoutMs: 20_000 });
-    const r = await run(["git", "merge-base", "--is-ancestor", `${remote}/main`, "HEAD"], { cwd: ROOT, timeoutMs: 30_000 });
+    // The last-known <remote>/main says nothing about what landed since, so a
+    // failed or hanging fetch is no answer.
+    const fetched = await run(["git", "fetch", remote, "--quiet"], { cwd: root, timeoutMs: 20_000 });
+    if (fetched.code !== 0) return "unfetched";
+    const r = await run(["git", "merge-base", "--is-ancestor", `${remote}/main`, "HEAD"], { cwd: root, timeoutMs: 30_000 });
     return r.code === 0;
   };
+}
+
+/** In a process of its own: this one would keep the schema it loaded first. */
+export async function holdProblem(pkg = PKG): Promise<string | null> {
+  const r = await run(["bun", join(pkg, "scripts", "hold-guard.ts")], { cwd: pkg, timeoutMs: 60_000 });
+  if (r.code === 0) return null;
+  return r.stdout.trim() || "REFUSING to push: the check for the hold on shared data folders (scripts/hold-guard.ts) did not finish.";
 }
 
 async function signature(): Promise<string> {
@@ -325,7 +348,7 @@ function tailLogs(): void {
 async function main(): Promise<void> {
   if (!existsSync(FUNCTIONS)) throw new Error(`no functions directory at ${FUNCTIONS}`);
   const remote = await baseRemote();
-  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, signature, typecheck, push, diff, record, log });
+  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, holdProblem: () => holdProblem(), signature, typecheck, push, diff, record, log });
   for (const source of SOURCES) {
     if (!existsSync(source.dir)) continue;
     watch(source.dir, { recursive: true }, (_event, filename) => {
@@ -333,7 +356,7 @@ async function main(): Promise<void> {
       if (rel === undefined || shipsToProd(rel)) gate.onChange(rel);
     });
   }
-  log(`Watching ${SOURCES.map((s) => relative(ROOT, s.dir)).join(", ")}: a push waits ${QUIET_MS / 1000}s of quiet, a tree not behind ${remote}/main and a green typecheck.`);
+  log(`Watching ${SOURCES.map((s) => relative(ROOT, s.dir)).join(", ")}: a push waits ${QUIET_MS / 1000}s of quiet, a tree not behind ${remote}/main that carries the hold on shared data folders, and a green typecheck.`);
   tailLogs();
   for (;;) {
     await gate.tick();

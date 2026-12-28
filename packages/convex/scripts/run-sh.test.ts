@@ -20,12 +20,14 @@ function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Ide
   // The file run.sh moves aside while it runs: `held` says whether that ever happened.
   writeFileSync(join(root, "packages/convex/.env.local"), "CONVEX_DEPLOYMENT=other\n");
   const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
-  stub("npx", `[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
+  // The last npx call's arguments, one by one.
+  stub("npx", `echo npx >> "${root}/started"\nprintf '%s\\0' "$@" > "${root}/argv"\n[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
   // Asking who is signed in is no key fetched.
-  stub("cast", `if [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
-  stub("git", `case "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
+  stub("cast", `echo cast >> "${root}/started"\nif [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
+  stub("git", `echo git >> "${root}/started"\ncase "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
   return root;
 }
+const WARNED = readFileSync(join(REPO, "packages/convex/run.sh"), "utf-8").match(/^WARNS_ONLY=(\w+)/m)![1]!;
 type Opts = Identity & { env?: Record<string, string>; answer?: string };
 /** Runs run.sh with none of this shell's variables; with `answer`, on a terminal of its own that types it. */
 function run(args: string[], { env = {}, answer, ...who }: Opts = {}) {
@@ -35,7 +37,8 @@ function run(args: string[], { env = {}, answer, ...who }: Opts = {}) {
   const [cmd, argv] = answer === undefined ? ["bash", [script, ...args]] as const : ["python3", ["-c", TERMINAL, `${answer}\n`, "bash", script, ...args]] as const;
   const r = spawnSync(cmd, argv, { encoding: "utf-8", timeout: 20_000, env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env } });
   const calls = existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf-8").trim().split("\n") : [];
-  return { code: r.status, err: r.stderr, said: r.stdout + r.stderr, calls, held: existsSync(join(root, "held")), actor: calls.join("\n").match(/"actor":"([^"]*)"/)?.[1] };
+  const read = (f: string, by: string) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf-8").split(by).slice(0, -1) : []);
+  return { code: r.status, started: read("started", "\n"), argv: read("argv", "\0"), err: r.stderr, said: r.stdout + r.stderr, calls, held: existsSync(join(root, "held")), actor: calls.join("\n").match(/"actor":"([^"]*)"/)?.[1] };
 }
 const refused = (r: ReturnType<typeof run>) => {
   expect(r.code).toBe(2);
@@ -59,6 +62,31 @@ test("a refused sign-in for a dev server says to sign in on the page", () => {
 });
 
 const TEAMS = ["data", "teams", "--limit", "5000", "--format", "jsonArray"];
+test("--push is refused before anything is started, whoever asks and wherever it stands", () => {
+  const callers: Opts[] = [{}, { env: { CODECAST_PROD_RUN: "product-fit" } }, { signedIn: WARNED }, { answer: "y" }];
+  for (const args of [["users:listUsers", "{}", "--push"], ["--push", "users:listUsers"], ["users:listUsers", "--push=true"], ["data", "teams", "--push"]]) {
+    for (const who of callers) {
+      const r = run(args, who);
+      expect(r.code).toBe(2);
+      expect([r.started, r.held]).toEqual([[], false]);
+      expect(r.said).toContain("packages/convex/deploy.sh only");
+      expect(r.said).not.toContain("Run it anyway?");
+    }
+  }
+});
+
+test("without it the arguments arrive unchanged, the word inside one of them included", () => {
+  for (const args of [
+    ["notes:add", '{"text": "use --push  or --push=now", "n": 1}', "--watch"],
+    ["users:listUsers", "{}", "--no-push", "--identity", '{"name":"--push"}'],
+    ["users:listUsers", "", "--typecheck", "disable"],
+  ]) {
+    const r = run(args, { signedIn: WARNED });
+    expect(r.code).toBe(0);
+    expect(r.argv).toEqual(["convex", "run", ...args]);
+  }
+});
+
 test("the named runs make their own calls, recorded under their name", () => {
   for (const [name, args] of [["product-fit", TEAMS], ["product-fit", ["users:listUsers", "{}"]]] as const) {
     const r = run([...args], { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: name } });
@@ -73,7 +101,7 @@ test("a named run gets no other call, and an unknown name none at all", () => {
   for (const [name, args] of [
     ["product-fit", ["data", "users", "--limit", "5000", "--format", "jsonArray"]],
     ["product-fit", ["teams:list", "{}"]],
-    ["product-fit", ["users:listUsers", "{}", "--push"]],
+    ["product-fit", ["users:listUsers", "{}", "--watch"]],
     ["anything", ["users:listUsers", "{}"]],
   ] as [string, string[]][]) {
     const r = run(args, { env: { CODECAST_PROD_RUN: name } });
@@ -88,7 +116,6 @@ test("the calls the weekly report makes are the ones named", () => {
   for (const args of report) expect(run(args, { env: { CODECAST_PROD_RUN: "product-fit" } }).code).toBe(0);
 });
 
-const WARNED = readFileSync(join(REPO, "packages/convex/run.sh"), "utf-8").match(/^WARNS_ONLY=(\w+)/m)![1]!;
 for (const [name, who] of [
   ["their sign-in with another git user", { signedIn: WARNED }],
   ["their git user with another sign-in", { gitName: "Jason Benn" }],

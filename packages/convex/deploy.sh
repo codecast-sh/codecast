@@ -59,7 +59,18 @@ require_fresh() {
         exit 1
     fi
 }
+# A tree without the hold on shared data folders would pass held deletions and
+# changes on to every machine (scripts/hold-guard.ts). It is judged by what is
+# on disk, since a tree that reverted the hold is fresh all the same.
+require_hold() {
+    local problem
+    if ! problem="$(bun scripts/hold-guard.ts)"; then
+        echo "${problem:-REFUSING to push: the check for the hold on shared data folders (scripts/hold-guard.ts) did not finish.}" >&2
+        exit 1
+    fi
+}
 require_fresh
+require_hold
 
 # Reaching self-hosted prod: the env files that would hijack the CLI are held
 # aside for the deploy and always restored, and the admin key comes from the
@@ -116,8 +127,10 @@ else
 fi
 
 # The typecheck can wait a long time for its turn, and main moves meanwhile:
-# the tree that was fresh above may now delete what landed since.
+# the tree that was fresh above may now delete what landed since. Files on
+# disk may have moved too, and the push bundles them as they are now.
 require_fresh
+require_hold
 
 ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
 restore_convex_env
