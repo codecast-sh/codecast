@@ -999,23 +999,59 @@ export function readyMovedCheckout(host: RemoteHost, remoteRoot: string, run: ty
   return `its setup FAILED there (cast ws root: ${detail}); install its dependencies before typechecking or starting a dev server`;
 }
 
+/** What the host printed in place of running destroy: its cast has no destroy guard (no --force), so its plain destroy would not look. */
+const NO_DESTROY_GUARD = "codecast: no destroy guard";
+
+export interface ReleaseResult {
+  removed: boolean;
+  /** Why the worktree stays, or why its removal is not confirmed. */
+  kept?: string;
+  /** Destroy was sent but nothing settles what it did (the connection dropped, it timed out, no answer): the tree may or may not be there. */
+  unconfirmed?: true;
+}
+
 /**
- * Drop a worktree this laptop just acquired on the host but could not place
- * (the row was re-pointed or re-parked while the ssh ran). Best-effort: the
- * host's `cast ws destroy` runs teardown, removes the worktree and its state;
- * a failure is reported, never thrown — the placement refusal is the outcome
- * the caller prints, and an orphan is cheaper than a crashed child.
+ * A worktree acquired on the host for a placement the server then refused (the row was re-pointed or re-parked while
+ * the ssh ran). It is removed only when this start made it AND made up its name: `created` alone is not enough, since
+ * a name the row carried may be another start's tree too. Such a name never reaches anyone before a placement: the
+ * server writes worktree_name only when it places (cloud.ts placeConversation returns before its patch when it
+ * refuses), and the host's reservation (stageCloudInputs) refuses a name whose folder or record exists, so no other
+ * start can hold it. Even then the host's own guard decides: a plain `cast ws destroy`, never --force, which keeps a
+ * tree holding uncommitted files (a seed of the laptop's uncommitted work is one), commits on no remote, a nested tree
+ * or a running process. A host cast whose destroy has no guard (its help names no --force) removes without looking,
+ * so the tree stays there. "Kept" is said only when nothing was sent, the host has no guard, or the guard refused;
+ * a timeout, a signal, a dropped connection or an answer without `destroyed:` may have come after the tree went, so
+ * its removal is reported as not confirmed. Never throws: the refusal is the outcome the caller prints.
  */
-export function releaseRemoteWorkspace(host: RemoteHost, repoPath: string, name: string): { removed: boolean; error?: string } {
+export function releaseRemoteWorkspace(host: RemoteHost, repoPath: string, ws: { name: string; created: boolean }, opts: { nameMadeHere: boolean }): ReleaseResult {
+  if (!ws.created) return { removed: false, kept: "this start did not make it: it was on the host already" };
+  if (!opts.nameMadeHere) return { removed: false, kept: "its name came from the row, so another start of it may use the same tree" };
+  const name = shq(ws.name);
   const result = spawnSync("ssh", [...sshBase(host), sshDestination(host),
-      // Just acquired and seeded from this laptop, which holds all of it: --force, and plain for a host cast without the flag.
-      `${HOST_PATH}; cd ${shq(repoPath)} && { cast ws destroy --force ${shq(name)} || cast ws destroy ${shq(name)}; }`,
+    `${HOST_PATH}; cd ${shq(repoPath)} && if cast ws destroy --help 2>/dev/null | grep -q -e --force; then cast ws destroy ${name}; else echo ${shq(NO_DESTROY_GUARD)}; fi`,
   ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024 });
-  if (result.error || result.status !== 0) {
-    const detail = (result.stderr || result.stdout || "").trim().split("\n").pop() ?? "";
-    return { removed: false, error: `cast ws destroy ${name} failed on the host (${result.signal ?? `exit ${result.status}`})${detail ? `: ${detail}` : ""}` };
+  const out = String(result.stdout ?? "");
+  if (out.includes(NO_DESTROY_GUARD)) return { removed: false, kept: "the host's cast has no destroy guard, so its destroy would not check for unsaved work" };
+  // The line destroy prints once the tree is gone; a step after it may still exit non-zero.
+  if (out.split("\n").some((line) => line.trim().startsWith(`destroyed: ${ws.name}`))) return { removed: true };
+  const said = `${result.stderr ?? ""}\n${out}`.split("\n").map((l) => l.trim()).filter(Boolean);
+  // Only the guard's own refusal says the tree is there.
+  if (said.some((l) => l.startsWith("destroy refused"))) {
+    const reasons = said.filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+    return { removed: false, kept: `the host's guard kept it (${reasons.length ? reasons.join("; ") : said.find((l) => l.startsWith("destroy refused"))})` };
   }
-  return { removed: true };
+  // Anything else (a timeout, a signal, a dropped connection, an answer that settles nothing) may have come after the
+  // tree went: its removal is not confirmed either way.
+  const cause = result.error ? result.error.message : result.signal ? `signal ${result.signal}` : `exit ${result.status}`;
+  const last = said.at(-1);
+  return { removed: false, unconfirmed: true, kept: `its removal is not confirmed and it may still be there (${cause}${last ? `: ${last}` : ""})` };
+}
+
+/** The line a refused placement prints about its worktree: removed, or kept with its path, the host and why. */
+export function releaseLine(result: ReleaseResult, ws: { name: string; path: string }, hostName: string): string {
+  if (result.removed) return `removed worktree ${ws.name} on ${hostName}`;
+  if (result.unconfirmed) return `worktree ${ws.name} at ${ws.path} on ${hostName}: ${result.kept}`;
+  return `kept worktree ${ws.name} at ${ws.path} on ${hostName}: ${result.kept}`;
 }
 
 /**
