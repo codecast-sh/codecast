@@ -1,11 +1,11 @@
 // The hold on shared data folders (lib/dataSyncHold.ts) while it is on, and the
 // list it keeps. After it is switched off: dataSync.holdOff.test.ts.
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { isRecordsReservation } from "@codecast/shared/contracts";
 import { DATA_SYNC_PAGE } from "@codecast/shared/contracts/dataSync";
 import { api } from "./_generated/api";
 import { commit } from "./dataSync";
 import { FOLDER, kinds, LABEL, level, REFUSED, removeHomes, sha, type Call } from "./dataSync.hold.testkit";
-import { isRecordsReservation } from "./deviceRouting";
 
 const HOUR = 60 * 60 * 1000;
 

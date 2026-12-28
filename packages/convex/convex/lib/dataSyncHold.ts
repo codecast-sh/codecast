@@ -3,8 +3,8 @@
 // deletion or a changed file reaches nobody and goes on a list
 // (data_sync_held). A leaf: plain helpers over ctx.db, no Convex functions.
 import { ConvexError } from "convex/values";
+import { isRecordsReservation } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
-import { isRecordsReservation } from "../deviceRouting";
 import { ownDevice } from "./ownDevice";
 
 type Ctx = { db: any };

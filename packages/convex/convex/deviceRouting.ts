@@ -26,11 +26,6 @@ export const DEVICE_ONLINE_MS = 2 * 60 * 1000;
 export { pathUnderRoot, platformCanOpenPath, pathHome } from "@codecast/shared/contracts";
 import { pathUnderRoot, platformCanOpenPath, deviceServesPath, machineGoneQuiet, cloudHostBootable, isReservedDevice } from "@codecast/shared/contracts";
 
-/** A machine kept for its records: its reservation starts with "records" (dataSync.ts holds the shared folders while one is). This copy goes once packages/shared has the same function. */
-export function isRecordsReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
-  return /^records/i.test(d?.reserved_for?.trim() ?? "");
-}
-
 /** Minimal device shape the routing decision needs (a subset of the `devices` row). */
 export type RoutableDevice = {
   device_id: string;
