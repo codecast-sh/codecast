@@ -30,11 +30,12 @@ dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 let search = new URLSearchParams("tab=team");
+let pathname = "/decisions";
 const pushed: string[] = [];
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
 mock.module("next/navigation", () => ({
   useRouter: () => ({ push: (u: string) => pushed.push(u), replace: (u: string) => { pushed.push(u); search = new URLSearchParams(u.split("?")[1] ?? ""); } }),
-  useSearchParams: () => search, usePathname: () => "/decisions", useShellPathname: () => "/decisions", useParams: () => ({}),
+  useSearchParams: () => search, usePathname: () => pathname, useShellPathname: () => "/decisions", useParams: () => ({}),
 }));
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
@@ -64,6 +65,7 @@ const fixture = () => ({
 const savedViews: any[] = [];
 beforeEach(() => {
   search = new URLSearchParams("tab=team");
+  pathname = "/decisions";
   pushed.length = 0;
   savedViews.length = 0;
   // The store's own decision actions (another file in a run may have stubbed them): the palette's paint is theirs.
@@ -163,5 +165,33 @@ test("a row clicked while a named set is open keeps the set, so Next still walks
   const to = pushed.at(-1) ?? "";
   expect(to.split("?")[0]).toBe("/decisions/sd-1");
   expect(new URLSearchParams(to.split("?")[1] ?? "").get("set")).toBe("sd-1,sd-3");
+  await m.unmount();
+});
+
+const leftOn = (view: Record<string, string>) => useInboxStore.setState({ clientState: { ...useInboxStore.getState().clientState, ui: { ...useInboxStore.getState().clientState.ui, decision_view: view } } } as any);
+
+test("the page opens on Mine after it was left on Team, on the list and beside an open decision", async () => {
+  for (const at of ["/decisions", "/decisions/sd-3"]) {
+    leftOn({ tab: "team", owner: "user:u2" });
+    pathname = at;
+    search = new URLSearchParams();
+    const m = await mount(<DecisionsList activeId={at === "/decisions" ? undefined : "sd-3"} />);
+    expect(rows()).toEqual(["sd-3@user:u1"]);
+    await m.unmount();
+  }
+});
+
+test("a decision opened from Team keeps Team beside it, and picking Mine there drops Team's owner filter", async () => {
+  search = new URLSearchParams("tab=team&owner=user:u2");
+  let m = await mount(<DecisionsList />);
+  await click(host.querySelector('[data-decision-row="sd-4"]'));
+  expect(pushed.at(-1)).toBe("/decisions/sd-4?tab=team&owner=user:u2");
+  await m.unmount();
+
+  pathname = "/decisions/sd-4";
+  m = await mount(<DecisionsList activeId="sd-4" />);
+  expect(rows()).toEqual(["sd-1@user:u2", "sd-4@user:u2"]);
+  await click([...host.querySelectorAll("[data-list-tabs] button")].find((b) => b.textContent?.startsWith("Mine")));
+  expect(pushed.at(-1)).toBe("/decisions/sd-4");
   await m.unmount();
 });
