@@ -1133,6 +1133,8 @@ async function closeStackIfDone(ctx: Ctx, stackId: Id<"decision_stacks"> | undef
 // ── Ask ───────────────────────────────────────────────────────────────────────
 
 export type AskArgs = {
+  /** The asking session, by any ref. Server code that holds the conversation passes its _id: a session id can sit on two
+   *  conversations and is then refused (ambiguousCallerRef). */
   session_id: string;
   question: string;
   options: Array<{ label: string; description?: string; body_md?: string; evidence?: { label: string; url: string }[]; cost?: string; risk?: string; page_slug?: string; route?: string }>;

@@ -2,6 +2,7 @@
 // request, a decision asked, a recommendation and an answer given under it are refused, so one session never acts on
 // another's approvals.
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { askPerson } from "./lib/personWait";
 import { ANA_TOKEN, answer, api, read, seed, STRIPE, useVaultTestEnv } from "./secrets.testkit";
 
 setDefaultTimeout(60_000);
@@ -112,4 +113,31 @@ test("a full conversation id still names one conversation when others share its 
   const { t, twin } = await withTwin();
   const id = await twin();
   expect((await read(t, ["stripe-test"], { conversation: String(id) })).secrets).toHaveLength(1);
+});
+
+// Where the server already knows the conversation, its session id is not asked again: the card lands under the one named.
+test("an Ask first read by either conversation's short id or full id files its card there", async () => {
+  const { t, as, ana, twin } = await withTwin();
+  await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-test", ask_first: true });
+  const newer = String(await twin());
+  const older = String((await t.run(async (ctx: any) => (await ctx.db.query("conversations").collect()).find((c: any) => c.short_id === "jx7ana1")))._id);
+  for (const [refs, conversation] of [[["jx7ana1", older], older], [["jx7two2", newer], newer]] as const) {
+    for (const ref of refs) {
+      const r = await read(t, ["stripe-test"], { conversation: ref, why: "refund" });
+      expect(r.error).toBeUndefined();
+      const card = await t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === r.needs_approval.decision));
+      expect([String(card.conversation_id), card.session_id]).toEqual([conversation, "sess-ana-1"]);
+    }
+  }
+});
+
+test("a session that waits on a person still asks them when another conversation holds its session id", async () => {
+  const { t, twin } = await withTwin();
+  await twin();
+  const [asked, conversation] = await t.run(async (ctx: any) => {
+    const conv = (await ctx.db.query("conversations").collect()).find((c: any) => c.short_id === "jx7ana1");
+    const id = await askPerson(ctx, conv, "Ben", { question: "Which plan?", options: [] } as any);
+    return [await ctx.db.get(id), conv._id];
+  });
+  expect(String((asked as any).conversation_id)).toBe(String(conversation));
 });

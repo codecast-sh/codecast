@@ -70,7 +70,7 @@ export async function askFirstGate(
     const names = joinNames(batch.map((r) => r.name));
     const card = await approvalCard(ctx, batch, { purpose, why, conversation });
     const asked = await askCore(ctx, { userId: conversation.user_id }, {
-      session_id: conversation.session_id,
+      session_id: String(conversation._id),
       question: card.question,
       options: [{ label: APPROVE_FOR_SESSION }, { label: DENY }],
       context_md: card.context_md,

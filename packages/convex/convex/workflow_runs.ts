@@ -334,7 +334,7 @@ export async function pauseAtGateCore(
     // session): ask as that session's owner, or askCore refuses it as not ours.
     const askAs = { userId: asker.user_id as Id<"users"> };
     const ask = (card?: ChangeCard) => askCore(ctx, askAs, {
-      session_id: asker.session_id,
+      session_id: String(asker._id),
       question,
       context_md: body || undefined,
       options: args.choices.map((c) => ({ label: stripGateKey(c.label), ...(c.description ? { description: c.description } : {}) })),
