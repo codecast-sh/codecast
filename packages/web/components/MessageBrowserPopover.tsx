@@ -34,7 +34,7 @@ import { resolveSessionTitle } from "../lib/sessionTitle";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { isConvexId, useInboxStore } from "../store/inboxStore";
 import { shareTokenArg } from "../lib/shareTokenScope";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useSyncUserMessages } from "../hooks/useSyncUserMessages";
 import { useConversationCommentSummary } from "../hooks/useConversationCommentsSync";
 
 type CommentEntry = {
@@ -543,17 +543,11 @@ export function MessageNavButton({
   // uses). The indicator must reflect the WHOLE conversation regardless of
   // which message window is scrolled in — reading the paginated array instead
   // meant it stayed empty (or hidden) until earlier pages were loaded.
-  const cachedUserMessages = useInboxStore((s) => s.userMessages[conversationId]);
-  // Fallback query only while the shared cache hasn't landed yet (Convex dedups
+  const rawUserMessages = useInboxStore((s) => s.userMessages[conversationId]);
+  // Asked for here only while the shared list hasn't landed yet (Convex dedups
   // it against useConversationMessages' identical subscription). Never falls
   // back to the truncated paginated set.
-  const queryUserMessages = useQueryNoThrow(
-    api.conversations.getUserMessages,
-    canQuery && !cachedUserMessages
-      ? { conversation_id: conversationId as Id<"conversations">, ...shareTokenArg(conversationId) }
-      : "skip"
-  ).data;
-  const rawUserMessages = cachedUserMessages ?? queryUserMessages;
+  useSyncUserMessages(canQuery && !rawUserMessages ? conversationId : null);
   const messages = useMemo(
     () => mergeNavigatorSources(rawUserMessages, loadedMessages),
     [rawUserMessages, loadedMessages],

@@ -15,7 +15,7 @@ import { useRepoObject } from '@codecast/web/hooks/useRepoObject';
 import { useSyncPullRequest, usePullRequest } from '@codecast/web/hooks/useSyncTimeline';
 import { useSessionTrailer } from '@codecast/web/hooks/useSessionTrailer';
 import { useEnsureCommitFiles } from '@codecast/web/hooks/useEnsureCommitFiles';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { commitCarriesDiffs } from '@codecast/shared/contracts/commitDiffs';
 import { PR_STATE_META, prStateKey } from '@codecast/web/lib/prView';
 import { accentVar } from '@codecast/web/lib/externalEvents';
@@ -73,7 +73,7 @@ export default function CommitScreen() {
     (st) => taskIds.map((id) => `${st.tasks[id]?.short_id ?? ''}|${st.tasks[id]?.title ?? ''}|${st.tasks[id]?.status ?? ''}`).join('\n'),
   ]);
   const storedTitle = sessionId ? (s.sessions[sessionId]?.title ?? (s as any).conversations?.[sessionId]?.title) : undefined;
-  const served = useQueryNoThrow(api.conversations.webGet, sessionId && !storedTitle ? { id: sessionId } : 'skip');
+  const served = useStoredQuery(api.conversations.webGet, sessionId && !storedTitle ? { id: sessionId } : 'skip');
   const servedSession = served.data as any;
   // The id stands in for a title only once the server has answered without one, never while it is on its way.
   const titleSettled = servedSession !== undefined || !!served.error;

@@ -2,7 +2,7 @@ import { useMemo, useState, type KeyboardEvent, type RefObject, type SyntheticEv
 import { api } from "@codecast/convex/convex/_generated/api";
 import { applySessionQueryCompletion, sessionQueryCompletion, type SessionQueryCompletion } from "@codecast/shared/search";
 import { useInboxStore } from "../store/inboxStore";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { teamMembersOf } from "../lib/activeTeam";
 import {
   reposFromSessions,
@@ -25,7 +25,7 @@ export function useSessionQuerySuggestions(
 ): { completion: SessionQueryCompletion | null; suggestions: QuerySuggestion[] } {
   const completion = useMemo(() => sessionQueryCompletion(input, caret), [input, caret]);
   const op = completion?.kind === "value" ? completion.op : null;
-  const { data: files } = useQueryNoThrow(api.sessionQuerySuggest.recentFiles, op === "file" ? {} : "skip");
+  const { data: files } = useStoredQuery(api.sessionQuerySuggest.recentFiles, op === "file" ? {} : "skip");
 
   const suggestions = useMemo(() => {
     if (!completion) return [];

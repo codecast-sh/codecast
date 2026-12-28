@@ -6,7 +6,7 @@
 // (one button that asks Slack for them), connected and ready (the switch, the
 // history window, and what the scan found). Everything it shows comes from
 // getTeamSlack, so the settings card and the browser cannot disagree.
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useMutation } from "convex/react";
 import { useState } from "react";
 import { AlertTriangle, Loader2, MessageSquareLock } from "lucide-react";
@@ -19,7 +19,7 @@ import { SessionDmAccessSwitch } from "../settings/SessionDmAccess";
 import "./chat.css";
 
 export function SlackDmSwitch({ teamId, workspaceId, compact }: { teamId: string; workspaceId?: string | null; compact?: boolean }) {
-  const team = useQueryNoThrow(api.slackSync.getTeamSlack, { team_id: teamId, ...(workspaceId ? { workspace_id: workspaceId } : {}) } as any).data;
+  const team = useStoredQuery(api.slackSync.getTeamSlack, { team_id: teamId, ...(workspaceId ? { workspace_id: workspaceId } : {}) } as any).data;
   const setDmSync = useMutation(api.slackSync.setDmSync);
   const slackConnect = useSlackConnect(teamId, "/settings/integrations?slack=connected");
   const [busy, setBusy] = useState(false);

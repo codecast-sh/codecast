@@ -19,7 +19,7 @@ import { madeLineParts, notePreview, routineState } from '@codecast/web/lib/made
 import { hostedApprovalState } from '@codecast/web/lib/hostedApproval';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useTriggers } from '@codecast/web/hooks/useSyncTriggers';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import { entityTypeFromId } from '@codecast/shared/entities';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
@@ -127,7 +127,7 @@ function NoteCard({ words, docId, name }: { words: string; docId: string; name?:
   const router = useRouter();
   const cached = useInboxStore((s) => (s.docDetails as Record<string, { content?: string; title?: string } | undefined>)[docId]);
   const listed = useInboxStore((s) => (s.docs as Record<string, { title?: string } | undefined>)[docId]?.title);
-  const served = useQueryNoThrow(api.docs.webGet, cached?.content ? 'skip' : { id: docId }).data as { title?: string; content?: string } | null | undefined;
+  const served = useStoredQuery(api.docs.webGet, cached?.content ? 'skip' : { id: docId }).data as { title?: string; content?: string } | null | undefined;
   const title = cached?.title || listed || served?.title || name || 'Note';
   const preview = notePreview(cached?.content ?? served?.content, title);
   const route = mobileEntityRoute('doc', docId);

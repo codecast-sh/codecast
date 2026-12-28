@@ -3,7 +3,7 @@ import { useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { Link as LinkIcon, Link2, ArrowUpRight, AppWindow, Check, ChevronDown, ChevronUp, ChevronsDownUp, ChevronsUpDown, Columns2, MessageSquarePlus } from "lucide-react";
 import { toast } from "sonner";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { usePageInfo } from "../hooks/usePageInfo";
 import { hasStoredAuthToken } from "../lib/localAuth";
 import { adoptFrame, claimFrame, frameKey, frameLoaded, hasParkedFrame, makePageFrame, placeFrame, preloadFrame, releaseFrame, type PageHeight } from "../lib/pageFramePool";
@@ -843,10 +843,10 @@ type LinkPreviewRow = {
  *  none or it has gone stale. Enrichment only: the card renders the bare
  *  address until the row arrives. */
 function useLinkPreview(url: string): LinkPreviewRow | null | undefined {
-  const { data } = useQueryNoThrow(api.linkPreviews.get, { url });
+  const { data, live } = useStoredQuery(api.linkPreviews.get, { url });
   const request = useMutation(api.linkPreviews.request);
   const row = data as LinkPreviewRow | null | undefined;
-  const stale = row !== undefined && linkPreviewStale(row, Date.now());
+  const stale = live && row !== undefined && linkPreviewStale(row, Date.now());
   useWatchEffect(() => {
     if (stale) void request({ url }).catch(() => {});
   }, [stale, url, request]);

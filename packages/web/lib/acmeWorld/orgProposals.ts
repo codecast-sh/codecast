@@ -43,7 +43,7 @@ const CHANGES = [
 export const ORG_PROPOSALS_PART: AcmePart = {
   name: "orgProposals",
   answers: {
-    "orgProposals:list": () => ({ proposals: [row(Date.now())] }),
+    "orgProposals:list": (a) => ({ proposals: [{ ...row(Date.now()), ...(a?.open_changes ? { changes: CHANGES } : {}) }] }),
     "orgProposals:get": (a) => (a?.proposal === PROPOSAL.short_id || a?.proposal === PROPOSAL._id ? { ...row(Date.now()), changes: CHANGES } : null),
   },
 };

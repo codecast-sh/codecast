@@ -6,9 +6,8 @@
 // composer's status line both read it, so they never disagree about whether
 // the session is parked or already on its way back.
 
-import { api } from "@codecast/convex/convex/_generated/api";
 import { useCoarseNow } from "./useCoarseNow";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { accountProfilesOf } from "../lib/accountProfiles";
 import { peggedWindow } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { codexActiveProfile, codexSessionLogin, isCodexAgent, meterSeenOpenAt } from "../lib/limitContinue";
@@ -39,8 +38,8 @@ export function useLimitRecovery(
   // Enrichment only: without it a park still says what closed and when it
   // opens, so a backend that cannot serve the roster costs the recovery
   // narration, never the park.
-  const { data } = useQueryNoThrow(api.accountSwitch.listAccountProfiles, parkedAt != null && (live || recent) ? {} : "skip");
-  const devices = data?.devices ?? [];
+  const roster = useInboxStore((s) => (parkedAt != null && (live || recent) ? accountProfilesOf(s) : undefined));
+  const devices = roster?.devices ?? [];
   const device = devices.find((d) => d.device_id === ownerDeviceId) ?? devices.find((d) => !d.is_remote && d.online);
   const state = device?.auto_switch_state;
   const login = codex && !ownLogin ? codexSessionLogin(device, codexAccount) : undefined;

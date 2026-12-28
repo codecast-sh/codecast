@@ -1,5 +1,5 @@
 import { AppLoader } from "./AppLoader";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useSyncUserMessages } from "../hooks/useSyncUserMessages";
 import { useRef, useState, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -296,15 +296,9 @@ function ForkTreeContent({
   // Message-level list for the drilled branch. Local-first: the shared
   // user-message cache (kept warm by useConversationMessages, same source
   // MessageBrowserPopover reads) answers instantly for any branch the viewer
-  // has opened; the query fires only when that cache is cold.
-  const cachedDrillMsgs = useInboxStore((s) => (drillId ? s.userMessages[drillId] : undefined));
-  const drillMsgsQuery = useQueryNoThrow(
-    api.conversations.getUserMessages,
-    mode === "messages" && drillId && isConvexId(drillId) && !cachedDrillMsgs
-      ? { conversation_id: drillId as any, ...shareTokenArg(drillId) }
-      : "skip",
-  ).data;
-  const drillMsgsRaw = cachedDrillMsgs ?? drillMsgsQuery;
+  // has opened; a branch nobody opened is fed in when it is drilled into.
+  const drillMsgsRaw = useInboxStore((s) => (drillId ? s.userMessages[drillId] : undefined));
+  useSyncUserMessages(mode === "messages" && !drillMsgsRaw ? drillId : null);
   const drillMsgs: NavMsg[] = useMemo(() => {
     const arr = Array.isArray(drillMsgsRaw) ? (drillMsgsRaw as NavMsg[]).slice() : [];
     arr.sort((a, b) => a.timestamp - b.timestamp); // oldest → newest

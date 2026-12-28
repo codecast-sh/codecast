@@ -24,7 +24,7 @@ import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import { effectivePriorityOrder, progressReset, type PriorityHistory, type PriorityRow } from '@codecast/shared/contracts/priorities';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
@@ -80,10 +80,9 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const todayIndex = days.indexOf(localDayKey(now));
   // Typing per day is computed on read (no table to mirror): an enrichment beside the row. The same call as the
   // Priorities screen (every workspace), so opened from it this shares that subscription rather than adding one.
-  const history = useQueryNoThrow(
+  const history = useStoredQuery(
     api.priorities.history,
     { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
-    { remember: true },
   ).data as PriorityHistory | undefined;
   // Needs you exactly when the phone's own inbox files a session under Needs You.
   const model = usePriorityModel(row, history, days, 'phone');

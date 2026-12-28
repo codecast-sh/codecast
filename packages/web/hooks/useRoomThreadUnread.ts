@@ -3,7 +3,7 @@ import type { ThreadRow } from "../components/calls/roomThreadModel";
 import { useRef } from "react";
 import { isArrival, markRoomThreadSeen, setRoomThreadWatching, unreadArrivals, useRoomThreadSeen } from "../lib/calls/roomThreadSeen";
 import { useEventListener } from "./useEventListener";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { useWatchEffect } from "./useWatchEffect";
 
 /**
@@ -21,7 +21,7 @@ export function useRoomThreadUnread(
   roomKey: string | null | undefined,
   open = false,
 ): { rows: ThreadRow[] | null | undefined; unread: number; latest: ThreadRow | null; arrived: ThreadRow | null } {
-  const rows = useQueryNoThrow(api.callChat.list, roomKey ? { room_key: roomKey } : "skip").data as
+  const rows = useStoredQuery(api.callChat.list, roomKey ? { room_key: roomKey } : "skip").data as
     | ThreadRow[]
     | null
     | undefined;

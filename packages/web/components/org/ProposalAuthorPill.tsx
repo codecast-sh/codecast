@@ -13,7 +13,7 @@ import { ArrowUpRight } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useTrackedStore } from "../../store/inboxStore";
 import { useOpenLinkedSession } from "../../hooks/useOpenLinkedSession";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { cn } from "../../lib/utils";
 import { RoleFace } from "./RoleFace";
 import { RoleHoverCard } from "../identity/RoleHoverCard";
@@ -108,7 +108,7 @@ export function DecisionProposalOrigin({ contextMd, className, size = "sm" }: { 
     (st) => shortId ? Object.values(st.orgProposals as Record<string, OrgProposalListRow>).find((p) => p.short_id === shortId)?.author : undefined,
   ]);
   const cached = shortId ? Object.values(s.orgProposals as Record<string, OrgProposalListRow>).find((p) => p.short_id === shortId)?.author : undefined;
-  const { data: origin, error } = useQueryNoThrow(api.orgProposals.origin, shortId && !cached ? { proposal: shortId } : "skip");
+  const { data: origin, error } = useStoredQuery(api.orgProposals.origin, shortId && !cached ? { proposal: shortId } : "skip");
   if (!shortId) return null;
   const author: OrgProposalAuthor | undefined = cached ?? origin?.author;
   const settled = !!author || origin === null || !!error;

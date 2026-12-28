@@ -13,7 +13,7 @@ import { findingJudgeLabel, findingStepId, findingTitle, sourceLabel } from "../
 import { lineLabelKey } from "../../../lib/line/lineLabels";
 import { dayTimeWords, escalationFinding, escalationWords, eventFinding, eventFindingWords, evidenceLinkWords, findingBlocks, findingCut, findingCutWords, dropMessageRefs, type EventFinding } from "../../../lib/line/problemPage";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useLineNav } from "./parts";
@@ -155,7 +155,7 @@ function FindingOpen({ signal: s, event, blocks, judged, said, moveOut }: { sign
  *  where the words it shows end cut (problemPage findingCut). */
 function useWholeDetail(s: ReaderSignal, on = true) {
   const feedCut = on && /…\s*$/.test(s.detail_md ?? "");
-  const { data, error, retry } = useQueryNoThrow(api.signals.detailForWeb, feedCut ? { signal: s._id as Id<"signals"> } : "skip");
+  const { data, error, retry } = useStoredQuery(api.signals.detailForWeb, feedCut ? { signal: s._id as Id<"signals"> } : "skip");
   return { whole: typeof data === "string" ? data : null, cut: on ? findingCut(s.detail_md, { data, error: !!error }) : null, retry };
 }
 type WholeDetail = ReturnType<typeof useWholeDetail>;

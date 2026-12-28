@@ -20,7 +20,7 @@ import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
 import { extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, textSendOf, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { DocDates } from "../../DocDates";
 import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
@@ -330,7 +330,7 @@ function CastDecideRefBlock({ decide, rawCmd, output, isError }: { decide: Decid
     for (const d of Object.values(st.sessionDecisions)) if (d._id === ref || d.short_id === ref) return d;
     return undefined;
   });
-  const { data: fetched } = useQueryNoThrow(api.sessionDecisions.get, !stored && decide.verb !== "show" ? { decision_id: ref } : "skip");
+  const { data: fetched } = useStoredQuery(api.sessionDecisions.get, !stored && decide.verb !== "show" ? { decision_id: ref } : "skip");
   const options = (stored ?? fetched)?.options;
   const chosen = decide.verb === "show" ? null : choiceLabel(decide.choice, options);
   return (
