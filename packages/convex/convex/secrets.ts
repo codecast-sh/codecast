@@ -37,7 +37,7 @@ import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
 import { readPart, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
-import { findConversationByAnyRefWhere, sessionIdConflict } from "./conversationSessionLookup";
+import { ambiguousCallerRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
@@ -185,8 +185,8 @@ export async function findSecret(
 async function resolveConversation(ctx: any, userId: Id<"users">, ref?: string): Promise<{ conversation: Doc<"conversations"> | null } | { error: string }> {
   if (!ref) return { conversation: null };
   const isCallers = (c: any) => isConversationOwner(ctx, userId, c);
-  const conflict = await sessionIdConflict(ctx, ref, isCallers);
-  if (conflict) return { error: conflict };
+  const ambiguous = await ambiguousCallerRef(ctx, ref, isCallers);
+  if (ambiguous) return { error: ambiguous };
   return { conversation: (await findConversationByAnyRefWhere(ctx, ref, isCallers)) as any };
 }
 
@@ -1120,7 +1120,7 @@ export const request = mutation({
     const problem = metaProblem({ name, env, sites, note: why });
     if (problem) return { error: problem };
     const asking = await resolveConversation(ctx, userId, args.conversation);
-    if ("error" in asking) return asking;
+    if ("error" in asking) return { error: asking.error };
     const { conversation } = asking;
     const now = Date.now();
     if (args.renew) {
@@ -1268,7 +1268,7 @@ export const readTargets = internalQuery({
       rows.push({ id: row._id, short_id: row.short_id, name: row.name, kind: row.kind, workspace: row.workspace, ...valueRefOf(row), env: row.env, sites: row.sites, sites_by_token: row.sites_by_token, value_updated_at: valueVersion(row) });
     }
     const asking = await resolveConversation(ctx, args.user_id, args.conversation);
-    if ("error" in asking) return asking;
+    if ("error" in asking) return { error: asking.error };
     const { conversation } = asking;
     return { rows, conversation_id: conversation?._id };
   },
