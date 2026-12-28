@@ -12,12 +12,13 @@ import { streamMessageRows } from "./conversations";
 import { callModelMetered, estimatedUsage, type SurfaceRequest } from "./lib/anthropic";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { scanCursorValidator, type ScanCursor } from "./lib/conversationRead";
-import { CHAPTER_CHARS, MAX_CHAPTERS, RECENT_CHARS, boundRecord, chapterRequest, costOf, costOfLines, cutChapter, lineOf, narrativeRequest, readChapter, readNarrative, type ChapterNote, type Narrative, type NarrativeRecord, type RecordLine } from "./lib/sessionNarrative";
+import { CHAPTER_CHARS, MAX_CHAPTERS, RECENT_CHARS, boundRecord, chapterRequest, costOf, costOfLines, cutChapter, lineOf, narrativeRequest, readChapter, readNarrative, type ChapterNote, type NarrativeLine, type NarrativeRecord, type RecordLine } from "./lib/sessionNarrative";
+import { toldInFull } from "./lib/sessionNarrativeTrigger";
 import { isProgramLaunched } from "./lib/userSend";
 
-const MODEL_MS = 120_000;
-/** Notes for a first read of a long session are taken this many stretches at a time. */
-const AT_ONCE = 4;
+const MODEL_MS = 240_000;
+/** Notes are taken this many stretches at a time: all a first read holds, so its reader waits for one round. */
+const AT_ONCE = MAX_CHAPTERS;
 /** Lines one first read covers; a longer session keeps its opening and its newest lines. */
 const FIRST_READ_CHARS = CHAPTER_CHARS * MAX_CHAPTERS + RECENT_CHARS;
 /** Rows one scan step reads at most, beside its byte bound: tool-heavy stretches hold thousands of small rows. */
@@ -97,9 +98,10 @@ async function readLines(ctx: ActionCtx, id: Id<"conversations">, from: { after?
 type Start = { owner: Id<"users">; count: number; previous: Doc<"session_narratives">["narrative"] | null; record: Doc<"session_narrative_records"> | null } | null;
 
 /** The overview on the row as the model wrote it, for the next write to keep what still holds. */
-const asWritten = (o: NonNullable<Doc<"session_narratives">["narrative"]>): Partial<Narrative> => ({
-  goal: o.goal,
-  steps: o.steps.map((s) => ({ ask: s.ask, outcome: s.outcome, end: s.end })) as Narrative["steps"],
+const asWritten = (o: NonNullable<Doc<"session_narratives">["narrative"]>) => ({
+  about: o.goal,
+  steps: o.steps.map((s) => ({ ask: s.ask, story: s.story?.map((l) => l.text), end: s.end })),
+  left: o.left?.map((l) => l.text),
   headline: o.headline,
   detail: o.detail,
   needs: o.needs,
@@ -151,18 +153,20 @@ export const write = internalAction({
       // A line in full wins over the note taken from it.
       const shown = new Map<number, RecordLine | ChapterNote>([...notes, ...said, ...record.recent].map((l) => [l.n, l]));
       if (!shown.size) return void (await settle({ error_code: "EMPTY" }));
-      const written = readNarrative(await model(from.owner, "overview", narrativeRequest({ ...record, previous: from.previous ? (asWritten(from.previous) as Narrative) : null })), record);
+      const written = readNarrative(await model(from.owner, "overview", narrativeRequest({ ...record, previous: from.previous && toldInFull(from.previous) ? asWritten(from.previous) : null })), record);
       if (!written) throw new Error("UNREADABLE");
       const ref = (n: number) => ({ message_id: shown.get(n)!.id, at: shown.get(n)!.at });
+      const line = (l: NarrativeLine) => ({ text: l.text, ...ref(l.n) });
       await settle({
         narrative: {
-          goal: written.goal,
+          goal: written.about,
           steps: written.steps.map((s) => {
             const asked = shown.get(s.ask_n)!;
-            const at = shown.get(s.outcome_n)!;
-            const image = "image" in at ? at.image : undefined;
-            return { ask: s.ask, asked: { ...ref(s.ask_n), from: asked.from, ...(asked.by ? { by: asked.by } : {}) }, outcome: s.outcome, shown: ref(s.outcome_n), end: s.end, ...(image ? { image } : {}) };
+            // The newest picture the story rests on.
+            const image = s.story.map((l) => shown.get(l.n)!).map((m) => ("image" in m ? m.image : undefined)).filter(Boolean).at(-1);
+            return { ask: s.ask, asked: { ...ref(s.ask_n), from: asked.from, ...(asked.by ? { by: asked.by } : {}) }, story: s.story.map(line), outcome: s.story.map((l) => l.text).join(" "), shown: ref(s.story.at(-1)?.n ?? s.ask_n), end: s.end, ...(image ? { image } : {}) };
           }),
+          left: written.left.map(line),
           headline: written.headline,
           detail: written.detail,
           needs: written.needs,
