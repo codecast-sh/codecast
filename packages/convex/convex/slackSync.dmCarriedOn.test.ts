@@ -2,7 +2,7 @@
 // longer carry it, it passes only to someone Slack shows to be in it, who is on
 // the team and turned their own direct messages on; else it stays paused
 // (lib/slackPersonalAccess.ts).
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -15,10 +15,22 @@ const CHANNEL = "G1";
 const SCOPES = "chat:write,files:read,im:read,im:history,mpim:read,mpim:history,reactions:write";
 const OPTIONS = { threads: true, reactions: true, edits: true, files: true, bot_messages: false, system_messages: false, agent_lines: true, match_people_by_email: true };
 
+const worlds: any[] = [];
+/** Every scheduled call whose name matches, and that is due, has run. */
+async function settled(t: any, name: RegExp) {
+  for (let i = 0; i < 400; i++) {
+    const jobs: any[] = await t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect());
+    if (!jobs.some((j) => name.test(j.name) && j.scheduledTime <= Date.now() && ["pending", "inProgress"].includes(j.state.kind))) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error("the scheduled calls did not finish");
+}
+
 type Dms = "on" | "off" | "never";
 /** Ana's group conversation with Ben and Cam. Dan is on the team and not in it. */
 async function world(dms: { ana?: Dms; ben?: Dms; cam?: Dms; dan?: Dms } = {}, limits: { documentsRead?: number; databaseQueries?: number } | false = false) {
   const t = convexTest({ schema: schema as any, modules: allModules as any, transactionLimits: limits });
+  worlds.push(t);
   const ids: any = await t.run(async (ctx: any) => {
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: 1, invite_code: "acme", features: { chat: true } });
     const people: Record<string, any> = {};
@@ -47,18 +59,9 @@ async function world(dms: { ana?: Dms; ben?: Dms; cam?: Dms; dan?: Dms } = {}, l
   const link = () => t.run(async (ctx: any) => await ctx.db.get(ids.link)) as Promise<any>;
   const patch = (id: any, fields: any) => t.run(async (ctx: any) => await ctx.db.patch(id, fields));
   const as = (who: string) => t.withIdentity({ subject: `${ids[who]}|session` } as any);
-  /** Everything the last call scheduled has run. */
-  const settle = async () => {
-    for (let i = 0; i < 200; i++) {
-      const jobs: any[] = await t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect());
-      if (!jobs.some((j) => /takeUpDms|revokeUserToken/.test(j.name) && ["pending", "inProgress"].includes(j.state.kind))) return;
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    throw new Error("the scheduled calls did not finish");
-  };
   const leave = async (opts: any = {}) => {
     await t.run(async (ctx: any) => { await endMembership({ ...ctx, runMutation: async () => undefined }, ids.ana, ids.team, ids.ana, opts); });
-    await settle();
+    await settled(t, /takeUpDms|revokeUserToken/);
   };
   let seq = 0;
   const line = (authed: string[]) => t.mutation(internal.slackSync.ingestEvent as any, {
@@ -80,7 +83,12 @@ const slackShowsTo = (...tokens: string[]) => {
   }) as any);
   return asked;
 };
-afterEach(() => { fetchSpy?.mockRestore(); fetchSpy = undefined; });
+beforeEach(() => { slackShowsTo(); });
+// A Slack call still queued would run in the next test file, against the real Slack or that file's stub.
+afterEach(async () => {
+  try { for (const t of worlds.splice(0)) await settled(t, /^slack/); }
+  finally { fetchSpy?.mockRestore(); fetchSpy = undefined; }
+});
 
 describe("the person who carried a direct message leaves the team", () => {
   test("it passes to someone who stayed in it and has their direct messages on, asked with their own token", async () => {
