@@ -75,6 +75,10 @@ const estimateRow = (row: ListRow | undefined): number => {
 /** How long a scroll to a linked message gets to settle on measured rows. */
 const TARGET_SETTLE_MS = 500;
 
+/** How long the list must stay at the newest message for it to count as read. A
+ *  jump there lands on estimated heights, and the rows then measure taller. */
+const READ_SETTLE_MS = 250;
+
 export type ChatMessageListProps = {
   messages: ChatMessageView[];
   /** Frozen at channel entry. See the note above about why this must not be the
@@ -238,6 +242,11 @@ export const ChatMessageList = memo(function ChatMessageList({
   const newestKey = rows.length
     ? `${rows[rows.length - 1].key}|${messages.filter(isWritingAnswer).length}`
     : "";
+  // Read when the timer fires: a caller's new callback must not restart it.
+  const reachedRef = useRef(onReachedBottom);
+  reachedRef.current = onReachedBottom;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   useWatchEffect(() => {
     if (placing) return;
     if (!atBottom || !measureAtBottom()) {
@@ -249,9 +258,13 @@ export const ChatMessageList = memo(function ChatMessageList({
     // stay unread after they came back to it.
     if (!canReportRead) return;
     if (!newestKey || reportedRef.current === newestKey) return;
-    reportedRef.current = newestKey;
-    onReachedBottom?.(messages);
-  }, [atBottom, measureAtBottom, placing, canReportRead, newestKey, onReachedBottom]);
+    const timer = setTimeout(() => {
+      if (!measureAtBottom()) return;
+      reportedRef.current = newestKey;
+      reachedRef.current?.(messagesRef.current);
+    }, READ_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [atBottom, measureAtBottom, placing, canReportRead, newestKey]);
 
   // How many messages sit below the fold. This is the number on the pill, and it
   // is what makes "jump to latest" a decision rather than a leap of faith.

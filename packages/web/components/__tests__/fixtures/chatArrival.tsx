@@ -130,13 +130,16 @@ test("the newest message is reported only once it has been on screen", async () 
     expect(reports).toEqual([]);
     canReportRead = true;
     await render();
+    await pause(400);
     expect(reports).toEqual(["message-39"]);
     // An answer that finishes in place is reported again.
     messages = [...messages, message(40, { agentStatus: "thinking" })];
     await render();
     await pause(700);
+    await pause(400);
     messages = messages.map((m) => m.id === "message-40" ? { ...m, agentStatus: "done" as const } : m);
     await render();
+    await pause(400);
     expect(reports).toEqual(["message-39", "message-40", "message-40"]);
     // A link to an old reply opens away from the newest one.
     reports.length = 0;
@@ -149,7 +152,7 @@ test("the newest message is reported only once it has been on screen", async () 
     expect(feed().scrollHeight - feed().scrollTop - feed().clientHeight).toBeGreaterThan(500);
     expect(reports).toEqual([]);
     await scrollTo(feed().scrollHeight);
-    await pause(50);
+    await pause(400);
     expect(reports).toEqual(["message-39"]);
   } finally { await act(async () => root.unmount()); host.remove(); }
 }, 15000);
@@ -168,11 +171,14 @@ for (const inThread of [false, true]) {
     try {
       await render(o.cached, true);
       await pause(600);
+      await pause(400);
       expect(reports).toEqual([]);
       // The rows land a render before the feed says so.
       await render(o.page, true);
       await render(o.page, false);
+      // Placed at the end of the first wait, read during the second.
       await pause(700);
+      await pause(400);
       await check({ feed, reports, render, fromBottom: () => feed().scrollHeight - feed().scrollTop - feed().clientHeight });
     } finally { await act(async () => root.unmount()); host.remove(); viewport = 400; rowHeight = 50; }
   };
@@ -186,10 +192,10 @@ for (const inThread of [false, true]) {
         expect(Math.abs(feed().scrollTop - (12 + 10 * 50 - 175))).toBeLessThan(120);
         expect(reports).toEqual([]);
         await act(async () => { feed().scrollTop = feed().scrollHeight; });
-        await pause(50);
+        await pause(400);
         expect(reports).toEqual(["message-39"]);
         await render([...all, message(40)], false);
-        await pause(50);
+        await pause(400);
         expect(fromBottom()).toBeLessThanOrEqual(1);
         expect(reports).toEqual(["message-39", "message-40"]);
       }), 15000);
@@ -202,10 +208,21 @@ for (const inThread of [false, true]) {
       expect(fromBottom()).toBeGreaterThan(500);
       expect(reports).toEqual([]);
       await act(async () => { feed().scrollTop = feed().scrollHeight; });
-      await pause(50);
+      await pause(400);
       expect(reports).toEqual(["message-13"]);
     });
   }, 15000);
+
+  test(`a link into ${where}, then at the newest for only a moment, reads nothing`, () =>
+    linked("short jump", { cached: all, page: all, target: "message-3" }, async ({ feed, fromBottom, reports }) => {
+      // What a dragged scrollbar does: the rows there then measure taller.
+      await act(async () => { feed().scrollTop = feed().scrollHeight; });
+      expect(fromBottom()).toBeLessThan(100);
+      feed().scrollTop -= 400;
+      await pause(400);
+      expect(fromBottom()).toBeGreaterThan(100);
+      expect(reports).toEqual([]);
+    }), 15000);
 
   test(`a link into ${where} that fits on screen is read once it settles`, () => {
     viewport = 900;
