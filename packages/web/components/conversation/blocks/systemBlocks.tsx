@@ -43,7 +43,7 @@ import { CMD_MD_COMPONENTS, MD_COMPONENTS_NO_IMG, MD_COMPONENTS_NO_PRE, hasRichM
 import { ReactMarkdown } from "../markdown";
 import { TimelineRule } from "../sessionChrome";
 import { QuietRow, QuietSummary } from "./quietRow";
-import { QUIET_PILL, ownPress } from "../../../lib/quietRow";
+import { QUIET_FROM, QUIET_PILL, ownPress } from "../../../lib/quietRow";
 import { useMessageGist } from "../../../hooks/useMessageGist";
 import type { ContextRecoveryPrompt } from "../../../lib/sessionHandoff";
 import type { ToolCall, ToolResult } from "../types";
@@ -800,7 +800,6 @@ export function SessionMessageBlock({ from, name, body, timestamp, variant = "se
   // not at the tail of the sender's thread — see useJumpToSendingMessage.
   const senderRef = linkToConversationId ?? (!namedSender && from && from !== "unknown" ? from : undefined);
   const jumpToSendingMessage = useJumpToSendingMessage(senderRef, timestamp, body);
-  const nameText = "min-w-0 max-w-[30%] shrink-0 truncate font-medium text-sol-text-muted";
   return (
     <QuietRow
       family="message"
@@ -816,40 +815,33 @@ export function SessionMessageBlock({ from, name, body, timestamp, variant = "se
           linkToConversationId ? (
             <button
               onClick={(e) => { e.stopPropagation(); void jumpToSendingMessage(); }}
-              className={`${nameText} cursor-pointer hover:underline underline-offset-2`}
-              title="Open the sender's session at the message that sent this" data-cc-row-object
+              className={`${QUIET_FROM} cursor-pointer hover:underline underline-offset-2`}
+              title="Open the sender's session at the message that sent this"
             >
               {from}
             </button>
           ) : (
-            <span data-cc-row-object className={nameText}>{from}</span>
+            <span className={QUIET_FROM}>{from}</span>
           )
         ) : from && from !== "unknown" ? (
           <span className={QUIET_PILL} {...ownPress}><EntityIdPill shortId={from} label={name} wide /></span>
         ) : (
-          <span data-cc-row-object className={nameText}>{name || "codecast"}</span>
+          <span className={QUIET_FROM}>{name || "codecast"}</span>
         )}
         <QuietSummary text={gist} />
       </>}
+      // The sender's identity says WHO wrote this; the arrow says WHERE. Naming a
+      // session alone lands a reader at its tail, which is almost never the
+      // moment the message was written, so the opened message offers the turn.
+      actions={(senderRef || intentTag) && <>
+        {intentTag && <span data-intent={intent} title={intentTag.tip}>{intentTag.label}</span>}
+        {senderRef && (
+          <button onClick={() => { void jumpToSendingMessage(); }} className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-sol-bg-alt hover:text-sol-text" aria-label="Open the sending message" title="Open the sending message">
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </>}
     >
-      {/* The sender's identity says WHO wrote this; this says WHERE. Naming a
-          session alone lands a reader at its tail, which is almost never the
-          moment the message was written, so the opened message offers the turn. */}
-      {(senderRef || intentTag) && (
-        <div className="mb-1 flex items-center gap-3 text-meta text-sol-text-dim">
-          {senderRef && (
-            <button
-              onClick={() => { void jumpToSendingMessage(); }}
-              className="inline-flex items-center gap-1 hover:text-sol-text-muted"
-              aria-label="Open the sending message"
-            >
-              Open the sending message
-              <ArrowUpRight className="w-3 h-3" />
-            </button>
-          )}
-          {intentTag && <span data-intent={intent} title={intentTag.tip}>{intentTag.label}</span>}
-        </div>
-      )}
       <div data-cc-prose className="text-sm text-sol-text prose prose-invert prose-sm max-w-none">
         {/* The line just named the sender, so its mentions in the body are
             repeats and render as the short name. */}

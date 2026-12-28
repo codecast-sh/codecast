@@ -512,15 +512,17 @@ describe("Modern blocks a person reads", () => {
     expect(draw(<SystemBlock subtype="plan" content={plan} timestamp={1} />, "classic").querySelector("[data-cc-row]")).toBeNull();
   });
 
-  test("a message from another session is one line, and opens to its body on the tinted panel", () => {
+  test("a message from another session is a row like the rest, and opens to its body in place of its summary", () => {
     const body = "Parser cost is **under 2ms**. The rest is layout.";
     const closed = draw(<SessionMessageBlock from="unknown" name="iOS perf" body={body} timestamp={1} />, "modern").querySelector('[data-cc-row="message"]')!;
     expect(closed.querySelector("[data-cc-row-icon]")!.getAttribute("aria-label")).toBe("Message from");
-    expect(text(closed.querySelector("[data-cc-row-object]"))).toBe("iOS perf");
-    expect(text(closed.querySelector("[data-cc-row-text]"))).toBe("Parser cost is under 2ms. The rest is layout.");
+    expect(text(closed.querySelector("[data-quiet-line]"))).toBe("iOS perfParser cost is under 2ms. The rest is layout.");
+    expect(text(closed.querySelector("[data-message-gist]"))).toBe("Parser cost is under 2ms. The rest is layout.");
     expect(closed.querySelector("[data-cc-prose]")).toBeNull();
     const row = draw(<SessionMessageBlock from="unknown" name="iOS perf" body={body} timestamp={1} defaultOpen />, "modern").querySelector('[data-cc-row="message"]')!;
-    expect(row.querySelector("[data-cc-prose]")!.closest("[class*='modern:bg-']")).not.toBeNull();
+    expect(row.hasAttribute("data-open")).toBe(true);
+    expect(row.querySelector("[data-quiet-row-body] [data-cc-prose]")).not.toBeNull();
+    expect(row.querySelector("[class*='modern:bg-']")).toBeNull();
   });
 });
 

@@ -108,7 +108,7 @@ test("a role's run that its turn left without a word is marked; an answered or p
   expect((await mount()).querySelector("[data-role-wake-unanswered]")).toBeNull();
 });
 
-test("a quiet row toggles via its chevron without text labels, and a search inside hidden text opens it onto the match", async () => {
+test("a press opens a quiet row, and a search inside hidden text opens it onto the match", async () => {
   const body = "The queue is clear. A stale lease still lets the falcon build through, so main stays on hold until it is fixed. Please look at the lease check before the next landing and say what you find in the task.";
   const trigger = formatScheduledTask({ title: "Queue watch", task_id: "rx3", trigger: "tr-9", body } as any);
   const rows = (query?: string) => React.createElement(MemoryRouter, null, React.createElement(HighlightContext.Provider, { value: query },
@@ -118,9 +118,7 @@ test("a quiet row toggles via its chevron without text labels, and a search insi
   document.body.appendChild(host);
   const root = createRoot(host);
   const expanded = () => [...host.querySelectorAll("[data-quiet-row] > [role=button]")].map((b) => b.getAttribute("aria-expanded"));
-  const toggleLabels = () => [...host.querySelectorAll("[data-quiet-row-toggle]")].map((t) => t.textContent?.trim() ?? "");
   await act(async () => root.render(rows()));
-  expect(toggleLabels()).toEqual(["", ""]);
   expect(expanded()).toEqual(["false", "false"]);
   await act(async () => root.render(rows("falcon")));
   expect(expanded()).toEqual(["true", "true"]);
