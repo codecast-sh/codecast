@@ -57,7 +57,7 @@ A run whose verdict never comes is read back from GitHub 45 minutes after it was
 - `red_shas` grows on the culprit's row (`main_reds`) as later reds join it; the event carries it as it stood when it fired.
 - Every sha is the full 40 characters.
 
-The Release Captain acts on these events. Codecast never reverts a commit itself.
+A team's Release Captain acts on these events. Codecast and Union have none: there red main goes to `@eng` (codecast) and `@ops` (Union), who fix forward, revert or roll back. Codecast never reverts a commit itself.
 
 ## Who is told
 
