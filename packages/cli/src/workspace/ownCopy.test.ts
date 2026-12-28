@@ -274,6 +274,27 @@ describe("a process whose open files are hidden", () => {
   test("a listed name in the wrong place keeps the copy", () => {
     for (const cgroup of ["0::/user.slice/user-1000.slice/session-4.scope\n", "0::/user.slice/user-1001.slice/user@1001.service/x\n", "0::/docker/ab\n", "0::/system.slicex/a\n", "0::/\n", ""]) expect(may({ name: "cron", cgroup })).toBe(false);
   });
+  test("root's sshd of an SSH login is passed over, and only as root, by that name, in a session of this user", () => {
+    const session = "0::/user.slice/user-1000.slice/session-6157.scope\n";
+    for (const name of ["sshd", "sshd-session"]) expect(may({ name, uid: 0, cgroup: session })).toBe(true);
+    for (const uid of [1001, null]) expect(may({ name: "sshd", uid, cgroup: session })).toBe(false);
+    for (const name of ["git", "bash", "cron", "sshd-x"]) expect(may({ name, uid: 0, cgroup: session })).toBe(false);
+    for (const cgroup of ["0::/user.slice/user-1001.slice/session-1.scope\n", "0::/user.slice/user-1000.slice/session-1.scope/x\n", "0::/docker/ab\n", null]) expect(may({ name: "sshd-session", uid: 0, cgroup })).toBe(false);
+  });
+  // The list itself, against what Linux B hid from its user on Dec 28 with two people logged in (jx77maa's reading).
+  test("on Linux B nothing that runs by itself keeps the copy", () => {
+    const user = "/user.slice/user-1000.slice";
+    const seen: Array<[number, string, string]> = [
+      ...["chronyd", "dbus-daemon", "polkitd", "postgres", "ModemManager", "acpid", "agetty", "amazon-ssm-agen", "cron", "fwupd", "irqbalance", "multipathd", "networkd-dispat", "snapd", "sshd", "systemd-journal",
+        "systemd-logind", "systemd-udevd", "udisksd", "unattended-upgr", "rsyslogd", "systemd-network", "systemd-resolve"].map((name): [number, string, string] => [0, name, "/system.slice/a.service"]),
+      [0, "systemd", "/init.scope"], [1000, "systemd", `${user}/user@1000.service/init.scope`], [1000, "(sd-pam)", `${user}/user@1000.service/init.scope`],
+      [1000, "gpg-agent", `${user}/user@1000.service/app.slice/gpg-agent.service`], [0, "sshd", `${user}/session-6157.scope`], [1000, "sshd", `${user}/session-6157.scope`],
+    ];
+    const pass = (uid: number, name: string, at: string, parent = "1") => mayPassOver({ uid, name, parent, cgroup: `0::${at}\n` }, 1000);
+    expect(seen.filter((p) => !pass(...p))).toEqual([]);
+    expect(pass(0, "kthreadd", "/", "0")).toBe(true);
+    for (const name of ["git", "node", "bun", "claude", "cast", "sleep", "stat", "bash"]) expect(pass(1000, name, "/system.slice/codecast-daemon.service")).toBe(false);
+  });
   test("this user's own sshd goes by name; another user's does not", () => {
     const cgroup = "0::/user.slice/user-1000.slice/session-4.scope\n";
     expect(may({ name: "sshd", uid: 1000, cgroup })).toBe(true);

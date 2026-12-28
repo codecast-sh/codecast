@@ -37,6 +37,8 @@ const SERVICES = new Set([
 ]);
 /** Processes of this user that hide theirs as well, wherever they run. */
 const OWN_BY_NAME = new Set(["gpg-agent", "sshd"]);
+/** Root's half of an SSH login, which runs in the login's own session; newer systems use the second name. */
+const LOGIN = new Set(["sshd", "sshd-session"]);
 const GITHUB = /^(https:\/\/|ssh:\/\/git@|git@)github\.com[:/]/;
 const SHA = /^[0-9a-f]{40}$/;
 /** The folders and files a package install or a build leaves; git ignores them all. */
@@ -182,13 +184,15 @@ export interface HiddenProcess { name: string; parent: string; uid: number | nul
 /**
  * Whether a process that hides its open files may be passed over: a kernel thread, or one that carries a listed name and
  * runs where such a service does. A foreign process with a listed name runs in a login session or a container instead.
+ * What somebody starts through an SSH login has its own name and is judged by that.
  */
 export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> = SERVICES, own: Set<string> = OWN_BY_NAME): boolean {
   if (p.parent === "2" || (p.name === "kthreadd" && p.parent === "0")) return true;
   if (p.uid === me && own.has(p.name)) return true;
+  const at = lines(p.cgroup ?? "").find((l) => l.startsWith("0::"))?.slice(3) ?? "";
+  if (p.uid === 0 && LOGIN.has(p.name) && new RegExp(`^/user\\.slice/user-${me}\\.slice/session-[^/]+\\.scope$`).test(at)) return true;
   if (!services.has(p.name)) return false;
   if (p.cgroup === null) return true;
-  const at = lines(p.cgroup).find((l) => l.startsWith("0::"))?.slice(3) ?? "";
   return at === "/init.scope" || at.startsWith("/system.slice/") || at.startsWith(`/user.slice/user-${me}.slice/user@${me}.service/`);
 }
 
