@@ -47,6 +47,7 @@ import {
   readLocalCredential,
   readLocalCredentialAsync,
   type CcKeychainItem,
+  useFileStore,
 } from "./ccKeychain.js";
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
@@ -105,10 +106,6 @@ export function assertValidProfileName(name: string): void {
       `Invalid profile name "${name}" (use letters/digits/dot/dash/underscore, max 41 chars)`,
     );
   }
-}
-
-export function useFileStore(): boolean {
-  return process.platform !== "darwin" || process.env.CC_ACCOUNTS_FORCE_FILE === "1";
 }
 
 /** $HOME first (bun's os.homedir() caches at startup and ignores later env
