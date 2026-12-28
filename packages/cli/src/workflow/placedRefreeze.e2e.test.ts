@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { freezeSessionChange, refreezeSessionChange, snapshotRunTree } from "./flowChange";
-import { readFrozenChange } from "./flowChangeFile";
+import { readFrozenChange, runLiveVia, writePlacedChange, type RunLive } from "./flowChangeFile";
+import { lineRunsRoot } from "./runDirs";
 import { preparePlacedChange, pushChangeBranch, refreezePlacedChange, type CastRun } from "./placedChange";
 import { noteRebase } from "./rebaseRecord";
 import { ENV, freshState, git, sandbox, tool, transcript, useSandbox, write } from "./carry.testkit";
@@ -67,7 +68,7 @@ describe("a placed run's refreeze", () => {
       git(box, "push", "-q", "origin", `${main}:refs/heads/main`);
       return main;
     };
-    return { origin, laptop, box, tree, runDir, first, branch: placed.branch, edit, start, sendBack, onBox, read, moveMain };
+    return { origin, laptop, box, tree, runDir, first, placed, branch: placed.branch, edit, start, sendBack, onBox, read, moveMain };
   }
 
   test("a fix to the lines the run froze replaces the frozen commit, round after round", async () => {
@@ -152,6 +153,35 @@ describe("a placed run's refreeze", () => {
     expect(w.onBox()).toBe(w.first);
     expect((await w.start()).tip).toBe(next);
     expect([git(w.tree, "rev-parse", "HEAD"), w.read("a.txt")]).toEqual([next, "one\nfixed twice\nthree\n"]);
+  }, 180_000);
+
+  test("a file the session's other placed run froze stays out of the fix while that run lives, and is said", async () => {
+    const w = await placedWorld("two", ["a.txt"]);
+    // Edits are dated ten seconds back (placedWorld), and so is the brief before these two.
+    const brief = Date.now() - 10_000;
+    await Bun.sleep(50);
+    w.edit("b.txt", "half done\n");
+    w.edit("a.txt", "one\nfixed\nthree\n");
+    const other = path.join(lineRunsRoot(w.laptop), "change-other");
+    const held = { ...w.placed, branch: "codecast/change-other", worktree: "change-other", only: ["b.txt"], paths: ["b.txt"] };
+    const sendBack = (live?: RunLive) => refreezePlacedChange(w.laptop, w.placed, brief, live);
+    const b = (tip: string) => git(w.laptop, "show", `${tip}:b.txt`);
+
+    // Placed a moment ago, its run not known yet.
+    writePlacedChange(other, held);
+    const early = await sendBack();
+    expect([early.paths, b(early.tip)]).toEqual([["a.txt"], "base"]);
+    expect(early.held.map((h) => h.path)).toEqual(["b.txt"]);
+
+    writePlacedChange(other, { ...held, run: "run-b" });
+    const asked: string[] = [];
+    const during = await sendBack(async (id) => { asked.push(id); return true; });
+    expect([during.paths, asked]).toEqual([["a.txt"], ["run-b"]]);
+    // The server not answering is no sign that it ended.
+    expect((await sendBack(runLiveVia(async () => { throw new Error("offline"); }))).paths).toEqual(["a.txt"]);
+
+    const after = await sendBack(runLiveVia(async () => ({ runs: [{ status: "completed" }] })));
+    expect([after.paths, b(after.tip)]).toEqual([["a.txt", "b.txt"], "half done"]);
   }, 180_000);
 
   test("a fix main already holds is refused with why, and the branch stays as it was", async () => {
