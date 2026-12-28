@@ -8,11 +8,11 @@ import { SHOWN_BATCH, SHOWN_PAGES } from "./lib/pagesShown";
 setDefaultTimeout(120_000);
 
 let files = 0;
-/** An open page of the owner's with the decision it was asked with. */
+/** An open page of the owner's with the decision it was asked with, from before the server closed such pages. */
 async function asked(w: World, how: "report" | "answer" = "report") {
   const conv = await w.session("team");
   const { slug } = await w.publish(conv, { access: undefined, source_path: `/w/shown-${++files}.html` });
-  const card = await w.ask(conv, how === "report" ? { report_slug: slug } : { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
+  const card = await w.askedBefore(conv, how === "report" ? { report_slug: slug } : { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
   return { conv, slug, card };
 }
 const look = async (w: World, slugs: string[], next?: string) => (await w.post("/cli/artifacts/shown", { slugs, ...(next ? { next } : {}) })) as { status: number; body: any };
@@ -37,7 +37,7 @@ const beside = (slug: string) => ({ options: [{ ...OPTIONS[0], page_slug: slug }
 test("a page beside an answer of another session's decision is found, and one only its own decisions show is not", async () => {
   const w = await world();
   const [mine, answer, shared, report] = [await asked(w), await asked(w, "answer"), await asked(w), await asked(w)];
-  await w.ask(await w.session("private"), beside(shared.slug));
+  await w.askedBefore(await w.session("private"), beside(shared.slug));
   await decision(w, { team_id: w.team, report_slug: report.slug });
   expect((await lookAll(w, [mine.slug, answer.slug, shared.slug, report.slug])).shown).toEqual([shared.slug, report.slug].sort());
 });
@@ -48,7 +48,7 @@ test("a page republished from a second session is that session's too, and the lo
     const { slug, card } = await asked(w);
     const second = await w.session("team");
     await w.publish(second, { access: undefined, source_path: `/w/shown-${files}.html`, ...(changed ? { content: `${BODY}<p>v2</p>` } : {}) });
-    const later = await w.ask(second, beside(slug));
+    const later = await w.askedBefore(second, beside(slug));
     const would = await w.post("/cli/artifacts/audience", { slug, audience: "team", dry_run: true });
     // Unchanged, the page stays the first session's: a close would not find the second's decision, so the look has to.
     expect([would.body.decisions, (await lookAll(w, [slug])).shown]).toEqual(changed ? [[card.short_id, later.short_id], []] : [[card.short_id], [slug]]);
