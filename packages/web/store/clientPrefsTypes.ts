@@ -118,6 +118,9 @@ export type ClientDismissed = {
   desktop_app?: boolean;
   ios_app?: boolean;
   has_used_desktop?: boolean;
+  // The desktop app's own notification grant, as it last read it
+  // (hooks/useSetupProgress), so a browser tab does not ask again.
+  desktop_notifications_on?: boolean;
   // User chose "stay in browser" from the open-in-desktop hand-off; suppresses
   // the auto-redirect from then on (synced per-user across browsers).
   prefer_browser_links?: boolean;
