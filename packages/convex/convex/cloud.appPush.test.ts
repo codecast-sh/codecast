@@ -275,7 +275,7 @@ describe("a listed machine asks GitHub with the app's own token", () => {
 });
 
 describe("the switch", () => {
-  test("a listed machine without it is refused, and the reason names the command", async () => {
+  test("a listed machine without it is refused, and the reason says whom to ask", async () => {
     for (const app_push of [undefined, false]) {
       const db = await database({ devices: [host({ app_push })] });
       const reason = await reasonOf(db);
@@ -343,15 +343,17 @@ describe("the switch", () => {
 });
 
 describe("the machine is the one its login is bound to", () => {
+  // A bound login travels with the device it is bound to, here not the one the request names.
+  const BOUND_ELSEWHERE = "cast-bound-elsewhere.box-2";
   const session = (id: string) => ({ getUserIdentity: async () => ({ subject: `${id}|session` }) });
   const answer = async (app_push: boolean | undefined, args: Record<string, any>, auth: any = { getUserIdentity: async () => null }): Promise<any> =>
     hostGitAnswer({ db: await database({ devices: [host({ app_push })] }), auth }, { device_id: HOST, repository: REPO, ...args }, ENTRIES);
 
   test("a login bound to another machine gets the answer from before, whatever the switch says", async () => {
     for (const app_push of [true, undefined]) {
-      expect(await answer(app_push, { api_token: "cast-bound-elsewhere" })).not.toHaveProperty("app_push");
+      expect(await answer(app_push, { api_token: BOUND_ELSEWHERE })).not.toHaveProperty("app_push");
       const db = await database({ devices: [host({ app_push })] });
-      expect(await reasonOf(db, { api_token: "cast-bound-elsewhere" })).toBe(TODAY_BASIC);
+      expect(await reasonOf(db, { api_token: BOUND_ELSEWHERE })).toBe(TODAY_BASIC);
       expect(asked()).toEqual([]);
     }
   });
@@ -367,7 +369,7 @@ describe("the machine is the one its login is bound to", () => {
   });
 
   test("a login bound to the listed machine, and one bound to none, go on", async () => {
-    for (const api_token of ["cast-bound-here", "cast-one"]) {
+    for (const api_token of [`cast-bound-here.${HOST}`, "cast-one"]) {
       expect((await answer(true, { api_token })).app_push).toEqual({ on: true, github_id: "77", token: BASIC });
       expect((await answer(undefined, { api_token })).app_push.on).toBe(false);
       expect((await login(await database(), { api_token })).answer.password).toBe(PUSH_TOKEN);
