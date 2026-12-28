@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
-import { formatAdoptResult, registerOrgRoleOpsCommands, type RoleOpsDeps } from "./orgRoleOps";
+import { formatAdoptResult, formatRetireResult, registerOrgRoleOpsCommands, type RoleOpsDeps } from "./orgRoleOps";
 
 // `cast role adopt <handle> <session>` (ct-104725): seats a role on a session
 // that already runs. The server does the move (orgRoles.adopt); the command
@@ -58,5 +58,22 @@ describe("formatAdoptResult", () => {
   });
   test("a role that had no seat names only the new one", () => {
     expect(formatAdoptResult("infra", { short_id: "jx7new1" }, plain)).toBe("✓ @infra now runs in jx7new1");
+  });
+});
+
+describe("formatRetireResult", () => {
+  const plain = { green: "", dim: "", reset: "", yellow: "" };
+
+  test("a retire that waits for a handoff says so, to whom and until when, and never says retired", () => {
+    const deadline = Date.UTC(2026, 11, 29, 2, 5);
+    const said = formatRetireResult("@release", { deferred: true, cleared: 0, standing_session: "kept", handoff: { deadline, receivers: [{ handle: "agent-quality" }, { handle: "ops", done_at: 1 }], retire: { standing_session: "retire" } } }, plain);
+    expect(said).toBe(`@release is not retired yet: it retires once it has handed over to @agent-quality, or by ${new Date(deadline).toLocaleString()}; its standing session retires with it`);
+  });
+
+  test("a retire that ran says what happened to its sessions", () => {
+    expect(formatRetireResult("@release", { cleared: 10, still_releasing: true, standing_session: "retired" }, plain))
+      .toBe("✓ retired @release (10 sessions back under their owners so far, the rest are following; the standing session was retired)");
+    expect(formatRetireResult("@release", { cleared: 1, standing_session: "none" }, plain))
+      .toBe("✓ retired @release (1 session back under their owners)");
   });
 });

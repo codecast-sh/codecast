@@ -136,6 +136,27 @@ describe("a retire waits for the handoff (S32)", () => {
     expect(roleRow(tables, head).succeeded.every((s: any) => s.handed_at)).toBe(true);
   });
 
+  test("a second retire that names the standing session's fate changes what the waiting one does with it", async () => {
+    const { ctx, tables } = world();
+    const head = await seated(ctx, { name: "Head of People", handle: "head-of-people" }, "seatB");
+    const a = await seated(ctx, { name: "Growth lead", handle: "growth", scope: { project_ids: [P1], plan_ids: [] } }, "seatA");
+    await performRetireRole(ctx, ME as any, { role_id: String(a._id), standing_session: "keep" });
+    const { retire: first, ...waiting } = roleRow(tables, a).handing_over;
+    expect(first).toEqual({ standing_session: "keep" });
+
+    const again = await performRetireRole(ctx, ME as any, { role_id: String(a._id), standing_session: "retire" });
+    expect(again).toMatchObject({ deferred: true, handoff: { retire: { standing_session: "retire" } } });
+    expect(roleRow(tables, a).handing_over).toEqual({ ...waiting, retire: { standing_session: "retire" } });
+
+    // One that names nothing leaves the choice as it stands.
+    await performRetireRole(ctx, ME as any, { role_id: String(a._id) });
+    expect(roleRow(tables, a).handing_over.retire).toEqual({ standing_session: "retire" });
+
+    await performHandoffWrite(ctx, ME as any, { from_session: "jxseata", receiver: String(head._id), body: "All of it." });
+    expect(roleRow(tables, a).status).toBe("retired");
+    expect(tables.anchors.find((n) => n.conversation_id === "seatA")!.status).toBe("decommissioned");
+  });
+
   test("past the deadline the sweep closes the handoff with what was written and the retire runs", async () => {
     const { ctx, tables } = world();
     await seated(ctx, { name: "Head of People", handle: "head-of-people" }, "seatB");

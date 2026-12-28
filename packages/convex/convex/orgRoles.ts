@@ -698,7 +698,12 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
   // trigger to hand over the rest, and the seat comes down when that lands
   // or the deadline passes (orgHandoff.closeHandoff calls back with "done").
   if ((args.handoff ?? "wait") === "wait" && args.fall_back !== false) {
-    if (role.handing_over?.retire) return { ...role, deferred: true, handoff: role.handing_over, cleared: 0, sessions_released: 0, rehomed: 0, interrupted: 0, cancelled_triggers: 0, standing_session: "kept" };
+    if (role.handing_over?.retire) {
+      // The latest word on the standing session is the one the waiting retire keeps.
+      const handing_over = { ...role.handing_over, retire: { standing_session: args.standing_session ?? role.handing_over.retire.standing_session } };
+      if (handing_over.retire.standing_session !== role.handing_over.retire.standing_session) await ctx.db.patch(role._id, { handing_over, updated_at: now });
+      return { ...role, handing_over, deferred: true, handoff: handing_over, cleared: 0, sessions_released: 0, rehomed: 0, interrupted: 0, cancelled_triggers: 0, standing_session: "kept" };
+    }
     const areas = areasOf([role]);
     if (areas.length) {
       const moves = areaMoves(areas, await ownerSnapshot(ctx, role, areas), await ownerSnapshot(ctx, role, areas, role));

@@ -112,7 +112,7 @@ import { cliFetch, cliFetchRead, cliSearchRequest } from "./cliHttp.js";
 import type { OrgTarget } from "./orgTarget.js";
 import { registerOrgInitCommands } from "./orgInit.js";
 import { registerOrgTemplateCommands } from "./orgTemplate.js";
-import { registerOrgRoleOpsCommands } from "./orgRoleOps.js";
+import { formatRetireResult, registerOrgRoleOpsCommands } from "./orgRoleOps.js";
 import { registerRouteCommand } from "./routeCommand.js";
 import {
   loadWorkspaceRoster,
@@ -14488,6 +14488,7 @@ for (const verb of ["pause", "resume", "retire", "restart"] as const) {
         console.log(`${c.green}✓${c.reset} @${handle.replace(/^@/, "")} ${result.already_fresh ? "already started fresh" : "starts fresh"} in ${result.short_id}${retired}`);
         return;
       }
+      if (verb === "retire") { console.log(formatRetireResult(`@${result.handle}`, result, c)); return; }
       const extra = verb === "pause" && result.interrupted ? ` ${c.dim}(${result.interrupted} session${result.interrupted === 1 ? "" : "s"} told to stop at a safe point)${c.reset}` : "";
       console.log(`${c.green}✓${c.reset} ${verb === "restart" ? "restarting" : verb + "d"} @${handle.replace(/^@/, "")}${extra}`);
     });
@@ -14982,7 +14983,7 @@ org
     if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
     const result = await cliPost("/cli/org/retire", { role_id: target.role_id, standing_session: options.standing, from_session: callingSession() });
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
-    console.log(`${c.green}✓${c.reset} retired ${result.name} ${c.dim}(${result.cleared} session${result.cleared === 1 ? "" : "s"} back under their owners${result.still_releasing ? " so far, the rest are following" : ""}${result.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : result.standing_session === "retired" ? "; the standing session was retired" : ""})${c.reset}`);
+    console.log(formatRetireResult(result.name, result, c));
   });
 
 // A reset clears the org (org-staffing.md S27). The workspace is named

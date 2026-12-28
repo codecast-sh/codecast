@@ -25,6 +25,18 @@ export function parseSplitHalf(raw: string): { handle: string; name: string; ref
   return { handle: handle.replace(/^@/, ""), name, refs: list };
 }
 
+/** What a retire did, for both commands that run one. A retire that waits for a
+ *  handoff (S32) has not happened yet, so it says who it waits on instead. */
+export function formatRetireResult(name: string, r: any, c: { green: string; dim: string; reset: string; yellow: string }): string {
+  if (r.deferred) {
+    const waiting = (r.handoff?.receivers ?? []).filter((x: any) => !x.done_at).map((x: any) => `@${x.handle}`).join(", ");
+    const fate = r.handoff?.retire?.standing_session;
+    return `${c.yellow}${name} is not retired yet${c.reset}: it retires once it has handed over${waiting ? ` to ${waiting}` : ""}${r.handoff?.deadline ? `, or by ${new Date(r.handoff.deadline).toLocaleString()}` : ""}${fate === "keep" ? "; its standing session keeps running as a plain agent" : fate === "retire" ? "; its standing session retires with it" : ""}`;
+  }
+  const seat = r.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : r.standing_session === "retired" ? "; the standing session was retired" : "";
+  return `${c.green}✓${c.reset} retired ${name} ${c.dim}(${r.cleared} session${r.cleared === 1 ? "" : "s"} back under their owners${r.still_releasing ? " so far, the rest are following" : ""}${seat})${c.reset}`;
+}
+
 /** The line `cast role adopt` prints for the server's answer. */
 export function formatAdoptResult(handle: string, r: { short_id?: string; previous_short_id?: string; already?: boolean }, c: { green: string; dim: string; reset: string }): string {
   const at = `@${handle.replace(/^@/, "")}`;
