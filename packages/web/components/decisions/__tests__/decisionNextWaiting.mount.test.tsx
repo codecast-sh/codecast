@@ -119,3 +119,26 @@ test("with nothing waiting, the button says so instead of opening settled histor
   expect(btn!.disabled).toBe(true);
   await unmount();
 }, 30_000);
+
+test("N opens the waiting decision, and does nothing while typing, held down, with a modifier, or with nothing waiting", async () => {
+  queue = [waiting(9)];
+  const { host, unmount } = await mount();
+  expect(nextButton(host)!.querySelector("kbd")!.textContent).toBe("N");
+  const input = host.appendChild(document.createElement("input"));
+  const press = (init: KeyboardEventInit, target: EventTarget = window) =>
+    act(async () => { target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "n", bubbles: true, ...init })); });
+  await press({}, input);
+  await press({ repeat: true });
+  await press({ metaKey: true });
+  expect(navigated).toEqual([]);
+  await press({});
+  expect(navigated).toEqual(["/decisions/sd-9"]);
+  await unmount();
+
+  queue = [];
+  const empty = await mount();
+  expect(nextButton(empty.host)!.querySelector("kbd")).toBeNull();
+  await press({});
+  expect(navigated).toEqual(["/decisions/sd-9"]);
+  await empty.unmount();
+}, 30_000);
