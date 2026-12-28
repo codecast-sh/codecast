@@ -1,0 +1,97 @@
+name: disk report trial
+on: { push: { branches: ['codecast/disk-report-trial*'] } }
+permissions: { contents: read }
+jobs:
+  trial:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04-arm, ubuntu-22.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    defaults: { run: { shell: 'bash -euo pipefail {0}', working-directory: infra/convex-host/disk-report } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        run: python3 -B disk_report_test.py
+      - name: Without a data disk, install changes nothing
+        run: |
+          systemctl --version | head -1
+          ls /etc/systemd/system | sort > /tmp/before; ls /usr/local/lib | sort >> /tmp/before
+          if sudo ./disk-report.sh install; then exit 1; fi
+          { ls /etc/systemd/system | sort; ls /usr/local/lib | sort; } | diff /tmp/before -
+      - name: A made-up data disk, a made-up secret, and a label of its own
+        run: |
+          truncate -s 2G /tmp/srv.img; mkfs.ext4 -q -m 0 /tmp/srv.img; sudo mkdir -p /srv; sudo mount -o loop /tmp/srv.img /srv
+          sudo mkdir -p /srv/convex; echo made-up | sudo tee /srv/convex/.env; sudo chmod 644 /srv/convex/.env
+          sudo fallocate -l 1500M /srv/filler
+          sudo mkdir -p /etc/systemd/system/codecast-disk-report.service.d
+          printf '[Service]\nEnvironment=DISK_REPORT_HOST=trial-${{ matrix.os }}\n' | sudo tee /etc/systemd/system/codecast-disk-report.service.d/trial.conf
+      - name: check before install, install twice, check twice
+        run: |
+          df -B1 /srv /
+          sudo ./disk-report.sh check
+          sudo ./disk-report.sh install; sudo ./disk-report.sh install
+          sudo ./disk-report.sh check; sudo ./disk-report.sh check
+          systemctl is-enabled codecast-disk-report.timer
+          journalctl -u codecast-disk-report.service --no-pager -o short
+          systemctl show codecast-disk-report.service -p Result -p ExecMainStatus -p CPUUsageNSec -p Nice -p MemoryMax
+          sudo systemd-analyze security codecast-disk-report.service --no-pager | tail -1
+      - name: The timer fires by itself
+        run: |
+          sudo mkdir -p /etc/systemd/system/codecast-disk-report.timer.d
+          printf '[Timer]\nOnCalendar=\nOnCalendar=*:*:0/5\nRandomizedDelaySec=0\nAccuracySec=1\n' | sudo tee /etc/systemd/system/codecast-disk-report.timer.d/trial.conf
+          D=/etc/systemd/system/codecast-disk-report.service.d/trial.conf; sudo cp $D /tmp/keep.conf
+          printf 'ExecStart=\nExecStart=/bin/echo fired\n' | sudo tee -a $D
+          sudo systemctl daemon-reload; sudo systemctl restart codecast-disk-report.timer; sleep 13; sudo systemctl stop codecast-disk-report.timer
+          test "$(journalctl -u codecast-disk-report.service --no-pager -o cat | grep -c '^fired')" -ge 2
+          sudo rm -r /etc/systemd/system/codecast-disk-report.timer.d; sudo cp /tmp/keep.conf $D; sudo systemctl daemon-reload
+      - name: From inside the unit, files and local services are out of reach
+        run: |
+          cat > /tmp/probe.py <<'P'
+          import os, socket, sys
+          bad = []
+          print("user", os.getuid(), "nice", os.nice(0))
+          for p in ("/srv/convex/.env", "/var/log/syslog", "/run/docker.sock", "/root", "/home/runner"):
+              try:
+                  (os.listdir if os.path.isdir(p) else open)(p); bad.append(p)
+              except OSError as e: print(p, e.strerror)
+          for where in (("127.0.0.1", 18080), ("169.254.169.254", 80)):
+              try:
+                  socket.create_connection(where, 3); bad.append(where)
+              except OSError as e: print(where, e)
+          try:
+              open("/tmp/x", "w").close(); print("its own /tmp only")
+          except OSError as e: print("/tmp", e.strerror)
+          for p in ("/srv/x", "/usr/local/lib/codecast-disk-report/x", "/var/lib/x"):
+              try:
+                  open(p, "w"); bad.append("wrote " + p)
+              except OSError as e: print("write", p, e.strerror)
+          print("REACHED", bad); sys.exit(bool(bad))
+          P
+          sudo install -m 644 /tmp/probe.py /usr/local/lib/codecast-disk-report/probe.py
+          python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 1; curl -s -o /dev/null -w 'outside the unit: %{http_code}\n' http://127.0.0.1:18080/
+          D=/etc/systemd/system/codecast-disk-report.service.d/trial.conf
+          printf 'ExecStart=\nExecStart=/usr/bin/python3 -I -B /usr/local/lib/codecast-disk-report/probe.py\n' | sudo tee -a $D; sudo systemctl daemon-reload
+          sudo systemctl start codecast-disk-report.service && ok=1 || ok=0
+          journalctl -u codecast-disk-report.service --no-pager -o cat -n 25
+          sudo cp /tmp/keep.conf $D; sudo rm /usr/local/lib/codecast-disk-report/probe.py; sudo systemctl daemon-reload; test $ok = 1
+      - name: A run that hangs is ended after 30 seconds, and none follows it
+        run: |
+          D=/etc/systemd/system/codecast-disk-report.service.d/trial.conf
+          printf 'ExecStart=\nExecStart=/bin/sleep 300\n' | sudo tee -a $D; sudo systemctl daemon-reload
+          s=$SECONDS; if sudo systemctl start codecast-disk-report.service; then exit 1; fi; t=$((SECONDS - s)); echo "ended after $t s"; test $t -ge 28 -a $t -le 37
+          systemctl show codecast-disk-report.service -P Result; test "$(systemctl show codecast-disk-report.service -P NRestarts)" = 0
+          sudo cp /tmp/keep.conf $D; sudo systemctl daemon-reload
+      - name: An unreachable PostHog makes install take itself out
+        run: |
+          D=/etc/systemd/system/codecast-disk-report.service.d/trial.conf
+          echo 'Environment=DISK_REPORT_URL=https://nowhere.invalid/' | sudo tee -a $D
+          if sudo ./disk-report.sh install; then exit 1; fi
+          test ! -e /usr/local/lib/codecast-disk-report; test ! -e /etc/systemd/system/codecast-disk-report.timer
+          sudo cp /tmp/keep.conf $D
+      - name: Install again, remove twice, nothing is left
+        run: |
+          sudo ./disk-report.sh install; sudo ./disk-report.sh remove; sudo ./disk-report.sh remove
+          sudo rm -r /etc/systemd/system/codecast-disk-report.service.d; sudo systemctl daemon-reload
+          { ls /etc/systemd/system | sort; ls /usr/local/lib | sort; } | diff /tmp/before -
+          ! sudo find /etc /usr /var/lib /run /tmp /srv -xdev -name '*disk-report*' -print | grep .
+          ! getent passwd codecast-disk-report
+          ! systemctl list-units --all --no-legend | grep disk-report
