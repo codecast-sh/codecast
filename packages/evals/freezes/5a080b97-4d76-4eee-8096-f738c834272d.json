@@ -1,0 +1,26 @@
+{
+  "name": "session-narrative went-on-and-changed",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:went-on-and-changed"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "session-narrative:went-on-and-changed",
+    "title": "session-narrative went-on-and-changed"
+  },
+  "asOf": "2026-01-16T14:40:00.000Z",
+  "trigger": {
+    "type": "session-narrative"
+  },
+  "meta": {
+    "surface": "session-narrative",
+    "visibility": "public",
+    "snapshot": "fixtures/session-narrative/went-on-and-changed.json"
+  },
+  "judge": "someone who has forgotten this session could carry on from the overview alone: it says what the session is about, each thing a person asked for and how that changed, what was found and decided on the way and why, what came of it, and where it stands with what is left, and every statement is true of the session (take off heavily for a false or misleading one)",
+  "notes": null,
+  "tags": [],
+  "id": "5a080b97-4d76-4eee-8096-f738c834272d",
+  "createdAt": "2026-12-28T07:25:15.162Z"
+}

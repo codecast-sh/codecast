@@ -128,6 +128,17 @@ describe("session overview", () => {
     expect(prompts[1]).toContain("The mute button works.");
   });
 
+  test("a step's picture keeps its own message when the story goes on after it", async () => {
+    const s = await seed();
+    await s.add([{ role: "assistant", content: "It is live." }]);
+    overview = { ...OVERVIEW, steps: [{ ...OVERVIEW.steps[0], story: [{ text: "The button works.", n: 2 }, { text: "It is live.", n: 3 }] }] };
+    await s.touch(s.owner);
+    const step = (await s.settled()).narrative!.steps[0];
+    expect(step.image).toBe("https://example.com/a.png");
+    expect(step.pictured?.message_id).toBe(s.messages[1]);
+    expect(step.shown.message_id).not.toBe(s.messages[1]);
+  });
+
   test("an overview from before the story was told is written again at the next look, though nothing new was said", async () => {
     const s = await seed();
     await s.touch(s.owner);

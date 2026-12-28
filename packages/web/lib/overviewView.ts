@@ -18,6 +18,8 @@ export type NarrativeStep = {
   shown: MessageRef;
   end: "done" | "open" | "replaced";
   image?: string;
+  /** The picture's own message, when it is not `shown`. */
+  pictured?: MessageRef;
 };
 export type NarrativeRow = {
   status: "pending" | "ready" | "failed";

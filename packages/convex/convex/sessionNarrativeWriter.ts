@@ -162,9 +162,8 @@ export const write = internalAction({
           goal: written.about,
           steps: written.steps.map((s) => {
             const asked = shown.get(s.ask_n)!;
-            // The newest picture the story rests on.
-            const image = s.story.map((l) => shown.get(l.n)!).map((m) => ("image" in m ? m.image : undefined)).filter(Boolean).at(-1);
-            return { ask: s.ask, asked: { ...ref(s.ask_n), from: asked.from, ...(asked.by ? { by: asked.by } : {}) }, story: s.story.map(line), outcome: s.story.map((l) => l.text).join(" "), shown: ref(s.story.at(-1)?.n ?? s.ask_n), end: s.end, ...(image ? { image } : {}) };
+            const pictured = s.story.flatMap(({ n }) => { const m = shown.get(n)!; return "image" in m && m.image ? [{ image: m.image, pictured: ref(n) }] : []; }).at(-1);
+            return { ask: s.ask, asked: { ...ref(s.ask_n), from: asked.from, ...(asked.by ? { by: asked.by } : {}) }, story: s.story.map(line), outcome: s.story.map((l) => l.text).join(" "), shown: ref(s.story.at(-1)?.n ?? s.ask_n), end: s.end, ...pictured };
           }),
           left: written.left.map(line),
           headline: written.headline,

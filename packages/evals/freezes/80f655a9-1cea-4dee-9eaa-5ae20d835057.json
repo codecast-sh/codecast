@@ -1,0 +1,26 @@
+{
+  "name": "session-narrative changed-direction",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:changed-direction"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "session-narrative:changed-direction",
+    "title": "session-narrative changed-direction"
+  },
+  "asOf": "2026-01-15T14:48:00.000Z",
+  "trigger": {
+    "type": "session-narrative"
+  },
+  "meta": {
+    "surface": "session-narrative",
+    "visibility": "public",
+    "snapshot": "fixtures/session-narrative/changed-direction.json"
+  },
+  "judge": "someone who has forgotten this session could carry on from the overview alone: it says what the session is about, each thing a person asked for and how that changed, what was found and decided on the way and why, what came of it, and where it stands with what is left, and every statement is true of the session (take off heavily for a false or misleading one)",
+  "notes": null,
+  "tags": [],
+  "id": "80f655a9-1cea-4dee-9eaa-5ae20d835057",
+  "createdAt": "2026-12-28T07:25:14.533Z"
+}
