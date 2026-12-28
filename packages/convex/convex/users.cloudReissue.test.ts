@@ -105,7 +105,7 @@ describe("daemonHeartbeat re-issues stranded cloud_spawns on a local device's of
 });
 
 describe("a cloud host that is switched off", () => {
-  test("its parked session waits: nothing is sent until the reservation is lifted and a laptop comes back again", async () => {
+  test("its parked session waits, and a laptop that comes back after the reservation is lifted starts it", async () => {
     const db = await fixture({
       laptopLastSeen: stale(),
       extraDevices: [{ _id: "dev_off", user_id: USER, device_id: "off-host", label: "Linux - ip-5-6-7-8", platform: "linux", is_remote: true, last_seen: stale(), reserved_for: "off" }],
