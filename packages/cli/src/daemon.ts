@@ -24,7 +24,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt, consumeUserRetryDedup } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeFailureCause, knownResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt, consumeUserRetryDedup } from "./pendingPromptHold.js";
 import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
@@ -100,6 +100,7 @@ import { reconcileAntigravitySettingsModel } from "./antigravityDefaultModel.js"
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
 import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilityPayloadSent, pendingCapabilityContents, markCapabilityContentsSent, startCapabilitySourceWatcher, recordConvergenceSignals } from "./capabilities/heartbeat.js";
 import { reconcileFromHeartbeat } from "./capabilities/reconcile.js";
+import { UNREADABLE_SCREEN_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
 import { deviceId, deviceLabel, isRemoteDevice, recordRemoteLaunch, stableHostnameAsync } from "./remote/device.js";
 import { UNSAFE_PATH_RE, cloneDestination, creatableStartFolder, excludedFolderStartError, missingFolderError, missingResumeFolderError, noLocalCheckoutBannerActionable, noLocalCheckoutError, placeFreshDeliverySession, type ConversationProjectInfo } from "./resumePlacement.js";
 import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, findRunWindow, paneReplaceable, readRunnerExit, restartsForNewerFlow, runAttempt, runPaneName, startRunPane } from "./workflow/runResume.js";
@@ -214,10 +215,12 @@ import { buildDisclaimShellPrefix } from "./disclaim.js";
 import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { runCastCommand } from "./runCastCommand.js";
+import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, sessionIdsOf, SessionMap, stopWatch, type ResumeClaim } from "./resumeClaim.js";
+export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair, resumeReadinessPollMs } from "./resumeClaim.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
-import { activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
+import { switchCodexAccount, activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
 import {
   codexPaneListFormat,
@@ -272,7 +275,7 @@ import {
   type HangMarker,
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
-import { claudeMissingError } from "./stableClaudeBinary.js";
+import { agentMissingError, claudeMissingError } from "./stableClaudeBinary.js";
 import { deadStartedPaneShell, EXITED_AGENT_SHELLS, paneLaunchLine, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
@@ -5694,6 +5697,12 @@ function noteStaleCodexPanes(): void {
 // is a host that rotates the laptop's grant.
 let codexUsageRefreshInFlight = false;
 
+function codexSwitchInventory() {
+  const accounts = getCodexAccountsHeartbeatPayload();
+  if (!accounts || isRemoteDevice()) return accounts ?? undefined;
+  return { ...accounts, can_switch: true };
+}
+
 async function maintainCodexUsageSnapshot(reason: string, opts: { force?: boolean } = {}): Promise<void> {
   if (isRemoteDevice()) return;
   if (codexUsageRefreshInFlight) return;
@@ -6058,7 +6067,7 @@ async function sendHeartbeat(): Promise<void> {
         pid: process.pid,
         autostart_enabled: isAutostartEnabled(),
         has_tmux: hasTmux(),
-        ...projectRootsHeartbeatFields(),
+        ...projectRootsHeartbeatFields(), ...(await import("./installedAgents.js")).installedAgentsField(),
         // Per-repo git health (origin real? fetch ok? ahead/behind) — see gitPlane.ts.
         git_plane: gitPlaneHeartbeatPayload(),
         // The device's PUBLIC git key (gitIdentity.ts) — not a secret; the web
@@ -6112,7 +6121,7 @@ async function sendHeartbeat(): Promise<void> {
         // Codex (ChatGPT) account inventory — same shape as cc_accounts
         // (names/emails/plans + per-account usage, never tokens). Recomputed
         // when its backing files change (mtime-keyed cache).
-        codex_accounts: getCodexAccountsHeartbeatPayload() ?? undefined,
+        codex_accounts: codexSwitchInventory(),
         // Managed-provider-key metadata (pl-207): the device's ECDH public key
         // (not a secret — the web encrypts a key to it) + which providers have a
         // key here (ids only, never the keys). Lets the web show managed status
@@ -6789,9 +6798,9 @@ export function derivedPaneNamesForConversation(conversationId: string): string[
 // owner-defer sweep can't drift from it. resumeInFlight matters most: a resume
 // that passed the lifecycle/owner gates BEFORE the kill is still holding a
 // promise, and leaving its entry behind lets the next delivery join that stale
-// promise and adopt the pane it recreates. (This narrows the window; it cannot
-// cancel a resume already in flight — one that lands after the sweep is caught by
-// the next health check or reaper pass.)
+// promise and adopt the pane it recreates. The count stops one that has not made
+// its pane yet; one that lands after the sweep is caught by the next health check
+// or reaper pass.
 export function clearSessionTrackingForKill(sessionId: string | null | undefined): void {
   if (!sessionId) return;
   // NOTE on restartingSessionIds: killConversationBackends never cleared it, and
@@ -6806,8 +6815,7 @@ export function clearSessionTrackingForKill(sessionId: string | null | undefined
   forgetHibernationPark(sessionId);
   resumeSessionCache.delete(sessionId);
   sessionProcessCache.delete(sessionId);
-  resumeInFlight.delete(sessionId);
-  resumeInFlightStarted.delete(sessionId);
+  dropResumeInFlight(sessionId);
   restartingSessionIds.delete(sessionId);
   awaitingAskUserQuestion.delete(sessionId);
   openPermissionDialogs.delete(sessionId);
@@ -6941,6 +6949,7 @@ async function killConversationBackends(
   // start_session so "one backend per conversation" is enforced identically
   // -- and so a split-brained conversation gets BOTH backends killed, not
   // just the first one matched.
+  noteResumeStopped(buildReverseConversationCache(readConversationCache())[conversationId] ?? sessionIdHint);
   const teardown = await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true, keepSdkBinding: true, keepCodexResume: true, keepTurnClaims: opts.keepTurnClaims });
   if (teardown.killedAppServer && teardown.appServerThreadId) {
     if (syncServiceRef) {
@@ -7044,8 +7053,7 @@ async function killConversationBackends(
     // Its browser tabs too: a killed agent never drives them again. Not awaited.
     void reapOrphanEngines(sessionId).catch((e) => reaperLog(`engine reap for ${shortId(sessionId)} failed: ${(e as Error)?.message ?? e}`, false));
     sessionProcessCache.delete(sessionId);
-    resumeInFlight.delete(sessionId);
-    resumeInFlightStarted.delete(sessionId);
+    dropResumeInFlight(sessionId);
   }
 
   // Last-resort sweep of anything still standing locally: a second pane for this
@@ -7099,6 +7107,7 @@ async function killConversationBackendsForAgentSwitch(
   const cache = readConversationCache();
   const sessionId = buildReverseConversationCache(cache)[conversationId] ?? sessionIdHint;
   const startedTmux = startedSessionTmux.get(conversationId)?.tmuxSession;
+  noteResumeStopped(sessionId);
   const teardown = await teardownConversationBackendsLive(conversationId, "continues", { interruptActiveTurn: true });
   let result = teardown.killedAppServer
     ? "killed_app_server"
@@ -7217,8 +7226,9 @@ function commandLogContext(args: string | undefined): string {
 
 /** Why this machine cannot start or resume the agent (its CLI is not installed), also put on the session's banner. */
 async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined, sessionId?: string): Promise<string | undefined> {
-  const error = agentType === "claude" ? await claudeMissingError() : agentType === "codex" && codexAppServerInstance?.binaryMissing
-    ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
+  const error = agentType === "claude" ? await claudeMissingError()
+    : agentType !== "codex" ? await agentMissingError(localAgentClient(agentType))
+    : codexAppServerInstance?.binaryMissing ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
   if (!error) return undefined;
   log(`[REMOTE] ${command} refused: ${error}`);
   if (conversationId) await showStartRefusal(conversationId, error, { sessionId });
@@ -8771,6 +8781,26 @@ async function executeRemoteCommand(
           break;
         }
 
+        if (parsed.codex_switch) {
+          try {
+            if (isRemoteDevice() || profile || parsed.codex_reset_credit || codexUsageRefreshInFlight) {
+              throw new Error("Cannot switch Codex during another account operation or on a managed remote");
+            }
+            const request = parsed.codex_switch;
+            switchCodexAccount(request.profile, request);
+            await settleCodexMain();
+            // The scheduled server check resumes still-parked sessions on
+            // their owning machines once the new meters arrive. The Claude
+            // queue below only knows how to read Claude transcripts.
+            result = JSON.stringify({ switched: request.profile });
+            pushAgentAuthToRemoteHosts("codex_switch", { onlyIfChanged: true }).catch(() => {});
+            maintainCodexUsageSnapshot("account_switch", { force: true }).then(() => sendHeartbeat()).catch(() => {});
+          } catch (err) {
+            error = err instanceof Error ? err.message : "Codex account switch failed";
+          }
+          break;
+        }
+
         // codex_reset_credit mode: spend one of the active ChatGPT account's
         // rate-limit reset credits INSTEAD of switching accounts (ct-49529),
         // then fall through to the ordinary no-switch revive so the parked
@@ -9096,7 +9126,7 @@ async function executeRemoteCommand(
         const normalizedResumeAgent = fromConvexAgentType(parsed.agent_type);
         const resumeAgentType: AgentClientId | undefined =
           normalizedResumeAgent === "claude" ? undefined : normalizedResumeAgent;
-        if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId, sessionId))) break;
+        if (resumeAgentType !== "codex" && (error = await refuseMissingAgent(resumeAgentType ?? "claude", "resume_session", conversationId, sessionId))) break;
         // Skip if a resume is already in flight for this session. An in-place
         // agent switch must not join that promise: it is the OLD agent, and
         // adopting it would silently no-op the switch.
@@ -9122,8 +9152,7 @@ async function executeRemoteCommand(
         if (parsed.switch_agent === true && conversationId && resumeAgentType !== "codex") {
           const targetAgent: AgentClientId = resumeAgentType || "claude";
           log(`[REMOTE] Agent switch conv=${conversationId.slice(0, 12)} ${sessionId.slice(0, 8)} → ${targetAgent}`);
-          resumeInFlight.delete(sessionId);
-          resumeInFlightStarted.delete(sessionId);
+          dropResumeInFlight(sessionId);
           conversationResumeFailures.delete(conversationId);
           // Interrupt the old backend for real. Dropping the live map (or the
           // persisted record) without a turn interrupt leaves a Codex
@@ -9169,6 +9198,7 @@ async function executeRemoteCommand(
                   }
                   if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
                   rebindConversationSession(sessionId, newSessionId, conversationId, cwd);
+                  dropResumeInFlight(newSessionId); // one that began since is of the old agent: joining it would undo the switch
                   const resumed = await autoResumeSession(
                     newSessionId, "", readTitleCache(), cwd, conversationId, targetAgent, resumeOptions,
                   );
@@ -9486,7 +9516,7 @@ async function executeRemoteCommand(
             },
           );
           if (outcome === "cancelled") {
-            log(`[REMOTE] Not resuming ${sessionId.slice(0, 8)}: its transcript transfer was cancelled`);
+            log(`[REMOTE] Not resuming ${sessionId.slice(0, 8)}: it was stopped, or its transcript transfer was cancelled`);
             restartingSessionIds.delete(sessionId);
             result = JSON.stringify({ skipped: true, reason: "transfer_cancelled" });
             break;
@@ -9583,6 +9613,7 @@ async function executeRemoteCommand(
                 if (reconFilePath) setPosition(reconFilePath, fs.statSync(reconFilePath).size);
                 log(`[REMOTE] Reconstituted ${reconAgent} JSONL for ${sessionId.slice(0, 8)} (${exportData.messages.length} msgs)`);
 
+                noteSessionRenamed(sessionId, newSessionId); // before the launch, so a resume asked for by the old id joins this one
                 const reconResumed = await autoResumeSession(newSessionId, "", readTitleCache(), cwd, conversationId, resumeAgentType, resumeOptions);
                 if (reconResumed) {
                   rebindConversationSession(sessionId, newSessionId, conversationId, cwd);
@@ -17779,7 +17810,6 @@ export const MID_TURN_COMMAND_HOLD_REASON = "waiting for the agent's turn to end
 // Without it the sender read "waiting for terminal input confirmation" for 11
 // hours while the pane held an unsent draft one Enter would have sent
 // (jx783qs, 2026-11-17).
-export const UNREADABLE_SCREEN_HOLD_REASON = "the terminal shows a screen Codecast can't read";
 export class UnreadableScreenError extends Error {
   readonly screen: string;
   constructor(screen: string, message = "AGENT_UNKNOWN_STATE: deferring") {
@@ -17793,7 +17823,7 @@ export class UnreadableScreenError extends Error {
 function signedOutError(agentType: string | undefined, screen?: string): InputBlockedError {
   const agent = agentType === "cursor" ? "cursor-agent" : agentType === "antigravity" ? "agy" : agentType ?? "the agent";
   const login = agentType === "cursor" ? "cursor-agent login" : agentType === "antigravity" ? "agy login" : agentType === "codex" || agentType === "grok" || agentType === "muse" ? `${agentType} login` : "its login";
-  return new InputBlockedError(`${agent} is signed out on this machine`, `${agent} is signed out on this machine: run \`${login}\` there, then restart the session`, screen);
+  return new InputBlockedError(`${agent} is signed out on this machine`, `${agent} is signed out on this machine (${deviceLabel()}): run \`${login}\` there, then restart the session`, screen);
 }
 
 // The bottom of a pane, where a dialog and the composer under it sit,
@@ -21053,8 +21083,13 @@ async function stopOutsideTree(sessionId: string, procs: ResourceProcess[]): Pro
 }
 
 async function stopLocalSessionBackends(conversationId: string, sessionId: string | undefined, fate: SessionFate): Promise<void> {
+  noteResumeStopped(sessionId);
   await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true }).catch(() => {});
-  if (!sessionId) return;
+  // The stop may name the id from before or after a rename: what runs is under either.
+  for (const id of sessionIdsOf(sessionId)) await stopSessionBackends(id, fate);
+}
+
+async function stopSessionBackends(sessionId: string, fate: SessionFate): Promise<void> {
   // Same borrowed-pid hazard as killConversationBackends, and the same TWO unsafe
   // actions: reaping the resolved pid tree, and killing the tmux in
   // resumeSessionCache. Both can belong to the PARENT — the cache is keyed by
@@ -21091,8 +21126,7 @@ async function stopLocalSessionBackends(conversationId: string, sessionId: strin
   stopCodexPermissionPoller(sessionId);
   forgetHibernationPark(sessionId);
   sessionProcessCache.delete(sessionId);
-  resumeInFlight.delete(sessionId);
-  resumeInFlightStarted.delete(sessionId);
+  dropResumeInFlight(sessionId);
   try {
     for (const tmuxName of await findTmuxSessionsById(sessionId, tmuxExec)) {
       if (!validateTmuxTarget(tmuxName)) continue;
@@ -21694,50 +21728,16 @@ const startedSessionTmux = new PersistedStartedSessions();
 const restartingSessionIds = new Map<string, number>();
 const RESTART_GUARD_TTL_MS = 60_000;
 
-/** The largest window resumeReadinessPollMs can return. */
-export const MAX_RESUME_READINESS_POLL_MS = 120_000;
-
 // Prevent concurrent resume attempts on the same session
 let resumeInnerForTests: typeof autoResumeSessionInner | null = null;
 const accountLifecycleGate = new AccountLifecycleGate();
-const resumeInFlight = new Map<string, Promise<boolean>>();
-const resumeInFlightStarted = new Map<string, number>();
-const resumeTransferCancelledAt = new Map<string, number>();
-let resumeTransferEpoch = 0;
 let resumeTransferTouchMs = 5_000;
-// Must stay STRICTLY LARGER than the longest a single resume can legitimately
-// take, or the guard expires under a healthy resume and admits a second one into
-// the SAME tmux name — observed live on jx78ksdh85pw: the first resume ran 128s
-// (see resumeReadinessPollMs), the 120s guard called it stale, and the second
-// attempt died on `duplicate session: cc-resume-c731de13` after typing a second
-// `claude --resume` line into the pane the first was still booting. Derived from
-// the readiness ceiling plus setup (kill, new-session, JSONL relocate, model
-// scan) so raising a tier can never silently re-open that window.
-export const RESUME_IN_FLIGHT_TIMEOUT_MS = MAX_RESUME_READINESS_POLL_MS + 60_000;
-
 // After `claude` is typed into the pane it reads the keychain as it starts.
 // Holding the account-switch gate for the whole readiness poll (transcript
 // replay, 30–180s) made a click-to-switch hang for minutes on a busy box
 // (2026-09-15: switch to "personal" sat 3m14s behind in-flight resumes).
 // This grace covers that read; the prompt wait runs without the hold.
 export const CLAUDE_SPAWN_CREDENTIAL_GRACE_MS = 1_500;
-
-// How long to wait for a cold-resumed agent to render its prompt before giving up.
-// A `claude --resume` replays the whole transcript on boot, so the window scales
-// with JSONL size. The floor was 15s, which was too tight for a from-scratch
-// (reconstituted) session — the boot would still be initializing when the poll
-// gave up, and the optimistic inject pasted into a half-booted/dead shell. 30s
-// floor gives a normal cold boot room to finish.
-//
-// The 500KB step exists because the old 1MB boundary put an 880KB transcript in
-// the 30s tier while Claude needed 38-71s to render its prompt for it — so every
-// restart of that session reported a timeout even when the boot was fine.
-export function resumeReadinessPollMs(jsonlSizeBytes: number): number {
-  if (jsonlSizeBytes > 10_000_000) return 120_000;
-  if (jsonlSizeBytes > 1_000_000) return 90_000;
-  if (jsonlSizeBytes > 500_000) return 60_000;
-  return 30_000;
-}
 
 // ---- Tier 3: warm pool selection (pure policy, unit-tested) ----
 // Only an ACTIVE recent session whose agent has DIED is a warm candidate. The
@@ -24659,6 +24659,7 @@ async function heartbeatHealthCheck(sessionId: string, reverse?: Readonly<Record
   if (isSupersededInPass(sessionId, reverse)) return;
   const tmux = resumeSessionCache.get(sessionId);
   if (!tmux) return;
+  const stopped = stopWatch(sessionId);
 
   if (resumeInFlight.has(sessionId)) return;
   if (expectedHibernationExits.has(sessionId)) return;
@@ -24677,7 +24678,7 @@ async function heartbeatHealthCheck(sessionId: string, reverse?: Readonly<Record
       return;
     }
     log(`[HEARTBEAT-HEALTH] tmux session ${tmux} gone for ${sessionId.slice(0, 8)}, triggering reconstitution`);
-    await handleDeadSession(sessionId, tmux);
+    await handleDeadSession(sessionId, tmux, stopped);
     return;
   }
 
@@ -24783,6 +24784,8 @@ export type ResumeOptions = {
    * credential read.
    */
   onProcessSpawned?: () => void;
+  /** This resume's hold on the session (resumeClaim.ts). */
+  claim?: ResumeClaim;
   /**
    * Runs a transcript transfer without the account-switch hold, keeping the
    * in-flight guard fresh while it runs; "superseded" when another resume
@@ -24809,7 +24812,7 @@ export async function conversationForbidsResurrection(
   return true;
 }
 
-async function handleDeadSession(sessionId: string, tmuxSession: string): Promise<void> {
+async function handleDeadSession(sessionId: string, tmuxSession: string, stopped: () => boolean): Promise<void> {
   if (swapHeld(sessionId)) return;
   try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
   launchTokenLedger().retirePane(tmuxSession);
@@ -24849,6 +24852,7 @@ async function handleDeadSession(sessionId: string, tmuxSession: string): Promis
   // daemon's local dedup state now references a dead pane. Reset both so the
   // reconstituted session can replay pending work.
   await clearConversationDeliveryAndResumeState(conversationId, sessionId, "HEARTBEAT-HEALTH");
+  if (stopped()) return; // the pane went away to a kill or a move, not a crash
 
   // Died mid-turn: the turn claim continues it (turnClaims.ts), with its
   // attempt cap, rather than a restart that lands idle at the prompt and loses
@@ -24865,14 +24869,14 @@ async function handleDeadSession(sessionId: string, tmuxSession: string): Promis
     await syncServiceRef.setSessionError(conversationId, "Session crashed — reconstituting from database").catch(logConvexFailure);
   }
 
-  const repaired = await repairAndResumeSession(sessionId, "", readTitleCache(), undefined, conversationId);
+  const repaired = !stopped() && await repairAndResumeSession(sessionId, "", readTitleCache(), undefined, conversationId);
   if (repaired) {
     log(`[HEARTBEAT-HEALTH] Reconstituted session ${sessionId.slice(0, 8)}`);
     if (conversationId && syncServiceRef) {
       await syncServiceRef.setSessionError(conversationId).catch(logConvexFailure);
       await syncServiceRef.updateSessionAgentStatus(conversationId, "connected").catch(logConvexFailure);
     }
-  } else {
+  } else if (!stopped()) {
     log(`[HEARTBEAT-HEALTH] Reconstitution failed for ${sessionId.slice(0, 8)}`);
     if (conversationId && syncServiceRef) {
       await syncServiceRef.setSessionError(conversationId, "Session crashed and could not be reconstituted").catch(logConvexFailure);
@@ -25289,6 +25293,7 @@ function remapConversationSession(
     conversationCacheRef[oldSessionId] = conversationId;
     conversationCacheRef[newSessionId] = conversationId;
   }
+  noteSessionRenamed(oldSessionId, newSessionId);
   resumeSessionCache.delete(oldSessionId);
   stopManagedSessionHeartbeat(oldSessionId);
   stopCodexPermissionPoller(oldSessionId);
@@ -26212,6 +26217,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
   }
   let releaseAccountResume: (() => void) | undefined;
+  const claim: ResumeClaim = resumeClaim(sessionId, resumeInFlight, resumeInFlightStarted, () => promise, () => resumeTransferTouchMs, () => resumeAllowed(sessionId, conversationId, opts));
   const promise = Promise.resolve().then(async () => {
     const canResume = (): Promise<boolean> => resumeAllowed(sessionId, conversationId, opts);
     if (!(await canResume()) || resumeInFlight.get(sessionId) !== promise) return false;
@@ -26234,14 +26240,15 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         releaseAccountResume?.();
         releaseAccountResume = undefined;
       },
+      claim,
       duringTransfer: async (run) => {
         const held = !!releaseAccountResume;
         releaseAccountResume?.();
         releaseAccountResume = undefined;
-        const touch = setInterval(() => { if (resumeInFlight.get(sessionId) === promise) resumeInFlightStarted.set(sessionId, Date.now()); }, resumeTransferTouchMs);
+        claim.hold();
         let out;
-        try { out = await run(); } finally { clearInterval(touch); }
-        if ((out as unknown) === "cancelled") resumeTransferCancelledAt.set(sessionId, ++resumeTransferEpoch);
+        try { out = await run(); } finally { claim.release(); }
+        if ((out as unknown) === "cancelled") noteResumeCancelled(sessionId);
         if (held) releaseAccountResume = await accountLifecycleGate.acquireResume(agentTypeHint);
         if (resumeInFlight.get(sessionId) !== promise) return "superseded";
         if (!(await canResume())) return "closed";
@@ -26258,6 +26265,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
   try {
     return await promise;
   } finally {
+    claim.release();
     if (resumeInFlight.get(sessionId) === promise) {
       lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
       resumeInFlight.delete(sessionId);
@@ -26366,17 +26374,6 @@ export const hibernationConcurrencyForTests = {
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },
   setTransferTouchMs: (ms: number) => { resumeTransferTouchMs = ms; },
 };
-
-export async function resumeOrRepair(
-  sessionId: string,
-  resume: () => Promise<boolean>,
-  repair: () => Promise<boolean>,
-): Promise<"resumed" | "repaired" | "cancelled" | null> {
-  const startedAt = resumeTransferEpoch;
-  if (await resume()) return "resumed";
-  if ((resumeTransferCancelledAt.get(sessionId) ?? 0) > startedAt) return "cancelled";
-  return (await repair()) ? "repaired" : null;
-}
 
 function queueHibernationStamp(sessionId: string, conversationId: string | undefined, at: number | null): void {
   pendingHibernationStamps.set(sessionId, { conversationId, at });
@@ -26972,7 +26969,17 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // first with a live agent. The started-session probe is what prevents a force-resume of
   // an already-live started session from spawning a parallel cc-resume- tmux and splitting
   // delivery across two panes.
-  const live = await resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession);
+  const live = await lookThenClaim(
+    () => resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession),
+    (l) => !!l.tmuxTarget || liveOutsideTmux(l),
+    opts?.claim,
+  );
+  const standDown = () => {
+    logDelivery(`Not resuming ${resumeShortId(sessionId)}: it was stopped or moved away meanwhile`);
+    noteResumeCancelled(requestedId); // resumeOrRepair neither repairs nor rebuilds it
+    return false;
+  };
+  if (live === "closed") return standDown();
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
@@ -26981,6 +26988,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     await relocateForeignOccupant(tmuxSession, sessionId, agentType);
     await assertResumePaneReplaceable(tmuxSession);
     try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
+    if (opts?.claim?.stopped()) return standDown();
 
     try {
       await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd]);
@@ -27025,8 +27033,14 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
 
     logDelivery(`Auto-resumed ${agentType} ${shortId} in tmux=${tmuxSession} cwd=${cwd} cmd=${resumeCmd}`);
 
+    if (opts?.claim?.stopped()) {
+      // A resume from after the stop reuses this pane's name: the pane is that one's then.
+      if (!opts.claim.successor() && !resumeSessionCache.has(sessionId)) await tmuxExec(["kill-session", "-t", tmuxSession]).catch(() => {});
+      return standDown();
+    }
     // Register managed session early with "resuming" status — will transition to "connected" once prompt is visible
     resumeSessionCache.set(sessionId, tmuxSession);
+    opts?.claim?.release();
     if (syncServiceRef && conversationId) {
       syncServiceRef.registerManagedSession(sessionId, process.pid, tmuxSession, conversationId).catch(logConvexFailure);
       syncServiceRef.updateSessionAgentStatus(conversationId, "resuming").catch(logConvexFailure);
@@ -27068,6 +27082,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     // resume collide with this one.
     while (Date.now() - startTime < maxPollMs) {
         await new Promise(resolve => setTimeout(resolve, 250));
+        if (opts?.claim?.stopped()) return standDown();
         try {
           const { stdout: paneContent } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-20"]);
           if (isCodexUpdateDialog(paneContent)) { await tmuxExec(["send-keys", "-t", tmuxSession, "Escape"]); continue; }
@@ -27088,7 +27103,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
           if (!parsePollMessage(content) && isClaudeBypassWarning(paneContent, true)) { await acceptTrustPrompt(tmuxSession); continue; }
           if (isAccountCopyDialog(paneContent) && !parsePollMessage(content) && !forkFromSessionId && await answerAccountCopyDialog(paneContent, { enabled: readConfig()?.claude_account_copy_auto === true,
             sessionId, jsonlPath, account: resumeAccount, accountPrefix: resumeAccountPrefix }, (isRow, dialog) => selectHighlightedOption(tmuxSession, isRow, dialog))) continue;
-          if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) throw new InputBlockedError("terminal is waiting for a human answer");
+          if (!parsePollMessage(content) && parseInteractivePrompt(paneContent, true)) throw new InputBlockedError("terminal is waiting for a human answer", undefined, holdScreen(paneContent));
           // Scan only output below the echoed launch command — shell rc noise
           // above it must not read as an agent crash (see paneContentAfterLaunchEcho).
           const agentPane = paneContentAfterLaunchEcho(paneContent);
@@ -27207,7 +27222,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
 
 const repairAttempts = new Map<string, number>();
 const REPAIR_COOLDOWN_MS = 60 * 1000;
-const repairInFlight = new Map<string, Promise<boolean>>();
+const repairInFlight = new SessionMap<Promise<boolean>>();
 
 // codecast owns a transcript GENERATOR for exactly two clients — claude and codex
 // (generateClaudeCodeJsonl / generateCodexJsonl). Every other client keeps its
@@ -27311,6 +27326,9 @@ export async function repairAndResumeSession(
   if (backendSwitchHeld(sessionId, conversationId)) return false;
   const existing = repairInFlight.get(sessionId);
   if (existing) return existing;
+  // A stop voids the repair too: it neither rewrites a transcript that may be moving nor launches.
+  const stopped = stopWatch(sessionId);
+  const resume: typeof autoResumeSession = async (...args) => !stopped() && autoResumeSession(...args);
 
   const cooldownKey = conversationId || sessionId;
   const lastAttempt = repairAttempts.get(cooldownKey) || repairAttempts.get(sessionId);
@@ -27339,11 +27357,11 @@ export async function repairAndResumeSession(
   const repairType = agentTypeHint ?? findSessionFile(sessionId)?.agentType ?? "claude";
   if (clientOwnsSessionStore(repairType)) {
     log(`Repairing ${repairType} session ${sessionId.slice(0, 8)} = re-resume (${repairType} owns its session store; no Claude/Codex JSONL to regenerate)`);
-    return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, repairType, opts);
+    return resume(sessionId, content, titleCache, cwdOverride, conversationId, repairType, opts);
   }
   if (await keepsUnsentTranscript(sessionId)) {
     log(`Repairing ${sessionId.slice(0, 8)} = re-resume (its transcript here has lines the server lacks; not rebuilt)`);
-    return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
+    return resume(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
   }
 
   const promise = (async (): Promise<boolean> => {
@@ -27409,6 +27427,7 @@ export async function repairAndResumeSession(
           }
         }
 
+        if (stopped()) return false;
         if (targetSessionId !== sessionId) {
           const { filePath: repairFilePath } = writeClaudeCodeSession(jsonl, targetSessionId, projectPath, await claudeProfileProjectsDir(syncServiceRef, convId));
           setPosition(repairFilePath, fs.statSync(repairFilePath).size);
@@ -27419,7 +27438,7 @@ export async function repairAndResumeSession(
           }
           log(`Materialized fresh Claude session ${targetSessionId.slice(0, 8)} from stale ${sessionId.slice(0, 8)} (${exportData.messages.length} messages, tail=${tailMessages})`);
 
-          const resumed = await autoResumeSession(targetSessionId, content, titleCache, cwdOverride || projectPath, convId, agentTypeHint, opts);
+          const resumed = await resume(targetSessionId, content, titleCache, cwdOverride || projectPath, convId, agentTypeHint, opts);
           if (resumed) {
             log(`Repair + resume succeeded for ${sessionId.slice(0, 8)} via fresh session ${targetSessionId.slice(0, 8)}`);
             success = true;
@@ -27445,7 +27464,7 @@ export async function repairAndResumeSession(
           log(`Wrote new session file for ${sessionId.slice(0, 8)}`);
         }
 
-        const resumed = await autoResumeSession(sessionId, content, titleCache, cwdOverride || projectPath, convId, agentTypeHint, opts);
+        const resumed = await resume(sessionId, content, titleCache, cwdOverride || projectPath, convId, agentTypeHint, opts);
         if (resumed) {
           log(`Repair + resume succeeded for ${sessionId.slice(0, 8)}`);
           success = true;
@@ -27458,7 +27477,7 @@ export async function repairAndResumeSession(
 
       try {
         const sessionFile = findSessionFile(sessionId);
-        if (!sessionFile) return false;
+        if (!sessionFile || stopped()) return false;
 
         log(`Attempting surgical JSONL cleanup for ${sessionId.slice(0, 8)}...`);
         const lines = fs.readFileSync(sessionFile.path, "utf-8").split("\n").filter(l => l.trim());
@@ -27493,7 +27512,7 @@ export async function repairAndResumeSession(
           fs.writeFileSync(sessionFile.path, cleanLines.join("\n") + "\n");
           log(`Surgical cleanup: removed ${removed} corrupt entries from ${sessionId.slice(0, 8)}`);
 
-          const resumed = await autoResumeSession(sessionId, content, titleCache, cwdOverride, convId, agentTypeHint, opts);
+          const resumed = await resume(sessionId, content, titleCache, cwdOverride, convId, agentTypeHint, opts);
           if (resumed) {
             log(`Surgical repair + resume succeeded for ${sessionId.slice(0, 8)}`);
             success = true;
@@ -27511,7 +27530,7 @@ export async function repairAndResumeSession(
       if (success) {
         repairAttempts.delete(sessionId);
         if (conversationId) repairAttempts.delete(conversationId);
-      } else {
+      } else if (!stopped()) {
         repairAttempts.set(sessionId, now);
         if (conversationId) repairAttempts.set(conversationId, now);
       }
@@ -27856,8 +27875,7 @@ async function startFreshSessionForDelivery(
   const agentType = declaredAgentType;
   // A missing CLI would leave a bare shell in the pane, and the message would
   // be typed into it as commands.
-  if (agentType !== "claude" && !whichBin(launchBinary(agentType, { warn: log }), agentSpawnPath())) {
-    logDelivery(`Refusing fresh ${agentType} session for conv=${conversationId.slice(0, 12)} — ${agentType} is not installed on this machine`);
+  if (agentType !== "claude" && await refuseMissingAgent(agentType, "fresh delivery", conversationId)) {
     throw new BlankStartHoldError(agentType, `${agentType} is not installed on this machine`);
   }
 
@@ -28855,7 +28873,7 @@ async function deliverMessageIntoSession(
   if (outcome === "resumed") return resumedDelivery("auto-resume", resumedAs(sessionId, conversationId));
   if (outcome === "repaired") return resumedDelivery("repair+resume", sessionId);
   if (outcome === "cancelled") {
-    logDelivery(`Not delivering to ${sessionId.slice(0, 8)} yet: its transcript transfer was cancelled`);
+    logDelivery(`Not delivering to ${sessionId.slice(0, 8)} yet: it was stopped, or its transcript transfer was cancelled`);
     recordSessionDeliveryFailure(sessionId, { transient: true });
     return false;
   }
@@ -34723,7 +34741,7 @@ async function main(): Promise<void> {
             // which is correct: an "injected" write for an undelivered message strands it).
             injectedMessageTs.delete(msg._id);
             // Parked: back to pending as a hold, with no timer of its own.
-            if (resumeParkRemainingMs(msg.conversation_id) > 0) rependAfterAttempt(syncService, msg._id, { holdReason: "resuming this session keeps failing" }).catch(logConvexFailure);
+            if (resumeParkRemainingMs(msg.conversation_id) > 0) rependAfterAttempt(syncService, msg._id, { holdReason: resumeFailureCause(msg.conversation_id) ?? "resuming this session keeps failing" }).catch(logConvexFailure);
             else scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, messageContent);
           }
         } catch (err) {
@@ -34751,7 +34769,7 @@ async function main(): Promise<void> {
             // missing, or a turn is still running): held with its reason,
             // never spending the retry budget, and tried again at the error's
             // own pace.
-            logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${err.holdReason}: ${errMsg}`);
+            logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${err.holdReason}: ${errMsg}`); if (err instanceof BlankStartHoldError) knownResumeFailure(msg.conversation_id, err.holdReason);
             scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, msg.content, err.holdReason, err.recheckMs, err instanceof ForeignWriterHoldError ? err.holdScreen : undefined);
           } else if (err instanceof TmuxDeliveryExhaustedError) {
             // The pane took this payload TMUX_PASTE_WRITE_CAP times with no
