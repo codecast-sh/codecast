@@ -591,8 +591,7 @@ function markSynced(localRoot: string, host: RemoteHost, remotePath: string, com
   gitSafe(localRoot, ["update-ref", syncedRef(host, remotePath), commit]);
 }
 
-/** Ref the remote parks its snapshot on for us to fetch. Per-branch so two
- * sessions coming back from the same remote can't tread on each other. */
+/** Ref the remote parks its snapshot on for us to fetch. Per-branch so two sessions coming back from it can't tread on each other. */
 function remoteBackRef(branch: string): string {
   return `refs/codecast/back/${branch}`;
 }
@@ -643,6 +642,7 @@ export async function gitPullWorktree(
   const synced = gitSafe(localCwd, ["rev-parse", "--verify", "-q", `${syncedRef(host, remotePath)}^{commit}`]);
   const applied = await applySnapshotFastForward(localCwd, ref, { start: synced.ok && synced.out ? synced.out : start, skip });
   if (!applied.ok) return { ff: false, reason: applied.reason };
+  if (applied.kept.length) console.error(`  changed on the host, kept as they are here: ${applied.kept.join(", ")}`);
   markSynced(localCwd, host, remotePath, git(localCwd, ["rev-parse", ref]));
   return { ff: true, appliedWork: applied.appliedWork, conflicts: applied.conflicts };
 }

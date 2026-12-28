@@ -405,6 +405,47 @@ describe("a move there and back", () => {
     expect([read(there, ENV), git(there, "status", "--porcelain")]).toEqual(["public v2\n", ""]);
   });
 
+  const home = async (start: string) => {
+    write(there, "work.txt", "edited there\n");
+    git(there, "commit", "-qam", "host work", "--allow-empty");
+    const said: string[] = [];
+    const error = console.error;
+    console.error = (m: string) => { said.push(m); };
+    try { return { ...(await gitPullWorktree(host, cwd, there, start)), said: said.join("\n") }; } finally { console.error = error; }
+  };
+  for (const [name, there_, here_, after, named] of [
+    ["taken out of git there, edited here", "untrack", "edit", "mine\n", true],
+    ["deleted there, edited here", "delete", "edit", "mine\n", true],
+    ["deleted on both sides", "delete", "delete", null, false],
+    ["taken out of git there, untouched here", "untrack", "nothing", null, false],
+    ["edited there, deleted here", "edit", "delete", null, true],
+    ["the same edit on both sides", "edit", "same", "theirs\n", false],
+  ] as const) {
+    for (const when of ["before", "after"] as const) {
+      test(`a host commit comes home whole with a held file ${name}, ${when} the move`, async () => {
+        const act = () => {
+          if (here_ === "delete") fs.rmSync(path.join(cwd, ENV));
+          else if (here_ !== "nothing") write(cwd, ENV, here_ === "edit" ? "mine\n" : "theirs\n");
+        };
+        if (when === "before") act();
+        const { head } = await gitPushWorktree(host, cwd, there);
+        if (when === "after") act();
+        if (there_ === "edit") write(there, ENV, "theirs\n");
+        else git(there, "rm", "-q", ...(there_ === "untrack" ? ["--cached"] : []), ENV);
+        if (there_ === "untrack") write(there, ".gitignore", ".env\n.env.production\n");
+        const r = await home(head);
+        expect(r).toMatchObject({ ff: true, conflicts: [] });
+        expect(read(cwd, "work.txt")).toBe("edited there\n");
+        expect(fs.existsSync(path.join(cwd, ENV)) ? read(cwd, ENV) : null).toBe(after);
+        expect(r.said.includes(`kept as they are here: ${ENV}`)).toBe(named);
+        // The next one has nothing left to say about it.
+        write(there, "plain.txt", "again\n");
+        expect((await home(head)).said).not.toContain("kept as they are here");
+        expect(read(cwd, "plain.txt")).toBe("again\n");
+      });
+    }
+  }
+
   test("a name with a line break keeps the host checkout", async () => {
     for (const at of [cwd, there]) write(at, "a\nb.pem", "both\n");
     write(there, "work.txt", "edited there\n");

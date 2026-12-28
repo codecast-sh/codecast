@@ -120,7 +120,8 @@ export interface HeldFile { path: string; now: string; mode: string }
 /** One that differs between two commits. */
 interface HeldChange extends HeldFile { was: string; wasMode: string }
 
-async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChange[]> {
+/** The held files that differ between two commits. */
+export async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChange[]> {
   if (a === b) return [];
   const raw = (await git(cwd, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", a, b, "--"])).split("\0");
   const id = (sha: string) => (/^0+$/.test(sha) ? "-" : sha);

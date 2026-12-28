@@ -48,7 +48,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { runWipPush } from "./wipPush.js";
 import { remoteReaders } from "./remoteReaders.js";
-import { heldSpecs, treeWithHeldOf } from "./snapshotFiles.js";
+import { blobHere, heldBetween, heldSpecs, treeWithHeldOf } from "./snapshotFiles.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -615,7 +615,8 @@ export function remoteSnapshotScript(opts: { cwd: string; ref: string; exclude?:
 }
 
 export type ApplyResult =
-  | { ok: true; base: string; branch?: string; appliedWork: boolean; conflicts: string[] }
+  /** `kept`: held files the host's commits changed and this folder keeps as it has them. */
+  | { ok: true; base: string; branch?: string; appliedWork: boolean; conflicts: string[]; kept: string[] }
   | { ok: false; reason: string };
 
 export const isWipSnapshotMessage = (message: string) => message.startsWith(WIP_SNAPSHOT_SUBJECT) && parseSnapshotTrailer(message, BRANCH_TRAILER) !== null;
@@ -639,7 +640,8 @@ export const isWipSnapshotMessage = (message: string) => message.startsWith(WIP_
  *    now. Overlapping edits are left as conflict markers and named in
  *    `conflicts`; nothing is reset, and the branch never lands on a wip snapshot.
  *  - A held file (snapshotFiles.ts) changes only as the host's commits change
- *    it: one that only `start` holds is not a file the host deleted.
+ *    it: one that only `start` holds is not a file the host deleted. One that
+ *    either side deleted and the other changed stays as it is here (`kept`).
  */
 export async function applySnapshotFastForward(
   cwd: string,
@@ -687,6 +689,20 @@ export async function applySnapshotFastForward(
     settled.push(rel);
     if ((await gitTry(cwd, ["hash-object", "--", rel])) !== (await gitTry(cwd, ["rev-parse", `${snap}:${rel}`]))) differing.push(rel);
   }
+  // An edit or a deletion of a held file here never went to the host, so its commits do not start from it: a patch
+  // that deletes the file, or edits one that is gone, would be refused whole.
+  const kept: string[] = [];
+  try {
+    for (const c of await heldBetween(cwd, from, snap)) {
+      if (settled.includes(c.path) || c.was === "-") continue;
+      const st = fs.lstatSync(path.join(cwd, c.path), { throwIfNoEntry: false });
+      const here = (st?.isSymbolicLink() ? blobHere(cwd, c.path) : st && (await gitTry(cwd, ["hash-object", "--", c.path]))) || "-";
+      const done = here === c.now && (here === "-" || c.mode === c.wasMode);
+      if (!done && (here === c.was || (here !== "-" && c.now !== "-"))) continue;
+      settled.push(c.path);
+      if (!done) kept.push(c.path);
+    }
+  } catch { return { ok: false, reason: "the host's changes could not be read; nothing was changed here" }; }
   // Run only once the rest has landed, so a refusal still changes nothing.
   const mergeDiffering = async (): Promise<string[]> => {
     for (const rel of differing) {
@@ -703,12 +719,12 @@ export async function applySnapshotFastForward(
   const patch = await execFileAsync("git", ["-C", cwd, "diff", ...PATCH_FLAGS, "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)], { encoding: "buffer", maxBuffer: 1024 * 1024 * 1024 })
     .then((r) => r.stdout as Buffer, () => null);
   if (!patch) return { ok: false, reason: "the host's changes could not be read; nothing was changed here" };
-  if (!patch.length) return { ok: true, base, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
+  if (!patch.length) return { ok: true, base, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering(), kept };
   const file = path.join(os.tmpdir(), `codecast-back-${process.pid}-${Date.now()}.patch`);
   fs.writeFileSync(file, patch);
   try {
     if ((await gitTry(cwd, ["apply", "--whitespace=nowarn", file])) !== null) {
-      return { ok: true, base, branch, appliedWork: true, conflicts: await mergeDiffering() };
+      return { ok: true, base, branch, appliedWork: true, conflicts: await mergeDiffering(), kept };
     }
     // Overlaps with what changed here meanwhile: merge them. --3way works through
     // the index, so the touched paths are unstaged again afterwards.
@@ -724,7 +740,7 @@ export async function applySnapshotFastForward(
     if (!threeWay && conflicts.length === 0) {
       return { ok: false, reason: "the host's changes do not apply to this folder as it is now; nothing was changed here" };
     }
-    return { ok: true, base, branch, appliedWork: true, conflicts: [...(await mergeDiffering()), ...conflicts] };
+    return { ok: true, base, branch, appliedWork: true, conflicts: [...(await mergeDiffering()), ...conflicts], kept };
   } finally {
     fs.rmSync(file, { force: true });
   }
