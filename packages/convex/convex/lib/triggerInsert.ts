@@ -16,6 +16,7 @@ import { type RoleEventSpec, findRoleEventTrigger } from "./orgRoutine";
 import { createDataContext } from "../data";
 import { triggerSourceName } from "./ingestScope";
 import { canAccessChannel } from "../chatAccess";
+import { pinsOf, refusePinInSession, refuseTaskAgentFor } from "./agentTaskPins";
 
 export const DEFAULT_MAX_RETRIES = 3;
 
@@ -60,6 +61,9 @@ export interface NewTaskArgs {
   agent_type?: string;
   model?: string;
   agent_definition?: string;
+  /** The saved Claude account or provider profile a spawned run launches on (agentTaskPins). */
+  cc_account?: string;
+  claude_profile?: string;
   created_device_id?: string;
   schedule_type: "once" | "recurring" | "event";
   run_at?: number;
@@ -97,7 +101,10 @@ export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type
   if (task.project_id && !task.project_spawn) throw new Error("A project watch needs --spawn to run its precheck.");
 }
 
-export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs) {
+export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs, opts: { plain?: boolean } = {}) {
+  // Every row any writer inserts passes the one check a client's limits are held to: the one stored Codex run that keeps
+  // going unfenced (agent_type exactly "codex", mode propose) is never one made from here on.
+  await refuseTaskAgentFor(ctx, userId, args, opts.plain);
   const hosted = !!(await hostedHomeStamp(ctx, args.originating_conversation_id));
   assertWatchFits(args, hosted);
   assertPrecheckModeFits(args.schedule_type, args.precheck?.trim() ? args.precheck_mode : undefined);
@@ -142,6 +149,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     const refusal = mainSessionRefusal(await mainSessionFor(ctx, project), userId);
     if (refusal) throw new Error(`${refusal}. Its runner can add this source, or --spawn runs fresh sessions instead`);
   }
+  refusePinInSession({ ...pinsOf(args), originating_conversation_id: projectInline ? undefined : args.originating_conversation_id, role_id: args.role_id, project_id: project?._id, project_spawn: args.project_spawn });
   const short_id = await nextShortId(ctx.db, "tr");
 
   const taskId = await ctx.db.insert("agent_tasks", {
@@ -162,9 +170,11 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
       : undefined,
     created_by_session_uuid: args.created_by_session_uuid,
     project_path: args.project_path,
-    agent_type: args.agent_type || "claude",
+    // A definition (`--as`) may name the client, which a stored "claude" would override at every run.
+    agent_type: args.agent_type || (args.agent_definition ? undefined : "claude"),
     model: args.model || undefined,
     agent_definition: args.agent_definition || undefined,
+    ...pinsOf(args),
     created_device_id: args.created_device_id,
     schedule_type: args.schedule_type,
     run_at,

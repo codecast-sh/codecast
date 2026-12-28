@@ -27,7 +27,7 @@ async function setup() {
         { name: "bare", email: "bare@example.com" },
       ],
     };
-    await ctx.db.insert("devices", { user_id: user, device_id: BOX, label: "buildbox", platform: "linux", last_seen: now, local_project_roots: ["/repo"], cc_accounts } as any);
+    await ctx.db.insert("devices", { user_id: user, device_id: BOX, label: "buildbox", platform: "linux", last_seen: now, local_project_roots: ["/repo"], cc_accounts, run_pins: true } as any);
   });
   const spawn = (cc_account: string) => t.mutation((api as any).spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "claude_code", project_path: "/repo", git_root: "/repo", device: BOX, prompt: "go", cc_account });
   const written = () => t.run(async (ctx) => (await ctx.db.query("conversations").collect()).length + (await ctx.db.query("daemon_commands").collect()).length);
@@ -73,6 +73,18 @@ describe("cast spawn --account on a machine of the shared pool", () => {
     expect(args.cc_account).toBeUndefined();
     expect(args.cc_account_required).toBeUndefined();
     expect((await t.run((ctx) => ctx.db.get(id)))!.cc_account).toBeUndefined();
+  });
+
+  test("a run whose trigger pins its account keeps it after the pool moved on, and waits for it", async () => {
+    const { t, onPool, startArgs } = await setup();
+    const { user } = await onPool("pool-ashley");
+    const id = await t.run(async (ctx) => {
+      const conversationId = await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: "s1", status: "active", started_at: 1, updated_at: 1, message_count: 0, is_private: true, cc_account: "pool-mike-2", cc_pin_fixed: true, project_path: "/repo", owner_device_id: BOX } as any);
+      await enqueueStartSession(ctx, user, { conversationId, agentType: "claude", projectPath: "/repo", targetDeviceId: BOX, ccAccount: "pool-mike-2", fromStartQueue: true } as any);
+      return conversationId;
+    });
+    expect(await startArgs()).toMatchObject({ cc_account: "pool-mike-2", cc_account_required: true, cc_pin_fixed: true });
+    expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({ cc_account: "pool-mike-2", cc_pin_fixed: true });
   });
 
   test("a start the machine moved off its account takes that name off the session, and no other", async () => {

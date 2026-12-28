@@ -1,3 +1,4 @@
+import { triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
 import { isTriggerFailing } from "../../components/triggerTasks";
 
 // The triggers page's filters: what the filter bar and the overview line set,
@@ -22,7 +23,7 @@ export function matchesFilters(t: any, f: Filters): boolean {
   if (f.failing && !isTriggerFailing(t)) return false;
   if (f.mode !== "all" && (t.mode ?? "propose") !== f.mode) return false;
   if (f.type !== "all" && t.schedule_type !== f.type) return false;
-  if (f.agent !== "all" && (t.agent_type || "claude") !== f.agent) return false;
+  if (f.agent !== "all" && (triggerClientOf(t.agent_type) ?? t.agent_type) !== f.agent) return false;
   if (f.project !== "all" && t.project_path !== f.project) return false;
   const q = f.search.trim().toLowerCase();
   if (q) {

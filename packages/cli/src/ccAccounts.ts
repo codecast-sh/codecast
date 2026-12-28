@@ -1776,7 +1776,7 @@ function isPoolCopy(name: string | undefined): boolean {
 
 /** A pin to a pool copy, on this machine or gone from it: one that was taken back, or that stayed on the machine the
  *  session moved from, left no profile and no token here and is known by its name. */
-function pinsPoolCopy(pin: string): boolean {
+export function pinsPoolCopy(pin: string): boolean {
   return isPoolCopy(pin) || (isPoolProfileName(pin) && !readProfileIndex().profiles[pin] && !accountSourcePrefix(pin));
 }
 
@@ -1823,12 +1823,13 @@ function launchRouteOnto(name: string): LaunchRoute | null {
  *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
  *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent,
  *  unless it names a pool copy the store does not carry: nobody chose the
- *  account that runs then. */
+ *  account that runs then. `profile` is the saved account that runs: a pool copy
+ *  runs through the store, so its `account` is the store's and never its name. */
 export function launchAccountPrefix(
   pin: string | undefined,
   warn?: (msg: string) => void,
   opts: { pinBy?: "person" | "machine"; now?: number } = {},
-): { prefix: string; account?: string } {
+): LaunchRoute {
   adoptPushedCredential();
   const asked = askedLaunchRoute(pin, warn);
   const now = opts.now ?? Date.now();
@@ -1850,8 +1851,7 @@ export function launchAccountPrefix(
   });
   if (choice.note) warn?.(choice.note);
   const moved = choice.kind === "keep" ? undefined : routes.get(choice.to);
-  const { prefix, account } = moved ?? asked;
-  return { prefix, account };
+  return moved ?? asked;
 }
 
 /** `argv` run under the unpinned launch account (launchAccountPrefix), for a
