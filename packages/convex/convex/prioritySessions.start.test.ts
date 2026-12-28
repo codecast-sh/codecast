@@ -56,6 +56,29 @@ describe("the first message starts it", () => {
     expect(typedWords(PRIORITY_SESSION_BRIEF)).toBeNull();
   });
 
+  test("a waking note before the first send is saved, not delivered: it starts nothing and the first message keeps the brief", async () => {
+    const w = await world();
+    const conv = await start(w, "stub-1");
+    const tell = (text: string) => w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text, wake: true, source_kind: "listener", call_line: "cl-9:1" });
+    expect(await tell("ten people is the bar")).toMatchObject({ delivered: false, session: { state: "none" } });
+    expect(await queued(w, conv._id)).toEqual([]);
+    await send(w, conv._id, "Ship it", "c1");
+    expect(startLead((await queued(w, conv._id))[0])).toBe("Ship it");
+    // Once that is on its way, a note follows it.
+    expect(await tell("and by Friday")).toMatchObject({ delivered: true });
+    expect((await queued(w, conv._id)).length).toBe(2);
+    expect((await w.notes(w.p1)).map((n) => n.text)).toEqual(["ten people is the bar", "and by Friday"]);
+  });
+
+  test("a first message cancelled while it waits passes the brief to the corrected one", async () => {
+    const w = await world();
+    const conv = await start(w, "stub-1");
+    await send(w, conv._id, "Ship ti", "c1");
+    await as(w, "ada").mutation(api.dispatch.dispatch, { action: "cancelPendingMessage", args: [String(conv._id), { clientId: "c1" }] } as any);
+    await send(w, conv._id, "Ship it", "c2");
+    expect((await queued(w, conv._id)).map(startLead)).toEqual(["Ship ti", "Ship it"]);
+  });
+
   test("the receipt send briefs it the same way", async () => {
     const w = await world();
     const conv = await start(w, "stub-1");

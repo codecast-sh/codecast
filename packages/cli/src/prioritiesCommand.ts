@@ -198,7 +198,7 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
     out.push("", "Corrections");
     for (const c of p.corrections) out.push(`  ${c.status === "pending" ? "pending" : "applied"}  ${c.text}  ${c._id}`);
   }
-  // Priority sessions: only its owner, in the rollout, is sent these.
+  // Priority sessions: only its owner is sent these.
   if (p.priority_session !== undefined) {
     const s = p.priority_session;
     out.push("", `Session: ${s ? `${s.short_id} ${s.state}${s.host_offline ? " · host offline" : ""}` : "none yet"}`);

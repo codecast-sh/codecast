@@ -555,7 +555,7 @@ export type PriorityRow = {
   session_run?: boolean;
   /** To its owner alone: its orchestrator's conversation id, a closed one's too (then no session_run), which the list's title opens and reads the state and open card of. */
   session_id?: string;
-  /** Its done condition: with session_run, to anyone who reads the row (done conditions are teammate-visible); in `show`, to its owner with the experiment on. */
+  /** Its done condition: with session_run, to anyone who reads the row (done conditions are teammate-visible); in `show`, to its owner alone. */
   done_when?: string;
   /** A one-line brief of its goal (`cast priorities set --goal`), sent wherever `done_when` is: display only, `done_when` is the goal its session judges. */
   goal_brief?: string;
@@ -624,13 +624,13 @@ export type PriorityDetail = PriorityRow & {
   shipped_sessions: string[];
   /** pl-1199 deploy window: its mapped sessions, as `sessions`. CLI binaries built while priorities had milestones read it unguarded and list it; it goes once they have updated. */
   other_sessions: PrioritySession[];
-  /** Priority sessions (its owner only): its session, null when none runs yet. */
+  /** Priority sessions (its owner only): its session, a closed one's too; null when none was started. */
   priority_session?: PrioritySessionInfo | null;
-  /** The notes its session has not looked at yet, oldest first (its owner only, with the experiment on). */
+  /** The notes its session has not looked at yet, oldest first (its owner only). */
   notes_since?: PriorityNoteOut[];
   /** How many more unread notes wait past `notes_since`, when it was cut at its cap; the next `show` lists them. */
   notes_more?: number;
-  /** What its session and the person's priority sessions spend (its owner only, with the experiment on). */
+  /** What its session and the person's priority sessions spend (its owner only). */
   spend?: PrioritySpend;
   /** The calls that changed it, newest first (its owner only): its page's History draws them. */
   calls?: PriorityCallEntry[];
@@ -645,7 +645,7 @@ export type PriorityDetail = PriorityRow & {
  */
 export type PrioritySpend = { session_total_usd: number; today_usd: number; cap_usd?: number };
 
-/** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin), and whether its host is offline. */
+/** A priority's own session as `show` tells its owner: its short id, its pinned status ("starting" before its first pin, "closed" once closed or ended), and whether its host is offline. */
 export type PrioritySessionInfo = { short_id: string; state: string; host_offline: boolean };
 
 /** A note to a priority (convex priority_notes): who it came from, the line it was stamped with, and its words. */

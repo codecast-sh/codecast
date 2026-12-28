@@ -272,8 +272,8 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   const liveAgentType = useInboxStore((s) => (sessionId ? (s.sessions[s.resolveLiveSessionId(sessionId)]?.agent_type as string | undefined) : undefined)) ?? skillCtx.agentType;
   const hosted = isHostedAgentType(liveAgentType);
   // Opened to start a priority's orchestrator (openOrchestratorStart).
-  // The new project switch (NewSessionProjectToggle) on this composer's stub.
   const orchestrates = useInboxStore((s) => (sessionId ? !!s.sessions[sessionId]?._start?.orchestrator : false));
+  // The new project switch (NewSessionProjectToggle) on this composer's stub.
   const startsProject = useInboxStore((s) => (sessionId ? !!s.sessions[sessionId]?._newProject : false));
   const hostedRef = useRef(hosted);
   hostedRef.current = hosted;

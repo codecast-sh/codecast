@@ -15,8 +15,8 @@ import { buildOrchestratorStart, startLead } from "@codecast/shared/contracts/pr
  * task_start, stamped on the row) gets the task's brief with its first message,
  * under the person's words, as spawnSessionForTask's start gives it
  * (buildTaskSpawnPrompt). A session only linked to a task (a task page's chat,
- * the ops Fix start) is left alone. First: nothing in the session yet and
- * nothing else ever queued to it. `clientId`: a resend of the same message is
+ * the ops Fix start) is left alone. First: nothing reached it yet
+ * (hasFirstMessage). `clientId`: a resend of the same message is
  * briefed the same way, so its de-duplication still matches.
  *
  * A priority's orchestrator (priorities.session_id, set as createSession makes
@@ -30,16 +30,22 @@ export async function withStartBrief(
   clientId?: string,
 ): Promise<string> {
   const taskId = conversation?.task_start ? conversation.active_task_id : undefined;
-  if (!conversation || !(taskId || conversation.priority_id) || (conversation.message_count ?? 0) > 0) return content;
-  const queued = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversation._id))
-    .take(2);
-  if (queued.some((row: { client_id?: string }) => !clientId || row.client_id !== clientId)) return content;
+  if (!conversation || !(taskId || conversation.priority_id) || (await hasFirstMessage(ctx, conversation, clientId))) return content;
   const p: Doc<"priorities"> | null = conversation.priority_id ? await ctx.db.get(conversation.priority_id) : null;
   if (p && String(p.session_id ?? "") === String(conversation._id)) return orchestratorStart(ctx, p, content);
   const task = taskId ? await ctx.db.get(taskId) : null;
   return task ? buildTaskSpawnPrompt(task, content) : content;
+}
+
+/** Something is in the session or on its way to it, `exceptClientId` aside. A message cancelled while it waited never was. */
+export async function hasFirstMessage(ctx: { db: any }, conversation: { _id: Id<"conversations">; message_count?: number }, exceptClientId?: string): Promise<boolean> {
+  if ((conversation.message_count ?? 0) > 0) return true;
+  const queued: Doc<"pending_messages">[] = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversation._id))
+    .filter((q: any) => q.neq(q.field("status"), "cancelled"))
+    .take(2);
+  return queued.some((row) => !exceptClientId || row.client_id !== exceptClientId);
 }
 
 async function orchestratorStart(ctx: { db: any }, p: Doc<"priorities">, content: string): Promise<string> {

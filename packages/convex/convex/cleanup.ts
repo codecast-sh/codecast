@@ -6,7 +6,7 @@ import { isStaff } from "./lib/staff";
 import { internal } from "./_generated/api";
 import { hasRecentPendingDaemonCommand } from "./daemonCommandUtils";
 import { cancelTasksBoundToConversation } from "./lib/agentTaskRows";
-import { cancelQueuedMessagesOnKill } from "./pendingMessages";
+import { cancelQueuedMachineMessages, cancelQueuedMessagesOnKill } from "./pendingMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue } from "./lib/startQueue";
 import { classifyHideTransition, cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
@@ -338,8 +338,12 @@ export async function applyHideTransition(
   let canceledSchedules = 0;
   let canceledMessages = 0;
   let teardownEnqueued = false;
-  // A closed orchestrator stays closed: a next look would bring back what its owner closed, mid-turn or not.
-  if (opts?.close && doc && (await priorityOfOwnSession(ctx, doc))) canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
+  // A closed orchestrator stays closed: a next look, or a note still queued for it, would bring back what its
+  // owner closed, mid-turn or not. What a person wrote stays queued, and does bring it back.
+  if (opts?.close && doc && (await priorityOfOwnSession(ctx, doc))) {
+    canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
+    canceledMessages = await cancelQueuedMachineMessages(ctx, doc);
+  }
   if (action === "reap") {
     // Tear the agent down, but leave the row for gcEmptyConversations' grace
     // window. "No work" here reads only the server: a first message can still
@@ -423,7 +427,7 @@ export async function applyHideTransition(
     // again with it.)
     //
     // A close is not a retirement either: it keeps both, for every session but
-    // a priority's orchestrator, whose schedules went above.
+    // a priority's orchestrator, whose schedules and machine messages went above.
     if (!opts?.close && doc && (await killRetires(ctx, doc))) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
       canceledMessages = await cancelQueuedMessagesOnKill(ctx, doc._id);

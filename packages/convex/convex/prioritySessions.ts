@@ -14,6 +14,7 @@ import { deviceWakesOnUse, formatSessionMessage, isReservedMachine } from "@code
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { liveOrchestrator, sessionDead } from "./lib/prioritySessionGate";
+import { hasFirstMessage } from "./lib/startBrief";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { makePermanent } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
@@ -177,7 +178,9 @@ export async function tellPriority(
   if (!text) return { error: "a note needs words" };
   const noteId = await insertPriorityNote(ctx, { priority_id: p._id, text, wake: args.wake, source: args.source, now: args.now });
   if (!noteId) return { error: `no priority ${p.short_id}` };
-  const target = await liveOrchestrator(ctx, p);
+  const live = await liveOrchestrator(ctx, p);
+  // One whose owner has not sent its first message yet is not running: a note would start it, and take the brief's place.
+  const target = live && (await hasFirstMessage(ctx, live)) ? live : null;
   const delivered = !!target && args.wake && (args.source.kind === "session" || awake(p, args.now ?? Date.now()));
   if (delivered) {
     const from: Conv | null = args.source.kind === "session" ? await ctx.db.get(args.source.conversation_id) : null;
@@ -223,16 +226,17 @@ const NOTES_MORE_COUNTED = 1000;
  * (notes_more) when there are. And its spend line (lib/prioritySpend).
  */
 export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; goal_brief?: string; notes_since: PriorityNoteOut[]; notes_more?: number; spend: PrioritySpend }> {
-  const conv = await liveOrchestrator(ctx, p);
+  const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
   let priority_session: PrioritySessionInfo | null = null;
   if (conv) {
+    const closed = sessionDead(conv);
     const host: Doc<"devices"> | null = conv.owner_device_id
       ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", conv.user_id).eq("device_id", conv.owner_device_id)).first()
       : null;
     priority_session = {
       short_id: conv.short_id ?? String(conv._id).slice(0, 7),
-      state: conv.thread_state_status ?? "starting",
-      host_offline: !host || now - host.last_seen >= DEVICE_ONLINE_MS,
+      state: closed ? "closed" : conv.thread_state_status ?? "starting",
+      host_offline: !closed && (!host || now - host.last_seen >= DEVICE_ONLINE_MS),
     };
   }
   const notes = await listPriorityNotes(ctx, p._id, { since: p.notes_seen_at, limit: NOTES_SHOWN });

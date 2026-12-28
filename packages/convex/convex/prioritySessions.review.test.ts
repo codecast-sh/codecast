@@ -46,21 +46,27 @@ describe("a killed priority session", () => {
     expect(await w.notes(w.p1)).toHaveLength(2);
   });
 
-  for (const busy of [false, true]) test(`Close${busy ? " mid-turn" : ""} takes its next looks too, a note after it wakes nothing, and its owner writing in it brings it back`, async () => {
+  for (const busy of [false, true]) test(`Close${busy ? " mid-turn" : ""} takes its next looks and queued notes too, a note after it wakes nothing, and its owner writing in it brings it back`, async () => {
     const w = await world();
     const a = await w.seat(w.p1, "jx7pri1");
     const look = await armLook(w, a);
     const ada = w.t.withIdentity({ subject: `${w.ada}|s` });
+    // Queued while its host was away: two machine messages, and one Ada wrote.
+    await queueWake(w, a);
+    await queueWake(w, a, "held");
+    const hers = await queueWake(w, a);
+    await w.t.run((ctx: any) => ctx.db.patch(hers, { content: "one more thing", human: true }));
     const at = Date.now();
     const close = busy ? { inbox_stashed_at: at, inbox_closed_at: at, inbox_stash_hidden: true } : { inbox_dismissed_at: at, inbox_closed_at: at };
     await w.t.run(async (ctx: any) => { const doc = await ctx.db.get(a); await ctx.db.patch(a, close); await applyHideTransition(ctx, doc, close, { close: true, forceKill: true }); });
     expect(["scheduled", "running", "paused"]).not.toContain((await w.get(look)).status);
     await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "it shipped", wake: true, source_kind: "listener" });
-    expect(await queued(w, a)).toEqual([]);
+    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing"]);
     expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(false);
+    expect((await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" })).priority_session).toEqual({ short_id: "jx7pri1", state: "closed", host_offline: false });
     await ada.mutation((api as any).dispatch.dispatch, { action: "sendMessage", args: [String(a), "Where are we?", [], "m1"] });
     expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(true);
-    expect((await queued(w, a)).map((m) => m.content)).toEqual(["Where are we?"]);
+    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing", "Where are we?"]);
   });
 
   test("a persistent session that is no priority's still sleeps on a kill: its schedules and queue stay", async () => {

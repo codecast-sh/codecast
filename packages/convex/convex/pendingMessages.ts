@@ -19,7 +19,7 @@ import { mutation, query, internalMutation, internalQuery, internalAction } from
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
 import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
@@ -1486,6 +1486,22 @@ export async function cancelPendingMessageForUser(
   }
   const updated = await patchPendingMessageStatus(ctx, message, { status: "cancelled" as const });
   return updated ? "cancelled" : message.status;
+}
+
+/** Cancel what waits in a session's queue that no person wrote. One already going into the pane is left to land. */
+export async function cancelQueuedMachineMessages(ctx: { db: any }, conversation: { _id: Id<"conversations">; user_id: Id<"users"> }): Promise<number> {
+  let cancelled = 0;
+  for (const status of NON_TERMINAL_PENDING_STATUSES) {
+    if (status === "injected") continue;
+    const rows: Doc<"pending_messages">[] = await ctx.db.query("pending_messages")
+      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", status))
+      .collect();
+    for (const row of rows) {
+      if (row.human || ["claimed", "delivery-started", "ambiguous"].includes(row.delivery_status ?? "")) continue;
+      if ((await cancelPendingMessageForUser(ctx, conversation.user_id, conversation._id, { messageId: row._id })) === "cancelled") cancelled++;
+    }
+  }
+  return cancelled;
 }
 
 /**

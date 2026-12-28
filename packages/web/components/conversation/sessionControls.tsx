@@ -1345,7 +1345,7 @@ function OrchestratorIntro({ priority }: { priority: string }) {
   return (
     <div data-orchestrator-intro className="flex w-full flex-col gap-1 px-4 pb-12">
       <p className="text-body font-semibold text-sol-text">{t("Orchestrator for {title}", { title: title ?? priority })}</p>
-      <p className="text-meta text-sol-text-dim">{t("Only you see it · Claude Opus · your always-on machine")}</p>
+      <p className="text-meta text-sol-text-dim">{t("Only you see it · Claude Opus")}</p>
     </div>
   );
 }

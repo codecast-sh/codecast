@@ -553,7 +553,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           {orchestrates ? (
             <RNView testID="orchestrator-intro">
               <RNText style={modalStyles.orchestratorTitle}>{`Orchestrator for ${orchestratorTitle ?? orchestrates}`}</RNText>
-              <RNText style={modalStyles.hintText}>Only you see it · Claude Opus · your always-on machine</RNText>
+              <RNText style={modalStyles.hintText}>Only you see it · Claude Opus</RNText>
             </RNView>
           ) : null}
           <RNView style={modalStyles.prompt}>
