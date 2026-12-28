@@ -637,7 +637,9 @@ export function renderGalleryMessages(now: number): Row[] {
   sh("cast vault run stripe-test prod-db -- npm test", "\x1b[32m✓\x1b[0m 12 pass");
   sh('cast vault request stripe-test --env STRIPE_SECRET_KEY --why "run the billing tests"', "requested sec-990 stripe-test in Acme\nEnd your turn dormant naming it: cast state --status dormant \"Waiting on sec-990 (stripe-test) from the Vault\"");
   user(formatVaultReady({ short_id: "sec-990", name: "stripe-test", kind: "key", vars: ["STRIPE_SECRET_KEY"] }));
-  sh("cast flow run change --dry-run", "Change: Check → Review → Decide → Ship\non session jx7bm3n's own edits, bound to a new task\nNothing started (--dry-run).");
+  sh("cast flow run change --dry-run", "Change: Check → Review → Decide → Ship\non session jx7bm3n's own edits, bound to a new task\nruns on this machine\nNothing started (--dry-run).");
+  // Several checks in one call: the card is the first one's, and the rest stay in the row's output.
+  sh("echo '== 1'; cast flow run change --branch fix-sum --dry-run; echo '== 2'; cast flow run change --branch fix-sum --device worker-2 --dry-run; echo '== 3'; cast flow show --nope", "== 1\nChange: Drive → Deploy → Live\non branch fix-sum, bound to a new task\nruns on this machine\nNothing started (--dry-run).\n== 2\nChange: Drive → Deploy → Live\non branch fix-sum, bound to a new task\nruns on Worker 2 (fca1cbc8, --device), in its checkout of this repository: the change's branch is pushed to origin and fetched there\nNothing started (--dry-run).\n== 3\nerror: unknown option '--nope'");
 
   section("Failures and progress");
   asst(`${LIMIT_BANNER_PREFIX} · resets 11:30pm (America/New_York)`);

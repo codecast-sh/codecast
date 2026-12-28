@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { flowDiagram, runReached, stepResult, stepStates } from "../flowDiagram";
 import { appPool, flowBySlug, pushedFlow } from "../flowPool";
 import { flowRunState, readFlowFence, runStatusWords } from "../flowFence";
-import { flowCommandTarget } from "../flowCommandOutput";
+import { dryRunLine, flowCommandTarget } from "../flowCommandOutput";
 import quickRun from "./quickChangeRun.fixture.json";
 
 const pool = appPool();
@@ -157,6 +157,14 @@ describe("the fence and the command", () => {
     expect(flowCommandTarget("run", 'check --title "Fix sum"', out, false)).toEqual({ flow: "check", runId: "th780qtq75txys5586ar1ma7fx8gre4b", dryRun: false });
     expect(flowCommandTarget("run", "change --dry-run", "Nothing started", false)).toEqual({ flow: "change", runId: null, dryRun: true });
     expect(flowCommandTarget("run", "check", '{"run_id":"th7xyzxyzxyzxyzxyzxyzxyz","task":"ct-2"}', false).runId).toBe("th7xyzxyzxyzxyzxyzxyzxyz");
+  });
+  test("a dry run reads as one line, the first one's when the command held several", () => {
+    const run = (where: string) => `\x1b[1mChange\x1b[0m: Drive → Deploy\non branch fix-sum, bound to a new task "Run it"\nruns on ${where}\n\x1b[2mNothing started (--dry-run).\x1b[0m\n`;
+    const away = "Worker 2 (Linux) (fca1cbc8, --device), in its checkout of this repository: the change's branch is pushed to origin and fetched there";
+    expect(dryRunLine(run("this machine"))).toBe("branch fix-sum · this machine · nothing started");
+    expect(dryRunLine(run(away))).toBe("branch fix-sum · Worker 2 (Linux) · nothing started");
+    expect(dryRunLine(`== 1\n${run("this machine")}== 2\n${run(away)}== 3\nerror: unknown option '--library'`)).toBe("branch fix-sum · this machine · nothing started");
+    expect(dryRunLine("")).toBeNull();
   });
   test("a cast flow show names the flow it drew: a live flow by its block's slug, an older CLI's @handle by none", () => {
     const live = "\x1b[2m\x1b[0m● on   \x1b[1mUnion fix flow\x1b[0m  \x1b[2magentwatch\x1b[0m\n       sources  every source";
