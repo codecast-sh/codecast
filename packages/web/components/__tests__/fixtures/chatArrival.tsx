@@ -7,7 +7,9 @@ import type { ChatMessageView } from "../../chat/chatTypes";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/", pretendToBeVisual: true });
 const offsets = new WeakMap<Element, number>();
-const height = (el: Element) => el.classList.contains("ch-list") ? 400 : el.getAttribute("data-vkey")?.includes("tall") ? 900 : 50;
+let viewport = 400;
+let rowHeight = 50;
+const height = (el: Element) => el.classList.contains("ch-list") ? viewport : el.getAttribute("data-vkey")?.includes("tall") ? 900 : rowHeight;
 class TestResizeObserver {
   observe() {}
   unobserve() {}
@@ -27,7 +29,7 @@ Object.defineProperties(dom.window.HTMLElement.prototype, {
   offsetWidth: { get() { return 700; } },
   clientHeight: { get() { return height(this); } },
   clientWidth: { get() { return 700; } },
-  scrollHeight: { get() { return this.classList.contains("ch-list") ? Math.max(400, Number.parseFloat(this.querySelector(".ch-list-sizer")?.style.height ?? "400")) : height(this); } },
+  scrollHeight: { get() { return this.classList.contains("ch-list") ? Math.max(viewport, Number.parseFloat(this.querySelector(".ch-list-sizer")?.style.height ?? "0")) : height(this); } },
   offsetParent: { get() { return dom.window.document.body; } },
 });
 dom.window.HTMLElement.prototype.getBoundingClientRect = function () { return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: height(this), width: 700, height: height(this), toJSON() {} }; };
@@ -151,3 +153,65 @@ test("the newest message is reported only once it has been on screen", async () 
     expect(reports).toEqual(["message-39"]);
   } finally { await act(async () => root.unmount()); host.remove(); }
 }, 15000);
+
+// A link to an old message. Channel and thread share the list, so both hold it.
+for (const inThread of [false, true]) {
+  const all = Array.from({ length: 40 }, (_, i) => message(i));
+  const linked = async (name: string, o: { cached: ChatMessageView[]; page: ChatMessageView[]; target: string }, check: (ctx: {
+    feed: () => HTMLElement; fromBottom: () => number; reports: string[]; render: (messages: ChatMessageView[], loading: boolean) => Promise<void>;
+  }) => Promise<void>) => {
+    const host = document.createElement("div"); document.body.append(host);
+    const root = createRoot(host);
+    const reports: string[] = [];
+    const feed = () => host.querySelector<HTMLElement>(".ch-list")!;
+    const render = (messages: ChatMessageView[], loading: boolean) => act(async () => root.render(<ChatMessageList messages={messages} loading={loading} viewerId="me" channelId={`${name}-${inThread}`} targetMessageId={o.target} onReachedBottom={(shown) => reports.push(shown[shown.length - 1].id)} now={now} inThread={inThread}/>));
+    try {
+      await render(o.cached, true);
+      await pause(600);
+      expect(reports).toEqual([]);
+      // The rows land a render before the feed says so.
+      await render(o.page, true);
+      await render(o.page, false);
+      await pause(700);
+      await check({ feed, reports, render, fromBottom: () => feed().scrollHeight - feed().scrollTop - feed().clientHeight });
+    } finally { await act(async () => root.unmount()); host.remove(); viewport = 400; rowHeight = 50; }
+  };
+  const where = inThread ? "a thread" : "a channel";
+
+  for (const [name, cached] of [["alone", [all[10]]], ["with the newest three", [all[10], ...all.slice(37)]], ["with everything", all]] as const) {
+    test(`a link into ${where} whose target is cached ${name} stays on it, unread below`, () =>
+      linked(`cached ${name}`, { cached: [...cached], page: all, target: "message-10" }, async ({ feed, fromBottom, reports, render }) => {
+        expect(fromBottom()).toBeGreaterThan(500);
+        // Centered: rows are 50px and the view 400.
+        expect(Math.abs(feed().scrollTop - (12 + 10 * 50 - 175))).toBeLessThan(120);
+        expect(reports).toEqual([]);
+        await act(async () => { feed().scrollTop = feed().scrollHeight; });
+        await pause(50);
+        expect(reports).toEqual(["message-39"]);
+        await render([...all, message(40)], false);
+        await pause(50);
+        expect(fromBottom()).toBeLessThanOrEqual(1);
+        expect(reports).toEqual(["message-39", "message-40"]);
+      }), 15000);
+  }
+
+  test(`a link into ${where} whose rows are taller than guessed reads nothing at the top`, () => {
+    viewport = 700; rowHeight = 106;
+    const page = Array.from({ length: 14 }, (_, i) => message(i, { content: "x".repeat(88) }));
+    return linked("tall rows", { cached: page, page, target: "message-0" }, async ({ feed, fromBottom, reports }) => {
+      expect(fromBottom()).toBeGreaterThan(500);
+      expect(reports).toEqual([]);
+      await act(async () => { feed().scrollTop = feed().scrollHeight; });
+      await pause(50);
+      expect(reports).toEqual(["message-13"]);
+    });
+  }, 15000);
+
+  test(`a link into ${where} that fits on screen is read once it settles`, () => {
+    viewport = 900;
+    const page = all.slice(0, 12);
+    return linked("fits", { cached: [page[0]], page, target: "message-0" }, async ({ reports }) => {
+      expect(reports).toEqual(["message-11"]);
+    });
+  }, 15000);
+}

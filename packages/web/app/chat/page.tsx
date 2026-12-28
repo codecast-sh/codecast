@@ -281,7 +281,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
     prevChannelRef.current = activeChannelId;
     if (threadRootId) setThreadRootId(undefined);
   }
-  useThreadSync(threadRootId);
+  const threadSync = useThreadSync(threadRootId);
   const thread = useThreadMessages(threadRootId);
   // The keyboard toggle. What this page knows is whether the key has anywhere
   // to talk: a DM, with no thread covering it. Whether the page is the one on
@@ -763,6 +763,8 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
                 slackOutbound={slackOutbound}
                 onShareToSlack={shareToSlack}
                 targetMessageId={targetRow?.thread_root_id ? undefined : targetId}
+                // Its first page, and every older one down to the target.
+                loading={!feed.error && (feed.floor === null || (reachBackTo !== undefined && feed.floor > reachBackTo))}
               />
             )}
 
@@ -854,6 +856,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
           now={now}
           // The link named a reply, and a reply only exists in this panel.
           targetMessageId={targetRow?.thread_root_id ? targetId : undefined}
+          loading={threadSync.loading}
           canReportRead={present}
           onReachedBottom={markThreadSeen}
           onClose={() => setThreadRootId(undefined)}
