@@ -98,7 +98,7 @@ export async function stepCheckout(
   const { makingWithin, NoRoomToMake } = await import("./workspace/materializeSlot.js");
   const repo = mainCheckout(root);
   // Trees the fresh-tree-per-step path left behind.
-  await sweepScratchTrees(repo).catch(() => {});
+  await sweepScratchTrees(repo, undefined, (line) => opts.log?.(`${line}\n`));
   // Making the tree and its setup wait for room on this machine together, for minutes at most: the deploy fails with
   // the machine's lack as its cause (NoRoomToMake) instead of sitting out its Send's timeout. A kept tree that only
   // moves needs no room.

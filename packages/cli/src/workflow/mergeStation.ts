@@ -92,7 +92,7 @@ export type MergeStationArgs = StepTiming & {
   post: (path: string, body: Record<string, unknown>) => Promise<any>;
   exec?: Exec;
   runStep?: typeof runShell;
-  scratch?: (repo: string, at: string) => Promise<ScratchTree>;
+  scratch?: (repo: string, at: string, log?: Log) => Promise<ScratchTree>;
   wait?: Wait;
   /** How long a station that lost its lease after a deploy waits to take it back and restore main (default 15 min). */
   leaseWaitMs?: number;
@@ -273,8 +273,8 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const leaseHeld = () => lease.assertHeld();
   const lostLease = (before: string, during = false) => stepWatch.lostLine(args.repository, before, during);
   try {
-    if (!args.scratch) await sweepScratchTrees(repo);
-    const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head), "to rebase in", log, args.wait);
+    if (!args.scratch) await sweepScratchTrees(repo, undefined, log);
+    const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head, log), "to rebase in", log, args.wait);
     if ("error" in made) return refuse(made.error);
     tree = made;
     const work = tree;
@@ -673,7 +673,7 @@ async function proveRegenerated(args: MergeStationArgs, exec: Exec, r: Regenerat
   const log = args.log ?? (() => {});
   const git = (cwd: string, ...a: string[]) => exec("git", a, cwd);
   let tree: ScratchTree;
-  try { tree = await (args.scratch ?? acquiredTree)(mainCheckout(args.cwd), r.link.to); } catch (err) {
+  try { tree = await (args.scratch ?? acquiredTree)(mainCheckout(args.cwd), r.link.to, log); } catch (err) {
     return `no worktree could be made to run their generators in (${message(err)})`;
   }
   try {

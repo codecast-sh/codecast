@@ -166,13 +166,14 @@ async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
 }
 
 /**
- * True when merging `HEAD` into `baseOid` produces the base tree unchanged —
+ * True when merging `commit` into `baseOid` produces the base tree unchanged —
  * the branch's content is already there, squash merge included.
  */
 export async function contentAlreadyInBase(
   worktreePath: string,
   baseOid: string,
   caps: GitCapabilityStore,
+  commit = "HEAD",
 ): Promise<boolean> {
   let baseTree: string;
   try {
@@ -184,7 +185,7 @@ export async function contentAlreadyInBase(
     return await caps.runWithFallback(
       "merge-tree-write-tree",
       async () => {
-        const out = await git(worktreePath, ["merge-tree", "--write-tree", baseOid, "HEAD"]);
+        const out = await git(worktreePath, ["merge-tree", "--write-tree", baseOid, commit]);
         const merged = out.split("\n")[0]?.trim();
         return Boolean(merged) && merged === baseTree;
       },
