@@ -27,7 +27,7 @@ async function setup() {
         { name: "bare", email: "bare@example.com" },
       ],
     };
-    await ctx.db.insert("devices", { user_id: user, device_id: BOX, label: "buildbox", platform: "linux", last_seen: now, local_project_roots: ["/repo"], cc_accounts } as any);
+    await ctx.db.insert("devices", { user_id: user, device_id: BOX, label: "buildbox", platform: "linux", last_seen: now, local_project_roots: ["/repo"], cc_accounts, run_pins: true } as any);
   });
   const spawn = (cc_account: string) => t.mutation((api as any).spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "claude_code", project_path: "/repo", git_root: "/repo", device: BOX, prompt: "go", cc_account });
   const written = () => t.run(async (ctx) => (await ctx.db.query("conversations").collect()).length + (await ctx.db.query("daemon_commands").collect()).length);

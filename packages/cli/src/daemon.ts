@@ -6136,6 +6136,8 @@ async function sendHeartbeat(): Promise<void> {
         // Whether this install can replace its own binary, and how it got here,
         // so the device page disables Update with the reason (update.ts).
         ...installChannel(),
+        // This daemon keeps a session on the account or profile its trigger pins (the claim says the same, syncService.claimTask).
+        run_pins: true,
         // The run answering the device row's update request, until restart.
         update_status: updateRun?.at !== undefined ? updateRun : undefined,
         // Changes codecast made to this machine's agent harness since the last accepted beat (harness.ts), for the change history.

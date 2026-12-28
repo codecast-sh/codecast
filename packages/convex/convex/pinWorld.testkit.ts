@@ -24,7 +24,7 @@ export async function pinWorld(convs: Array<Record<string, unknown>>, opts: { pr
     const mate = await ctx.db.insert("users", { name: "B" });
     await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: T0, last_used_at: T0 });
     await ctx.db.insert("devices", {
-      user_id: user, device_id: "dev", label: "Mac", platform: "darwin", last_seen: Date.now(),
+      user_id: user, device_id: "dev", label: "Mac", platform: "darwin", last_seen: Date.now(), run_pins: true,
       ...(opts.mode ?? { cc_auto_switch: true }), ...opts.device,
       cc_accounts: { active_email: "fleet@x.com", active_since: T0 - 24 * H, profiles: opts.profiles ?? [profile("fleet", 10), profile("work", 100), profile("spare", 1)] },
     });

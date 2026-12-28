@@ -168,7 +168,7 @@ describe("a pinned account", () => {
   it("runs on the pin, and stays on it", async () => {
     let asked: unknown[] = [];
     const account = await resolveRunAccount({ cc_account: "work" }, warn, pins({
-      accountPrefix: ((...a: unknown[]) => { asked = a; return { prefix: "WORK; ", account: "work" }; }) as any,
+      accountPrefix: ((...a: unknown[]) => { asked = a; return { prefix: "WORK; ", account: "work", profile: "work" }; }) as any,
     }));
     expect(account).toMatchObject({ prefix: "WORK; ", account: "work", pinned: "account work" });
     // a person's pin: a spent account never moves it (chooseLaunchAccount)
@@ -178,7 +178,7 @@ describe("a pinned account", () => {
 
   it("makes the pin's credential file required, for an account and for a profile", async () => {
     const tolerant = sourceFilePrefix("/cred/work.env");
-    const account = await resolveRunAccount({ cc_account: "work" }, warn, pins({ accountPrefix: (() => ({ prefix: tolerant, account: "work" })) as any }));
+    const account = await resolveRunAccount({ cc_account: "work" }, warn, pins({ accountPrefix: (() => ({ prefix: tolerant, account: "work", profile: "work" })) as any }));
     expect(account.prefix).toBe(requireSourced(tolerant));
     expect(account.prefix).toContain("exit 1");
     const profile = await resolveRunAccount({ claude_profile: "claude-go" }, warn, pins({ profileLaunch: async () => ({ prefix: tolerant, account: undefined }) as any }));
@@ -200,7 +200,7 @@ describe("a pinned account", () => {
     expect(err.message).toContain('Account "work" is signed out on this machine');
     expect(err.message).toContain("cast accounts signin work");
     // or answers with another account's launch
-    const moved = await resolveRunAccount({ cc_account: "work" }, warn, pins({ accountPrefix: (() => ({ prefix: "OTHER; ", account: "other" })) as any })).catch((e) => e);
+    const moved = await resolveRunAccount({ cc_account: "work" }, warn, pins({ accountPrefix: (() => ({ prefix: "OTHER; ", account: "other", profile: "other" })) as any })).catch((e) => e);
     expect(moved).toBeInstanceOf(TriggerPinError);
   });
 
@@ -230,7 +230,7 @@ describe("prepareRunLaunch", () => {
 
   it("settles the agent and the account before a run starts", async () => {
     const ready = await prepareRunLaunch(task({ cc_account: "work" }), {} as any, undefined, warn, {
-      pins: pins({ accountPrefix: (() => ({ prefix: "WORK; ", account: "work" })) as any }),
+      pins: pins({ accountPrefix: (() => ({ prefix: "WORK; ", account: "work", profile: "work" })) as any }),
     });
     expect(ready.scriptKind).toBe("claude");
     expect(ready.account.prefix).toBe("WORK; ");

@@ -4,12 +4,13 @@
 // the launch prefix a pin resolves to is checked against the pin itself, and a mismatch is a failure.
 import { PIN_NEVER_FALLS_BACK } from "@codecast/shared/contracts/triggerAgent";
 import { launchAccountPrefix, pinnedAccountProblem } from "./ccAccounts.js";
+import { launchesOnPin } from "./profileShared.js";
 import { requireSourced } from "./providerKeyLaunch.js";
 
 export interface TriggerRunAccount {
   /** Put directly in front of the agent command. "" when the trigger pins nothing and the fleet's launch applies. */
   prefix: string;
-  /** The saved account the pane runs on, for the live gate. */
+  /** What the live gate attributes the pane to: the saved account, or the shared store's own name. */
   account?: string;
   /** What the pin names, for the log. */
   pinned?: string;
@@ -63,8 +64,11 @@ export async function resolveRunAccount(
   const problem = deps.accountProblem(name);
   if (problem) throw new TriggerPinError(`Account pin: ${problem}`);
   // A person's pin, never the machine's: it stays on this account when it is spent (chooseLaunchAccount).
-  const { prefix, account } = deps.accountPrefix(name, warn, { pinBy: "person" });
-  if (!prefix || account !== name) {
+  const launch = deps.accountPrefix(name, warn, { pinBy: "person" });
+  const { prefix, account } = launch;
+  if (!launchesOnPin(launch, name)) {
+    // The store can move between the two reads above, and a pooled copy has no sign-in of its own to renew.
+    if (account && launch.profile) throw new TriggerPinError(`Account pin: this machine launches on "${launch.profile}" now, not on "${name}"`);
     throw new TriggerPinError(`Account "${name}" is signed out on this machine (sign in again: cast accounts signin ${name})`);
   }
   return { prefix: requireSourced(prefix), account, pinned: `account ${name}` };

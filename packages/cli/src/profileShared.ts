@@ -72,16 +72,23 @@ export async function assertAccountShared(conversationId: string | undefined, ac
   if (why) throw new ProfileNotSharedError(`Not launched: ${why}`);
 }
 
+/** Whether a launch runs on the account a trigger pins. The saved account that runs is compared (`profile`), since a pooled
+ *  copy launches through the shared store under the store's name. A launch with no `account` is the machine's own login:
+ *  it is not the pin's credential, even on a machine signed in to that account. */
+export const launchesOnPin = (launch: { prefix: string; account?: string; profile?: string }, pin: string): boolean => !!launch.prefix && !!launch.account && launch.profile === pin;
+
 /** What `launchAccountPrefix` answers for a launch of `conversationId` on `account`, after the gate: the one way a launch resolves a saved Claude account. */
-export async function launchAccountOf(conversationId: string | undefined, account: string | undefined, warn?: (msg: string) => void, opts?: { pinBy?: "person" | "machine" | "task" }): Promise<{ prefix: string; account?: string }> {
+export async function launchAccountOf(conversationId: string | undefined, account: string | undefined, warn?: (msg: string) => void, opts?: { pinBy?: "person" | "machine" | "task" }): Promise<{ prefix: string; account?: string; profile?: string }> {
   await assertAccountShared(conversationId, account);
-  const launch = (await import("./ccAccounts.js")).launchAccountPrefix(account, warn, { pinBy: opts?.pinBy === "task" ? "person" : opts?.pinBy });
+  const { launchAccountPrefix, pinsPoolCopy } = await import("./ccAccounts.js");
+  const launch = launchAccountPrefix(account, warn, { pinBy: opts?.pinBy === "task" ? "person" : opts?.pinBy });
   // A trigger's pin is a choice about who pays: an account this machine cannot launch on stops the resume, which
   // would otherwise land on the keychain login with an empty prefix.
-  if (opts?.pinBy === "task" && account && (!launch.prefix || launch.account !== account)) {
+  if (opts?.pinBy === "task" && account && !launchesOnPin(launch, account)) {
     const { PIN_NEVER_FALLS_BACK } = await import("@codecast/shared/contracts/triggerAgent");
     // No account name: this lands on the session's error, which whoever may see the session reads. The trigger's own log names it.
-    throw new PinUnavailableError(`The account this trigger is pinned to is signed out on this machine. Sign in again from Settings. ${PIN_NEVER_FALLS_BACK}`);
+    const why = pinsPoolCopy(account) ? "is a shared one, and this machine is not running on it now. Move the machine to it in Settings, or change the trigger's account" : "is signed out on this machine. Sign in again from Settings";
+    throw new PinUnavailableError(`The account this trigger is pinned to ${why}. ${PIN_NEVER_FALLS_BACK}`);
   }
   return launch;
 }

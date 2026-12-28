@@ -10,7 +10,7 @@ import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot }
 import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
 import { assertNotRegisterOnly } from "./registerOnly";
 import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
-import { claudeProfileStart } from "../sessionLaunch";
+import { PIN_NEEDS_NEWER_DAEMON, claudeProfileStart } from "../sessionLaunch";
 import { codexProfileStart } from "../codexProfileLaunch";
 import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
@@ -474,13 +474,16 @@ export async function enqueueStartSession(
   const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target) ?? await codexProfileStart(ctx, userId, conv, opts.agentType, target) ?? await opencodeProfileStart(ctx, userId, conv, opts.agentType, target);
   if (profiled?.refused) return null;
   // A trigger's pin holds for the run's whole life (cc_pin_fixed): a restart (project, agent, reconfigure, handoff)
-  // starts on the pinned account or profile, and an agent that cannot hold the pin is refused, never run unpinned.
-  const fixedRefusal = fixedPinRefusal(conv, opts.agentType);
+  // starts on the pinned account or profile, and an agent that cannot hold the pin is refused, never run unpinned. So is a
+  // machine whose daemon does not know such pins: it would move a pooled one to the account its store is on. With no
+  // machine to route to the start goes to whichever daemon asks first, which may be one of those.
+  const fixedPin = fixedPinOf(conv);
+  const fixedRefusal = fixedPinRefusal(conv, opts.agentType)
+    ?? (fixedPin && !(target && (await ownDevice(ctx, userId, target))?.run_pins) ? PIN_NEEDS_NEWER_DAEMON : null);
   if (fixedRefusal) {
     await ctx.db.patch(opts.conversationId, { session_error: fixedRefusal, updated_at: Date.now() });
     return null;
   }
-  const fixedPin = fixedPinOf(conv);
 
   // Keep ownership in lockstep with routing: the machine we route to becomes the
   // owner, which also lets a live device reclaim a session whose prior owner went

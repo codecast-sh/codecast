@@ -53,6 +53,10 @@ export const deviceStartQueueFields = {
   // When the work queue last started a session here (workQueue.ts): the
   // machine takes no other queued start for QUEUE_START_SPACING_MS.
   queue_started_at: v.optional(v.number()),
+  // This machine's daemon keeps a session on the account or profile its
+  // trigger pins (heartbeat, lib/deviceUpdate runPinsBeatPatch). Absent on an
+  // older one, which takes no start of such a session (lib/startQueue.ts).
+  run_pins: v.optional(v.boolean()),
 };
 
 // One row per worker holding a running slot, written only when it takes the

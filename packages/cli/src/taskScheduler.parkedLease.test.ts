@@ -76,9 +76,12 @@ describe("the pane of a run pinned to an account", () => {
   });
 
   it("is remembered under its conversation once registered, so a resume that cannot read the server keeps it a trigger's", async () => {
-    await fire({}, false, undefined, pinned, async () => "conv-run");
+    await fire({ cc_account: "work" }, false, undefined, pinned, async () => "conv-run");
     const down = { pinForResume: async () => null, getProjectInfo: async () => { throw new Error("down"); } } as never;
     expect(await resumePinOf(down, "conv-run")).toEqual({ cc_account: "work", cc_pin_fixed: true });
+    // a pooled copy launches through the shared store, whose name is no account a resume could look for
+    await fire({ cc_account: "pool-copy" }, false, undefined, { prefix: "", pinned: "account pool-copy", account: "+fleet" }, async () => "conv-pooled");
+    expect(await resumePinOf(down, "conv-pooled")).toEqual({ cc_account: "pool-copy", cc_pin_fixed: true });
     await fire({}, false, undefined, undefined, async () => "conv-free");
     expect(await resumePinOf(down, "conv-free")).toBeNull();
   });

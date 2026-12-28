@@ -3,7 +3,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { enqueueStartSession } from "./lib/startQueue";
-import { fixedParked, pinWorld } from "./pinWorld.testkit";
+import { PIN_NEEDS_NEWER_DAEMON } from "./sessionLaunch";
+import { TOKEN, fixedParked, pinWorld } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
 
@@ -92,5 +93,46 @@ describe("the start queue", () => {
     expect(await start(w, "codex", w.ids.convs[1])).not.toBeNull();
     expect(await start(w, "claude", w.ids.convs[0])).not.toBeNull();
     expect((await w.starts()).find((s: any) => s.cc_account === "work" && s.cc_account_required)).toBeTruthy();
+  });
+
+  // A daemon from before trigger pins reads the account as a wish, and would run a pooled one on whatever its store carries.
+  test("refuses a machine whose daemon does not keep trigger pins, for an account and for a profile, and names neither", async () => {
+    const claude_profiles = { hash: "h", collected_at: 1, can_launch: true, profiles: [{ id: "claude-go", models: [] }], live_profile: true };
+    const w = await pinWorld([{ session_id: "run", cc_account: "pool-work", cc_pin_fixed: true }, { session_id: "prof", claude_profile: "claude-go", cc_pin_fixed: true }, { session_id: "own", cc_account: "work" }], { device: { run_pins: undefined, claude_profiles } });
+    for (const id of w.ids.convs.slice(0, 2)) {
+      expect(await start(w, "claude", id)).toBeNull();
+      expect((await w.row(id)).session_error).toBe(PIN_NEEDS_NEWER_DAEMON);
+    }
+    expect(await w.cmds()).toEqual([]);
+    expect(PIN_NEEDS_NEWER_DAEMON).not.toMatch(/work|claude-go/);
+    // An account a person chose starts there as before.
+    expect(await start(w, "claude", w.ids.convs[2])).not.toBeNull();
+    // The machine updates: its next beat says it keeps pins, and the same start goes out on the account.
+    await w.t.mutation(api.users.daemonHeartbeat, { api_token: TOKEN, version: "1.2.0", platform: "darwin", pid: 1, device_id: "dev", run_pins: true });
+    expect(await start(w, "claude", w.ids.convs[0])).not.toBeNull();
+    expect((await w.starts()).at(-1)).toMatchObject({ cc_account: "pool-work", cc_account_required: true, cc_pin_fixed: true });
+  });
+
+  test("a machine that would not keep the pin does not take the run over, and leaves it where it was", async () => {
+    const w = await pinWorld([{ session_id: "run", cc_account: "work", cc_pin_fixed: true }, { session_id: "own", cc_account: "work" }]);
+    await w.t.run(async (ctx: any) => { await ctx.db.insert("devices", { user_id: w.ids.user, device_id: "old", label: "Old", platform: "darwin", last_seen: Date.now() }); });
+    const move = (id: any) => w.as.mutation(api.devices.setConversationOwner, { conversation_id: id, owner_device_id: "old" });
+    await expect(move(w.ids.convs[0])).rejects.toThrow(PIN_NEEDS_NEWER_DAEMON);
+    expect((await w.row(w.ids.convs[0])).owner_device_id).toBe("dev");
+    await move(w.ids.convs[1]);
+    expect((await w.row(w.ids.convs[1])).owner_device_id).toBe("old");
+    // Handed over by the start itself: the machine that has the folder is the old one, and it takes nothing.
+    await w.t.run(async (ctx: any) => {
+      for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, d.device_id === "dev" ? { last_seen: 1 } : { local_project_roots: ["/r"] });
+    });
+    expect(await start(w, "claude", w.ids.convs[0])).toBeNull();
+    expect((await w.row(w.ids.convs[0]))).toMatchObject({ owner_device_id: "dev", session_error: PIN_NEEDS_NEWER_DAEMON });
+  });
+
+  test("with no machine to route to, nothing is left for whichever daemon asks first", async () => {
+    const w = await pinWorld([{ session_id: "run", cc_account: "work", cc_pin_fixed: true }]);
+    await w.t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.delete(d._id); });
+    expect(await start(w, "claude", w.ids.convs[0])).toBeNull();
+    expect(await w.cmds()).toEqual([]);
   });
 });

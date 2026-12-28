@@ -437,7 +437,7 @@ export class TaskScheduler {
       const registered = this.untilAnswered(`register the run of task ${task._id}`, () => this.registerRun!(run))
         .then(async (conversationId) => {
           if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns();
-          if (conversationId && launched.account.pinned) await rememberFixedPin(conversationId, task.claude_profile ? { profile: task.claude_profile } : { account: launched.account.account }); // a resume that cannot read the server still knows, so the pane waits for the write
+          if (conversationId && launched.account.pinned) await rememberFixedPin(conversationId, task.claude_profile ? { profile: task.claude_profile } : { account: task.cc_account ?? undefined }); // a resume that cannot read the server still knows, so the pane waits for the write
         })
         .catch(() => {});
       await Promise.race([registered, new Promise((r) => setTimeout(r, this.registerWaitMs))]);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PinUnavailableError, launchAccountOf } from "./profileShared.js";
+import { PinUnavailableError, launchAccountOf, launchesOnPin } from "./profileShared.js";
 import { ClaudeProfileUnavailableError, claudeProfileLaunch } from "./claudeProfileLaunch.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
@@ -32,5 +32,15 @@ describe("a resume under a trigger's pin", () => {
     const profile = await claudeProfileLaunch({ id: "pin-test-absent" }).catch((e) => e);
     expect(profile).toBeInstanceOf(ClaudeProfileUnavailableError);
     expect(profile).toBeInstanceOf(UndeliverableMessageError);
+  });
+});
+
+describe("whether a launch runs on the pinned account", () => {
+  it("compares the saved account that runs, and takes neither the machine's own login nor an empty launch for it", () => {
+    expect(launchesOnPin({ prefix: "WORK; ", account: "work", profile: "work" }, "work")).toBe(true);
+    expect(launchesOnPin({ prefix: "STORE; ", account: "+fleet", profile: "pool-copy" }, "pool-copy")).toBe(true);
+    expect(launchesOnPin({ prefix: "STORE; ", account: "+fleet", profile: "pool-other" }, "pool-copy")).toBe(false);
+    expect(launchesOnPin({ prefix: "UNSET; ", account: undefined, profile: "work" }, "work")).toBe(false);
+    expect(launchesOnPin({ prefix: "", account: "work", profile: "work" }, "work")).toBe(false);
   });
 });
