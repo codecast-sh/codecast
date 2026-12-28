@@ -35,7 +35,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { commandAnswer, commandMasksFor, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
+import { BLANKED_WHEN_CLOSED, blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, withoutFolderNames } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -686,7 +686,8 @@ export const daemonHeartbeat = mutation({
         error: "expired_ttl",
         // Never leave an unconsumed encrypted key ciphertext lying in the row
         // (pl-207) — even expired, it's decryptable with the device's key file.
-        ...(stale.command === "set_provider_key" ? { args: undefined } : {}),
+        // A folder listing's typed path goes the same way (daemonCommandUtils.ts).
+        ...(BLANKED_WHEN_CLOSED.has(stale.command) ? { args: undefined } : {}),
       });
     }
 
@@ -894,6 +895,7 @@ export const reportCommandResult = mutation({
       return { error: "Command not found" };
     }
     if (await dropLateExportAnswer(ctx, command, args.result)) return { success: true };
+    if (await dropBrowseAnswer(ctx, command, args.result, Date.now())) return { success: true };
     await ctx.db.patch(args.command_id, {
       executed_at: Date.now(),
       result: args.result,
@@ -1017,6 +1019,34 @@ export const requestTerminalEndpoints = mutation({
     }
     return { commands };
   },
+});
+
+// The new-session picker listing the folders of another of the viewer's machines (shared/contracts/browseFolders.ts).
+// Only their own, live machine, and only a read: the daemon answers directory names. The viewer reads the answer with
+// getCommandResult. The row's args and answer are blanked BROWSE_ROW_TTL_MS after it was asked, answered or not.
+export const requestBrowseFolders = mutation({
+  args: {
+    device_id: v.string(),
+    op: v.union(v.literal("dirs"), v.literal("find")),
+    folder: v.optional(v.string()),
+    hidden: v.optional(v.boolean()),
+    q: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const now = Date.now();
+    const { device_id, ...request } = args;
+    const { args: argsJson } = await checkBrowseRequest(ctx, userId, device_id, request, now, DEVICE_ONLINE_MS);
+    const commandId = await ctx.db.insert("daemon_commands", { user_id: userId, command: "browse_folders" as const, args: argsJson, created_at: now, target_device_id: device_id });
+    await ensureBrowseRowBlanked(ctx, internal.users.blankBrowseFolders, commandId);
+    return { command_id: commandId };
+  },
+});
+
+export const blankBrowseFolders = internalMutation({
+  args: { command_id: v.id("daemon_commands") },
+  handler: async (ctx, args) => { await blankBrowseRow(ctx, args.command_id, Date.now()); },
 });
 
 export const sendDaemonCommandToAll = mutation({
@@ -1152,9 +1182,7 @@ export const getPendingCommands = query({
           .withIndex("by_user_pending", (q) => q.eq("user_id", args.user_id!))
       : ctx.db.query("daemon_commands");
 
-    const commands = await query.order("desc").take(100);
-
-    return commands;
+    return (await query.order("desc").take(100)).map(withoutFolderNames);
   },
 });
 

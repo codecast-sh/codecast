@@ -456,6 +456,7 @@ import { startWatchRelay, type RelayAnswer } from "./browser/watchRelay.js";
 import { handleBrowserFocusHttp } from "./browser/focusHttp.js";
 import { handleNotificationHttp } from "./notificationDelivery.js";
 import { handleFsBrowseHttp } from "./fs/browseHttp.js";
+import { commandLogContext } from "./commandLogContext.js";
 import { handleMemoryHttp } from "./memory/memoryServer.js";
 import { handleEvalsHttp, stopEvalsBridge } from "./evals/evalsServer.js";
 import { startFocusSentinel } from "./browser/focusSentinel.js";
@@ -4146,7 +4147,7 @@ export function discardPrimedClaim(commandId: string, siteUrl: string, apiToken:
  */
 // A backend switch waits on a turn's wind-down and an SDK host's start (minutes at worst); a kill
 // queued behind it must still run, and cancels it.
-const DETACHED_COMMANDS: ReadonlySet<string> = new Set(["cloud_agent_action", "switch_claude_backend", "export_folder", "export_session", "peer_browser_exec"]);
+const DETACHED_COMMANDS: ReadonlySet<string> = new Set(["cloud_agent_action", "switch_claude_backend", "export_folder", "export_session", "peer_browser_exec", "browse_folders"]);
 
 /** Run one delivery batch: drop what this daemon already handled, claim the
  *  whole batch in one round trip, then execute in order. Shared by the three
@@ -7141,21 +7142,6 @@ const OUTCOME_LOGGED_COMMANDS = new Set([
   "kill_session", "start_session", "resume_session", "fork_session", "hibernate_session", "retire_on_live",
   "move_to_device", "switch_account", "escape", "rewind",
 ]);
-
-// Which conversation a command acts on and who asked for it, for the
-// "Executing command" line: a kill used to log only its command id, so finding
-// what tore a session down meant dumping daemon_commands from prod.
-function commandLogContext(args: string | undefined): string {
-  if (!args) return "";
-  try {
-    const parsed = JSON.parse(args);
-    const conv = typeof parsed?.conversation_id === "string" ? ` conv=${parsed.conversation_id.slice(0, 12)}` : "";
-    const cause = typeof parsed?.cause === "string" ? ` cause=${parsed.cause}` : "";
-    return conv + cause;
-  } catch {
-    return "";
-  }
-}
 
 /** Why this machine cannot start or resume the agent (its CLI is not installed), also put on the session's banner. */
 async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined, sessionId?: string): Promise<string | undefined> {
@@ -10440,6 +10426,9 @@ async function executeRemoteCommand(
         result = JSON.stringify(await runAgentToolSetup(setupArgs, { runCast: (a) => runCastCommand(a, { timeoutMs: 90 * 1000 }) }));
         break;
       }
+      case "browse_folders":
+        ({ result, error } = await (await import("./fs/browseCommand.js")).runBrowseFolders(commandArgs));
+        break;
       case "cloud_agent_action": {
         // A session header's action on its cloud agent (Create PR, Apply
         // locally, Archive, Unarchive), run by the daemon that hosts the
