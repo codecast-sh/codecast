@@ -11,7 +11,7 @@
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine, VAULT_DEVICE_HEADER, VAULT_TRIGGER_HEADER } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
 export type SecretKind = (typeof SECRET_KINDS)[number];
@@ -946,7 +946,3 @@ export function secretHealth(
   if (row.kind !== "signin" && row.last_used_at !== undefined && now - row.last_used_at > SECRET_HEALTH_DAYS.stale * DAY_MS) return "stale";
   return null;
 }
-
-/** Where a Vault read came from, for its trail: the machine and, for a scheduled job, its trigger. Headers, so a server that does not know them ignores them. */
-export const VAULT_DEVICE_HEADER = "x-codecast-device";
-export const VAULT_TRIGGER_HEADER = "x-codecast-trigger";

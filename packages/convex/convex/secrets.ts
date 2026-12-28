@@ -24,7 +24,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { enqueuePendingMessage, getAuthenticatedUserId } from "./pendingMessages";
-import { canAccessConversation, heldKeysFor, requireTeamMembership, workspaceKey } from "./lib/access";
+import { heldKeysFor, requireTeamMembership, workspaceKey } from "./lib/access";
 import { nextShortId } from "./counters";
 import { withdrawCore } from "./sessionDecisions";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -42,7 +42,7 @@ import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
 import { isValidDeviceId, splitPresentedToken } from "@platform/auth/tokenFormat";
-import { claimMachineName } from "./lib/deployClaim";
+import { callersTrigger, trailRows } from "./lib/vaultTrail";
 import { refusesUnknownSession } from "./lib/systemConfigRead";
 import {
   bareSite,
@@ -457,38 +457,7 @@ export const events = query({
       // A secret deleted while restricted leaves its trail to its team's admins.
       if (evs.some((e) => e.kind === "deleted" && e.restricted) && !judge.isAdminOf(evs[0])) return row;
     }
-    const names = await namesOf(ctx, userId, evs.map((e) => e.actor_user_id));
-    const decisions = new Map<string, string | undefined>();
-    for (const id of new Set(evs.map((e) => e.decision_id).filter(Boolean).map(String))) {
-      decisions.set(id, ((await ctx.db.get(id as Id<"session_decisions">)) as any)?.short_id);
-    }
-    const convs = new Map<string, any>();
-    for (const id of new Set(evs.map((e) => e.conversation_id).filter(Boolean).map(String))) {
-      const c: any = await ctx.db.get(id as Id<"conversations">);
-      // A session the viewer cannot open is named as a session, never by its title.
-      if (c) convs.set(id, (await canAccessConversation(ctx, userId, c)) ? { short_id: c.short_id, title: c.title } : { short_id: c.short_id });
-    }
-    const machines = new Map<string, string>();
-    for (const e of evs) {
-      const key = e.device_id && e.actor_user_id && `${e.actor_user_id}:${e.device_id}`;
-      if (!key || machines.has(key)) continue;
-      machines.set(key, claimMachineName(await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", e.actor_user_id).eq("device_id", e.device_id)).first(), e.device_id!));
-    }
-    return evs.map((e) => ({
-      _id: String(e._id),
-      kind: e.kind,
-      at: e.at,
-      purpose: e.purpose,
-      detail: e.detail,
-      actor_name: e.actor_user_id ? names.get(String(e.actor_user_id)) : undefined,
-      conversation_id: e.conversation_id ? String(e.conversation_id) : undefined,
-      session_short_id: e.conversation_id ? convs.get(String(e.conversation_id))?.short_id : undefined,
-      session_title: e.conversation_id ? convs.get(String(e.conversation_id))?.title : undefined,
-      decision_short_id: e.decision_id ? decisions.get(String(e.decision_id)) : undefined,
-      machine: machines.get(`${e.actor_user_id}:${e.device_id}`),
-      trigger: e.trigger,
-      unknown_session: e.unknown_session,
-    }));
+    return trailRows(ctx, userId, evs, await namesOf(ctx, userId, evs.map((e) => e.actor_user_id)));
   },
 });
 
@@ -1285,13 +1254,6 @@ export const readTargets = internalQuery({
     return { rows, conversation_id: conversation?._id, unknown_session: !!args.conversation && !conversation };
   },
 });
-
-/** The trigger a read names, when it is the caller's own. */
-async function callersTrigger(ctx: any, userId: Id<"users">, ref?: string): Promise<string | undefined> {
-  if (!ref || !/^tr-\d+$/.test(ref)) return undefined;
-  const task: Doc<"agent_tasks"> | null = await ctx.db.query("agent_tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
-  return task && String(task.user_id) === String(userId) ? ref : undefined;
-}
 
 export const recordReads = internalMutation({
   args: {

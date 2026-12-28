@@ -46,8 +46,9 @@ export const SDK_SESSION_ENV = "CODECAST_SDK_SESSION";
 // caps every MCP tool call, which fails cast's long running tools and a
 // permission prompt that waits on a person. The selector would otherwise
 // reach a daemon a session's command starts; the session marker would
-// silence the status hook of a pane that inherited it.
-export const AGENT_LAUNCH_UNSET_ENV = ["MCP_TOOL_TIMEOUT", SDK_BACKEND_ENV, SDK_SESSION_ENV] as const;
+// silence the status hook of a pane that inherited it. A trigger's precheck
+// names its trigger to its own commands only, and may be what starts tmux.
+export const AGENT_LAUNCH_UNSET_ENV = ["MCP_TOOL_TIMEOUT", SDK_BACKEND_ENV, SDK_SESSION_ENV, TRIGGER_ENV] as const;
 
 // A shell-level effort override beats `--effort`, so it is dropped whenever
 // codecast picks the effort.
@@ -222,10 +223,10 @@ export function nameUser<T extends Record<string, string | undefined>>(env: T): 
 
 /**
  * The global environment of a tmux server that is already running, which every new pane starts from: drop the markers a
- * Claude session left there, and name the user, since a server first started from cron has no USER to give.
+ * Claude session or a trigger's precheck left there, and name the user, since a server first started from cron has no USER to give.
  */
 export function cleanTmuxGlobalEnv(tmux: (args: string[]) => unknown, user = osUserName()): void {
-  for (const args of [...AGENT_SCRUBBED_ENV_VARS.map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
+  for (const args of [...[...AGENT_SCRUBBED_ENV_VARS, TRIGGER_ENV].map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
     try { tmux(args); } catch { /* no server, or the marker is not set */ }
   }
 }

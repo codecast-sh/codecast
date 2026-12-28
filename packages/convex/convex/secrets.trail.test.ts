@@ -1,0 +1,63 @@
+// Where a Vault read came from, in its trail, and the rule for a read that
+// names a session codecast does not know.
+import { presentToken } from "@platform/auth/tokenFormat";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { ANA_TOKEN, STRIPE, api, seed, useVaultTestEnv } from "./secrets.testkit";
+
+setDefaultTimeout(60_000);
+useVaultTestEnv();
+
+test("a read's trail names its machine and trigger; a token bound to a machine names it without being told", async () => {
+  const { t, as, ana, ben, acme } = await seed();
+  await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });
+  const [mac, box] = ["a1b2c3d4e5f60718", "0f0f0f0f0f0f0f0f"];
+  await t.run(async (ctx: any) => {
+    await ctx.db.insert("devices", { user_id: ana, device_id: mac, label: "macOS - studio", platform: "darwin", last_seen: Date.now() });
+    for (const [short_id, user_id] of [["tr-7", ana], ["tr-8", ben]] as const) {
+      await ctx.db.insert("agent_tasks", { user_id, short_id, title: "Check mentions", prompt: "p", schedule_type: "recurring", status: "scheduled", created_at: Date.now() });
+    }
+  });
+  const route = async (api_token: string, headers: Record<string, string> = {}, body: Record<string, unknown> = {}) => {
+    const res = await t.fetch("/cli/vault/read", { method: "POST", headers, body: JSON.stringify({ api_token, refs: ["stripe-test"], purpose: "run", ...body }) });
+    expect((await res.json()).secrets[0].payload).toEqual({ value: STRIPE });
+    const { machine, trigger, unknown_session } = (await as(ana).query(api.secrets.events, { ref: "stripe-test" }))[0];
+    return { machine, trigger, unknown_session };
+  };
+  expect(await route(ANA_TOKEN, { "x-codecast-device": mac, "x-codecast-trigger": "tr-7" })).toEqual({ machine: "studio", trigger: "tr-7", unknown_session: undefined });
+  // An older cast sends no header; its token says the machine when it is bound to one.
+  expect(await route(presentToken(ANA_TOKEN, mac))).toEqual({ machine: "studio", trigger: undefined, unknown_session: undefined });
+  expect(await route(ANA_TOKEN)).toEqual({ machine: undefined, trigger: undefined, unknown_session: undefined });
+  // A machine with no row goes by its id; a teammate's trigger is not taken; a session nobody knows is marked.
+  expect(await route(ANA_TOKEN, { "x-codecast-device": box, "x-codecast-trigger": "tr-8" }, { conversation: "no-such-session" })).toEqual({ machine: box, trigger: undefined, unknown_session: true });
+});
+
+test("a read naming an unknown session goes through until the rule says refuse; listed triggers and machines are spared, and no session is always fine", async () => {
+  const { t, as, ana, acme } = await seed();
+  await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });
+  const mac = "a1b2c3d4e5f60718";
+  await t.run(async (ctx: any) => ctx.db.insert("agent_tasks", { user_id: ana, short_id: "tr-7", title: "Check", prompt: "p", schedule_type: "recurring", status: "scheduled", created_at: Date.now() }));
+  const set = (rule: string) => t.mutation(api.systemConfig.setVaultUnknownSession, { rule, api_token: ANA_TOKEN });
+  const ask = async (extra: Record<string, unknown> = {}) => {
+    const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test"], purpose: "run", conversation: "no-such-session", ...extra });
+    return r.secrets ? "read" : r.error;
+  };
+  const reads = async () => (await as(ana).query(api.secrets.events, { ref: "stripe-test" })).filter((e: any) => e.kind === "read").length;
+  const refused = expect.stringMatching(/names a session codecast does not know/);
+
+  expect(await ask()).toBe("read");
+  await expect(set("refuse")).rejects.toThrow("Admin access required");
+  await t.run(async (ctx: any) => ctx.db.patch(ana, { staff: true }));
+  await expect(set("off")).rejects.toThrow('The rule is "mark"');
+  await set("refuse");
+  const before = await reads();
+  expect(await ask()).toEqual(refused);
+  expect(await reads()).toBe(before);
+  expect(await ask({ conversation: undefined })).toBe("read");
+  expect(await ask({ conversation: "jx7ana1" })).toBe("read");
+  await set(`refuse tr-7 ${mac}`);
+  expect(await ask({ trigger: "tr-7" })).toBe("read");
+  expect(await ask({ device_id: mac })).toBe("read");
+  expect(await ask({ trigger: "tr-9" })).toEqual(refused);
+  await set("mark");
+  expect(await ask()).toBe("read");
+});

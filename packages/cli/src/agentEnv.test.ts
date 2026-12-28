@@ -113,6 +113,8 @@ describe("claude settings persistence pin", () => {
 test("a cloud host names itself in every agent launch; the laptop's launch line is unchanged", () => {
   expect(agentEnvScrub(true)).toBe(`${agentEnvScrub(false)} CODECAST_CLOUD=1`);
   expect(agentEnvScrub(true).startsWith("env -u CLAUDECODE")).toBe(true);
+  // A precheck may be what started the tmux server: its trigger is not the pane's.
+  expect(agentEnvScrub(false)).toContain(" -u CODECAST_TRIGGER_ID ");
   expect(agentEnvScrub(false)).not.toContain("CODECAST_CLOUD");
 });
 
@@ -190,7 +192,7 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
   test("a tmux server already running gets the user's name, and loses every session marker, though each call may fail", () => {
     const calls: string[] = [];
     cleanTmuxGlobalEnv((args) => { calls.push(args.join(" ")); throw new Error("unknown variable"); }, "ann");
-    expect(calls).toEqual([...AGENT_SCRUBBED_ENV_VARS.map((v) => `set-environment -gu ${v}`), "set-environment -g USER ann"]);
+    expect(calls).toEqual([...AGENT_SCRUBBED_ENV_VARS, "CODECAST_TRIGGER_ID"].map((v) => `set-environment -gu ${v}`).concat("set-environment -g USER ann"));
   });
 
   test("a USER already set is kept", () => {
