@@ -1,4 +1,5 @@
 import { publicPersonName } from "./lib/personNaming";
+import { endedByDone } from "./pendingMessageWrites";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
@@ -80,6 +81,15 @@ export async function canSendProductMessage(
   if (access === "owner" || access === "team") return true;
   return access === "shared"
     && await hasGrantedSendAccess(ctx, conversation._id, userId);
+}
+
+export const DONE_SEND_REFUSAL = "This session is done. Its owner can reopen it from the archive.";
+
+/** Done stands until one of the session's owners writes to it: whoever the
+ *  send rule above calls an owner (its runner, its owner set, a member of the
+ *  team that owns it). Anyone else it would let send is refused. */
+export async function refusedAsDone(ctx: { db: any }, userId: Id<"users">, conversation: any): Promise<boolean> {
+  return endedByDone(conversation) && (await checkConversationAccess(ctx, userId, conversation)) !== "owner";
 }
 
 function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
@@ -447,7 +457,16 @@ export async function enqueuePendingMessage(
     if (existing) return existing._id;
   }
 
-  if (conversation.ended_at) {
+  // After Done, an owner's own words reopen the session. Another person's are
+  // refused out loud, so they are never lost (a note that waits for the next
+  // turn, and the server's own line on an approval, such as the Vault's, are not
+  // their words). A delayed report, an
+  // account recovery or a trigger is recorded as undelivered: it schedules no
+  // turn and leaves the session where Done put it.
+  const personal = fields.human === true && !isMachineWake(fields) && !fields.from_conversation_id;
+  const staysDone = endedByDone(conversation) && (!personal || await refusedAsDone(ctx, fromUserId, conversation));
+  if (staysDone && personal && !conversation.ended_at && fields.wake_cause !== "approval" && !fields.defer && !fields.hold) throw new Error(DONE_SEND_REFUSAL);
+  if (conversation.ended_at || staysDone) {
     const messageId = await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -589,7 +608,7 @@ export async function enqueuePendingMessage(
   // pin standing — nobody answered anything. The web store clears the same
   // four fields on its draft so the panel drops before this lands.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
-  const hideWake = isMachineWake(fields);
+  const hideWake = isMachineWake(fields) || fields.human === false || !!fields.from_conversation_id;
   await ctx.db.patch(conversation._id, {
     updated_at: Date.now(),
     has_pending_messages: true,
@@ -955,7 +974,7 @@ export async function performSessionSend(
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
   // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string }
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string; automated?: boolean }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
@@ -1108,6 +1127,12 @@ export async function performSessionSend(
     }
   }
 
+  // Only an owner's own words reopen a session that is done: not another
+  // session's, a slash command, or a program's (an API token and no session).
+  if (endedByDone(target) && (fromRef || args.automated || args.raw || args.token_id || await refusedAsDone(ctx, authUserId, target))) {
+    throw new Error(DONE_SEND_REFUSAL);
+  }
+
   // A killed session is not restarted by another session's send unless the
   // sender started it: someone retired it, and the send says so and stops
   // unless the sender passes --wake. A merely idle session always takes the
@@ -1131,7 +1156,11 @@ export async function performSessionSend(
   // own (the daemon's checkout sweep) may name its source; across users the
   // person's own name stands, so a caller cannot speak as someone else.
   const senderName = publicPersonName(senderUser) ?? undefined;
-  const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
+  const fromName = args.automated && !fromRef
+    ? (isCrossUser && senderName ? `Automation via ${senderName}` : "Automation")
+    : isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
+  // Scripts can run outside a session too. Raw sends carry picker commands.
+  const human = !fromRef && !args.raw && !args.automated;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
     content: args.raw
@@ -1145,10 +1174,8 @@ export async function performSessionSend(
     // undelivered (planStuckSendNotify decides which waits are worth saying).
     from_conversation_id: fromConversationId,
     actor_token_id: args.token_id,
-    // No sender session means a person typed this (a link collaborator's
-    // composer, a detached `cast send`). A raw send is the model/effort
-    // picker's slash command, a gesture rather than a message.
-    human: !fromRef && !args.raw, ...(args.direct && !fromRef && !args.raw && !args.token_id ? composerChannel(args.typed) : {}),
+    human,
+    ...(args.direct && human && !args.token_id ? composerChannel(args.typed) : {}),
     queue: !!args.queue && !!args.direct,
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,

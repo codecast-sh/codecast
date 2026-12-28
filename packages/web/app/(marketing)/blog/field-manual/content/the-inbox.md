@@ -16,11 +16,11 @@ The inbox renders these sections top to bottom, and the order is the point: your
 - **Working**: the agent is producing right now. Leave it alone.
 - **Sleeping** (blue): parked on a wake a machine owns, such as a scheduled check or a background watcher, or snoozed by you; the line under each row says what wakes it, and when.
 
-Below those sit two collapsed buckets that are nobody's move: **Stashed** (with a "kill all" button) and **Closed** (closed and killed sessions; a closed one shows its triggers underneath, and moves to Stashed once a trigger or another session wakes it). On a busy day they hold hundreds of sessions, none of them in your way.
+Below those sit two collapsed buckets that are nobody's move: **Hidden** (still working, out of your way) and **Archive** (finished; the transcripts stay). On a busy day they hold hundreds of sessions, none of them in your way.
 
 ![The inbox after a lead session spawned two workers: under 'Retry failed webhooks' in Working, two indented child rows, 'Webhook API half' on a cloud host and 'Dashboard retry UI', each with its own agent icon and message count](/blog/field-manual/inbox-workers.webp "Workers a session spawns nest under it in the same section (here a Codex worker on a cloud host and a Cursor worker), so a fan-out reads as one line of work instead of three cards.")
 
-A session's section is decided first by anything you did to it (stashed, snoozed, closed, killed), then by whether it is asking you something, then by a pin, then by being empty, and only then by its work state. A pinned session keeps its state underneath, so the counts stay honest.
+A session's section is decided first by anything you did to it (hidden, snoozed, finished), then by whether it is asking you something, then by a pin, then by being empty, and only then by its work state. A pinned session keeps its state underneath, so the counts stay honest.
 
 ## The five work states, and what moves a session between them
 
@@ -28,9 +28,9 @@ Every session carries one of five work states: **Working**, **Needs You**, **Don
 
 It reads what the agent's process is doing, what the transcript shows, what the agent said about itself, and what you did to the card. The rules, in order:
 
-1. **Killed wins.** A killed session is idle, and nothing but a new message from you makes it look busy again.
+1. **Done wins.** A session you finished is idle, and nothing but a new message from an owner makes it look busy again.
 2. **Snooze.** A snoozed session is dormant until its time comes, then needs you.
-3. **Your own verdict.** If you filed the row yourself (dragged it into a section, or chose Mark done, Sleep or Mark needs you), it stays there. This outranks even hard blocks, because you already saw them. It expires on the next activity, so it can never hide a *new* ask.
+3. **Your own verdict.** If you filed the row yourself (dragged it into a section, or chose Sleep or Mark needs you), it stays there. This outranks even hard blocks, because you already saw them. It expires on the next activity, so it can never hide a *new* ask.
 4. **Hard blocks** go to Needs You: an error banner ("Please run /login", a usage limit), an open question, a permission prompt.
 5. **Producing** goes to Working: the agent is thinking, compacting, starting or resuming, or there is queued work a live machine can deliver.
 6. **Dead or unresponsive with output** goes to Needs You: someone has to read it or restart it (unless it exited right after saying it was done, the ordinary end of a scheduled run).
@@ -45,11 +45,11 @@ Two trust limits keep agents honest. "I'm waiting on something" is a promise abo
 
 An agent can pin one short block of text to its session, shown above the composer and on the inbox card. In the hero shot above, "the 4242 test card is rate limit…" and "tests green, PR open for review" are state lines. The card shows how many messages have passed since the line was written, so a stale line looks stale.
 
-Each state line also carries the agent's answer to who acts next: still moving, blocked on you, done, or parked on a named wake ("waiting on CI run 8841, re-checks at 3pm"). That answer decides where the card files when the turn ends. A "blocked" outranks every machine wake: if a schedule keeps waking a session but the agent said a human must act, the card says so where you look, and it pulls a stashed session back into view.
+Each state line also carries the agent's answer to who acts next: still moving, blocked on you, done, or parked on a named wake ("waiting on CI run 8841, re-checks at 3pm"). That answer decides where the card files when the turn ends. A "blocked" outranks every machine wake: if a schedule keeps waking a session but the agent said a human must act, the card says so where you look, and it pulls a hidden session back into view.
 
 ## Answering without leaving the inbox
 
-Most of the time you clear a card by replying to it. The composer at the bottom of a conversation types into the agent's real terminal as its next turn, so a reply flips the session from Needs You back to Working. `Alt+Enter` sends and opens the next card, `Alt+Shift+Enter` sends and stashes, and `Ctrl+Enter` queues the message behind the current turn. On a permission prompt, `y` approves and `n` denies.
+Most of the time you clear a card by replying to it. The composer at the bottom of a conversation types into the agent's real terminal as its next turn, so a reply flips the session from Needs You back to Working. `Alt+Enter` sends and opens the next card, `Alt+Shift+Enter` sends and hides, and `Ctrl+Enter` queues the message behind the current turn. On a permission prompt, `y` approves and `n` denies.
 
 When an agent needs a choice only you can make, it posts a decision card: one question, options with their cost and risk, and its reasoning. The card drops over the conversation, the session moves to Questions, and the left nav grows a Questions count.
 
@@ -60,7 +60,7 @@ When an agent needs a choice only you can make, it posts a decision card: one qu
 
 When you are not going to reply right now, you park the card. Three surfaces share one vocabulary, with the same icons and colors:
 
-- **The triage bar**, one quiet row under the composer, shows three words: **Defer**, **Stash** and **Close**, the verbs that settle nearly every card. Its "more" button opens the full menu.
+- **The triage bar**, one quiet row under the composer, shows three words: **Defer**, **Hide** and **Done**, the verbs that settle nearly every card. Its "more" button opens the full menu.
 - **The right-click menu** on any card is that same menu, every verb with its shortcut beside it.
 - **The keyboard**, for triage without the mouse: `Ctrl+J` and `Ctrl+K` move between cards, a chord files the selected one, repeat.
 
@@ -68,12 +68,10 @@ The parking verbs, lightest first:
 
 - **Defer**: not now. The card drops down the stack and comes back on its next activity.
 - **Sleeping**: parked; a machine wakes it (a schedule, a watcher, another session).
-- **Stash**: out of the inbox, and the agent keeps running. It comes back on its own when a scheduled run fires into it, another session writes to it, the agent says it is blocked, or when it stalls on a prompt, a question or a dead process.
-- **Stash and hide**: a stash that stays out through scheduled wakes and other sessions' messages. Only a real ask brings it back. Made for a recurring loop you have reviewed and want quiet.
-- **Close**: done looking at it. A finished session stops and files under Closed; one still working keeps running and files under Stashed. Its schedules and queued messages stay, and like Stash and hide, they and other sessions' messages run it out of sight, under Stashed. It comes back when its agent declares it is done or blocked, a run completes asking for attention, it stalls, or you write to it. A role's session, or one a repeating schedule wakes, does not come back on done, since its routine runs end done. The card's tooltip says which will happen.
-- **Kill**: in the right-click menu, the command palette and the selection bar, and the square stop button on a card already in Stashed or Closed. Tears the agent down and cancels anything scheduled into it, asking first when there is something to cancel, and files it under Closed. The transcript stays readable and the session restartable.
+- **Hide**: out of the inbox, and the agent keeps working. Scheduled wakes and other sessions' messages run it out of sight. It comes back when it needs you: the agent says it is blocked, a run asks for attention, it asks a question or stops on a permission prompt. Writing to it brings it back too.
+- **Done**: the session ends, along with the workers nested under it. Its schedules and queued messages are cancelled, and it files under Archive with its transcript. When unfinished work would be lost, Done names it and asks first. Only an owner reopens it, by writing to it or restoring it.
 
-Two filing verbs remove nothing: **Pin** (top of the list) and **Label** (one of your personal labels; a session carries at most one, and teammates never see yours). Dragging a card into Needs You, Done or Sleeping is the same verdict as the menu item. Working is not a drop target: nobody can declare that an agent is producing. Every action lands in the undo history (`Ctrl/Cmd+Z`); undoing a kill brings the card back, but the agent stays stopped until you restart it.
+Two filing verbs remove nothing: **Pin** (top of the list) and **Label** (one of your personal labels; a session carries at most one, and teammates never see yours). Dragging a card into Needs You, Done or Sleeping is the same verdict as the menu item. Working is not a drop target: nobody can declare that an agent is producing. Every action lands in the undo history (`Ctrl/Cmd+Z`); undoing Done brings the card back, but the agent stays stopped until you write to it.
 
 | Action | Where in the app | Shortcut | On the phone | What happens |
 |---|---|---|---|---|
@@ -81,13 +79,11 @@ Two filing verbs remove nothing: **Pin** (top of the list) and **Label** (one of
 | Approve / deny | The permission prompt | `y` / `n` | Buttons on the prompt | Answers the waiting tool |
 | Defer | Triage bar, right-click | `Shift+Backspace` | | Card sinks until its next activity |
 | Sleep | Triage bar "more", right-click | `Alt+Shift+Backspace` | | Files under Sleeping until the next wake |
-| Mark done / needs you | Right-click, or drag the card | | | Files the card where you put it, until the next activity |
+| File as Done / needs you | Drag the card, or right-click for needs you | | | Files the card where you put it, until the next activity |
 | Snooze | Right-click ("Snooze…") | `Alt+Z` | | Sleeping until the time you pick; "Move to Needs You now" wakes it early |
-| Stash | Triage bar, right-click | `Ctrl+Backspace` | Long-press | Out of the inbox; agent keeps running |
-| Stash and hide | Triage bar "more", right-click | `Ctrl+Alt+Backspace` | | Stays out until an ask |
-| Close | The card's X, triage bar, right-click | `Ctrl+Shift+Backspace` | Swipe left, or long-press | Agent stopped and filed under Closed (mid-turn, left running under Stashed); schedules kept; back when it's done or needs you (a role or repeating trigger: needs you only) |
-| Kill | Right-click, command palette, selection bar; the stop button on a stashed or closed card | | Long-press | Agent stopped, schedules cancelled (asks first when there are some), filed under Closed |
-| Restore | Right-click on a stashed or closed card | | | Back in the inbox (Restore starts no agent; a stopped one runs again on its next message) |
+| Hide | On hover, triage bar, right-click | `Ctrl+Backspace` | Swipe left, or long-press | Out of the inbox; the agent keeps working; back when it needs you |
+| Done | On hover, triage bar, right-click | `Ctrl+Shift+Backspace` | Long-press | Session and its workers stopped, schedules cancelled (asks first when something would be lost), filed under Archive |
+| Restore | The arrow on a hidden or finished card, or right-click | | | Back in the inbox, cancelled schedules armed again (Restore starts no agent; a finished one runs again on your next message) |
 | Pin | Triage bar "more", right-click | `Ctrl+Shift+P`; jump to pinned with `Ctrl+P` (Mac) | Long-press | Top of the list, state kept underneath |
 | Label | Triage bar "more", right-click | `Ctrl+L` | Long-press, "Label…" | Files under a personal label |
 | Mark unread | Right-click | `Ctrl+Shift+U` | Long-press | Card keeps its dot until you next open it |
@@ -99,7 +95,7 @@ Two filing verbs remove nothing: **Pin** (top of the list) and **Label** (one of
 
 The right-click menu also carries a few session-level actions that are not triage: favorite, change the model and effort, move the session to another machine, copy its link, and delete.
 
-> **Why it matters.** The destructive chords are all Backspace variants, and they only fire from an *empty* composer. `Ctrl+Backspace` is also the system "delete previous word" key, and an earlier version stashed the selected session mid-sentence while swallowing the keystroke. Now the chords defer to the editor whenever there is text to delete, so keyboard triage is fast and typing is safe. Plain `Alt+Backspace` is unbound for the same reason; adding Shift makes it a press no editing reflex produces.
+> **Why it matters.** The destructive chords are all Backspace variants, and they only fire from an *empty* composer. `Ctrl+Backspace` is also the system "delete previous word" key, and an earlier version hid the selected session mid-sentence while swallowing the keystroke. Now the chords defer to the editor whenever there is text to delete, so keyboard triage is fast and typing is safe. Plain `Alt+Backspace` is unbound for the same reason; adding Shift makes it a press no editing reflex produces.
 
 ### The command palette
 
@@ -112,7 +108,7 @@ The right-click menu also carries a few session-level actions that are not triag
 Three things about a session move independently: whose *account* runs it, which *machine* it runs on, and who *owns* it. Ownership is the one that decides inboxes. A session you run but do not own leaves your inbox, takes its open questions with it, and stops ringing your phone. An unowned session (most of them) stays with whoever started it.
 
 - An owned session stays in the owner's inbox with no age limit and no status gate. A handoff nobody has opened in six weeks is exactly the one that must not age out.
-- A handoff clears the previous holder's stash and snooze, so the session lands where the new owner can see it. A kill is left alone; that session is retired.
+- A handoff clears the previous holder's Hide and snooze, so the session lands where the new owner can see it. A finished session stays finished.
 - A bot account on a shared machine can park a session on a human reviewer: it shows in the reviewer's Needs You marked with who runs it.
 
 A good handoff is more than a reassignment: the agent pins a "blocked" state line written for someone who has not read the thread, adds the teammate as owner, and leaves them one note.
@@ -125,7 +121,7 @@ Agents read the same states. One that orchestrates workers watches for a worker 
 
 ## The inbox on the phone
 
-The iOS app runs the same placement over the same data, so its sections and counts match the web exactly. Swipe a card left to close it, and long-press for the rest (close, pin, favorite, mark unread, label, stash, kill). A session handed to you arrives with a "Got it" row to acknowledge it. Replying from the phone is the same as typing at the terminal: the agent gets your message as its next turn and carries on.
+The iOS app runs the same placement over the same data, so its sections and counts match the web exactly. Swipe a card left to hide it, and long-press for the rest (hide, pin, favorite, mark unread, label, done). A session handed to you arrives with a "Got it" row to acknowledge it. Replying from the phone is the same as typing at the terminal: the agent gets your message as its next turn and carries on.
 
 ![A Codex session on the desktop asks 'Should a 410 Gone count as failed?' while the same session is open on an iPhone with a reply being typed: 'Agreed. Log 410s, never retry.'](/blog/field-manual/inbox-phone-ask.webp "A Codex worker asks a question; the same session is open on the phone and the answer is half typed.")
 ![The reply 'Agreed. Log 410s, never retry.' has landed in both the desktop transcript and the phone, and Codex answers 'Got it: 410s logged once, never retried. Running the tests.' with a Working indicator](/blog/field-manual/inbox-phone.webp "Seconds later the reply is in the transcript on both screens and the session is Working again.")

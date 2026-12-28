@@ -37,22 +37,20 @@ The iPhone app shows the same **Message to** and **Message from** cards in a ses
 
 When an agent fans work out to several sessions, those sessions would pile up in your inbox. With Messaging on, agents tidy up after themselves using the same controls you have, and tell you which sessions they moved and why.
 
-You find these controls in a session's right-click menu. Hovering an inbox card shows **Close**, and its tooltip says what closing will do to that session. On the iPhone, swipe a session to close it, or press and hold it for **Close**, **Stash** and **Kill session**.
+Hovering an inbox card shows **Hide** and **Done**. Both are also in a session's right-click menu, in the bar under the composer, and in the command palette. On the iPhone, swipe a session to hide it, or press and hold it for **Hide** and **Done**.
 
 | Control | Keys | What it does |
 |---------|------|--------------|
-| **Close** | `Ctrl` `Shift` `Backspace` | You're done looking at it. A finished session stops and leaves the inbox; one still working keeps running out of view. Its triggers, queued messages and other sessions' messages still run it out of sight, under Stashed. It comes back when its agent says it is done or needs you, or when you write to it. A role's session, or one a repeating trigger wakes, does not come back on done, since its routine runs end done |
-| **Stash** | `Ctrl` `Backspace` | Takes the session out of the inbox. The agent keeps running, and the session comes back when it needs you, a scheduled wake fires, or another session writes to it |
-| **Stash and hide** | `Ctrl` `Alt` `Backspace` | Like Stash, but a scheduled wake or another session's message doesn't bring it back. Only a real need for you does |
-| **Kill session** | | Not on the card toolbar: it is in the right-click menu, the command palette and the selection bar, and is the square stop button on a card already in Stashed or Closed. The agent stops and its schedules and queued messages are cancelled; it asks first when that would cancel something. The transcript stays |
-| **Restore session to inbox** | | Takes the place of Stash on a session that is already out of the inbox, and brings it back. Restore itself starts no agent: a closed or killed one runs again on its next message |
+| **Hide** | `Ctrl` `Backspace` | Takes the session out of your inbox while its agent keeps working. Scheduled wakes and messages from other sessions keep running out of sight. The session comes back when it needs you, or when you write to it |
+| **Done** | `Ctrl` `Shift` `Backspace` | Ends the session and the workers nested under it. Its triggers and queued messages are cancelled, and the transcript stays. When unfinished work would be lost, Done names it and asks first |
+| **Restore session to inbox** | | The arrow on a session that is out of your inbox, and its right-click menu. It brings the session back. For a session you finished it also arms its cancelled triggers again; the agent itself starts on your next message |
 
 ```figure
 InboxGesturesFigure
-Stash and hide take a session out of view while it keeps working. Close stops a finished one and keeps its wakes. The dashed lines are what brings each one back.
+Hide takes a session out of view while it keeps working. Done ends it and keeps the transcript. The dashed lines are what brings each one back.
 ```
 
-Stashed sessions sit in the **Stashed** section at the bottom of the inbox, and closed and killed ones in **Closed**, both folded by default. A closed session shows its triggers under it, and moves to Stashed once a trigger or another session wakes it.
+Hidden sessions sit in the **Hidden** section at the bottom of the inbox, and finished ones in **Archive** below it, both folded by default. Only an owner of a finished session can reopen it, by writing to it or restoring it. A message from another session never does.
 
 ## When something is off
 
@@ -61,4 +59,4 @@ Stashed sessions sit in the **Stashed** section at the bottom of the inbox, and 
 | The agent says it can't message another session | Check that **Messaging** is on for its computer in **Agent Features**, then start a new session |
 | The agent declined to wake an old session | Waking a session that has sat idle for a long time costs it a full reload. Tell the agent to send anyway if the work is worth it |
 | A message to a teammate's session hasn't landed | Their computer is probably offline. It is delivered when they come back |
-| A session you expected is missing from the inbox | Look in **Stashed** or **Closed** at the bottom of the inbox, and pick **Restore session to inbox** |
+| A session you expected is missing from the inbox | Look in **Hidden** or **Archive** at the bottom of the inbox, and pick **Restore session to inbox** |

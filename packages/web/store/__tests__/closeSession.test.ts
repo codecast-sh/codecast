@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { _resetUndoStacks, getUndoHistory } from "@platform/engine";
 import { useInboxStore, type InboxSession } from "../inboxStore";
 import { performUndo } from "../undoStack";
-import { animatedCloseSessions } from "../undoActions";
 
 // Close: a session mid-turn is set aside (stash) and keeps running; every
 // other one is hidden like a kill, role seats included, with nothing asked.
@@ -260,7 +259,7 @@ describe("closeSessions", () => {
   });
 
   test("one undo entry, labeled Closed, puts every row back", async () => {
-    await animatedCloseSessions([IDLE, BUSY]);
+    useInboxStore.getState().closeSessions([IDLE, BUSY]);
     expect(getUndoHistory().items.map((i) => i.label)).toEqual(["Closed 2 sessions"]);
     expect(performUndo()).toBe(true);
     expect(get(IDLE).inbox_dismissed_at ?? null).toBeNull();
@@ -268,7 +267,7 @@ describe("closeSessions", () => {
   });
 
   test("undo of a close the server set aside clears the stash too, so the session is back in the list", async () => {
-    await animatedCloseSessions([IDLE]);
+    useInboxStore.getState().closeSession(IDLE);
     // The server's own read set it aside: its echo stashes the row, with the
     // close's own stamp, instead (dispatch.ts).
     const t = get(IDLE).inbox_dismissed_at;
@@ -288,7 +287,7 @@ describe("closeSessions", () => {
   });
 
   test("a single close keeps the session's name in its label", async () => {
-    await animatedCloseSessions([SEAT]);
+    useInboxStore.getState().closeSession(SEAT);
     expect(getUndoHistory().items.map((i) => i.label)).toEqual(["Closed “Row c”"]);
     expect(sent.some((s) => s.action === "closeSession")).toBe(true);
   });

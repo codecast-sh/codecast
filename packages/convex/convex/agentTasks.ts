@@ -23,7 +23,7 @@ import { canAccessChannel } from "./chatAccess";
 import { mailFilterAdmits } from "./lib/whiskEvents";
 import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
 import { restoreToInbox } from "./inboxFilters";
-import { resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
+import { staysHiddenOnStall, resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, watchPrecheckDue, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
@@ -1344,7 +1344,7 @@ export const failTaskRun = mutation({
       // failures above stay quiet: the retry is still progress.
       if (spent.notice === "stopped" && task.originating_conversation_id) {
         const home = await ctx.db.get(task.originating_conversation_id);
-        if (home) await restoreToInbox(ctx, home);
+        if (home && !staysHiddenOnStall(home, false)) await restoreToInbox(ctx, home);
       }
       // A fresh run's death is its owner's to act on: the run is nested under
       // it and out of the inbox, so the owner is told, not the human.

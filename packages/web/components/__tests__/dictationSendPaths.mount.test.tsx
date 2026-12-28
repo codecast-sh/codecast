@@ -8,7 +8,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { ReviewComposerContext } from "../reviewContext";
 
 // Every way the session composer sends waits for a recording's last words,
-// the way Send and Enter do: Send and stash, Fork and send, Hand off and the
+// the way Send and Enter do: Send and hide, Fork and send, Hand off and the
 // review panel's send. Pressed mid-recording, none of them sends half the
 // sentence. And a composer reused for another conversation never sends that
 // one's draft for an Enter pressed in the old one.
@@ -75,11 +75,29 @@ async function pressMidRecording(c: Awaited<ReturnType<typeof mountComposer>>, p
   await flush();
 }
 
-test("Send and stash mid-recording sends the whole sentence, then stashes", async () => {
+test("the stash shortcut only stashes after a message goes out", async () => {
+  const events: string[] = [];
+  const c = await mountComposer({ initialDraft: "Finish the work", props: {
+    conversationId: SESSION, onGateSend: undefined,
+    onDidSend: () => events.push("sent"),
+    onSendAndDismiss: () => events.push("stashed"),
+  } });
+  try {
+    const chord = { altKey: true, shiftKey: true };
+    await c.key("Enter", chord);
+    expect(events).toEqual(["sent", "stashed"]);
+    await c.key("Enter", chord);
+    expect(events).toEqual(["sent", "stashed"]);
+  } finally {
+    await c.unmount();
+  }
+});
+
+test("Send and hide mid-recording sends the whole sentence, then stashes", async () => {
   let dismissed = 0;
   const c = await mountComposer({ props: { onGateSend: undefined, conversationId: SESSION, onSendAndDismiss: () => { dismissed++; } } });
   await pressMidRecording(c, async () => {
-    await c.press("Send and stash");
+    await c.press("Send and hide");
     expect(pendingText(c.draftKey)).toEqual([]);
     expect(dismissed).toBe(0);
   });

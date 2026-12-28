@@ -8,7 +8,7 @@ import { internalAction, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
-import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, tellRole } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, refusedAsDone, tellRole } from "./pendingMessages";
 import { nextShortId } from "./counters";
 import { resolveSessionConversation, workspaceKey } from "./lib/access";
 import { resolveActor } from "./lib/actor";
@@ -1299,7 +1299,7 @@ export async function performReply(
     // reply's continuation and a failed row are read on the rows.
     const reply: OrgProposalReply = { proposal: proposal.short_id, title: proposal.title, items, applied: remaining === 0 && failed === 0 };
     const text = proposalReplyText(reply);
-    if (thread && text && (await canSendProductMessage(ctx, userId, thread))) {
+    if (thread && text && (await canSendProductMessage(ctx, userId, thread)) && !(await refusedAsDone(ctx, userId, thread))) {
       message_id = (await sendIntoThread(ctx, userId, proposal, thread, { change: null, ask: null, body: text, client_id: args.say.client_id })).message_id;
       told = true;
     }

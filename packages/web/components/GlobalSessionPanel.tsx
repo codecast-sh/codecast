@@ -71,7 +71,8 @@ import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
-import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
+import { requestDone } from "../lib/requestDone";
+import { animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
@@ -1007,7 +1008,7 @@ function SessionListPanelImpl({
       store.convCommand(id, "killSession", { mark_completed: true, session_id: sessionId })
         .catch((err: unknown) => {
           if (isParkedDispatchError(err)) return;
-          toastWriteError(err, "Kill failed");
+          toastWriteError(err, "Could not finish the session");
         });
     }
     // Route the local removal through markKilling (an action that deletes the row
@@ -1967,21 +1968,21 @@ function SessionListPanelImpl({
   }));
 
   // -- Hide & enter animations --
-  // Stash: set aside, agent keeps running (Stashed group). The secondary remove.
-  // Deliberately no schedule CHANGE: stash keeps schedules armed (a
-  // scheduler-origin injection preserves the stash), so nothing is canceled —
-  // but SAY so when one is armed, since that asymmetry (stash keeps the loop,
-  // dismiss/kill cancels it) is invisible unless the product states it.
-  // A selection stashes as one gesture: one undo, one notice.
+  // Hide: out of the inbox, agent keeps working (the Hidden group).
+  // Deliberately no schedule CHANGE: Hide keeps schedules armed (a
+  // scheduler-origin injection preserves it), so nothing is canceled, but
+  // SAY so when one is armed, since that asymmetry (Hide keeps the loop,
+  // Done cancels it) is invisible unless the product states it.
+  // A selection hides as one gesture: one undo, one notice.
   const handleAnimatedStashMany = useCallback((ids: string[]) => {
     void animatedHideSessions(ids, "stash");
     const armed = ids.flatMap((id) => schedulePartitionRef.current.armedInjectByConv.get(id) ?? []);
     if (armed.length) {
       toast(
         armed.length === 1
-          ? `Stashed — schedule "${armed[0].title}" stays armed`
-          : `Stashed — ${armed.length} schedules stay armed`,
-        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Kill would cancel it.", duration: 8000 },
+          ? `Hidden · schedule "${armed[0].title}" stays armed`
+          : `Hidden · ${armed.length} schedules stay armed`,
+        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Done cancels it.", duration: 8000 },
       );
     }
   }, []);
@@ -2008,15 +2009,12 @@ function SessionListPanelImpl({
     if (row && isClosedSession(row)) closedKillOf([id]);
     else handleKillDismissed(id);
   }, [closedKillOf, handleKillDismissed]);
-  // Close: "done looking at it", the card's one remove. A session mid-turn is
-  // set aside and finishes; any other stops and files under Closed, keeping
-  // its triggers and queue (store closeSession). Undoable via the toast.
-  const handleAnimatedClose = useCallback((id: string) => { void animatedCloseSessions([id]); }, []);
-  const handleAnimatedCloseMany = useCallback((ids: string[]) => { void animatedCloseSessions(ids); }, []);
-  // On a stashed card the destructive slot is a Kill (server tears
-  // the agent down on the transition; the row moves down into Closed). It is
-  // the same reviewed Kill as everywhere: a session Close set aside mid-turn
-  // sits here, so a bare press would cut that turn off and cancel triggers.
+  // The review lives above the cards so a card moving cannot dismiss it.
+  const handleAnimatedClose = useCallback((id: string) => { requestDone([id]); }, []);
+  const handleAnimatedCloseMany = useCallback((ids: string[]) => { requestDone(ids); }, []);
+  // On a hidden card the destructive slot is Done (the server tears the
+  // agent down on the transition; the row moves down into Archive), reviewed
+  // as everywhere: a hidden session is usually still working.
   const handleKillStashed = useCallback((id: string) => closedKillOf([id]), [closedKillOf]);
   // Right-click menu: ONE cursor-anchored instance serves every card in the
   // panel; cards only report the click. Verbs reuse the exact handlers the
@@ -2113,9 +2111,9 @@ function SessionListPanelImpl({
       <button
         onClick={() => liveKillOf(liveRows.map((r) => r._id))}
         className="px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal"
-        title={`Kill the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
+        title={`Finish the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
       >
-        Kill {liveCount}
+        Finish {liveCount}
       </button>
     ) : null;
     const { topLevel, subsByTop: subMap } = hiddenBucketTree(items);
@@ -3006,7 +3004,7 @@ function SessionListPanelImpl({
           </div>
         )}
         {renderHiddenBucket({
-          label: t("Stashed"),
+          label: t("Hidden"),
           items: filteredStashed,
           expanded: openBuckets.stashed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, stashed: !o.stashed })),
@@ -3015,8 +3013,7 @@ function SessionListPanelImpl({
           killLive: true,
         })}
         {renderHiddenBucket({
-          // "Closed" names the card's own gesture, Close, which files the
-          // rows here; a Kill (the menu, `cast kill`) lands here too. The
+          // Archive holds what Done finished, and `cast kill` lands here too. The
           // bucket is keyed on inbox_dismissed_at, which both write: the web
           // optimistically (hideSessionInDraft mode "kill"), and `cast kill`
           // durably (cliSetSessionVisibility, which patches inbox_dismissed_at
@@ -3025,7 +3022,7 @@ function SessionListPanelImpl({
           // shouldShowInInbox filter, so a `cast kill`ed row keeps arriving
           // here. See inboxFilters.ts on why conflating the stashed and the
           // closed loses the one difference that matters operationally.
-          label: t("Closed"),
+          label: t("Archive"),
           items: filteredDismissed,
           expanded: openBuckets.dismissed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, dismissed: !o.dismissed })),
@@ -3038,7 +3035,7 @@ function SessionListPanelImpl({
           // plus what the shelf already paged in; older or never-cached kills
           // are one click away. Chip filters apply to shelf rows like any other.
           // For an account no machine has connected to yet, the list waits for
-          // something to hold: an empty "Closed" under a newcomer's first
+          // something to hold: an empty "Archive" under a newcomer's first
           // screen offers nothing, and neither does an empty one under a chip
           // (a project's page): older kills page in for the whole inbox.
           footer: (noMachineYet && filteredDismissed.length === 0 && s.killedShelf.ids.length === 0) || (chipMatchesId && filteredDismissed.length === 0) ? undefined : s.killedShelf.complete ? (

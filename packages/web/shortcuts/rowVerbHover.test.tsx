@@ -3,7 +3,7 @@ import "fake-indexeddb/auto";
 import { JSDOM } from "jsdom";
 import { closeDomWindow } from "../test-helpers/domGlobals";
 
-// 2026-11-23: a hovered child row's Close tooltip advertised ⌃⇧⌫, the user
+// 2026-11-23: a hovered child row's tooltip advertised ⌃⇧⌫, the user
 // pressed it, and the focused lead closed instead (with ~30 children). A row
 // verb now acts on an open menu's session, else the row the pointer moved onto,
 // else nothing while another row shows its toolbar, else the focused card
@@ -37,8 +37,11 @@ for (const k of keys) {
 
 const calls: string[] = [];
 const realTriage = { ...(await import("../components/triage/useTriageActions")) };
+let asking = false;
 const stubTriage = {
-  hide: (id: string, mode: string, _s?: string, advance = true) => { calls.push(`${mode}:${id}:${advance}`); },
+  // The real verb's gesture (animatedHideSessions) disarms the rows it takes
+  // away; a Done still being asked about takes nothing away yet.
+  hide: (id: string, mode: string, _s?: string, advance = true) => { calls.push(`${mode}:${id}:${advance}`); if (!asking) disarmRows([id]); },
   park: (id: string, verb: string, _s?: string, advance = true) => { calls.push(`${verb}:${id}:${advance}`); },
   pin: (id: string) => { calls.push(`pin:${id}`); },
   dim: (id: string) => { calls.push(`dim:${id}`); },
@@ -66,10 +69,9 @@ const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
 const { ShortcutProvider, useShortcuts } = await import("./ShortcutProvider");
+const { subscribeDone } = await import("../lib/requestDone");
 const { useGlobalShortcutActions } = await import("./actions");
-const { MenuTarget, _resetRowVerbHintForTests, hoverTargetId, rowVerbIds, useMenuTarget } = await import("../lib/hoverTarget");
-const { _resetUndoStacks, getUndoHistory } = await import("@platform/engine");
-const { performUndo } = await import("../store/undoStack");
+const { MenuTarget, _resetRowVerbHintForTests, disarmRows, hoverTargetId, rowVerbIds, useMenuTarget } = await import("../lib/hoverTarget");
 const { useInboxStore } = await import("../store/inboxStore");
 const { declareViewNav } = await import("../store/viewNav");
 
@@ -260,6 +262,16 @@ test("undo with the pointer resting on a child showing its toolbar, then the cho
   expect(hints).toHaveLength(1);
 });
 
+test("a Done whose review was cancelled leaves the hovered row the target of the next press", () => {
+  moveOver("child-close");
+  asking = true;
+  try {
+    pressClose();
+    pressClose();
+  } finally { asking = false; }
+  expect(calls).toEqual(["close:child:false", "close:child:false"]);
+});
+
 test("the palette opened and closed, then the chord: nothing, never the lead", () => {
   moveOver("child-close");
   pressClose();
@@ -401,32 +413,20 @@ test("a menu held by its open state lets go the moment it closes, while still mo
   }
 });
 
-test("a bulk menu: the chord closes the whole selection as one gesture, ⌘Z restores all; single-session verbs do nothing", async () => {
-  const ids = ["a", "b", "c"].map((c) => c.repeat(32));
-  const owner = Symbol("bulk-close");
-  const real = useInboxStore.getState();
-  const rows = Object.fromEntries(ids.map((id) => [id, { _id: id, session_id: `s-${id}`, title: id[0], agent_type: "claude_code", message_count: 8, agent_status: "idle", updated_at: Date.now() - 3_600_000 }]));
-  useInboxStore.setState({ sessions: rows, conversations: rows, pending: {} } as any);
-  real._setDispatch(async () => null, { owner });
-  _resetUndoStacks();
+test("a bulk menu routes Done through one review for the selection", async () => {
+  const ids = ["a", "b", "c"].map(c => c.repeat(32));
+  const requested: string[][] = [];
+  const stop = subscribeDone((targets) => requested.push(targets));
   try {
     await openMenu(ids);
     dispatch("session.moveToBucket");
-    expect(calls).toEqual([]);
     expect(dismissed).toBe(0);
     pressClose();
-    await tick();
-    expect(calls).toEqual([]); // not the per-row triage verb
-    expect(getUndoHistory().items.map((i) => i.label)).toEqual(["Closed 3 sessions"]);
+    expect(requested).toEqual([ids]);
     expect(dismissed).toBe(1);
-    pressClose();
-    await tick();
-    expect(getUndoHistory().items).toHaveLength(1);
-    expect(performUndo()).toBe(true);
-    for (const id of ids) expect((useInboxStore.getState().sessions[id] as any).inbox_dismissed_at ?? null).toBeNull();
   } finally {
+    stop();
     await closeMenu();
-    real._clearDispatch(owner);
   }
 });
 

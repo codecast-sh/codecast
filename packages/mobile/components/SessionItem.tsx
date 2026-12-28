@@ -556,8 +556,8 @@ export const SwipeableSessionItem = memo(function SwipeableSessionItem({ session
   return (
     <RNView style={styles.swipeContainer}>
       <RNAnimated.View style={[styles.swipeBehind, { opacity: swipeBehindOpacity }]}>
-        <FontAwesome name="times" size={16} color="#fff" />
-        <RNText style={styles.swipeBehindText}>Close</RNText>
+        <FontAwesome name="archive" size={16} color="#fff" />
+        <RNText style={styles.swipeBehindText}>Hide</RNText>
       </RNAnimated.View>
       {panGesture ? (
         <gestureHandler.GestureDetector gesture={panGesture}>{card}</gestureHandler.GestureDetector>
@@ -570,8 +570,7 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
   swipeContainer: {
     overflow: 'hidden',
   },
-  // Close is done looking at it (store closeSession: a turn in progress
-  // finishes, triggers stay) — neutral slate, not destructive red.
+  // The swipe hides: the agent keeps working, so neutral slate, not destructive red.
   swipeBehind: {
     position: 'absolute',
     top: 0,

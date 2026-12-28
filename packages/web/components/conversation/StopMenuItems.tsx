@@ -1,10 +1,10 @@
 "use client";
 
-import { OctagonX, Square } from "lucide-react";
+import { Square, X } from "lucide-react";
 import { DropdownMenuItem } from "../ui/dropdown-menu";
 
-/** The Session menu's Stop turn (while a turn runs) and Force stop… (owner). */
-export function StopMenuItems({ onStop, onForceStop }: { onStop?: () => void; onForceStop?: () => void }) {
+/** The Session menu's Stop turn (while a turn runs) and Done (owner). */
+export function StopMenuItems({ onStop, onDone }: { onStop?: () => void; onDone?: () => void }) {
   return (
     <>
       {onStop && (
@@ -13,10 +13,10 @@ export function StopMenuItems({ onStop, onForceStop }: { onStop?: () => void; on
           Stop turn
         </DropdownMenuItem>
       )}
-      {onForceStop && (
-        <DropdownMenuItem onSelect={() => { setTimeout(onForceStop); }} className="text-sol-red focus:text-sol-red">
-          <OctagonX className="w-3 h-3 mr-1.5" />
-          Force stop…
+      {onDone && (
+        <DropdownMenuItem onSelect={() => { setTimeout(onDone); }} className="text-sol-red focus:text-sol-red">
+          <X className="w-3 h-3 mr-1.5" />
+          Done
         </DropdownMenuItem>
       )}
     </>
