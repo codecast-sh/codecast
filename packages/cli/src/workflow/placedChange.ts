@@ -10,7 +10,7 @@ import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import { readPlacedChange, runLiveVia, writePlacedChange, type FrozenChange, type RunLive } from "./flowChangeFile.js";
 import type { RunHands } from "../lineTrialBranch.js";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
@@ -171,19 +171,20 @@ export async function resolveOwnDevice(name: string, what = "--device"): Promise
  * run's row keeps the change it started with. A change main already holds pushes nothing and throws: its earlier freeze
  * sent again would have the run go on with what it held before the fix.
  */
-export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number): Promise<FrozenChange> {
+export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
   if (placed.source !== "session") throw new Error(`This run's change is branch ${placed.branch}: commit the fix there and push it`);
   const { refreezeOwnChange } = await import("./flowChange.js");
   const { lineRunsRoot } = await import("./runDirs.js");
   const runDir = `${lineRunsRoot(top)}/${placed.worktree}`;
   const last = readPlacedChange(runDir);
-  const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since);
-  if (change.landed) throw new Error(`This change is already on main at ${change.landed.slice(0, 10)}, so nothing was sent and the run still holds the version from before. It has nothing left to land: end it with \`cast workflow cancel <run> --reason "already on main"\``);
+  const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since, placedLive);
+  if (change.landed) throw new Error(`This change is already on main at ${change.landed.slice(0, 10)}, so nothing was sent and the run still holds the version from before. It has nothing left to land: end it with \`cast workflow cancel ${placed.run ?? "<run>"} --reason "already on main"\``);
   const refused = pushChangeBranch(top, change);
   if (refused) throw new Error(refused);
   // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
-  writePlacedChange(runDir, { ...change, pushed: true });
-  return { ...change, pushed: true };
+  const sent: FrozenChange = { ...change, pushed: true, ...(placed.run ? { run: placed.run } : {}) };
+  writePlacedChange(runDir, sent);
+  return sent;
 }
 
 /**
@@ -210,7 +211,7 @@ export function handOffPlacedChange(top: string, runDir: string, change: FrozenC
 }
 
 /** `cast flow refreeze <run>`: this session's edits frozen again onto a placed run's branch and pushed (refreezePlacedChange). */
-export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>) => Promise<any>): Promise<void> {
+export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>): Promise<void> {
   const top = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
   if (!top) { console.error("cast flow refreeze works inside the git checkout the session's edits are in"); process.exit(1); }
   const got = await cliPost("/cli/workflow-runs/get", { run_id: runId }).catch((err: Error) => ({ error: err.message }));
@@ -219,8 +220,9 @@ export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (r
   try {
     // The station waiting on the fix started when its brief went out.
     const at = got.run.node_statuses?.find((n: any) => n.node_id === got.run.current_node_id)?.started_at;
-    const change = await refreezePlacedChange(top, placed, typeof at === "number" ? at : undefined);
+    const change = await refreezePlacedChange(top, { ...placed, run: runId }, typeof at === "number" ? at : undefined, runLiveVia(cliPost));
     console.log(`✓ ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} frozen at ${change.tip.slice(0, 10)} on ${change.branch} and pushed; end your turn and the run fetches it`);
+    for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

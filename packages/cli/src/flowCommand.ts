@@ -577,6 +577,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const runId = started.out.match(/"run_id"\s*:\s*"([^"]+)"/)?.[1];
       if (started.code !== 0 || !runId) { console.error((started.err || started.out).trim()); process.exit(1); }
       if (startFile) pendingStart.forget(startFile);
+      // Another run of this session's asks by it whether this one still holds its files (claimedByOtherRuns).
+      if (change && changeFile) (await import("./workflow/flowChangeFile.js")).writePlacedChange(runDir, { ...change, run: runId });
       if (opts.checkout) {
         try {
           (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, task);
