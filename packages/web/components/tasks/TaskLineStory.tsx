@@ -20,7 +20,7 @@ import { isLineRun, lineRunOutcome } from "@codecast/shared/contracts/changeCard
 import { isExpectationId } from "@codecast/shared/contracts/expectations";
 import { needsWords } from "@codecast/shared/contracts/goalsBrief";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { expectationsHref } from "../../lib/expectations/view";
 import { lineRefHref } from "../../lib/line/lineWorkspaceUrl";
 import type { TaskItem } from "../../store/inboxStore";
@@ -102,7 +102,7 @@ function Story({ task, runs, allRuns }: { task: StoryTask; runs: ReportRun[]; al
   // A finder that judges behavior names the line it broke as the signal's
   // subject (LM5); the words are read from that line's own document.
   const cited = useMemo(() => [...new Set(signals.map((s) => s.subject).filter(isExpectationId))], [signals]);
-  const { data: lines } = useQueryNoThrow((api as any).expectations.lines, cited.length > 0 && workspace ? { workspace, ids: cited } : "skip");
+  const { data: lines } = useStoredQuery((api as any).expectations.lines, cited.length > 0 && workspace ? { workspace, ids: cited } : "skip");
   const live = !!latest && (latest.status === "running" || latest.status === "paused" || latest.status === "pending");
   // Once no run is live, the newest run's shape stands in for the strip.
   const phases = useMemo(() => (latest && !live ? runPath(latest, null, task) : null), [latest, live, task]);

@@ -21,7 +21,7 @@ import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { isOpenPriority, progressReset, type PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
 import { usePriorityShips } from "../../hooks/usePriorityShips";
 import { usePriorityModel } from "../../hooks/usePriorityModels";
@@ -98,11 +98,9 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const todayIndex = days.indexOf(localDayKey(now));
   // Typing per day is computed on read from typed messages: the page paints without it. The same call as
   // /priorities (every workspace), so beside the list it shares that subscription rather than adding one.
-  const history = useQueryNoThrow(
+  const history = useStoredQuery(
     api.priorities.history,
-    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
-    { remember: true },
-  ).data as PriorityHistory | undefined;
+    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() }).data as PriorityHistory | undefined;
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
   const shellPath = useShellPathname();
   const corrections = row.corrections;

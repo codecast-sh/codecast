@@ -9,7 +9,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { deviceDisplayName, deviceKindLabel, distinctDeviceNames } from "@codecast/shared/contracts";
@@ -203,7 +203,7 @@ export function useForeignOwnerDevice(
   // backend failure resolves to "nothing to resolve" — never a throw into the
   // caller's ErrorBoundary. Errors return null rather than undefined so callers
   // stop waiting on a lookup that will not arrive.
-  const { data: res, error } = useQueryNoThrow(
+  const { data: res, error } = useStoredQuery(
     api.devices.ownerDeviceDisplay,
     needed && conversationId
       ? { conversation_id: conversationId as Id<"conversations"> }

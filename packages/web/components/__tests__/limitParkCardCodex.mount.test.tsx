@@ -1,4 +1,4 @@
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 import { ConvexProvider, type ConvexReactClient } from "convex/react";
@@ -25,12 +25,11 @@ const device: any = {
   // The machine moved its Claude sessions a moment after this park.
   auto_switch_state: { last_action: "switch:two", last_action_at: now },
 };
-const realNoThrow = { ...(await import("../../hooks/useQueryNoThrow")) };
-mock.module("../../hooks/useQueryNoThrow", () => ({ ...realNoThrow, useQueryNoThrow: () => ({ data: { devices: [device] } }) }));
 
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { LimitParkCard } = await import("../LimitParkCard");
+const { settingsDataKey } = await import("../../lib/settingsData");
 const client = {
   url: "https://park-card-fixture.invalid",
   connectionState: () => ({ isWebSocketConnected: true }),
@@ -42,7 +41,8 @@ const client = {
 afterAll(() => { closeDomWindow(dom); restore(); });
 
 async function card(agent_type: string, message: string, row: Record<string, unknown> = {}, parkedAt = now - 60_000) {
-  useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [agent_type]: { _id: agent_type, agent_type, owner_device_id: "mac", ...row } } }));
+  const roster = settingsDataKey("accountProfiles", "me")!;
+  useInboxStore.setState((s: any) => ({ currentUser: { _id: "me" }, settingsData: { [roster]: { _id: roster, value: { devices: [device] } } }, sessions: { ...s.sessions, [agent_type]: { _id: agent_type, agent_type, owner_device_id: "mac", ...row } } }));
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(() => root.render(

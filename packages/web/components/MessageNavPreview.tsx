@@ -18,7 +18,7 @@ import {
 import { resolveSessionTitle } from "../lib/sessionTitle";
 import { isConvexId, useInboxStore } from "../store/inboxStore";
 import { shareTokenArg } from "../lib/shareTokenScope";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 
 const SHORT_ID_RE = /^[a-z0-9]{7}$/;
 
@@ -27,7 +27,7 @@ const SHORT_ID_RE = /^[a-z0-9]{7}$/;
 // short id here — resolve it server-side the same way EntityIdPill does.
 export function MachineSourceLabel({ kind, source }: { kind: HiddenKind; source: string }) {
   const needsLookup = kind === "session" && SHORT_ID_RE.test(source);
-  const resolved = useQueryNoThrow(api.conversations.webGet, needsLookup ? { short_id: source } : "skip").data;
+  const resolved = useStoredQuery(api.conversations.webGet, needsLookup ? { short_id: source } : "skip").data;
   return <>{(needsLookup && resolved?.title) || source}</>;
 }
 
@@ -92,7 +92,7 @@ export function HoverPreview({ message, author, conversationId, rect, onMouseEnt
   const pageContent = useInboxStore((s) =>
     message.clipped ? s.messages[conversationId]?.find((m) => m._id === message._id)?.content : undefined
   );
-  const { data: fetched } = useQueryNoThrow(
+  const { data: fetched } = useStoredQuery(
     api.messages.webGet,
     message.clipped && pageContent === undefined && isConvexId(conversationId)
       ? { id: message._id, ...shareTokenArg(conversationId) }

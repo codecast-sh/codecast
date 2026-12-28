@@ -11,7 +11,7 @@ import { Check, ExternalLink, Loader2, RotateCw } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { AGENT_SETUP_CONTINUE_MESSAGE, deviceDisplayName, type AgentSetupTool } from "@codecast/shared/contracts";
 import { agentSetupSteps, type AgentSetupStep } from "../../../lib/agentToolSetupSteps";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useAgentToolSetup, type AgentSetupTarget } from "../../../lib/useAgentToolSetup";
 import { useInboxStore } from "../../../store/inboxStore";
 
@@ -27,7 +27,7 @@ const READY_LINE: Record<AgentSetupTool, string> = {
 
 export function AgentToolSetupCard({ tool, conversationId }: { tool: AgentSetupTool; conversationId: string }) {
   // Enrichment only: without it the card still shows the steps, just unnamed.
-  const machineQuery = useQueryNoThrow(api.devices.getConversationMachine, { conversation_id: conversationId as any });
+  const machineQuery = useStoredQuery(api.devices.getConversationMachine, { conversation_id: conversationId as any });
   const machine = machineQuery.data as { is_mine?: boolean; label?: string; platform?: string } | null | undefined;
   const [continued, setContinued] = useState(false);
   return (

@@ -11,7 +11,7 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useT } from "../hooks/useI18n";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { blockedLanes, laneTarget, loginMachine, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
@@ -127,7 +127,7 @@ export function BlockedSessionsBanner({
   // How many tokens one percent of a usage window is worth, fitted across the
   // fleet (convex/usageCalibration.ts). Enrichment via useQueryNoThrow: without
   // it the banner still names the tokens, just not the share of the window left.
-  const calibration = useQueryNoThrow(api.usageCalibration.get, {}).data ?? null;
+  const calibration = useStoredQuery(api.usageCalibration.get, {}).data ?? null;
   // Ticking clock for the "Xm" ages — a static Date.now() would freeze them at
   // whatever the last unrelated re-render happened to read.
   const now = useCoarseNow(30_000);

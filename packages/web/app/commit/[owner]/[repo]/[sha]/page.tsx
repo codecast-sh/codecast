@@ -41,7 +41,7 @@ import { Button } from "../../../../../components/ui/button";
 import { useCodeComments, useSyncRefCodeComments } from "../../../../../hooks/useSyncCodeComments";
 import { useAttributedSession, useLineComments } from "../../../../../hooks/useLineComments";
 import { useCoarseNow } from "../../../../../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../../../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../../../hooks/useStoredQuery";
 import { commitCarriesDiffs } from "@codecast/shared/contracts/commitDiffs";
 import { useEnsureCommitFiles } from "../../../../../hooks/useEnsureCommitFiles";
 import { useWatchEffect } from "../../../../../hooks/useWatchEffect";
@@ -398,7 +398,7 @@ function CommitContent({
   // does, or when this build's backend is older than the page, the arrows
   // fall back to whatever of this repository's commits the store holds.
   const family = useRepoFamily();
-  const neighbourQuery = useQueryNoThrow(api.commits.neighbours, { repository, sha });
+  const neighbourQuery = useStoredQuery(api.commits.neighbours, { repository, sha });
   const repoCommits = useCommits(useCallback((c: any) => c.repository === repository, [repository]));
   const neighbours: Neighbours = useMemo(() => {
     const served = neighbourQuery.data as Neighbours | null | undefined;

@@ -6,6 +6,7 @@ import { useInboxStore, useTrackedStore, isConvexId, ensureHydrated } from "../s
 import { MESSAGE_PAGE_SIZE } from "../store/cacheRetention";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useSyncUserMessages } from "./useSyncUserMessages";
 import { prefetchStorageImageUrls } from "./useStorageImageUrl";
 import { parseMessageHash } from "../lib/messageHash";
 import { isHostedAgentType } from "@codecast/shared/contracts";
@@ -398,13 +399,7 @@ export function useConversationMessages(
   // One subscription, shared by every ConversationView consumer (sticky
   // header, message browser, rewind navigator). Caching the complete list
   // means those features never depend on which message window is paginated in.
-  const userMessages = useQueryNoThrow(
-    api.conversations.getUserMessages,
-    canQuery ? { conversation_id: convId, ...shareArg } : "skip"
-  ).data;
-  useConvexSync(userMessages, useCallback((msgs: any) => {
-    useInboxStore.getState().setUserMessages(conversationId, msgs);
-  }, [conversationId]));
+  useSyncUserMessages(canQuery ? conversationId : null);
 
   // A long conversation written before the navigator's prompt index existed is
   // served by a bounded scan that can miss most of its prompts. Opening it asks

@@ -24,7 +24,7 @@ import { ActionButton, FactChip, ObjectHeader, ObjectMissing, SectionLabel, obje
 import type FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useTriggers, useTriggerRuns } from '@codecast/web/hooks/useSyncTriggers';
 import { ARMED_STATUSES, isTriggerTerminal, taskDisplayTitle, triggerEndWords, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { describeTaskCadence, fmtClock, fmtDuration, readableTimes, triggerEventLabel } from '@codecast/web/components/triggerCadence';
@@ -61,7 +61,7 @@ export default function TriggerScreen() {
     const lower = id.toLowerCase();
     return (tasks as Trigger[]).find((t) => t._id === id || t.short_id === lower);
   }, [tasks, id]);
-  const { data: served, error } = useQueryNoThrow(
+  const { data: served, error } = useStoredQuery(
     (api as any).agentTasks.webGet,
     id ? (isConvexId(id) ? { id } : { short_id: id.toLowerCase() }) : 'skip',
   );

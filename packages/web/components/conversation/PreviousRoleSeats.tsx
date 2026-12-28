@@ -3,14 +3,14 @@
 // carries the sessions that held the role before, where its earlier work is.
 import Link from "next/link";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useInboxStore } from "../../store/inboxStore";
 import { roleSeatDates, roleSeatSize } from "../../lib/roleSeatLabel";
 
 export function PreviousRoleSeats({ conversationId, standingRoleId, convLink }: { conversationId: string; standingRoleId?: string | null; convLink: (id: string) => string }) {
   // Only a role's standing session asks; the inbox row carries the mark when the detail row does not.
   const isSeat = useInboxStore((st) => !!(standingRoleId || (st.sessions[conversationId] as any)?.standing_role_id));
-  const result = useQueryNoThrow(api.orgChanges.previousSeats, isSeat ? { conversation_id: conversationId } : "skip").data;
+  const result = useStoredQuery(api.orgChanges.previousSeats, isSeat ? { conversation_id: conversationId } : "skip").data;
   if (!result || result.seats.length === 0) return null;
   return (
     <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-2 pb-1" data-previous-role-seats>

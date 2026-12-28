@@ -1,9 +1,7 @@
-import { api } from "@codecast/convex/convex/_generated/api";
 import { useState, useRef, useCallback, useMemo, forwardRef, type ButtonHTMLAttributes } from "react";
 import { useEventListener } from "../hooks/useEventListener";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { useConvexSync } from "../hooks/useConvexSync";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useSyncNotifications } from "../hooks/useSyncNotifications";
 import { useRouter } from "next/navigation";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore } from "../store/inboxStore";
@@ -59,8 +57,7 @@ export function NotificationBell() {
   // Local-first: sync the server list into the store, then read + mutate the
   // store so mark-read flips the bold state and badge instantly (the optimistic
   // `read` is field-protected against the next list sync).
-  const notifsList = useQueryNoThrow(api.notifications.list, {}).data;
-  useConvexSync(notifsList, useCallback((d: any) => useInboxStore.getState().syncTable("notifications", d), []));
+  useSyncNotifications();
   // A signature of what the rows show, not the collection: the bell is in
   // the top bar of every page, and the collection's ref turns over on any
   // write to any notification.

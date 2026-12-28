@@ -13,7 +13,7 @@ import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { useSyncDecisionStacks } from "../../hooks/useSyncDecisionStacks";
 import { useSyncHandledDecisions } from "../../hooks/useSyncHandledDecisions";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { groupDecisions, stackDue, PRIORITIES_SCOPE, STACK_GROUP_MIN, type DecisionGroup } from "../../lib/decisionGroups";
@@ -221,7 +221,7 @@ function ScopeLabel({ scopeKey, sample }: { scopeKey: string; sample?: SessionDe
 // A role's name, for the "with a lead" fold. Enrichment: the row carries
 // only the role id, and a missing brief degrades to "a lead".
 function RoleName({ roleId }: { roleId: string }) {
-  const { data } = useQueryNoThrow(api.org.brief, { role_id: roleId });
+  const { data } = useStoredQuery(api.org.brief, { role_id: roleId });
   return <>{data?.role?.name ?? "a lead"}</>;
 }
 

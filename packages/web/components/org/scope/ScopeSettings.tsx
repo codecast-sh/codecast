@@ -14,7 +14,8 @@ import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { Avatar } from "../../tasks/TaskCommentStream";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useSettingsData } from "../../../hooks/useSyncSettings";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useWorkflows } from "../../../hooks/useSyncWorkflows";
 import { lineOptions } from "./lineBoard";
 import { lineSlugOf } from "@codecast/shared/contracts/orgProposal";
@@ -107,7 +108,7 @@ type SeatMachine = { device_id: string; label?: string; platform?: string; is_re
  *  seat on someone else's machine gets the general sentence. */
 function SeatLimitNote({ standingId, deviceId, machineLabel }: { standingId: string; deviceId: string | null; machineLabel: string }) {
   const now = useCoarseNow(30_000);
-  const { data } = useQueryNoThrow(api.accountSwitch.listAccountProfiles, {});
+  const { data } = useSettingsData("accountProfiles");
   const device = deviceId ? (data?.devices ?? []).find((d: any) => d.device_id === deviceId) : undefined;
   const what = device
     ? describeLimitRecovery({
@@ -212,7 +213,7 @@ export function ScopeSettings({ tree, role, canEdit, overlaps, hostName, model, 
   // tab reads it once per view from orgRoles.line; the store's line intent
   // (setRoleLine) wins until that read echoes the slug, which is when the
   // intent is dropped: the tree cannot settle it on its own.
-  const { data: lineRow } = useQueryNoThrow(api.orgRoles.line, { role_id: role._id });
+  const { data: lineRow } = useStoredQuery(api.orgRoles.line, { role_id: role._id });
   const { workflows } = useWorkflows();
   const lineSlug: string = lineSlugOf({ line_workflow_slug: (role as any).line_workflow_slug ?? lineRow?.line_workflow_slug });
   const lineChoices = useMemo(() => lineOptions(workflows, lineSlug), [workflows, lineSlug]);
@@ -232,7 +233,7 @@ export function ScopeSettings({ tree, role, canEdit, overlaps, hostName, model, 
 
   // Where the seat runs (org-roles-run-work.md R7): the standing session's
   // machine. Enrichment, so the tab still says the host without it.
-  const machine = useQueryNoThrow(api.devices.getConversationMachine, standingId ? { conversation_id: standingId } : "skip").data as SeatMachine | null | undefined;
+  const machine = useStoredQuery(api.devices.getConversationMachine, standingId ? { conversation_id: standingId } : "skip").data as SeatMachine | null | undefined;
   // A boolean out of the selector: the standing session heartbeats every
   // second, and only a change of this answer may re-render the tab.
   const limitParked = useInboxStore((s) => {

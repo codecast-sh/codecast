@@ -7,7 +7,7 @@ import { useConversationOwnerDevice } from "../hooks/useConversationOwnerDevice"
 import { useHostWake } from "../hooks/useHostWake";
 import { connectionChipCopy, useAppOffline, type ConnectionChipCopy } from "../hooks/useAppOffline";
 import { HostWakeNote } from "./HostWakeStatus";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { HostWake } from "../hooks/useHostWake";
 import { useDevices, useRosterDevice } from "./DeviceBadge";
@@ -21,7 +21,7 @@ import { deviceDisplayName } from "@codecast/shared/contracts";
  *  first time (convex/castMachines.ts): no device owns it yet, so the steps
  *  come from the machine's own status. */
 function useCastMachineLaunch(ownerDeviceId: string | null | undefined): HostWake | null {
-  const { data: machine } = useQueryNoThrow(api.castMachines.mine, ownerDeviceId ? "skip" : {});
+  const { data: machine } = useStoredQuery(api.castMachines.mine, ownerDeviceId ? "skip" : {});
   if (ownerDeviceId || !machine || machine.status === "none") return null;
   const since = machine.since ?? Date.now();
   const base = { deviceId: "", host: "Your cloud machine", now: Date.now() };

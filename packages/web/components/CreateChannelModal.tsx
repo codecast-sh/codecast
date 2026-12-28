@@ -1,4 +1,4 @@
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { SlackLogo } from "./SlackLogo";
 import { SlackChannelBrowser } from "./chat/SlackChannelBrowser";
@@ -58,7 +58,7 @@ export function CreateChannelModal({
   const viewer = useInboxStore((s) => (s as any).currentUser?._id ?? "");
   // A team with Slack connected can also bring channels over instead of
   // typing a name: the same gesture, from the other side.
-  const slack = useQueryNoThrow(api.slackSync.getTeamSlack, teamId ? ({ team_id: teamId } as any) : "skip");
+  const slack = useStoredQuery(api.slackSync.getTeamSlack, teamId ? ({ team_id: teamId } as any) : "skip");
   const [slackOpen, setSlackOpen] = useState(false);
 
   const slug = slugChannelName(name);

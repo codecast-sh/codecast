@@ -15,7 +15,7 @@ import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, take
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { answersForOthers, mayAnswerFromDocument } from "../../store/decisionAnswering";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { useWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -291,7 +291,7 @@ function GrantOffer({ offer, decisionId, ladder, grant }: {
 }) {
   const hop = ladder.find((h) => h.role_id === offer.role_id);
   const mayGrant = offer.may_grant;
-  const { data: brief } = useQueryNoThrow(api.org.brief, { role_id: offer.role_id });
+  const { data: brief } = useStoredQuery(api.org.brief, { role_id: offer.role_id });
   const trust: string | undefined = brief?.role?.trust;
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);

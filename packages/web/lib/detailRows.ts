@@ -65,14 +65,16 @@ type Row = Record<string, any>;
 // `cleanThreads` holds the part of a role's transcript its clean view draws
 // (lib/cleanThreadCache), for the roles read lately, pinned by the open thread
 // (hooks/useCleanThread).
-export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100, priorityDetails: 50, priorityShips: 20, commitCi: 200, cleanThreads: 60 } as const;
+// `queryAnswers` holds the last answer of every query a surface reads through
+// useStoredQuery (hooks/useStoredQuery), pinned while it is on screen.
+export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100, priorityDetails: 50, priorityShips: 20, commitCi: 200, cleanThreads: 60, queryAnswers: 600 } as const;
 export type DetailKey = keyof typeof DETAIL_ROW_CAPS;
 export const isDetailKey = (key: string): key is DetailKey => Object.prototype.hasOwnProperty.call(DETAIL_ROW_CAPS, key);
 
 // What is on screen in this window: each mounted reader of a detail row pins
 // it (useTaskComments, usePullRequestDetail, useSyncTaskThreads), and a
 // pinned row is never evicted, whatever the cap and whichever window asked.
-const pins: Record<DetailKey, Map<string, number>> = { taskComments: new Map(), pullRequestDetails: new Map(), deployReach: new Map(), runGraphs: new Map(), deployDetails: new Map(), deployLines: new Map(), priorityDetails: new Map(), priorityShips: new Map(), commitCi: new Map(), cleanThreads: new Map() };
+const pins: Record<DetailKey, Map<string, number>> = { taskComments: new Map(), pullRequestDetails: new Map(), deployReach: new Map(), runGraphs: new Map(), deployDetails: new Map(), deployLines: new Map(), priorityDetails: new Map(), priorityShips: new Map(), commitCi: new Map(), cleanThreads: new Map(), queryAnswers: new Map() };
 
 /** Hold these rows while a surface shows them. Returns the release. */
 export function pinDetailRows(key: DetailKey, ids: readonly string[]): () => void {

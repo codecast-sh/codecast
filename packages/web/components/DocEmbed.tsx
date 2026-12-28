@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import { stripTitleHeading } from "@codecast/shared/docs";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import Link from "next/link";
 import { FileText, ArrowUpRight } from "lucide-react";
@@ -24,7 +24,7 @@ const EmbedDepth = createContext(0);
  */
 export function DocEmbed({ id }: { id: string }) {
   const depth = useContext(EmbedDepth);
-  const { data: doc, error } = useQueryNoThrow(api.docs.webGet, depth < MAX_EMBED_DEPTH ? { id } : "skip");
+  const { data: doc, error } = useStoredQuery(api.docs.webGet, depth < MAX_EMBED_DEPTH ? { id } : "skip");
 
   if (depth >= MAX_EMBED_DEPTH) return <EntityIdPill type="doc" id={id} />;
 

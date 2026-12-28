@@ -19,7 +19,7 @@ import { Mono, uiFace } from "@/constants/fonts";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { useFeedLoading } from "@/hooks/useSyncWorkspaceData";
 import { useSyncDocDetail } from "@codecast/web/hooks/useSyncDocs";
-import { useQueryNoThrow } from "@codecast/web/hooks/useQueryNoThrow";
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { isConvexId } from "@codecast/web/store/inboxStore";
 import { DOC_TYPE_CONFIG } from "@/components/DocItem";
 import { MarkdownContent } from "@/components/MarkdownRenderer";
@@ -46,7 +46,7 @@ export default function DocDetailScreen() {
   // A share link carries the token along (?share=). When the doc isn't in the
   // viewer's store — a guest, or a teammate before docs sync — the public
   // token query renders the same screen from the shared snapshot.
-  const sharedDoc = useQueryNoThrow(
+  const sharedDoc = useStoredQuery(
     (api as any).docs.getShared,
     !storeDoc && !cachedDetail && share ? { share_token: share } : "skip",
   ).data as any;

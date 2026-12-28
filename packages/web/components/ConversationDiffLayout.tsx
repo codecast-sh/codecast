@@ -16,7 +16,7 @@ import { FileDiffLayout } from "./FileDiffLayout";
 import { foldReadyFiles, lastPromptAt } from "../lib/conversationDiffFiles";
 import type { FileChangeEntry } from "../store/diffViewerStore";
 import { useInboxStore, useTrackedStore, isConvexId } from "../store/inboxStore";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useFileChangeBodies } from "../hooks/useFileChangeBodies";
 import { DIFF_BASES, diffBaseStart, lastChangeIds, selectRangeFoldInputs, selectReviewFoldInputs, type DiffBase } from "@codecast/shared/diff";
 import { SegmentedToggle } from "./SegmentedToggle";
@@ -176,7 +176,7 @@ export function ConversationDiffLayout({
   // (useFileChangeBodies), so a session with hundreds of whole-file snapshots
   // costs the same to open as a short one. Undefined while loading; empty for
   // conversations whose edits predate materialization.
-  const { data: serverFileChanges } = useQueryNoThrow(
+  const { data: serverFileChanges } = useStoredQuery(
     api.messages.getConversationFileChangeIndex,
     conversation?._id && isConvexId(conversation._id)
       ? { conversation_id: conversation._id, ...shareTokenArg(conversation._id) }

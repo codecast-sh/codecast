@@ -1,6 +1,6 @@
 "use client";
 import { useMutation } from "convex/react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 
 function BellIcon({ filled, className }: { filled: boolean; className: string }) {
@@ -21,7 +21,7 @@ export function WatchButton({
   /** "chip" renders the standalone pill; "menuItem" a full-width dropdown row. */
   variant?: "chip" | "menuItem";
 }) {
-  const isWatching = useQueryNoThrow(
+  const isWatching = useStoredQuery(
     (api as any).notifications.isWatching,
     entityId ? { entity_type: entityType, entity_id: entityId } : "skip"
   ).data;
