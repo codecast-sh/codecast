@@ -395,6 +395,14 @@ export function watchdogHeartbeatStale(
   return age > thresholdMs;
 }
 
+/** What the supervision tick should do, from what it observed. Pure so the
+ *  branches are testable without launchd. */
+export function watchdogSupervisionAction(input: { loaded: boolean; plistExists: boolean; heartbeat: string | null; now: number; scriptChanged?: boolean }): "bootstrap" | "plist_missing" | "kickstart" | "none" {
+  if (!input.loaded) return input.plistExists ? "bootstrap" : "plist_missing";
+  // Loaded. A stale heartbeat means the loop is wedged or dead.
+  return input.scriptChanged || watchdogHeartbeatStale(input.heartbeat, input.now) ? "kickstart" : "none";
+}
+
 // The watchdog shell script. `isBinary` picks the production form (invoke the
 // compiled `_watchdog` pass with a self-update fallback) vs the dev/from-source form
 // (do the health check inline in shell). Both run as a resident loop that stamps the
