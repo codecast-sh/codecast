@@ -8,6 +8,7 @@ AFTER=e82e1e1e0941b2bfbac68cc4f763fa821aafc9c8
 END_UTC=2355
 MAX_LOAD=14
 MAX_5H=80
+ACCOUNT=pool-claude-2
 TREE=$HOME/src/codecast/.codecast/worktrees/change-ct-118702
 HOME_BRANCH=codecast/ship-117092-devices
 SHARED=$HOME/.local/share/codecast/evals
@@ -30,12 +31,14 @@ try:
     if time.time()*1000-a["fetched_at"]>30*60000 or not a["windows"]: raise ValueError
     print(int(max([x["percent"] for x in a["windows"] if "5h" in x["label"]] or [0])))
 except Exception: print(100)'; }
+active() { cast usage --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["active"]["name"])' 2>/dev/null; }
 over() { # why the run must stop now, or nothing
   local now load u
   now=$(date -u +%H%M); [ "$now" -ge "$END_UTC" ] || [ "$now" -lt 2200 ] && { echo "outside 22:00 to 23:55 UTC"; return; }
   same || { echo "an original case changed"; return; }
   grep -qiE "usage limit|limit reached|hit your .*limit" "$OWN"/check-*.log 2>/dev/null && { echo "a usage limit was hit"; return; }
   load=$(cut -d. -f1 /proc/loadavg); [ "$load" -ge "$MAX_LOAD" ] && { echo "load is $load"; return; }
+  [ "$(active)" = "$ACCOUNT" ] || { echo "the active account is not $ACCOUNT"; return; }
   u=$(used); [ "$u" -ge "$MAX_5H" ] && echo "the five-hour window is at $u percent or unreadable"
 }
 watch_run() { while sleep 30; do why=$(over); [ -n "$why" ] && { say "stop: $why"; echo "$why" > "$STOP"; return; }; done; }
