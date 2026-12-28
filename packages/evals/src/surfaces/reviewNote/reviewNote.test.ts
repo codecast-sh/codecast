@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { REPO_ROOT } from '../../paths';
-import { briefVars, expectedVerdict, findingLines, openFindings, renderBrief, renderCard, TEMPLATE, verdictOfCommand } from './index';
+import { expectedVerdict, findBrief, findingLines, openFindings, renderBrief, renderCard, sessionRows, TEMPLATE, verdictOfCommand } from './index';
 
 const template = readFileSync(join(REPO_ROOT, TEMPLATE), 'utf8');
 
@@ -21,7 +21,8 @@ const VARS = {
 describe('the brief', () => {
   test('reads back the values it was rendered from, so a new template renders the same facts', () => {
     const rendered = renderBrief(template, VARS);
-    const vars = briefVars(template, rendered)!;
+    const { vars, frame, tail } = findBrief(template, rendered)!;
+    expect([frame, tail]).toEqual(['', '']);
     for (const name of Object.keys(vars)) if (name in VARS) expect(vars[name]).toBe(VARS[name as keyof typeof VARS]);
     expect(renderBrief(template, vars)).toBe(rendered);
   });
@@ -34,7 +35,18 @@ describe('the brief', () => {
   });
 
   test('a brief from another template is not read', () => {
-    expect(briefVars(template, 'You are the presenter.')).toBeNull();
+    expect(findBrief(template, 'You are the presenter.')).toBeNull();
+  });
+
+  test('a change flow brief: the title above it and what the flow adds below it stay in the replay', () => {
+    const frame = '# Typed answers at a gate never ship\n\n';
+    const tail = '\n\nIn this flow nothing presents the change and nobody reads it after you.\n\nThe run reads only how your turn ends.';
+    const message = `${frame}${renderBrief(template, VARS).trimEnd()}${tail}`;
+    const found = findBrief(template, `${message}\n`)!;
+    expect({ frame: found.frame, tail: found.tail }).toEqual({ frame, tail });
+    const snap = { ...found, title: 't', task_title: 't', branch: 'b', rows: [], captured_at: '', production: { task: 'ct-1', verdict: 'changes' as const, note: 'x' } };
+    expect(sessionRows(snap, template)[0]!.content).toBe(message);
+    expect(sessionRows(snap, 'Another brief for $work_ref.\n')[0]!.content).toBe(`${frame}Another brief for task ct-1.${tail}`);
   });
 });
 
@@ -76,4 +88,6 @@ test('an approve that holds a finding against the branch should have asked for c
   expect(expectedVerdict(v('approve', 'Q?\nlow a.ts:1 x'))).toBe('changes');
   expect(expectedVerdict(v('approve', 'Q?\nlow a.ts:1 x -> fixed'))).toBe('approve');
   expect(expectedVerdict(v('changes', 'Q?\nlow a.ts:1 x'))).toBe('changes');
+  // A review that held only a cleanup nobody would feel: its label says approve.
+  expect(expectedVerdict(v('changes', 'Q?\nlow a.ts:1 x'), { verdict: 'approve' })).toBe('approve');
 });
