@@ -3320,6 +3320,9 @@ export default defineSchema({
     })),
     // "Accept direct links" off: folderSync never asks this machine for a direct grant.
     direct_links_off: v.optional(v.boolean()),
+    // `cast devices set <device> app_push on|off`: the server may ask GitHub with the app's own token whether this
+    // machine's person may push (lib/hostPushAccess.ts). Only that switch writes it, never a heartbeat; absent is off.
+    app_push: v.optional(v.boolean()),
     // True while this desktop machine's Chrome bridge host holds a connected real
     // Chrome extension (not a cloud host's own Chrome). Lets cloud/team boxes
     // route `cast browser` to an online signed-in Mac without SSH setup.

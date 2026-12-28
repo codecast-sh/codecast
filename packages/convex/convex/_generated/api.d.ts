@@ -463,6 +463,7 @@ import type * as lib_hash from "../lib/hash.js";
 import type * as lib_heartbeatTailnet from "../lib/heartbeatTailnet.js";
 import type * as lib_hmac from "../lib/hmac.js";
 import type * as lib_hogqlNow from "../lib/hogqlNow.js";
+import type * as lib_hostPushAccess from "../lib/hostPushAccess.js";
 import type * as lib_hostRecovery from "../lib/hostRecovery.js";
 import type * as lib_htmlText from "../lib/htmlText.js";
 import type * as lib_httpLazyGroups from "../lib/httpLazyGroups.js";
@@ -1703,6 +1704,7 @@ declare const fullApi: ApiFromModules<{
   "lib/heartbeatTailnet": typeof lib_heartbeatTailnet;
   "lib/hmac": typeof lib_hmac;
   "lib/hogqlNow": typeof lib_hogqlNow;
+  "lib/hostPushAccess": typeof lib_hostPushAccess;
   "lib/hostRecovery": typeof lib_hostRecovery;
   "lib/htmlText": typeof lib_htmlText;
   "lib/httpLazyGroups": typeof lib_httpLazyGroups;

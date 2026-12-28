@@ -20,6 +20,7 @@ import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuar
 import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
 import { getInstallationToken } from "./lib/githubAppToken";
+import { APP_PUSH_MACHINES, appPushAsk, appPushRefusal, viewerCanPush, type AppPushAsk } from "./lib/hostPushAccess";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueStartSession } from "./lib/startQueue";
@@ -666,23 +667,30 @@ export const hostGitInstallation = internalQuery({
     repository: v.string(),
     host: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<HostGitInstallationAnswer | HostGitCredentialRefusal> => {
-    const userId = await getAuthenticatedUserId(ctx, args.api_token);
-    if (!userId) throw new Error("Authentication required");
-    const resolved = await hostGitInstallationFor(ctx, userId, args);
-    if ("reason" in resolved) return resolved;
-    // The caller's own GitHub credential, so the action can ask GitHub whether
-    // this person may push. Internal only: it never leaves the server.
-    const user = await ctx.db.get(userId);
-    return {
-      ...resolved,
-      viewer_user_id: userId,
-      viewer_github_token: githubTokenFor(user, "repo"),
-      viewer_github_gap: githubAccessGap(user, "repo"),
-      viewer_github_login: user?.github_username ?? null,
-    };
-  },
+  handler: (ctx, args) => hostGitAnswer(ctx, args),
 });
+
+export async function hostGitAnswer(
+  ctx: { db: any; auth?: any },
+  args: { api_token?: string; device_id: string; repository: string; host?: string },
+  appPushMachines = APP_PUSH_MACHINES,
+): Promise<HostGitInstallationAnswer | HostGitCredentialRefusal> {
+  const userId = await getAuthenticatedUserId(ctx, args.api_token);
+  if (!userId) throw new Error("Authentication required");
+  const resolved = await hostGitInstallationFor(ctx, userId, args);
+  if ("reason" in resolved) return resolved;
+  // The caller's own GitHub credential, so the action can ask GitHub whether
+  // this person may push. Internal only: it never leaves the server.
+  const user = await ctx.db.get(userId);
+  return {
+    ...resolved,
+    viewer_user_id: userId,
+    viewer_github_token: githubTokenFor(user, "repo"),
+    viewer_github_gap: githubAccessGap(user, "repo"),
+    viewer_github_login: user?.github_username ?? null,
+    ...(await appPushAsk(ctx, user, args.device_id, resolved, appPushMachines)),
+  };
+}
 
 export type HostGitInstallationAnswer = {
   installation_id: number;
@@ -694,34 +702,9 @@ export type HostGitInstallationAnswer = {
   /** Why there is no token: not linked, or linked without repo access. Null when there is one. */
   viewer_github_gap?: "link" | "connect" | null;
   viewer_github_login: string | null;
+  /** Only for a listed machine (lib/hostPushAccess.ts): GitHub is asked with the app's own token. */
+  app_push?: AppPushAsk;
 };
-
-/**
- * Does GitHub say the owner of `token` may push to `repository`? One repository
- * read with the person's own OAuth token answers it: `permissions.push` is
- * what GitHub grants THEM, whatever the installation covers. "expired" when
- * GitHub refuses the token itself (401: revoked, or replaced by a newer sign-in),
- * null when the question could not be asked (no token, GitHub unreachable).
- * The caller treats both as a refusal.
- */
-export async function viewerCanPush(
-  repository: string,
-  token: string | null,
-  fetchImpl: typeof fetch = fetch,
-): Promise<boolean | "expired" | null> {
-  if (!token) return null;
-  try {
-    const r = await fetchImpl(`https://api.github.com/repos/${repository}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
-    });
-    if (r.status === 401) return "expired";
-    if (!r.ok) return r.status === 403 || r.status === 404 ? false : null;
-    const body: any = await r.json();
-    return body?.permissions?.push === true;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The credential `cast git-credential` prints on the host: the username and
@@ -739,7 +722,8 @@ export async function viewerCanPush(
  * any repository the caller's OWN installations cover, one repository at a
  * time. A team's installation is wider than one person's access, so before
  * minting from one this asks GitHub, with the person's own OAuth credential,
- * whether they may push to that repository (viewerCanPush).
+ * whether they may push to that repository (viewerCanPush), or for a listed
+ * machine with the app's own token (appPushRefusal).
  *
  * A refusal is an answer, not an error — the helper exits quietly and git
  * falls through to its next credential helper (the device key over ssh, or the
@@ -767,7 +751,10 @@ export const hostGitCredential = action({
     // A team's installation covers repositories this person may not be able to
     // push to on GitHub, so GitHub decides, with their own credential. Their
     // own installation needs no second opinion: it is their access already.
-    if (!resolved.personal) {
+    if (resolved.app_push) {
+      const reason = await appPushRefusal(ctx, resolved.app_push, { ...resolved, device_id: args.device_id });
+      if (reason) return { reason };
+    } else if (!resolved.personal) {
       const allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);
       // GitHub refused the token itself: forget it, so Settings > Accounts offers "Allow repo access" at once.
       if (allowed === "expired" && resolved.viewer_github_token) {
