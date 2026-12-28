@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { gitPullWorktree, gitPushWorktree, clearHostLeftovers, rehearseLanding, verifyRemoteSync, LANDED_REF, syncedRef, type RemoteHost } from "./remote/session-move.js";
-import { addHeld, heldBack, heldBackShell, heldInCommits, isHeldPath } from "./snapshotFiles.js";
+import { addHeld, heldBack, heldBackShell, heldInCommits, isHeldPath, treeWithHeldOf } from "./snapshotFiles.js";
 import { createTurnSnapshot, snapshotToPush } from "./treeSnapshot.js";
 import { createWipSnapshot, createWipSnapshotStrict, remoteSnapshotScript, wipRef } from "./wipSnapshot.js";
 
@@ -377,6 +377,46 @@ describe("a move there and back", () => {
     expect(await gitPullWorktree(host, cwd, there, head)).toMatchObject({ ff: true });
     expect(clearHostLeftovers(host, cwd, there)).toBeNull();
     expect(git(there, "status", "--porcelain")).toBe("");
+  });
+
+  test("a commit of the executable bit alone reaches the other side, both ways", async () => {
+    const runs = (at: string) => (fs.statSync(path.join(at, ENV)).mode & 0o100) !== 0;
+    fs.chmodSync(path.join(cwd, ENV), 0o755);
+    git(cwd, "commit", "-qam", "runs");
+    const { head } = await gitPushWorktree(host, cwd, there);
+    expect([runs(there), git(there, "status", "--porcelain")]).toEqual([true, ""]);
+    fs.chmodSync(path.join(there, ENV), 0o644);
+    git(there, "commit", "-qam", "does not");
+    expect(await gitPullWorktree(host, cwd, there, head)).toMatchObject({ ff: true, conflicts: [] });
+    // As uncommitted work, like every commit the host makes after a move.
+    expect(runs(cwd)).toBe(false);
+  });
+
+  test("an executable bit the host set itself: the same commit lands, new text here is refused by name", async () => {
+    await gitPushWorktree(host, cwd, there);
+    fs.chmodSync(path.join(there, ENV), 0o755);
+    write(cwd, ENV, "public v2\n");
+    git(cwd, "commit", "-qam", "text");
+    await expect(gitPushWorktree(host, cwd, there)).rejects.toThrow(`both changed ${ENV}; nothing was moved`);
+    expect(read(there, ENV)).toBe(`committed ${ENV}\n`);
+    fs.chmodSync(path.join(cwd, ENV), 0o755);
+    git(cwd, "commit", "-qam", "and the bit");
+    await gitPushWorktree(host, cwd, there);
+    expect([read(there, ENV), git(there, "status", "--porcelain")]).toEqual(["public v2\n", ""]);
+  });
+
+  test("a name with a line break keeps the host checkout", async () => {
+    for (const at of [cwd, there]) write(at, "a\nb.pem", "both\n");
+    write(there, "work.txt", "edited there\n");
+    expect(await gitPullWorktree(host, cwd, there)).toMatchObject({ ff: true });
+    expect(clearHostLeftovers(host, cwd, there)).toContain("did not come home");
+    expect(read(there, "a\nb.pem")).toBe("both\n");
+  });
+
+  test("a tree read from a sub-folder is the whole checkout's", async () => {
+    write(cwd, ".env.local", "x\n");
+    const old = (await createWipSnapshotStrict(cwd, { everything: true }))!.sha;
+    expect(await treeWithHeldOf(path.join(cwd, "app"), old, "HEAD")).toBe(git(cwd, "rev-parse", "HEAD^{tree}"));
   });
 
   test("a host that cannot answer does not read as one that holds nothing", () => {
