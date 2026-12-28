@@ -33,6 +33,14 @@ A row counts as new only while its `new_seq` equals its `seq`. A backend without
 
 The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size and `heldChanges` its entries. Nothing downloads a held version yet. `convex/lib/dataSyncHold.ts` holds the rules, and the comment at `setHold` the order for switching it off.
 
+A push from a tree without this code takes the hold off production. The push record then lists `fn:dataSync:heldTotals`, `fn:dataSync:heldChanges`, `fn:dataSync:setHold` and `table:data_sync_held` as dropped. To repair it, run `packages/convex/deploy.sh` from current main. What reached other machines in between stays there.
+
+A record that names no drops does not prove the hold stayed:
+
+- Recorded without lists: a push by the change flow's Land, also when it puts main back after a failed landing; a push that could not read production; a `deploy.sh` whose cast is older than `cast ship mark --changes`.
+- Not recorded: a watcher started before Nov 23, 2026 (ce1a70f493) or whose cast is older than `cast ship mark --via`; a watcher or `deploy.sh` whose cast is missing, signed out or offline; a push that exits with an error, even if part of it went out; a raw convex command.
+- Taken off the record: drops that a later push by the same watcher puts back at the same commit.
+
 ## A pass
 
 `packages/cli/src/dataSync/engine.ts`, under a lock, every minute from the daemon (`dataSync/loop.ts` spawns `cast datasync now --quiet`, so hashing never runs on the daemon's event loop):
