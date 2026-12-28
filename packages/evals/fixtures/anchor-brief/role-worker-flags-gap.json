@@ -67,14 +67,6 @@
    },
    {
     "argv": [
-     "task",
-     "list"
-    ],
-    "out": "  ct-412  in_review  Regenerate the webhooks reference  \u00b7 docs\n  ct-415  backlog    Retire the hand-written reference pages  \u00b7 docs\n  ct-418  backlog    Billing page still describes the old plans  \u00b7 docs",
-    "prefix": true
-   },
-   {
-    "argv": [
      "plan",
      "context"
     ],
