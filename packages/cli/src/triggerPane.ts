@@ -7,6 +7,7 @@ import { exec } from "./proc.js";
 import { isRecognizedAgentComm, processStartSecFromEtime, registrationPredatesProcess } from "./sessionProcessMatcher.js";
 import { isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { findTmuxSessionsById } from "./tmuxSessionLookup.js";
+import type { CreateConversationParams } from "./syncService.js";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const execAsync = promisify(exec);
@@ -217,4 +218,23 @@ export function awaitsRunTranscript(conversationId: string, hasTranscript: (sess
     if (receipt.conversationId === conversationId) return runningTriggerRuns.has(sessionId) || hasTranscript(sessionId);
   }
   return false;
+}
+
+/** The trigger a transcript is a run of, as the create call's field: matched by the run's session when the scheduler
+ *  knew it, else by the prompt the run was started with, which is the first user message of its transcript. A client
+ *  whose session id is unknown up front (everything but Claude) is linked this way. */
+export function runLink(sessionId: string, messages: ReadonlyArray<{ role?: string; content?: string }>): { agentTaskId?: string } {
+  const first = messages.find((m) => m.role === "user");
+  const agentTaskId = triggerRunTaskId(sessionId, first?.content);
+  return agentTaskId ? { agentTaskId } : {};
+}
+
+/** `syncService.createConversation` for a session the daemon found in a client's own store, naming the trigger it ran for
+ *  when its first message is the prompt a trigger run was started with (runLink). */
+export function createRunConversation<R>(
+  sync: { createConversation: (params: CreateConversationParams) => R },
+  messages: ReadonlyArray<{ role?: string; content?: string }>,
+  args: CreateConversationParams,
+): R {
+  return sync.createConversation({ ...args, ...runLink(args.sessionId, messages) });
 }

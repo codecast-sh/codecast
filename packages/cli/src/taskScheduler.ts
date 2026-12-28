@@ -20,11 +20,12 @@ import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import { launchTokenLedger } from "./launchToken.js";
-import { launchAccountPrefix } from "./ccAccounts.js";
 import type { Config } from "./config/types.js";
-import { buildRunLaunch } from "./triggerRunLaunch.js";
-export { buildRunLaunch };
 import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
+import { markClaudeSessionLive } from "./ccLiveGate.js";
+import { rememberFixedPin } from "./profileShared.js";
+import { definitionGoneReason } from "@codecast/shared/contracts/triggerAgent";
+import type { PreparedRunLaunch } from "./triggerRunLaunch.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
 import { formatScheduledTask, watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
@@ -120,6 +121,9 @@ interface TaskSchedulerConfig {
   /** Creates the run's session on the server before its agent starts (triggerRunRegister.ts). */
   registerRun?: RegisterTriggerRun;
 }
+
+/** What a run is launched as, and the parked session it resumes. Read from the row the claim returned and never from the polled copy. */
+const CLAIMED_ONLY = ["cc_account", "claude_profile", "agent_type", "mode", "agent_definition", "parked_run_session_uuid"] as const;
 
 export class TaskScheduler {
   private daemonId: string;
@@ -326,6 +330,11 @@ export class TaskScheduler {
 
     this.unstarted.set(task._id, claimed.firing_claimed_at);
     this.log(`Claimed task "${task.title}" (${task._id})`);
+    // The firing is the claimed row, not the polled copy: a pin, an agent or a mode edited between the poll and the
+    // claim is on it, and the launch must not run the older one (a pin is a choice about who pays).
+    // An unset field is absent from the claimed row, so a spread alone would keep the polled value of a pin, an agent,
+    // a mode or a definition that was taken off in between: those come from the claimed row only.
+    task = { ...task, ...claimed, ...Object.fromEntries(CLAIMED_ONLY.map((k) => [k, claimed[k]])) };
 
     // The claimed row's message is the one this firing carries (claimTask
     // clears it unless the firing continues a woken one); the polled copy may
@@ -387,7 +396,6 @@ export class TaskScheduler {
     // The claimed row is current: an event that fired between the poll and
     // the claim is on it, not on the polled copy.
     const prompt = this.buildPrompt({ ...task, pending_events: claimed.pending_events ?? task.pending_events });
-    const agentType = task.agent_type || "claude";
     // canServeTask gated the claim; this catches the checkout vanishing between
     // poll and spawn. Fail loudly — never fall back to $HOME, which runs the
     // agent (possibly apply-mode) blind in an unrelated directory.
@@ -399,17 +407,45 @@ export class TaskScheduler {
     const cwd = task.project_path || process.env.HOME || "/tmp";
     // The whole id: triggers made close together can share its end, and the second run would end the first one's window.
     const taskId = task._id.toString();
-    const tmuxSession = runTmuxSession(agentType, taskId);
 
-    const parked = agentType === "codex" ? undefined : task.parked_run_session_uuid;
-    const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
-    if (problem) return this.syncService.failTaskRun(task._id, this.daemonId, problem).then(() => false);
     let definition: AgentDefinitionSpec | undefined;
     if (task.agent_definition) {
-      definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
-      if (!definition) this.log(`agent definition "${task.agent_definition}" not found; running task "${task.title}" without it`, "warn");
+      // A run never starts without the definition it was armed with: it may be what makes the run read-only. A read
+      // that fails is retried by the usual path, and a definition that is gone fails the run with the reason.
+      let reason: string | undefined;
+      try {
+        definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
+        if (!definition) reason = definitionGoneReason(task.agent_definition);
+      } catch (err) {
+        reason = `could not read agent definition "${task.agent_definition}" (${err instanceof Error ? err.message : String(err)}), so the run did not start without it`;
+      }
+      if (reason) {
+        this.log(`Cannot launch task "${task.title}": ${reason}`, "error");
+        await this.syncService.failTaskRun(task._id, this.daemonId, reason);
+        return false;
+      }
     }
-    const { agentBin, extraAgentArgs, runSessionUuid } = buildRunLaunch(task, this.config, definition);
+    // The agent, its flags and the account it runs on are settled before anything is written: a run that cannot be
+    // launched as the trigger asks fails here, on the trigger's log, and starts on nothing else.
+    let launched: PreparedRunLaunch;
+    // Loaded here: the daemon's boot graph does not hold the client table's launch builders.
+    const { prepareRunLaunch } = await import("./triggerRunLaunch.js");
+    try {
+      launched = await prepareRunLaunch(task, this.config, definition, (msg) => this.log(msg, "warn"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log(`Cannot launch task "${task.title}": ${msg}`, "error");
+      await this.syncService.failTaskRun(task._id, this.daemonId, msg);
+      return false;
+    }
+    const { agentBin, extraAgentArgs, runSessionUuid } = launched.launch;
+    for (const warning of launched.launch.warnings) this.log(`Task "${task.title}": ${warning}`, "warn");
+    const agentType = launched.launch.agent;
+    const tmuxSession = runTmuxSession(agentType, taskId);
+
+    const parked = agentType === "claude" ? task.parked_run_session_uuid : undefined;
+    const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
+    if (problem) return this.syncService.failTaskRun(task._id, this.daemonId, problem).then(() => false);
 
     if (!hasTmux()) {
       this.log(`tmux not installed, cannot run task "${task.title}"`, "error");
@@ -417,14 +453,14 @@ export class TaskScheduler {
       return false;
     }
 
-    const runAgent = agentType === "codex" ? "codex" : "claude";
     // Files, so neither the prompt's quotes nor its newlines pass through a command line.
     const scriptFile = writeRunFiles(taskId, prompt, {
-      agentType: runAgent,
+      agentType: launched.scriptKind,
       agentBin,
       extraAgentArgs,
       runSessionUuid,
-      accountPrefix: runAgent === "claude" ? launchAccountPrefix(undefined, (msg) => this.log(msg, "warn")).prefix : undefined,
+      accountPrefix: launched.account.prefix,
+      providerKeyPrefix: launched.providerKeyPrefix,
     });
 
     // Spawn through the shared delivery primitive: it re-validates the cwd and runs tmux via arg-array execFile with
@@ -440,7 +476,10 @@ export class TaskScheduler {
       // Live from here, not from track(): the run may message its parent, and be answered, while its pane still opens.
       markTriggerRun({ tmuxSession, runSessionUuid }, true);
       const registered = this.untilAnswered(`register the run of task ${task._id}`, () => this.registerRun!(run))
-        .then((conversationId) => { if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns(); })
+        .then(async (conversationId) => {
+          if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns();
+          if (conversationId && launched.account.pinned) await rememberFixedPin(conversationId, task.claude_profile ? { profile: task.claude_profile } : { account: task.cc_account ?? undefined }); // a resume that cannot read the server still knows, so the pane waits for the write
+        })
         .catch(() => {});
       await Promise.race([registered, new Promise((r) => setTimeout(r, this.registerWaitMs))]);
     }
@@ -448,7 +487,8 @@ export class TaskScheduler {
       {
         tmuxSession,
         cwd,
-        agentType: agentType === "codex" ? "codex" : "claude",
+        agentType,
+        ccAccount: launched.account.pinned ? launched.account.account ?? undefined : undefined,
         command: `bash ${shellWord(scriptFile)}`,
         // Fences this pane's hook posts to this run: a previous run's agent left
         // alive in the same pane name reports for nothing (ct-49532). A parked run
@@ -469,7 +509,9 @@ export class TaskScheduler {
       await this.syncService.failTaskRun(task._id, this.daemonId, `Failed to spawn tmux session: ${spawn.reason}`, task.parked_run_session_uuid ? undefined : runSessionUuid);
       return false;
     }
-    this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"`);
+    this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"${launched.account.pinned ? ` on ${launched.account.pinned}` : ""}`);
+    // The OAuth refresh gate learns which account this pane holds, as it does for every pane the daemon starts on a pin.
+    if (launched.account.pinned && launched.account.account) markClaudeSessionLive(tmuxSession, launched.account.account);
 
     this.track({
       taskId: task._id,
@@ -478,6 +520,8 @@ export class TaskScheduler {
       maxRuntimeMs: task.max_runtime_ms || 10 * 60 * 1000,
       runSessionUuid,
     });
+    // Alive and tracked: the beat tells the server a parked run it handed over was taken, which it keeps until then for a launch that fails.
+    if (task.parked_run_session_uuid) await this.syncService.renewTaskLease(task._id, this.daemonId).catch(() => null);
     return true;
   }
 
