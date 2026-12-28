@@ -168,7 +168,8 @@ export async function resolveOwnDevice(name: string, what = "--device"): Promise
  * run's branch, cut the way a run here cuts them (refreezeOwnChange: what the last freeze held, and what the session
  * wrote since the fix's brief went out at `since`, named by --only or not), and the branch pushed for the run's machine
  * to fetch. The shared tree, its index and HEAD stay untouched. The last freeze is the one recorded here, since the
- * run's row keeps the change it started with.
+ * run's row keeps the change it started with. A change main already holds pushes nothing and throws: its earlier freeze
+ * sent again would have the run go on with what it held before the fix.
  */
 export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number): Promise<FrozenChange> {
   if (placed.source !== "session") throw new Error(`This run's change is branch ${placed.branch}: commit the fix there and push it`);
@@ -177,6 +178,7 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange, si
   const runDir = `${lineRunsRoot(top)}/${placed.worktree}`;
   const last = readPlacedChange(runDir);
   const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since);
+  if (change.landed) throw new Error(`This change is already on main at ${change.landed.slice(0, 10)}, so nothing was sent and the run still holds the version from before. It has nothing left to land: end it with \`cast workflow cancel <run> --reason "already on main"\``);
   const refused = pushChangeBranch(top, change);
   if (refused) throw new Error(refused);
   // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
