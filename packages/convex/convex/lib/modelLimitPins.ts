@@ -18,6 +18,7 @@ import { newestSignificantMessage, isBannerTurn } from "../inboxFilters";
 import { blockedAt, profileHasToken, runsPushedLogin, fleetAccount } from "../ccAccountsShared";
 import { poolUsageOverlay } from "../accountPool";
 import { fallbackProfiles, fleetRunsFamily, modelLimitFamily, type CcUsage } from "@codecast/shared/contracts";
+import { insertSwitchCommand } from "./switchCommands";
 import { hasModelRoom, modelRoomPercent, type ModelPin } from "./modelRoom";
 
 /** An account a session was pinned to and parked on again is not tried again for that model this week. */
@@ -121,17 +122,11 @@ export async function pinModelLimitParks(
     moved.push({ conversation_id: conv._id, profile: target.name, family });
   }
   for (const [deviceId, convs] of byDevice) {
-    await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "switch_account" as const,
-      args: JSON.stringify({
-        conversation_ids: convs.map((c) => c._id),
-        session_ids: Object.fromEntries(convs.map((c) => [c._id, c.session_id])),
-        continue_blocked: true,
-      }),
-      created_at: now,
-      target_device_id: deviceId,
-    });
+    await insertSwitchCommand(ctx, userId, "automatic: model limit check", deviceId, {
+      conversation_ids: convs.map((c) => c._id),
+      session_ids: Object.fromEntries(convs.map((c) => [c._id, c.session_id])),
+      continue_blocked: true,
+    }, now);
   }
   return moved;
 }
