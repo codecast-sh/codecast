@@ -14,6 +14,17 @@ export async function getSystemConfig(ctx: any, key: string): Promise<string | n
   return config?.value ?? null;
 }
 
+export const VAULT_UNKNOWN_SESSION_KEY = "vault_unknown_session";
+
+/**
+ * What a Vault read gets that names a session none of the caller's: "mark" (also when unset) lets it through, marked in
+ * the trail; "refuse" stops it. Triggers (tr-N) and machines (device ids) listed after "refuse" are still only marked.
+ */
+export async function refusesUnknownSession(ctx: any, from: { trigger?: string; device_id?: string }): Promise<boolean> {
+  const [rule, ...spared] = ((await getSystemConfig(ctx, VAULT_UNKNOWN_SESSION_KEY)) ?? "mark").trim().split(/\s+/);
+  return rule === "refuse" && !spared.some((s) => s === from.trigger || s === from.device_id);
+}
+
 /** The highest of the given floors; null when none is set. */
 export function highestFloor(floors: Array<string | null | undefined>): string | null {
   return floors.reduce<string | null>((top, f) => (f && (!top || isBelowMinimum(top, f)) ? f : top), null);

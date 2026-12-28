@@ -133,6 +133,37 @@ test("a read's trail names its machine and trigger; a token bound to a machine n
   expect(await route(ANA_TOKEN, { "x-codecast-device": box, "x-codecast-trigger": "tr-8" }, { conversation: "no-such-session" })).toEqual({ machine: box, trigger: undefined, unknown_session: true });
 });
 
+test("a read naming an unknown session goes through until the rule says refuse; listed triggers and machines are spared, and no session is always fine", async () => {
+  const { t, as, ana, acme } = await seed();
+  await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });
+  const mac = "a1b2c3d4e5f60718";
+  await t.run(async (ctx: any) => ctx.db.insert("agent_tasks", { user_id: ana, short_id: "tr-7", title: "Check", prompt: "p", schedule_type: "recurring", status: "scheduled", created_at: Date.now() }));
+  const set = (rule: string) => t.mutation(api.systemConfig.setVaultUnknownSession, { rule, api_token: ANA_TOKEN });
+  const ask = async (extra: Record<string, unknown> = {}) => {
+    const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test"], purpose: "run", conversation: "no-such-session", ...extra });
+    return r.secrets ? "read" : r.error;
+  };
+  const reads = async () => (await as(ana).query(api.secrets.events, { ref: "stripe-test" })).filter((e: any) => e.kind === "read").length;
+  const refused = expect.stringMatching(/names a session codecast does not know/);
+
+  expect(await ask()).toBe("read");
+  await expect(set("refuse")).rejects.toThrow("Admin access required");
+  await t.run(async (ctx: any) => ctx.db.patch(ana, { staff: true }));
+  await expect(set("off")).rejects.toThrow('The rule is "mark"');
+  await set("refuse");
+  const before = await reads();
+  expect(await ask()).toEqual(refused);
+  expect(await reads()).toBe(before);
+  expect(await ask({ conversation: undefined })).toBe("read");
+  expect(await ask({ conversation: "jx7ana1" })).toBe("read");
+  await set(`refuse tr-7 ${mac}`);
+  expect(await ask({ trigger: "tr-7" })).toBe("read");
+  expect(await ask({ device_id: mac })).toBe("read");
+  expect(await ask({ trigger: "tr-9" })).toEqual(refused);
+  await set("mark");
+  expect(await ask()).toBe("read");
+});
+
 test("request then fulfill: the asking session gets a ready line with no value, and wakes", async () => {
   const { t, as, ana, ben, acme, conv } = await seed();
   const asked = await t.mutation(api.secrets.request, { api_token: ANA_TOKEN, name: "vercel-token", kind: "key", why: "deploy preview", env: ["VERCEL_TOKEN"], conversation: "sess-ana-1", team_id: acme });

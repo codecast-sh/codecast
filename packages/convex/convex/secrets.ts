@@ -43,6 +43,7 @@ import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
 import { isValidDeviceId, splitPresentedToken } from "@platform/auth/tokenFormat";
 import { claimMachineName } from "./lib/deployClaim";
+import { refusesUnknownSession } from "./lib/systemConfigRead";
 import {
   bareSite,
   chromeSigninRunSite,
@@ -1321,6 +1322,9 @@ export const recordReads = internalMutation({
     }
     const now = Date.now();
     const trigger = await callersTrigger(ctx, args.user_id, args.trigger);
+    if (args.unknown_session && (await refusesUnknownSession(ctx, { trigger, device_id: args.device_id }))) {
+      return { error: "This read names a session codecast does not know, so nothing was read: run it from a session codecast knows, or with no session id set" };
+    }
     for (const id of args.ids) {
       const row = await ctx.db.get(id);
       if (!row) continue;

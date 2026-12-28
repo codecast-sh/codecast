@@ -2,7 +2,7 @@ import { query, mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { isStaff } from "./lib/staff";
-import { effectiveMinCliVersion, getSystemConfig, highestFloor } from "./lib/systemConfigRead";
+import { effectiveMinCliVersion, getSystemConfig, highestFloor, VAULT_UNKNOWN_SESSION_KEY } from "./lib/systemConfigRead";
 import { serverStamp } from "./lib/expoPushMessage";
 
 // The readers moved to lib/systemConfigRead so a module that only needs the
@@ -68,6 +68,16 @@ export const setMinCliVersion = mutation({
   },
   handler: async (ctx, args) =>
     setSystemConfig(ctx, "min_cli_version", args.version, args.api_token),
+});
+
+// Whether a Vault read naming a session the server does not know is refused (lib/systemConfigRead refusesUnknownSession).
+export const setVaultUnknownSession = mutation({
+  args: { rule: v.string(), api_token: v.string() },
+  handler: async (ctx, args) => {
+    const rule = args.rule.trim().replace(/\s+/g, " ");
+    if (!/^(mark|refuse( (tr-\d+|[0-9a-f]{16}))*)$/.test(rule)) throw new Error('The rule is "mark", or "refuse" and the triggers (tr-N) and device ids it spares');
+    return setSystemConfig(ctx, VAULT_UNKNOWN_SESSION_KEY, rule, args.api_token);
+  },
 });
 
 // Minimum desktop (Electron) app version. When a client's installed app is
