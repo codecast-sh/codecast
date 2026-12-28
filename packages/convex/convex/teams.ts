@@ -31,7 +31,7 @@ import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
 import { emailFor, emailHidden, personNameFor, publicPersonName, rosterViewer } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
-import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
+import { checkSeat, humanMembers, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
   TEAM_MEMBERS_VIEW_CONTRACT_ID,
   TEAMS_GRANT_KEY,
@@ -132,10 +132,6 @@ export const getUserTeams = query({
       memberships.map(async (m) => {
         const team = await ctx.db.get(m.team_id);
         if (!team) return null;
-        const roster = await ctx.db
-          .query("team_memberships")
-          .withIndex("by_team_id", (q) => q.eq("team_id", m.team_id))
-          .collect();
         return {
           _id: team._id,
           name: team.name,
@@ -158,7 +154,7 @@ export const getUserTeams = query({
           visibility_history: m.visibility_history,
           // Sharing settings and the share-in-full nudge: a level only matters
           // when someone else is on the team and a project flows to it.
-          member_count: roster.length,
+          member_count: (await humanMembers(ctx, m.team_id)).length,
           shared_project_count: mappings.filter((dm) => dm.team_id?.toString() === m.team_id.toString()).length,
           // The client's own create key, echoed back. A create whose dispatch
           // was parked (no binding at click time) resolves its stub against
@@ -223,15 +219,10 @@ export const getActiveTeamContext = query({
       return null;
     }
 
-    const memberCount = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_team_id", (q) => q.eq("team_id", args.team_id))
-      .collect();
-
     return {
       ...team,
       role: membership.role,
-      memberCount: memberCount.length,
+      memberCount: (await humanMembers(ctx, args.team_id)).length,
     };
   },
 });
@@ -455,11 +446,6 @@ export const getTeamByInviteCode = query({
       return null;
     }
 
-    const memberships = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_team_id", (q) => q.eq("team_id", team._id))
-      .collect();
-
     const isExpired = !!(team.invite_code_expires_at && Date.now() > team.invite_code_expires_at);
 
     return {
@@ -467,7 +453,7 @@ export const getTeamByInviteCode = query({
       name: team.name,
       icon: team.icon,
       icon_color: team.icon_color,
-      memberCount: memberships.length,
+      memberCount: (await humanMembers(ctx, team._id)).length,
       isExpired,
     };
   },
