@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
 import { pollUntil } from "../test-helpers/pollUntil";
 import { expandScriptVars } from "./commandStation";
+import { SESSION_ID_KEYS } from "../sessionIdentity";
 
 const SCRIPT = fs.readFileSync(path.join(import.meta.dir, "../../../../.codecast/flows/change/local_ci.sh"), "utf-8");
 
@@ -59,6 +60,8 @@ const leave = process.env.LEAVE;
 const git = (...a) => { const r = Bun.spawnSync(["git", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
 if (leave === "file") writeFileSync("unsaved.txt", "only here");
 if (leave === "ignored") { mkdirSync("node_modules", { recursive: true }); writeFileSync("node_modules/results.json", "only here"); }
+if (leave === "build") { mkdirSync("dist", { recursive: true }); writeFileSync("dist/out.js", "built"); }
+if (leave === "report") writeFileSync("report.csv", "only here");
 if (leave === "edit") writeFileSync("guard.txt", "green, edited");
 if (leave === "commit") git("commit", "-q", "--allow-empty", "-m", "own commit");
 if (leave === "branch") git("branch", "-f", "codecast/" + process.cwd().split("/").pop(), git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "own commit"));
@@ -83,8 +86,10 @@ case "$verb" in
     while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; [ "$1" = --start-point ] && from=$2; shift; done
     if git -C "${change}" show-ref -q --verify "refs/heads/$branch"; then git -C "${change}" worktree add -q "$dir" "$branch" || exit 1
     else git -C "${change}" worktree add -q -b "$branch" "$dir" "$from" || exit 1; fi
+    s=""; for v in ${SESSION_ID_KEYS.join(" ")}; do s="$s\$(printenv "$v")"; done
+    mkdir -p "${change}/.codecast/workspaces/$name"; printf '{"sessions":[%s]}' "\${s:+\\"$s\\"}" > "${change}/.codecast/workspaces/$name/state.json"
     [ "\${ATTACHES:-}" = "$name" ] && echo "attached: $name" || echo "created: $name" ;;
-  destroy) echo "destroy $*" >> "${bin}/destroys"; [ -d "$dir" ] || exit 1; [ -z "\${FAKE_HELD:-}" ] || { echo "\${HELD_AS:-this machine keeps every workspace}" >&2; exit 1; }; git -C "${change}" worktree remove --force "$dir" ;;
+  destroy) echo "destroy $*" >> "${bin}/destroys"; [ -d "$dir" ] || exit 1; [ -z "\${FAKE_HELD:-}" ] || { echo "\${HELD_AS:-this machine keeps every workspace}" >&2; exit 1; }; git -C "${change}" worktree remove --force "$dir" && rm -rf "${change}/.codecast/workspaces/$name" ;;
   *) exit 9 ;;
 esac
 `, { mode: 0o755 });
@@ -95,13 +100,13 @@ const RULE = fs.readFileSync(path.join(import.meta.dir, "../workspace/ownCopy.ts
 const devices = (reserved_for: string | null) => JSON.stringify({ this_device: "39fb0c61ff273cac", devices: [{ device_id: "39fb0c61ff273cac", reserved_for }] });
 
 /** A repo whose main goes red at `broke` and is fixed later; the change branch forks while main is red. */
-function setup(changeFiles: Record<string, string>) {
+function setup(changeFiles: Record<string, string>, base: Record<string, string> = {}) {
   const root = mkdtemp();
   const repo = path.join(root, "change");
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, ".gitignore"), ".codecast/worktrees/\nnode_modules/\n");
-  commit(repo, { "scripts/ci/local.ts": FAKE_LOCAL, "guard.txt": "green\n", "packages/cli/src/workspace/ownCopy.ts": RULE }, "base");
+  fs.writeFileSync(path.join(repo, ".gitignore"), ".codecast/worktrees/\n.codecast/workspaces/\nnode_modules/\n");
+  commit(repo, { "scripts/ci/local.ts": FAKE_LOCAL, "guard.txt": "green\n", "packages/cli/src/workspace/ownCopy.ts": RULE, ...base }, "base");
   const broke = commit(repo, { "guard.txt": "red\n" }, "main goes red");
   git(repo, "checkout", "-q", "-b", "codecast/change", broke);
   const head = commit(repo, changeFiles, "the change");
@@ -411,6 +416,47 @@ describe("Local CI station: the change on top of the newest main", () => {
     }, 60_000);
   }
 
+  /** Main moves on by what `act` does to its checkout. */
+  const mainMoves = (s: Setup, act: () => void) => {
+    git(s.repo, "checkout", "-q", "main");
+    act();
+    git(s.repo, "update-ref", "refs/remotes/origin/main", commit(s.repo, {}, "main moves"));
+    git(s.repo, "checkout", "-q", "codecast/change");
+  };
+  const ignoreOnMain = (s: Setup, line: string) => fs.appendFileSync(path.join(s.repo, ".gitignore"), `${line}\n`);
+
+  // git checkout writes over an ignored file without a word, so the copy is judged where the run left it.
+  test("a file only newer main ignores is seen before the copy moves back to a commit that has one of that name", () => {
+    const s = setup({ "feature.txt": "new\n" }, { "report.csv": "old\n" });
+    mainMoves(s, () => { git(s.repo, "rm", "-q", "--cached", "report.csv"); fs.rmSync(path.join(s.repo, "report.csv")); ignoreOnMain(s, "report.csv"); });
+    const r = runStation(s, {}, { LEAVE: "report" });
+    expect(inTree(r)).toBe("local-ci-change");
+    expect(r.out).toContain("the run may not remove it itself: it holds 1 ignored file not known to be rebuildable, the first is report.csv.");
+    expect(fs.readFileSync(path.join(s.repo, ".codecast/worktrees/local-ci-change/report.csv"), "utf-8")).toBe("only here");
+  }, 60_000);
+
+  test("a copy is not used again where newer main has a file of the name of one it ignores", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    runStation(s, {}, { FAKE_HELD: "1", LEAVE: "ignored" });
+    mainMoves(s, () => {
+      fs.mkdirSync(path.join(s.repo, "node_modules"), { recursive: true });
+      fs.writeFileSync(path.join(s.repo, "node_modules/results.json"), "main's");
+      git(s.repo, "add", "-f", "node_modules/results.json");
+    });
+    const r = runStation(s);
+    expect(r.out).toContain("Local CI left its scratch workspace local-ci-change alone: git could not move it");
+    expect(inTree(r)).toBe("local-ci-change-2");
+    expect(fs.readFileSync(path.join(s.repo, ".codecast/worktrees/local-ci-change/node_modules/results.json"), "utf-8")).toBe("only here");
+  }, 60_000);
+
+  test("a run an agent started makes its copies as the station, so they may go", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const r = runStation(s, {}, Object.fromEntries(SESSION_ID_KEYS.map((k) => [k, "agent-1"])));
+    expect(inTree(r)).toBe("local-ci-change");
+    expect(r.out).not.toContain("Local CI left");
+    scratchGone(s.repo);
+  }, 60_000);
+
   test("with no hold, a machine reserved for something else lets the run's own copy go", () => {
     const s = setup({ "feature.txt": "new\n" });
     expect(runStation(s, {}, { FAKE_DEVICES: devices("Union CI") }).code).toBe(0);
@@ -419,10 +465,7 @@ describe("Local CI station: the change on top of the newest main", () => {
 
   test("while main has no rule, nothing is removed", () => {
     const s = setup({ "feature.txt": "new\n" });
-    git(s.repo, "checkout", "-q", "main");
-    git(s.repo, "rm", "-q", "packages/cli/src/workspace/ownCopy.ts");
-    git(s.repo, "update-ref", "refs/remotes/origin/main", commit(s.repo, {}, "no rule"));
-    git(s.repo, "checkout", "-q", "codecast/change");
+    mainMoves(s, () => git(s.repo, "rm", "-q", "packages/cli/src/workspace/ownCopy.ts"));
     const r = runStation(s);
     expect(r.out).toContain("local-ci-change in place: the run may not remove it itself: main has no rule for it yet.");
     expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
@@ -482,6 +525,16 @@ describe("Local CI station: the change on top of the newest main", () => {
       expect(named).toEqual(named.map(() => "the change"));
     }
     expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
+  }, 60_000);
+
+  test.skipIf(!onLinux)("on that machine a build folder only newer main ignores does not keep the copy", () => {
+    const { s, env, onMain, isMachine } = withRule();
+    isMachine("39fb0c61ff273cac");
+    onMain({ ".gitignore": `${git(s.repo, "show", "main:.gitignore")}\ndist/\n` }, "main ignores its build folder");
+    const r = runStation(s, {}, held("local-ci-change", { ...env, LEAVE: "build" }));
+    expect(inTree(r)).toBe("local-ci-change");
+    expect(r.out).toContain("Removed the run's own copy ");
+    scratchGone(s.repo);
   }, 60_000);
 
   test.skipIf(!onLinux)("on that machine a copy another run of the same task left is used again and stays", () => {

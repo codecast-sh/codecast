@@ -63,6 +63,20 @@ own_copy() {
   (cd / && bun "${own_file}" "${own_verb}" --record "${scratch_records}/${scratch}.run" "$@")
 }
 record_scratch() { git -C "${tree}" rev-parse HEAD > "${scratch_records}/${scratch}.head"; }
+# Moves a scratch from an earlier round through the commits given. git writes over a file it ignores without a word when
+# the commit has one of that name, so it is told not to: such a scratch is left alone.
+move_scratch() {
+  for at in "$@"; do
+    git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach --no-overwrite-ignore "${at}" >> "${scratch_log}" 2>&1 || return 1
+    record_scratch
+  done
+}
+# Makes one as the station, not as an agent whose environment the run was started in: cast writes the session it finds
+# there into the workspace's record, and a copy a session worked in is not the run's to remove.
+make_scratch() {
+  env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u GROK_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID \
+    -u CODECAST_SESSION_ID -u CODECAST_MANAGED_SESSION cast ws acquire "$@"
+}
 # One round at a time uses a name. A round that was killed leaves its lock behind; the next takes it over once that
 # process is gone, and only one can, since making a folder succeeds once.
 lock_scratch() {
@@ -90,14 +104,15 @@ tree_in_use() {
     [ -z "${read_any}" ]
   }
 }
-# open_scratch <name> <commit>: a workspace with that commit checked out, off any branch: the
-# first of <name>, <name>-2, <name>-3 that does not exist, or that Local CI left clean at the commit it recorded with
+# open_scratch <name> <commit> [the commit it will be rebased onto]: a workspace with that commit checked out, off any
+# branch: the first of <name>, <name>-2, <name>-3 that does not exist, or that Local CI left clean at the commit it recorded with
 # nobody at work in it. Any other is left alone and named: nobody can say from here what it holds. A name is free only
 # where cast says there is no such workspace, and one is this round's only where cast says it made it: acquire attaches
 # to one that exists. Returns 3 when the disk is short of room, 1 when there is none.
 open_scratch() {
   base="$1"
   scratch_at="$2"
+  later="${3:-}"
   for n in "" -2 -3; do
     scratch="${base}${n}"
     scratch_reuse=""
@@ -108,11 +123,10 @@ open_scratch() {
       elif ! [ -s "${scratch_records}/${scratch}.head" ]; then why="Local CI has no record of it"
       elif [ "$(git -C "${tree}" rev-parse HEAD 2>/dev/null)" != "$(cat "${scratch_records}/${scratch}.head")" ]; then why="it is not at the commit Local CI left it at"
       elif tree_in_use; then why="a process still works in it"
-      elif ! git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${scratch_at}" >> "${scratch_log}" 2>&1; then why="git could not move it (${scratch_log})"
+      elif ! move_scratch ${later:+"${later}"} "${scratch_at}"; then why="git could not move it (${scratch_log})"
       else
         scratch_reuse=1
         scratch_made=1
-        record_scratch
         return 0
       fi
     elif ! cast ws path "${scratch}" 2>&1 | grep -qF "Workspace '${scratch}' not found"; then why="cast could not say whether it exists"
@@ -124,7 +138,7 @@ open_scratch() {
       inputs="${scratch_records}/${scratch}.input"
       mkdir -p "${inputs}/.codecast"
       git show "${scratch_at}:.codecast/workspace.toml" > "${inputs}/.codecast/workspace.toml" 2>/dev/null || { forget_inputs; inputs=""; }
-      made="$(cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports ${inputs:+--input-root "${inputs}"} 2>&1)"
+      made="$(make_scratch "${scratch}" --branch "codecast/${scratch}" --no-ports ${inputs:+--input-root "${inputs}"} 2>&1)"
       acquired=$?
       printf '%s\n' "${made}" >> "${scratch_log}"
       # Nothing was made with it, so it goes again, as long as nobody moved it or has it checked out.
@@ -172,11 +186,11 @@ refresh_packages() {
 }
 # Removes this round's scratch only while it holds nothing that exists nowhere else: no file that is not committed, no
 # commit but the ones this script made. Looked at here and not only by cast ws destroy, since an older cast removes
-# without looking. Moved back to the commit it was opened at, which origin or the change's own branch has, it needs no
-# --force. The run's own rule is asked before anything is removed, on every machine (ct-120471): cast ws destroy does not
-# ask whose copy it is, and only warns about files git ignores. Its branch goes only once the scratch is gone. Where a
-# hold on the machine refuses the removal, the rule decides on that too; if it keeps the copy, both stay and the next
-# round uses them again. What stays is named.
+# without looking. The run's own rule is asked first, on every machine (ct-120471) and on the copy as the run left it: cast
+# ws destroy does not ask whose copy it is, and only warns about files git ignores. Then, moved back to the commit it was
+# opened at, which origin or the change's own branch has, it needs no --force. Its branch goes only once the scratch is
+# gone. Where a hold on the machine refuses the removal, the rule decides on that too; if it keeps the copy, both stay
+# and the next round uses them again. What stays is named.
 forget_inputs() {
   rm -f "${scratch_records}/${scratch}.head" "${scratch_records}/${scratch}.input/.codecast/workspace.toml"
   rmdir "${scratch_records}/${scratch}.input/.codecast" "${scratch_records}/${scratch}.input" 2>/dev/null
@@ -189,14 +203,13 @@ drop_scratch() {
   last="$(git -C "${tree}" rev-parse HEAD 2>/dev/null)"
   if [ -n "$(git -C "${tree}" status --porcelain 2>&1)" ]; then kept="it holds files that are not committed"
   elif [ "${last}" != "$(cat "${scratch_records}/${scratch}.head" 2>/dev/null)" ]; then kept="it holds a commit Local CI did not make"
+  elif ! own="$(own_copy check --run "${own_run}" 2>> "${scratch_log}")" || [ "${own}" != "may go" ]; then
+    kept="the run may not remove it itself: ${own:-its rule gave no answer (${scratch_log})}"
   elif ! git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${scratch_at}" >> "${scratch_log}" 2>&1; then kept="its removal was refused (${scratch_log})"
   else
     record_scratch
     kept=""
-    if ! own="$(own_copy check --run "${own_run}" 2>&1)"; then
-      printf '%s\n' "${own}" >> "${scratch_log}"
-      kept="the run may not remove it itself: ${own:-its rule gave no answer}"
-    elif ! refused="$(cast ws destroy "${scratch}" 2>&1)"; then
+    if ! refused="$(cast ws destroy "${scratch}" 2>&1)"; then
       printf '%s\n' "${refused}" >> "${scratch_log}"
       kept="its removal was refused (${scratch_log})"
       # Refused by the machine's hold, which cast asks before anything else: the run's own rule decides, on the copy as
@@ -281,7 +294,7 @@ note_rebased() { own_copy made --run "${own_run}" $(git rev-list "${onto}..HEAD"
 if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
   head_sha="$(git rev-parse HEAD)"
   : > "${scratch_log}"
-  open_scratch "local-ci-${wt##*/}" "${head_sha}"
+  open_scratch "local-ci-${wt##*/}" "${head_sha}" "${onto}"
   opened=$?
   # Exit 3: the disk is short of room and refused the tree (diskFull.ts). Run as committed instead, the change would be
   # tested on its older base, on a disk that cannot hold the run either, so Local CI gives no verdict and says why.

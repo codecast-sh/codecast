@@ -2,7 +2,7 @@
 // they are trusted: Claude Code, Codex, Grok, Antigravity, the `cast claude` wrapper, a managed session.
 // Each is the id the daemon and the hooks key that session by, so a stamp written
 // under it (`cast state`'s turn-end declaration) is one the daemon reads.
-const SESSION_ID_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "GROK_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"] as const;
+export const SESSION_ID_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "GROK_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"] as const;
 
 export function sessionIdFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
   for (const key of SESSION_ID_KEYS) if (env[key]) return env[key]!;

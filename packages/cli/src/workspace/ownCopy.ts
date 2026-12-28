@@ -26,7 +26,7 @@
  *   ownCopy.ts made   --record <file> --run <id> <commit>...
  *   ownCopy.ts check  --record <file> --run <id>
  *   ownCopy.ts remove --record <file> --run <id>
- * `check` exits 0 with nothing to say, or 1 with why the copy stays. `remove` exits 0 with one line on what was removed, 1
+ * `check` says "may go" and exits 0, or says why the copy stays and exits 1. `remove` exits 0 with one line on what was removed, 1
  * with why the copy stays, and 3 when git stopped halfway.
  */
 import { spawnSync } from "node:child_process";
@@ -137,7 +137,7 @@ function reservedFor(machine?: string): string | null {
   return row.reserved_for || null;
 }
 /** A reservation says what a machine is used for; one for keeping records is about what lies on it. */
-const FOR_RECORDS = /\brecords?\b/i;
+const FOR_RECORDS = /\b(records?|evidence|legal)\b/i;
 
 function requireOwn(marker: CopyMarker, runId: string): string {
   if (!runId || marker.run !== runId) stays("another run made it");
@@ -176,7 +176,11 @@ const castRecord = (tree: string) => path.join(path.dirname(path.dirname(tree)),
 
 function requireNoSession(tree: string): void {
   const state = path.join(castRecord(tree), "state.json");
-  if (fs.existsSync(state) && (JSON.parse(fs.readFileSync(state, "utf-8")) as { sessions?: string[] }).sessions?.length) stays("a session worked in it");
+  // cast writes one for every copy it makes, so without it nobody can say who worked here.
+  if (!fs.existsSync(state)) stays("cast has no record of it");
+  const { sessions = [] } = JSON.parse(fs.readFileSync(state, "utf-8")) as { sessions?: unknown };
+  if (!Array.isArray(sessions)) return stays("cast's record of it cannot be read");
+  if (sessions.length) stays("a session worked in it");
 }
 
 /** Returns the setup logs, the one thing besides packages and build output that may be there. */
@@ -215,11 +219,19 @@ function requireNothingWritten(tree: string): string[] {
   return logs;
 }
 
-/** Every commit the copy ever stood on is somewhere else, or is one the run made. Returns those only the copy has. */
-function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string): string[] {
+/** Every commit the copy ever stood on that none of `elsewhere` holds. Each must be one the run made. */
+function requireOnlyMade(marker: CopyMarker, admin: string, head: string, elsewhere: string[]): string[] {
   const reflog = (file: string) => lines(fs.readFileSync(file, "utf-8")).flatMap((l) => l.split(" ", 2));
   const stood = new Set([head, ...reflog(path.join(admin, "logs", "HEAD"))].filter((c) => !/^0+$/.test(c)));
   if ([...stood].some((c) => !SHA.test(c))) stays("git's record of its commits cannot be read");
+  const only = [...stood].filter((c) => run("git", ["-C", marker.repo, "rev-list", "-1", "--stdin"], { input: `${c}\n${elsewhere.map((t) => `^${t}`).join("\n")}\n` }).stdout.trim());
+  const foreign = only.find((c) => !marker.made.includes(c));
+  if (foreign) stays(`its commit ${foreign.slice(0, 12)} is nowhere else`);
+  return only;
+}
+
+/** Every commit the copy ever stood on is on GitHub or on the run's branch, or is one the run made. Returns those only the copy has. */
+function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string): string[] {
   // Both as configured and as git resolves it.
   if (![line(marker.repo, "config", "--get", "remote.origin.url"), line(marker.repo, "ls-remote", "--get-url", "origin")].every((u) => GITHUB.test(u))) stays("its origin is not GitHub");
   const tips = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t")[0]);
@@ -227,11 +239,12 @@ function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string
   const elsewhere = lines(known).filter((l) => l.endsWith(" commit") || l.endsWith(" tag")).map((l) => l.split(" ")[0]);
   if (!elsewhere.length) stays("GitHub has no commit this repository knows");
   if (marker.runBranch) elsewhere.push(line(marker.repo, "rev-parse", "--verify", `refs/heads/${marker.runBranch}^{commit}`));
-  const only = [...stood].filter((c) => run("git", ["-C", marker.repo, "rev-list", "-1", "--stdin"], { input: `${c}\n${elsewhere.map((t) => `^${t}`).join("\n")}\n` }).stdout.trim());
-  const foreign = only.find((c) => !marker.made.includes(c));
-  if (foreign) stays(`its commit ${foreign.slice(0, 12)} is nowhere else`);
-  return only;
+  return requireOnlyMade(marker, admin, head, elsewhere);
 }
+
+/** What this repository still names when the copy and its branch are gone: every ref but that branch. */
+const namedHere = (marker: CopyMarker) => lines(git(marker.repo, "for-each-ref", "--format=%(objecttype) %(objectname) %(refname)")).map((l) => l.split(" "))
+  .filter(([type, , ref]) => (type === "commit" || type === "tag") && ref !== `refs/heads/${marker.branch?.name}`).map(([, sha]) => sha);
 
 const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
 const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes(code(err) ?? "");
@@ -302,18 +315,22 @@ function keepCommit(marker: CopyMarker, head: string): string {
 
 /**
  * Whether the run may let `cast ws destroy` take the copy `record` marks: null when it may, else why the copy stays. That
- * command keeps what git would lose and what a hold names. It asks nobody whose copy it is, and only warns about files git
- * ignores. Works on every system, since it reads no other process.
+ * command keeps uncommitted files, commits of HEAD that no remote has, a copy a process works in and what a hold names. It
+ * asks nobody whose copy it is, does not look at commits only the reflog has, and only warns about files git ignores.
+ * Works on every system, since it reads no other process. Asked with the copy as the run left it: once it is moved to
+ * another commit, git may have written over a file it ignores.
  */
 export function mayLetGo(record: string, runId: string, deps: { reservedFor?: () => string | null } = {}): string | null {
   try {
     if (!fs.existsSync(record)) stays("no run left a marker for it");
     const marker = readMarker(record);
-    requireOwn(marker, runId);
-    requireNoSession(marker.tree);
-    requireNothingWritten(marker.tree);
     const purpose = (deps.reservedFor ?? reservedFor)();
     if (purpose && FOR_RECORDS.test(purpose)) stays(`this machine is reserved: ${purpose}`);
+    const admin = requireOwn(marker, runId);
+    requireNoSession(marker.tree);
+    requireOnlyMade(marker, admin, line(marker.tree, "rev-parse", "--verify", "HEAD^{commit}"), namedHere(marker));
+    // Last, since cast ws destroy does not look for these again.
+    requireNothingWritten(marker.tree);
     return null;
   } catch (err) {
     return (err as Error).message || "it could not be judged";
@@ -412,7 +429,8 @@ if (path.basename(process.argv[1] ?? "") === "ownCopy.ts") {
   else if (verb === "made") noteOwnCommits(opts.record, opts.run, more);
   else if (verb === "check") {
     const why = mayLetGo(opts.record, opts.run);
-    if (why !== null) { console.log(why); process.exitCode = 1; }
+    console.log(why ?? "may go");
+    process.exitCode = why === null ? 0 : 1;
   } else if (verb === "remove") {
     const r = removeOwnCopy(opts.record, opts.run);
     console.log(r.removed ? r.line : r.why);

@@ -156,9 +156,41 @@ describe("before cast ws destroy takes a copy", () => {
     expect(mayLetGo(`${c.record}.none`, "run-1", { reservedFor: () => null })).toBe("no run left a marker for it");
     fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}');
     expect(ask(c)).toBe("a session worked in it");
+    fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":"s"}');
+    expect(ask(c)).toBe("cast's record of it cannot be read");
+    fs.rmSync(path.join(c.cast, "state.json"));
+    expect(ask(c)).toBe("cast has no record of it");
     fs.writeFileSync(path.join(c.cast, "state.json"), "{}");
     c.write("dist/calls/a.webm");
     expect(ask(c)).toBe("it holds 1 ignored file not known to be rebuildable, the first is dist/calls/a.webm");
+  });
+});
+
+describe("a commit only the copy's own record has, before cast ws destroy takes it", () => {
+  const ask = (c: Copy) => mayLetGo(c.record, "run-1", { reservedFor: () => null });
+  /** A commit made in the copy, which then went back to where it was. */
+  const madeAndLeft = (c: Copy) => {
+    const was = git(c.tree, "rev-parse", "HEAD");
+    git(c.tree, "checkout", "-q", "--detach");
+    git(c.tree, "commit", "-q", "--allow-empty", "-m", "own");
+    const own = git(c.tree, "rev-parse", "HEAD");
+    git(c.tree, "checkout", "-q", "--detach", was);
+    return own;
+  };
+  test("keeps the copy, also when only the branch that goes with it has the commit", () => {
+    const c = setup();
+    const own = madeAndLeft(c);
+    expect(ask(c)).toBe(`its commit ${own.slice(0, 12)} is nowhere else`);
+    git(c.repo, "branch", "-q", "-f", c.branch, own);
+    expect(ask(c)).toBe(`its commit ${own.slice(0, 12)} is nowhere else`);
+  });
+  test("does not when the run made it, or another branch has it", () => {
+    const c = setup();
+    const own = madeAndLeft(c);
+    noteOwnCommits(c.record, "run-1", [own]);
+    expect(ask(c)).toBeNull();
+    git(c.repo, "branch", "-q", "elsewhere", madeAndLeft(c));
+    expect(ask(c)).toBeNull();
   });
 });
 
