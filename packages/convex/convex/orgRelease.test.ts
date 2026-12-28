@@ -1,0 +1,164 @@
+// A retire of a role with a long history (orgRelease.ts). Union's Release
+// Captain (or-46, 2026-12-28) could not be retired: the mutation released
+// every session it had ever held in one transaction and hit the backend's
+// 4,096 reads. The seat now comes down with a first page, and the rest leave
+// page by page. Every transaction here runs under Convex's own limits.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { anyApi } from "convex/server";
+import { presentToken } from "@platform/auth/convex";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
+import { hashToken } from "./apiTokens";
+import { performCreateRole, performProvisionRole, performRetireRole } from "./orgRoles";
+import { HANDOFF_DEADLINE_MS } from "./orgHandoff";
+import { planUndo } from "./orgChanges";
+import { RELEASE_PAGE, RELEASE_STALLED_MS } from "./orgRelease";
+
+setDefaultTimeout(120_000);
+const api = anyApi as any;
+
+async function seed(sessions: number) {
+  const t = convexTest({ schema, modules: allModules, transactionLimits: true });
+  const ids = await t.run(async (ctx) => {
+    const now = Date.now();
+    const me = await ctx.db.insert("users", { name: "Ada", email: "ada@x.co" } as any);
+    const team = await ctx.db.insert("teams", { name: "Acme", created_at: 1, features: { session_owners: true, org: true } } as any);
+    await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "admin", joined_at: 1, visibility: "full" } as any);
+    const project = await ctx.db.insert("projects", { user_id: me, team_id: team, workspace: `team:${team}`, short_id: "pr-1", title: "Releases", status: "active", created_at: 1, updated_at: 1 } as any);
+    const plan = await ctx.db.insert("plans", { user_id: me, team_id: team, workspace: `team:${team}`, short_id: "pl-1", title: "Ship", status: "active", project_id: project, created_at: 1, updated_at: 1 } as any);
+    const base = { user_id: me, team_id: team, status: "active", started_at: 1, updated_at: now, message_count: 3, agent_type: "claude_code", is_private: false, team_visibility: "full", auto_shared: true } as any;
+    const seat = await ctx.db.insert("conversations", { ...base, title: "The captain", session_id: "sess-seat", short_id: "jxseat1" });
+    const head = await performCreateRole(ctx as any, me, { name: "Head of People", handle: "head-of-people", team_id: team } as any);
+    const role = await performCreateRole(ctx as any, me, { name: "Release Captain", handle: "release", team_id: team, scope: { project_ids: [project], plan_ids: [] } } as any);
+    await performProvisionRole(ctx as any, me, { role_id: String(role._id), adopt_conversation_id: String(seat) });
+    for (let i = 0; i < sessions; i++) {
+      // Most of a long history is finished, and all of it worked on the role's plan.
+      await ctx.db.insert("conversations", { ...base, title: `Work ${i}`, session_id: `sess-${i}`, short_id: `jxw${String(i).padStart(4, "0")}`, org_role_id: role._id, org_role_hold: "bound", status: i % 4 ? "completed" : "active", active_plan_id: plan });
+    }
+    await ctx.db.insert("api_tokens", { user_id: me, token_hash: await hashToken("ada_clisecret"), name: "studio", created_at: 1, last_used_at: 1, device_id: "dev" } as any);
+    return { me, team, project, plan, seat, head: head._id, role: role._id };
+  });
+  /** Run what each function schedules, as the scheduler would, until nothing is left. */
+  const settle = async () => {
+    for (let quiet = 0; quiet < 3; ) {
+      await new Promise((r) => setTimeout(r, 5));
+      await t.finishInProgressScheduledFunctions();
+      const open = await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => ["pending", "inProgress"].includes(f.state.kind) && f.scheduledTime <= Date.now() && /orgRelease|orgHandoff|orgChanges/.test(f.name)).length);
+      quiet = open ? 0 : quiet + 1;
+    }
+  };
+  const failures = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.state.kind === "failed" && /orgRelease|orgHandoff|orgChanges/.test(f.name)).map((f: any) => `${f.name}: ${f.state.error}`));
+  const retireNow = () => t.run((ctx) => performRetireRole(ctx as any, me(), { role_id: String(ids.role), handoff: "skip" }));
+  const me = () => ids.me as any;
+  const filed = (role: any) => t.run(async (ctx) => (await ctx.db.query("conversations").withIndex("by_org_role", (q: any) => q.eq("org_role_id", role)).collect()).length);
+  const row = (id: any) => t.run(async (ctx) => (await ctx.db.get(id)) as any);
+  return { t, ...ids, api_token: presentToken("ada_clisecret", "dev"), settle, failures, retireNow, filed, row };
+}
+
+describe("retiring a role with a long history", () => {
+  test("a role that held 300 sessions retires: the seat at once, every session after it", async () => {
+    const s = await seed(300);
+    const out: any = await s.retireNow();
+    expect(out).toMatchObject({ status: "retired", cleared: RELEASE_PAGE, still_releasing: true, standing_session: "retired" });
+    expect((await s.row(s.role)).status).toBe("retired");
+    expect((await s.row(s.seat)).standing_role_id).toBeUndefined();
+    await s.settle();
+    expect(await s.failures()).toEqual([]);
+    expect(await s.filed(s.role)).toBe(0);
+    expect((await s.row(s.role)).releasing).toBeUndefined();
+    // The area fell back to the head of people, who takes every page as it takes the first.
+    expect(await s.filed(s.head)).toBe(300);
+    // One gesture stays one entry, and each session is in it once.
+    const log = await s.t.run(async (ctx) => {
+      const rows: any[] = (await ctx.db.query("org_changes").collect()).filter((r: any) => r.subject.id === String(s.role));
+      const batch = rows.find((r) => r.kind === "retire").batch;
+      return { batches: new Set(rows.filter((r) => r.effects.sessions_released).map((r) => r.batch)).size, released: rows.filter((r) => r.batch === batch).flatMap((r) => (r.effects.sessions_released ?? []).map((c: any) => c.conversation_id)) };
+    });
+    expect(log.batches).toBe(1);
+    expect(log.released).toHaveLength(300);
+    expect(new Set(log.released).size).toBe(300);
+  });
+
+  test("a running session is told to stop, whichever page it is on", async () => {
+    const s = await seed(60);
+    const last = await s.t.run(async (ctx) => {
+      const conv = (await ctx.db.query("conversations").collect()).find((c: any) => c.short_id === "jxw0056")!;
+      await ctx.db.insert("managed_sessions", { conversation_id: conv._id, session_id: "sess-56", user_id: s.me, last_heartbeat: Date.now(), agent_status: "working" } as any);
+      return conv._id;
+    });
+    await s.retireNow();
+    await s.settle();
+    const told = await s.t.run(async (ctx) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.conversation_id === last && String(m.content).includes("(@release) was retired")).length);
+    expect(told).toBe(1);
+  });
+
+  test("undo brings the role and all its sessions back, and redo retires it again", async () => {
+    const s = await seed(130);
+    await s.retireNow();
+    await s.settle();
+    const batch = await s.t.run(async (ctx) => String((await ctx.db.query("org_changes").collect()).find((r: any) => r.kind === "retire")!.batch));
+    const preview = await s.t.run(async (ctx) => (await planUndo(ctx as any, s.me, batch)).preview);
+    expect(preview.refused).toBeUndefined();
+    expect(preview.will_change.flatMap((r: any) => r.effects.sessions_released ?? [])).toHaveLength(130);
+    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    expect((await s.row(s.role)).status).toBe("active");
+    await s.settle();
+    expect(await s.failures()).toEqual([]);
+    expect(await s.filed(s.role)).toBe(130);
+    expect(await s.filed(s.head)).toBe(0);
+    await s.t.mutation(api.orgChanges.redo, { batch, api_token: s.api_token });
+    await s.settle();
+    expect(await s.failures()).toEqual([]);
+    expect((await s.row(s.role)).status).toBe("retired");
+    expect(await s.filed(s.role)).toBe(0);
+  });
+
+  test("an undo while sessions are still leaving keeps the rest with the role", async () => {
+    const s = await seed(80);
+    // The first page only: the rest is scheduled and has not run.
+    const batch = await s.t.run(async (ctx) => {
+      await performRetireRole({ db: ctx.db, scheduler: { runAfter: async () => {} } } as any, s.me, { role_id: String(s.role), handoff: "skip" });
+      return String((await ctx.db.query("org_changes").collect()).find((r: any) => r.kind === "retire")!.batch);
+    });
+    expect(await s.filed(s.role)).toBe(80 - RELEASE_PAGE);
+    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
+    await s.t.mutation(api.orgRelease.next, { role_id: s.role });
+    expect(await s.row(s.role)).toMatchObject({ status: "active" });
+    expect((await s.row(s.role)).releasing).toBeUndefined();
+    expect(await s.filed(s.role)).toBe(80);
+  });
+});
+
+describe("the handoff sweep", () => {
+  test("a role that cannot close leaves the others to close, and a long one closes past its deadline", async () => {
+    const s = await seed(60);
+    const past = Date.now() - 1000;
+    const waiting = { reason: "retire", started_at: past - HANDOFF_DEADLINE_MS, deadline: past, by: s.me, receivers: [], retire: {} } as any;
+    const broken = await s.t.run(async (ctx) => {
+      // Whoever asked for this one is gone, so its retire is refused every time.
+      const gone = await ctx.db.insert("users", { name: "Gone", email: "gone@x.co" } as any);
+      const b = await performCreateRole(ctx as any, s.me, { name: "Broken", handle: "broken", team_id: s.team } as any);
+      await ctx.db.patch(b._id, { handing_over: { ...waiting, by: gone } } as any);
+      await ctx.db.patch(s.role, { handing_over: waiting } as any);
+      return b._id;
+    });
+    const { due } = await s.t.mutation(api.orgHandoff.sweep, {});
+    expect(due).toHaveLength(2);
+    await s.settle();
+    expect((await s.row(broken)).status).toBe("active");
+    expect((await s.row(s.role)).status).toBe("retired");
+    expect(await s.filed(s.role)).toBe(0);
+    expect(await s.failures()).toHaveLength(1);
+  });
+
+  test("a release that lost its next page goes on", async () => {
+    const s = await seed(60);
+    await s.t.run((ctx) => performRetireRole({ db: ctx.db, scheduler: { runAfter: async () => {} } } as any, s.me, { role_id: String(s.role), handoff: "skip" }));
+    expect((await s.t.mutation(api.orgHandoff.sweep, {})).resumed).toEqual([]);
+    await s.t.run(async (ctx) => { const r: any = await ctx.db.get(s.role); await ctx.db.patch(s.role, { releasing: { ...r.releasing, at: Date.now() - RELEASE_STALLED_MS - 1 } } as any); });
+    expect((await s.t.mutation(api.orgHandoff.sweep, {})).resumed).toHaveLength(1);
+    await s.settle();
+    expect(await s.filed(s.role)).toBe(0);
+  });
+});
