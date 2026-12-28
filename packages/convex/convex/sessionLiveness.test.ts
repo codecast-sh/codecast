@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { computeSessionsLiveness, INBOX_LIVENESS_FIELDS } from "./conversations";
-import { collectSessionLiveness } from "./sessionLiveness";
+import { collectOpenSession } from "./sessionLiveness";
 import { EPOCH, H, ME, MIN, NOW, conv, countingCtx, db } from "./conversations.projection.testkit";
 
 // The open conversation's own liveness: what its page reads when the inbox
@@ -27,28 +27,49 @@ test("a worker whose lead is outside the inbox window says its status and where 
   const { liveness } = await computeSessionsLiveness({ db: db(tables) }, ME as any);
   expect(liveness.conversations_worker).toBeUndefined();
 
-  const own = await collectSessionLiveness({ db: db(tables) }, ME as any, "conversations_worker");
+  const { liveness: own } = await collectOpenSession({ db: db(tables) }, ME as any, "conversations_worker");
   expect(own.conversations_worker).toMatchObject({ agent_status: "permission_blocked", claude_backend: "sdk", is_connected: true, last_heartbeat: EPOCH - 5_000 });
 });
 
 test("for a session the overlay covers, both say the same and neither read carries a placement", async () => {
   const tables = { conversations: [conv("a", { updated_at: EPOCH - MIN })], managed_sessions: [managed("a")] };
   const { liveness } = await computeSessionsLiveness({ db: db(tables) }, ME as any);
-  const own = (await collectSessionLiveness({ db: db(tables) }, ME as any, "conversations_a")).conversations_a as Record<string, unknown>;
+  const own = (await collectOpenSession({ db: db(tables) }, ME as any, "conversations_a")).liveness.conversations_a as Record<string, unknown>;
   // What the children decide is the overlay's own to say, so this read leaves it out.
   expect("producing_until" in own).toBe(false);
   for (const field of INBOX_LIVENESS_FIELDS.filter((f) => !f.startsWith("child_") && f !== "producing_until")) expect([field, own[field]]).toEqual([field, (liveness.conversations_a as Record<string, unknown>)[field]]);
   expect("bucket" in own).toBe(false);
 });
 
-test("someone else's session answers nothing, unless the caller owns it", async () => {
+test("someone else's private session answers nothing, unless the caller owns it", async () => {
   const conversations = [conv("theirs", { user_id: "users_other", updated_at: EPOCH - MIN })];
   const managed_sessions = [managed("theirs", { user_id: "users_other" })];
-  expect(await collectSessionLiveness({ db: db({ conversations, managed_sessions }) }, ME as any, "conversations_theirs")).toEqual({});
+  expect(await collectOpenSession({ db: db({ conversations, managed_sessions }) }, ME as any, "conversations_theirs")).toEqual({ liveness: {} });
   const session_owners = [{ _id: "session_owners_1", conversation_id: "conversations_theirs", user_id: ME }];
-  const owned = await collectSessionLiveness({ db: db({ conversations, managed_sessions, session_owners }) }, ME as any, "conversations_theirs");
+  const { liveness: owned, row } = await collectOpenSession({ db: db({ conversations, managed_sessions, session_owners }) }, ME as any, "conversations_theirs");
   expect(owned.conversations_theirs).toMatchObject({ agent_status: "permission_blocked", claude_backend: "sdk" });
-  expect(await collectSessionLiveness({ db: db({ conversations }) }, ME as any, "conversations_gone")).toEqual({});
+  // The sync log keeps an owner's row; this read carries only the facts.
+  expect(row).toBeUndefined();
+  expect(await collectOpenSession({ db: db({ conversations }) }, ME as any, "conversations_gone")).toEqual({ liveness: {} });
+});
+
+// A teammate's session said "Sleeping, nothing scheduled" long after its agent
+// had asked for its person: nothing refreshed the row a search had opened.
+test("a teammate's shared session comes with its row as it stands, the owner's pin left out", async () => {
+  const tables = {
+    users: [{ _id: ME, name: "Me" }, { _id: "users_other", name: "Other" }],
+    teams: [{ _id: "teams_1", name: "T" }],
+    team_memberships: [{ _id: "tm_1", team_id: "teams_1", user_id: ME }, { _id: "tm_2", team_id: "teams_1", user_id: "users_other" }],
+    conversations: [conv("theirs", { user_id: "users_other", team_id: "teams_1", is_private: false, updated_at: EPOCH - MIN, inbox_pinned_at: 5, thread_state: "Which one?", thread_state_status: "blocked", thread_state_at: EPOCH - MIN })],
+    managed_sessions: [managed("theirs", { user_id: "users_other" })],
+    session_viewer_triage: [] as any[],
+    inbox_hides: [],
+  };
+  const read = await collectOpenSession({ db: db(tables) }, ME as any, "conversations_theirs");
+  expect(read.liveness.conversations_theirs).toMatchObject({ agent_status: "permission_blocked" });
+  expect(read.row).toMatchObject({ _id: "conversations_theirs", thread_state: "Which one?", thread_state_status: "blocked", is_pinned: false, viewer_pinned_at: null });
+  tables.session_viewer_triage.push({ _id: "svt_1", user_id: ME, conversation_id: "conversations_theirs", inbox_pinned_at: 9 });
+  expect((await collectOpenSession({ db: db(tables) }, ME as any, "conversations_theirs")).row).toMatchObject({ is_pinned: true, inbox_pinned_at: 9, viewer_pinned_at: 9 });
 });
 
 test("a lead with many workers costs the same handful of reads, none of them its workers'", async () => {
@@ -58,7 +79,7 @@ test("a lead with many workers costs the same handful of reads, none of them its
       conversations: [conv("lead", { updated_at: EPOCH - MIN }), ...kids.map((k) => conv(k, { is_subagent: true, parent_conversation_id: "conversations_lead", updated_at: EPOCH - MIN }))],
       managed_sessions: [managed("lead"), ...kids.map((k) => managed(k))],
     }));
-    await collectSessionLiveness(ctx, ME as any, "conversations_lead");
+    await collectOpenSession(ctx, ME as any, "conversations_lead");
     return ops;
   };
   const alone = await cost([]);

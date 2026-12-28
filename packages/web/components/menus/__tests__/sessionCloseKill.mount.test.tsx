@@ -56,12 +56,12 @@ beforeEach(() => {
 });
 afterEach(async () => { await React.act(async () => root.unmount()); await tick(); w.document.body.innerHTML = '<div id="root"></div>'; });
 
-async function openMenu(session: InboxSession) {
+async function openMenu(session: InboxSession, isForeign = false) {
   await React.act(async () => root.render(
     <DropdownMenu open>
       <DropdownMenuTrigger asChild><button type="button">open</button></DropdownMenuTrigger>
       <DropdownMenuContent>
-        <SessionMenuItems session={session} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
+        <SessionMenuItems session={session} isForeign={isForeign} onClose={() => calls.push("close")} onKill={() => calls.push("kill")} />
       </DropdownMenuContent>
     </DropdownMenu>,
   ));
@@ -99,6 +99,28 @@ describe("the session menu", () => {
     await openMenu(row("a", { inbox_dismissed_at: NOW - 1000 }));
     expect(itemNamed("Close")).toBeUndefined();
     expect(itemNamed("Kill session")).toBeDefined();
+  });
+});
+
+// A teammate's session offered nothing but opening and copying, so there was no
+// way to keep one in the list. The reader's own verbs are theirs; the rest
+// change the session, which is its owner's.
+describe("a teammate's session menu", () => {
+  const theirs = row("a", { user_id: "them", owned_by_me: false });
+  test("offers pin, label, unread and stash, and none of the owner's verbs", async () => {
+    useInboxStore.setState({ sessions: { a: theirs } } as any);
+    await openMenu(theirs, true);
+    for (const name of ["Pin session", "Label", "Mark unread", "Stash", "Copy link"]) expect([name, !!itemNamed(name)]).toEqual([name, true]);
+    for (const name of ["Close", "Kill", "Snooze", "Dim", "Add to favorites", "Rename"]) expect([name, !!itemNamed(name)]).toEqual([name, false]);
+    await press(itemNamed("Pin session")!);
+    expect(useInboxStore.getState().sessions.a).toMatchObject({ is_pinned: true });
+  });
+
+  test("a search hit with no row here offers only reading and sharing", async () => {
+    await openMenu(theirs, true);
+    expect(itemNamed("Pin session")).toBeUndefined();
+    expect(itemNamed("Stash")).toBeUndefined();
+    expect(itemNamed("Copy link")).toBeDefined();
   });
 });
 

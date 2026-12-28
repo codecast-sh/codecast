@@ -17,12 +17,9 @@ import {
   FileText,
   Forward,
   Link as LinkIcon,
-  MailOpen,
   Moon,
   Pencil,
   Smile,
-  Pin,
-  PinOff,
   X,
   Star,
   Tag,
@@ -43,6 +40,7 @@ import { isDimmed } from "@codecast/shared/contracts";
 import { CtxItem, CtxHeader, CtxLabel, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
 import { HandoffToDeviceItem } from "./HandoffToDeviceItem";
+import { SessionLabelMenu, SessionPinItem, SessionStashItem, SessionUnreadItem } from "./SessionReaderItems";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
 import {
   PRIORITY_OPTIONS,
@@ -54,8 +52,6 @@ import {
 import { statusByKey, statusEntityOptions, statusWriteFields, taskStatusKey, useTeamTaskStatusList } from "../../lib/taskStatuses";
 import {
   useInboxStore,
-  sortLabels,
-  convBucketMap,
   isFavoriteInStore,
   type InboxSession,
   type TaskItem,
@@ -66,10 +62,9 @@ import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst,
 import { gestureToast } from "../../store/undoStack";
 import { workspaceChoices } from "../../lib/sessionWorkspace";
 import { counted } from "../../store/undo/labels";
-import { copyToClipboard, shareOrigin, cn } from "../../lib/utils";
+import { copyToClipboard, shareOrigin } from "../../lib/utils";
 import { openForwardToChat } from "../../lib/forwardToChat";
 import { useTeamFeature } from "../../lib/teamFeatures";
-import { getLabelColor } from "../../lib/labelColors";
 import { canControlModel } from "../../lib/modelSwitch";
 import { isSessionKilled, isSessionSetAside } from "../../lib/sessionRetirement";
 import { KillSelection } from "../BulkMoveSessions";
@@ -580,7 +575,7 @@ export function SessionMenuItems({
   extra,
 }: {
   session: InboxSession;
-  /** Teammate's session — read-only row, so triage verbs hide. */
+  /** Teammate's session: only the reader's own verbs show (pin, label, unread, stash). */
   isForeign?: boolean;
   /** Items the surface adds after Label (the inbox: "Move to machine"). */
   extra?: React.ReactNode;
@@ -596,24 +591,18 @@ export function SessionMenuItems({
 }) {
   const id = session._id;
   // While this menu is open its chords act on this session (on a teammate's,
-  // only the ones that change nothing, like Copy link); one that acts closes
-  // the menu.
+  // only the ones its menu offers); one that acts closes the menu.
   const closeMenu = React.useContext(CtxMenuClose);
   useMenuTarget([id], closeMenu ?? undefined, { foreign: !!isForeign });
   const prefs = identityPrefsNow();
   // The card's row can predate a toggle; the store says what the star shows now.
   const isFavorite = isFavoriteInStore(useInboxStore.getState(), id);
-  // One-shot snapshots — labels don't churn while a menu is open.
-  const labels = React.useMemo(() => sortLabels(useInboxStore.getState().buckets as any), []);
-  const currentBucketId = React.useMemo(
-    () => convBucketMap(useInboxStore.getState().bucketAssignments)[id],
-    [id],
-  );
-
   const copyLink = () =>
     copyToClipboard(`${shareOrigin()}/conversation/${id}`).then(() => toast.success("Link copied"));
 
   if (isForeign) {
+    // A search hit this window holds no row for has nothing to pin or file.
+    const held = !!useInboxStore.getState().sessions[id];
     return (
       <>
         <CtxHeader title={session.title || "Session"} />
@@ -623,11 +612,13 @@ export function SessionMenuItems({
           Open in new tab
         </CtxItem>
         <CtxSeparator />
+        {held && <><SessionUnreadItem id={id} /><SessionPinItem session={session} /><SessionLabelMenu session={session} /><CtxSeparator /></>}
         <CtxItem icon={Copy} onSelect={() => { copyToClipboard(id); toast.success("Copied session ID"); }}>
           Copy session ID
         </CtxItem>
         <CtxItem icon={LinkIcon} shortcut="conv.copyLink" onSelect={copyLink}>Copy link</CtxItem>
-      <ForwardCtxItem url={`${shareOrigin()}/conversation/${id}`} label="session" />
+        <ForwardCtxItem url={`${shareOrigin()}/conversation/${id}`} label="session" />
+        {held && <><CtxSeparator /><SessionStashItem id={id} onStash={onStash} /></>}
       </>
     );
   }
@@ -641,25 +632,8 @@ export function SessionMenuItems({
         Open in new tab
       </CtxItem>
       <CtxSeparator />
-      <CtxItem
-        icon={MailOpen}
-        shortcut="session.markUnread"
-        onSelect={() => {
-          useInboxStore.getState().markSessionUnread(id);
-          toast.success("Marked unread");
-        }}
-      >
-        Mark unread
-      </CtxItem>
-      <CtxItem
-        icon={session.is_pinned ? PinOff : Pin}
-        shortcut="session.pin"
-        onSelect={() => {
-          toggleSessionsLikeFirst([id], "pin");
-        }}
-      >
-        {session.is_pinned ? "Unpin session" : "Pin session"}
-      </CtxItem>
+      <SessionUnreadItem id={id} />
+      <SessionPinItem session={session} />
       <CtxItem
         icon={Star}
         shortcut="conv.favorite"
@@ -669,39 +643,7 @@ export function SessionMenuItems({
       >
         {isFavorite ? "Remove from favorites" : "Add to favorites"}
       </CtxItem>
-      <CtxSub>
-        <CtxSubTrigger icon={Tag}>Label</CtxSubTrigger>
-        <CtxSubContent className="min-w-[190px]">
-          {labels.map((b: any) => {
-            const color = getLabelColor(b.name || "");
-            return (
-              <CtxItem
-                key={b._id}
-                leading={<span className={cn("inline-block size-2 rounded-full shrink-0", color.dot)} />}
-                trailing={currentBucketId === b._id ? <Check className="size-3.5 text-sol-cyan" /> : undefined}
-                onSelect={() => {
-                  gestureToast(`Filed under "${b.name}"`, () => useInboxStore.getState().assignSessionToBucket(id, b._id));
-                }}
-              >
-                {b.name}
-              </CtxItem>
-            );
-          })}
-          {currentBucketId && (
-            <CtxItem
-              onSelect={() => {
-                gestureToast("Label removed", () => useInboxStore.getState().assignSessionToBucket(id, null));
-              }}
-            >
-              Remove label
-            </CtxItem>
-          )}
-          {(labels.length > 0 || currentBucketId) && <CtxSeparator />}
-          <CtxItem shortcut="session.moveToBucket" onSelect={() => openPaletteMode([session], "session", "bucket")}>
-            New label…
-          </CtxItem>
-        </CtxSubContent>
-      </CtxSub>
+      <SessionLabelMenu session={session} />
       {extra}
       <HandoffToDeviceItem id={id} />
       <MoveToWorkspaceSubmenu session={session} />
@@ -732,13 +674,7 @@ export function SessionMenuItems({
         </CtxItem>
       ) : (
         <>
-          <CtxItem
-            icon={Archive}
-            shortcut="session.stash"
-            onSelect={onStash ?? (() => useInboxStore.getState().stashSession(id))}
-          >
-            Stash
-          </CtxItem>
+          <SessionStashItem id={id} onStash={onStash} />
           <CtxItem
             icon={SunDim}
             shortcut="session.dim"

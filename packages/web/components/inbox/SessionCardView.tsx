@@ -206,9 +206,9 @@ export function SessionCardView({
   // Liveness-gated so the green dot takes over the moment the session is
   // actually back.
   const isRowRestarting = liveness.restarting && !isLive;
-  // A teammate's session (surfaced by team mode) is READ-ONLY here: dismiss /
-  // stash / pin / kill all mutate GLOBAL conversation fields, so acting on a
-  // foreign card would hide or tear down the session in the owner's inbox too.
+  // A teammate's session (team mode, or one the viewer pinned) takes only the
+  // viewer's own verbs, pin and label: the others write the conversation's
+  // fields, which are its owner's.
   // Steering rights (owner) or your own authorship keep it triageable. Clicking
   // through to open/read the session is always allowed (team-visible).
   const isForeignSession = useMemo(() => {
@@ -226,9 +226,9 @@ export function SessionCardView({
   // the title line, stacked above the thumb, and both stay clickable as-is.
   // A row that draws the hover toolbar is a target for its chords
   // (data-row-verbs, lib/hoverTarget).
-  const drawsRowVerbs = !isForeignSession && !!(onClose || onDefer || onPin);
+  const drawsRowVerbs = isForeignSession ? !!onPin && !(onRestore || onKill) : !!(onClose || onDefer || onPin);
   const thumbHoverShift =
-    !isForeignSession && !(onRestore || onKill) && (onClose || onDefer || onPin)
+    !(onRestore || onKill) && drawsRowVerbs
       ? "group-hover:-translate-x-[14px]"
       : "";
   const { isDragOver, isDraggingCard, props: dragProps } = useSessionCardDrag({
@@ -775,8 +775,8 @@ export function SessionCardView({
         <ImageLightbox src={thumbSrc} onClose={() => setThumbZoom(false)} />
       )}
       </div>
-      {!isForeignSession && (onClose || onDefer || onPin) && (
-        <CardHoverToolbar session={session} labels fadeGround={fadeGround} onPin={onPin} onOpenLabels={onOpenLabels} onClose={onClose} />
+      {drawsRowVerbs && (
+        <CardHoverToolbar session={session} labels fadeGround={fadeGround} onPin={onPin} onOpenLabels={onOpenLabels} onClose={isForeignSession ? undefined : onClose} />
       )}
       {!isForeignSession && (onRestore || onKill) && (
         <CardRestoreCluster session={session} variant={variant} isStashed={isStashed} onKill={onKill} onRestore={onRestore} />

@@ -855,6 +855,10 @@ export type InboxSession = ToolBlockerRow & {
   // When the user pinned this session (Date.now() ms). Drives a stable order in
   // the Pinned group so cards don't reshuffle on agent status churn.
   inbox_pinned_at?: number | null;
+  // When the viewer pinned this session of someone else's: their own pin, which
+  // seats it in their inbox (server asForeignViewerReads). The owner's row and
+  // its asks stay the owner's.
+  viewer_pinned_at?: number | null;
   // The person talked to this nested session (a flow station), so it stands
   // alone in their inbox (shared isAdoptedChild). Set by adoptSession.
   inbox_adopted_at?: number | null;
@@ -2937,7 +2941,8 @@ function isForeignRowUncached(s: InboxSession, meId: string): boolean {
 // though both read the same shared cache:
 //   • "mine": drop rows that are definitively a teammate's, so team-mode rows (or
 //     a teammate session opened via deep-link/search) never leak into the
-//     personal inbox — regardless of the show-old toggle.
+//     personal inbox — regardless of the show-old toggle. One the viewer pinned
+//     (viewer_pinned_at) stays in both.
 //   • "team": keep exactly the rows the team subscription reported (teamInboxIds),
 //     plus the open session and any optimistic stub. Before the first team payload
 //     lands (empty set) fall back to the mine filter so the board shows your own
@@ -2993,7 +2998,7 @@ export function filterInboxScope(
 
 // In scope on its own facts; a row in only because it is open never claims Needs You.
 const inScopeUnfocused = (s: InboxSession, scope: "mine" | "team", meId: string | null | undefined, teamInboxIds: ReadonlySet<string>) =>
-  scope === "team" && teamInboxIds.size > 0 ? teamInboxIds.has(s._id) || !isConvexId(s._id) : !isForeignRow(s, meId);
+  scope === "team" && teamInboxIds.size > 0 ? teamInboxIds.has(s._id) || !isConvexId(s._id) || !!s.viewer_pinned_at : !!s.viewer_pinned_at || !isForeignRow(s, meId);
 
 function computeInboxScope(
   sessions: Record<string, InboxSession>,
@@ -3709,7 +3714,8 @@ export function orchestrationGroupLabelOf(s: InboxSession): string | null {
 // is server truth about them).
 // Under the owners model the claim is membership itself (isInboxMember), on
 // any row, the viewer's own runs included: leaving the owners leaves the inbox.
-export function claimsViewer(s: { user_id?: string | null; owned_by_me?: boolean; owner_user_id?: string | null; owners_model?: boolean | null; implicit_owner?: string | null; wait_up_person?: string | null; wait_up_count?: number | null; message_count?: number | null }, meId: string): boolean {
+export function claimsViewer(s: { user_id?: string | null; owned_by_me?: boolean; owner_user_id?: string | null; owners_model?: boolean | null; implicit_owner?: string | null; wait_up_person?: string | null; wait_up_count?: number | null; message_count?: number | null; viewer_pinned_at?: number | null }, meId: string): boolean {
+  if (s.viewer_pinned_at) return true;
   if (underOwnersModel(s)) return isInboxMember(s, meId);
   if (!s.user_id || s.user_id === meId) return false;
   return !!s.owned_by_me || s.owner_user_id === meId;
@@ -10369,8 +10375,8 @@ function applyGestureInDraft(draft: any, msg: GestureMessage) {
   // Touches pin state ONLY: pin is not an un-kill on the sender (pinSession),
   // so a sibling window must not become one either.
   acceptTransition(msg.id, ["inbox_pinned_at"], {
-    shared: { inbox_pinned_at: msg.pinnedAt },
-    sessions: { is_pinned: msg.pinned },
+    shared: msg.foreign ? {} : { inbox_pinned_at: msg.pinnedAt },
+    sessions: { is_pinned: msg.pinned, ...(msg.foreign ? { inbox_pinned_at: msg.pinnedAt, viewer_pinned_at: msg.pinnedAt } : {}) },
   });
 }
 
@@ -10619,6 +10625,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
     for (const id of ids) {
       const s = this.sessions[id];
       if (!s || !claimsViewer(s, meId)) continue;
+      // Unpinned on another device, or no longer mine to open.
+      if (s.viewer_pinned_at) {
+        s.viewer_pinned_at = null;
+        s.is_pinned = false;
+        s.inbox_pinned_at = null;
+        if (!claimsViewer(s, meId)) continue;
+      }
       if (underOwnersModel(s)) {
         if (s.implicit_owner === meId) s.implicit_owner = null;
         if (s.wait_up_person === meId) s.wait_up_person = null;
@@ -12151,6 +12164,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.sessions[id].is_pinned = newPinned;
       this.sessions[id].inbox_pinned_at = pinnedAt;
     }
+    // A teammate's session: the pin is this person's own, on their inbox row
+    // only (the conversation's stamp is its owner's and never echoes this one).
+    const me = this.currentUser?._id?.toString?.();
+    const foreign = !!this.sessions[id] && isForeignRow(original(this.sessions[id]) ?? this.sessions[id], me);
+    if (foreign) this.sessions[id].viewer_pinned_at = pinnedAt;
     // Pin is a pure ORDERING gesture, never a revival: it leaves
     // inbox_killed_at (as it already leaves inbox_dismissed_at/inbox_stashed_at)
     // exactly where it is. The sanctioned revivals are an explicit send,
@@ -12160,14 +12178,14 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // round-trip put it back. A killed row stays reachable while pinned:
     // shouldShowInInbox keeps `inbox_killed_at && inbox_pinned_at` in the inbox
     // precisely so pinning is how you hold onto one.
-    if (this.conversations[id]) {
+    if (this.conversations[id] && !foreign) {
       (this.conversations[id] as any).inbox_pinned_at = pinnedAt;
     }
     // Pin is a TOGGLE read off this window's row, so a sibling that never saw
     // the flip computes the opposite value from its stale row on the next
     // toggle (and its whole-row put un-pins what the user just pinned). The
     // broadcast therefore carries the RESOLVED value, not "toggle".
-    broadcastGesture({ kind: "pin", id, pinned: newPinned, pinnedAt, ts: now }, bridgeUserId(this));
+    broadcastGesture({ kind: "pin", id, pinned: newPinned, pinnedAt, ...(foreign ? { foreign } : {}), ts: now }, bridgeUserId(this));
   }),
 
   // The person talked to a nested session (a flow station opened from its

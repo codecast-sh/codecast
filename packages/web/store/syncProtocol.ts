@@ -39,6 +39,7 @@ export const OPTIONAL_INBOX_TIMESTAMPS: ReadonlySet<string> = new Set([
   "inbox_stash_hidden",
   "inbox_dimmed_at",
   "inbox_pinned_at",
+  "viewer_pinned_at",
   "inbox_killed_at",
   // A Close's marker: written by the close, cleared by its undo, unset by the server.
   "inbox_closed_at",

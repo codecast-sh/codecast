@@ -99,14 +99,14 @@ import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, is
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
-import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { asForeignViewerReads, isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
 import { handoffsByParent, listedHandoff, listingRule, nestedOnParentCard, newestChildren, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
-import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
+import { hideConversationForViewer, mayHideForViewer, seatedViewerPin, seatedViewerPins, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
 import {
   isTeamMember,
@@ -8582,6 +8582,9 @@ export async function stampInboxViewerFields(
     row.author_email = await namer.address(author);
   }
   row.owned_by_me = !!myOwnerRow;
+  // This viewer's own pin of a session they neither run nor own
+  // (asForeignViewerReads): what seats it in their inbox.
+  row.viewer_pinned_at = conv.viewer_pinned_at ?? null;
   // The profile is the runner's machine setup: only their row carries it (INBOX_OWNER_ROW_FIELDS), and a session with none keeps the row it always had.
   if (conv.claude_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model ?? null });
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
@@ -9693,6 +9696,23 @@ export async function scanInboxConversations(
     byId.set(conv._id.toString(), conv);
   }
 
+  // Teammates' sessions the caller pinned: each holds a seat until they unpin
+  // it, whatever its age, while they can still open it.
+  const pins = noWindows ? new Map<string, number>() : await seatedViewerPins(ctx, userId);
+  // A wait that reached the caller already seats its session, as theirs to
+  // answer: it takes their pin and keeps the rest of its row.
+  for (const idStr of escalatedOnlyIds) byId.set(idStr, { ...byId.get(idStr), inbox_pinned_at: pins.get(idStr) });
+  const viewerPinnedIds = new Set<string>();
+  await Promise.all([...pins].map(async ([idStr, pinnedAt]) => {
+    if (byId.has(idStr)) return;
+    const conv = await ctx.db.get(idStr as Id<"conversations">);
+    if (!conv || conv.user_id.toString() === userId.toString() || (conv.status !== "active" && conv.status !== "completed")) return;
+    if ((await ownerRowFor(conv)) || !(await canOpen(conv))) return;
+    noted([conv]);
+    viewerPinnedIds.add(idStr);
+    byId.set(idStr, asForeignViewerReads(conv, pinnedAt));
+  }));
+
   // TEAM SCOPE (inbox "team mode"): fold every teammate's team-visible session
   // into the candidate set, on top of the caller's own sessions above — so the
   // team board is a SUPERSET of the personal inbox. Visibility uses the exact
@@ -9757,7 +9777,8 @@ export async function scanInboxConversations(
         if (viewerHidden.has(c._id.toString())) continue; // the caller's triage of it
         if (!teamFilter.isVisible(c)) continue;
         // Shared as a summary: the row lists, its prompt text and images do not.
-        byId.set(c._id.toString(), teamFilter.contentVisible(c) ? c : { ...c, team_summary_only: true });
+        const seen = asForeignViewerReads(c, null);
+        byId.set(c._id.toString(), teamFilter.contentVisible(c) ? seen : { ...seen, team_summary_only: true });
       }
     }
   }
@@ -9774,9 +9795,10 @@ export async function scanInboxConversations(
     if (!conv) continue;
     noted([conv]);
     // Not the runner: admit an owner (ownerRowFor records it), or, named alone (cast sessions <id>), one the caller may open.
-    if (conv.user_id.toString() !== userId.toString() && !(await ownerRowFor(conv)) && !(opts.namedOnly && await canAccessConversation(ctx, userId, conv))) continue;
+    const foreign = conv.user_id.toString() !== userId.toString() && !(await ownerRowFor(conv));
+    if (foreign && !(opts.namedOnly && await canAccessConversation(ctx, userId, conv))) continue;
     if (conv.status !== "active" && conv.status !== "completed") continue;
-    byId.set(idStr, conv);
+    byId.set(idStr, foreign ? asForeignViewerReads(conv, (await seatedViewerPin(ctx, userId, conv._id))) : conv);
     extraBudget--;
   }
   // Every candidate's owner row before anything reads ownedByMeIds (the
@@ -9882,7 +9904,7 @@ export async function scanInboxConversations(
   // Named rows are deliberate: outside the selection, so they never fold.
   for (const c of opts.namedOnly ? [] : conversations) {
     const idStr = c._id.toString();
-    if (c.user_id.toString() !== uidStr && !ownedByMeIds.has(idStr) && !escalatedIds.has(idStr)) continue;
+    if (c.user_id.toString() !== uidStr && !ownedByMeIds.has(idStr) && !escalatedIds.has(idStr) && !viewerPinnedIds.has(idStr)) continue;
     selectionInput.push(ownedByMeIds.has(idStr) ? { ...c, owned_by_me: true } : c);
   }
   const selection = selectWorkingSet(selectionInput, now, uidStr);
@@ -11722,7 +11744,9 @@ export async function collectInboxSessionsByIds(ctx: any, userId: Id<"users">, i
     // the escalated window's terms (a member of its team): a row that only
     // left the window's cap is still theirs, and the client keeps its claim.
     const myOwnerRow = await sessionOwnerRow(ctx, conv._id, userId);
-    if (conv.user_id.toString() !== userId.toString() && !myOwnerRow && !(await escalatedToCaller(ctx, conv, userId))) continue;
+    // Or someone who pinned it (viewerPins), while they can still open it.
+    if (conv.user_id.toString() !== userId.toString() && !myOwnerRow && !(await escalatedToCaller(ctx, conv, userId))
+      && !((await seatedViewerPin(ctx, userId, conv._id)) && await canAccessConversation(ctx, userId, conv))) continue;
     if (conv.status !== "active" && conv.status !== "completed") continue;
     sessions.push(await viewerInboxRow(ctx, conv, userId, myOwnerRow, now, getDoc, listed));
   }
@@ -11730,6 +11754,11 @@ export async function collectInboxSessionsByIds(ctx: any, userId: Id<"users">, i
 }
 
 export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">, myOwnerRow: any | null, now: number, getDoc: (id: any) => Promise<any>, listed: (child: any) => Promise<boolean>): Promise<any> {
+  if (conv.user_id.toString() !== viewerId.toString() && !myOwnerRow) {
+    const pinnedAt = (await seatedViewerPin(ctx, viewerId, conv._id)) ?? undefined;
+    // As the scan reads it: a wait that reached them stays theirs to answer.
+    conv = (await escalatedToCaller(ctx, conv, viewerId)) ? { ...conv, inbox_pinned_at: pinnedAt } : asForeignViewerReads(conv, pinnedAt);
+  }
   // A child its parent owns comes back as the inbox read sends it, on its
   // parent's card (nestedOnParentCard): the slim child row, not the full one,
   // or the two feeders rewrite the row on every catch-up.

@@ -77,7 +77,9 @@ export type GestureMessage =
   // value, and that lock only retires when the server echo matches it — so a
   // receiver that re-derived the timestamp would pin a value the server will
   // never send and the lock would stick forever.
-  | { kind: "pin"; id: string; pinned: boolean; pinnedAt: number | null; ts: number }
+  // `foreign`: the person's own pin of a teammate's session, which lives on
+  // their inbox row alone (viewer_pinned_at).
+  | { kind: "pin"; id: string; pinned: boolean; pinnedAt: number | null; foreign?: boolean; ts: number }
   // A verbatim write of the bridged fields, for the generic `patchConversation`
   // path: the /sessions surface drives its own pin and stash/restore toggles
   // through it, writing whichever subset of these four fields it wants. Copying

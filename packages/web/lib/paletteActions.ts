@@ -90,7 +90,14 @@ export function paletteActions(type: PaletteTargetType | null, targets: any[], u
   ] : [];
   if (type === "session") {
     const own = !target.authorName && !!userId && !isForeignSession(target, target, userId);
-    if (!own) return common;
+    // A teammate's session takes the reader's own verbs alone. A search hit
+    // (no user_id) has no inbox row to pin or file.
+    if (!own) return target.authorName || !target.user_id || !userId || !single ? common : [
+      row("session_pin", target.is_pinned ? "Unpin session" : "Pin session", target.is_pinned ? PinOff : Pin, "p", "session.pin"),
+      row("bucket", "Label session…", Tag, "l", "session.moveToBucket"),
+      row("session_stash", "Stash session", Archive, "s", "session.stash"),
+      ...common,
+    ];
     // Verbs that read one conversation (agent, model, rename, parent, branch,
     // files) only show for one row; the rest act on every target.
     const n = targets.length;

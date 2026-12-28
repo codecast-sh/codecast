@@ -73,9 +73,10 @@ export function focusedActionSessionId(
 export function rowVerbTarget(
   store: Parameters<typeof focusedActionSessionId>[0],
   isOnInboxPage: boolean,
+  opts?: { foreignOk?: boolean },
 ): { ids: string[]; advance: boolean } | null {
   const focused = focusedActionSessionId(store, isOnInboxPage);
-  const ids = rowVerbIds(focused);
+  const ids = rowVerbIds(focused, opts);
   return ids.length ? { ids, advance: ids.length === 1 && ids[0] === focused } : null;
 }
 
@@ -230,8 +231,8 @@ export function useGlobalShortcutActions() {
   // implementation shared with the triage bar's buttons, so a chord and its
   // button can never diverge (advance order, drill-in close, milestones).
   const triage = useTriageActions(isOnInboxPage);
-  const target = useCallback(() =>
-    rowVerbTarget(useInboxStore.getState(), isOnInboxPage), [isOnInboxPage]);
+  const target = useCallback((foreignOk: boolean) =>
+    rowVerbTarget(useInboxStore.getState(), isOnInboxPage, { foreignOk }), [isOnInboxPage]);
 
   // One press, one gesture. A multi-session target comes only from a bulk
   // context menu, and goes through that menu's own handler where it has one
@@ -239,14 +240,27 @@ export function useGlobalShortcutActions() {
   // entry for the whole selection); a verb with no bulk form (defer,
   // rename, label) does nothing on a selection. One row goes through the
   // triage verb shared with the bar. `removed`: the verb takes the row out of
-  // the list (noteRowVerbActed).
+  // the list (noteRowVerbActed). `foreignOk`: the verb is the reader's own (a
+  // pin, a label), so it works on a teammate's session; any other would write
+  // the owner's row, which the server refuses and only this window would show.
+  // "row": it works on the card (Close hides it for the reader), but a
+  // teammate's menu does not offer it.
   const runVerb = useCallback((
     removed: boolean,
     single: (id: string, advance: boolean) => void,
     bulk?: (ids: string[]) => void,
+    foreignOk: boolean | "row" = false,
   ) => {
-    const t = target();
+    const t = target(foreignOk === true);
     if (!t) return;
+    if (!foreignOk && t.ids.length === 1) {
+      const { sessions, conversations, currentUser } = useInboxStore.getState();
+      const row = sessions[t.ids[0]!];
+      if (row && isForeignSession(row, conversations[row._id], currentUser?._id?.toString())) {
+        toast("Only this session's owner can do that", { id: "row-verb-foreign", duration: 2500 });
+        return;
+      }
+    }
     if (t.ids.length === 1) single(t.ids[0]!, t.advance);
     else if (bulk) bulk(t.ids);
     else return;
@@ -254,7 +268,7 @@ export function useGlobalShortcutActions() {
   }, [target]);
 
   useShortcutAction('session.pin', useCallback(() => {
-    runVerb(false, (id) => triage.pin(id), (ids) => toggleSessionsLikeFirst(ids, "pin"));
+    runVerb(false, (id) => triage.pin(id), (ids) => toggleSessionsLikeFirst(ids, "pin"), true);
   }, [runVerb, triage]));
 
   // Leave the row lit. Deliberately NOT a triage verb: it moves
@@ -265,12 +279,12 @@ export function useGlobalShortcutActions() {
       for (const id of ids) useInboxStore.getState().markSessionUnread(id);
       toast.success("Marked unread");
     };
-    runVerb(false, (id) => mark([id]), mark);
+    runVerb(false, (id) => mark([id]), mark, true);
   }, [runVerb]));
 
   useShortcutAction('session.stash', useCallback(() => {
     runVerb(true, (id, advance) => triage.hide(id, "stash", "key", advance),
-      (ids) => { const own = menuVerb("stash"); if (own) own(ids); else void animatedHideSessions(ids, "stash"); });
+      (ids) => { const own = menuVerb("stash"); if (own) own(ids); else void animatedHideSessions(ids, "stash"); }, true);
   }, [runVerb, triage]));
 
   useShortcutAction('session.dim', useCallback(() => {
@@ -280,7 +294,7 @@ export function useGlobalShortcutActions() {
 
   useShortcutAction('session.close', useCallback(() => {
     runVerb(true, (id, advance) => triage.hide(id, "close", "key", advance),
-      (ids) => { const own = menuVerb("close"); if (own) own(ids); else void animatedCloseSessions(ids); });
+      (ids) => { const own = menuVerb("close"); if (own) own(ids); else void animatedCloseSessions(ids); }, "row");
   }, [runVerb, triage]));
 
   useShortcutAction('session.deferAdvance', useCallback(() => {
@@ -317,7 +331,7 @@ export function useGlobalShortcutActions() {
   }, [runVerb]));
 
   useShortcutAction('session.moveToBucket', useCallback(() => {
-    runVerb(false, (id) => triage.label(id));
+    runVerb(false, (id) => triage.label(id), undefined, true);
   }, [runVerb, triage]));
 
   useShortcutAction('view.switch', useCallback(() => {

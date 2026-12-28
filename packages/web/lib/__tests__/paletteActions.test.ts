@@ -17,10 +17,9 @@ describe("command menu action coverage", () => {
     expect(hosted).toEqual(expect.arrayContaining(["rename", "session_pin", "session_favorite", "session_delete"]));
     expect(keys("session")).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "agent_handoff", "device"]));
   });
-  test("foreign and unresolved sessions expose reading and sharing only", () => {
-    for (const user of ["other", ""]) {
-      expect(keys("session", session, user)).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
-    }
+  test("a teammate's session exposes reading, sharing and the reader's own verbs; an unresolved one only the first two", () => {
+    expect(keys("session", session, "other")).toEqual(["session_pin", "bucket", "session_stash", "open", "newtab", "copy", "copylink", "forward"]);
+    expect(keys("session", session, "")).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
     expect(keys("session", { ...session, user_id: undefined, authorName: "Teammate" }, "me")).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
     expect(keys("session", { ...session, user_id: undefined, is_own: false }, "me")).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
   });

@@ -6,6 +6,9 @@ import { agentAnswersRow, underOwnersModel } from "@codecast/shared/contracts";
 // only through a decision that reached them (the agent passed it up). The
 // replica's twin is the store's deriveInboxAsking.
 export function rowAsks(conv: any, own: boolean, decision: boolean, child: boolean): boolean {
+  // A teammate's session the viewer pinned: its prompt is its owner's to
+  // answer (the web's deriveInboxAsking says the same of a foreign row).
+  if (conv.viewer_pinned_at) own = false;
   if (!underOwnersModel(conv)) return own || decision || child;
   return decision || (own && !agentAnswersRow(conv));
 }

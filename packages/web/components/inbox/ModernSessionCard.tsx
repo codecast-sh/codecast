@@ -180,7 +180,7 @@ export function ModernSessionCardView({
   useWatchEffect(() => setThumbBroken(false), [session.image_preview_url]);
   const hasThumb = !!thumbSrc && !thumbBroken;
 
-  // A teammate's session is read-only here: the actions write global fields.
+  // A teammate's session: only the reader's own verbs (pin, label); the rest write its owner's fields.
   const isForeignSession = useMemo(() => {
     if (!viewerId || !session.user_id) return false;
     if (session.user_id === viewerId) return false;
@@ -299,10 +299,10 @@ export function ModernSessionCardView({
     <WorkspaceTile row={session} size={20} showAgent={chrome.showAgentIcon} profile={profile} />
   );
 
-  const pinnable = !isForeignSession && !isSetAside;
+  const pinnable = !isSetAside;
   // A row that draws the live toolbar (pin, label, close) is a target for
   // its chords (data-row-verbs, lib/hoverTarget).
-  const drawsRowVerbs = !isForeignSession && !isSetAside && !onRestore && !!(onPin || onOpenLabels || onClose);
+  const drawsRowVerbs = !isSetAside && !onRestore && !!(onPin || onOpenLabels || (onClose && !isForeignSession));
   return (
     <div
       data-session-id={session._id}
@@ -399,7 +399,7 @@ export function ModernSessionCardView({
         </button>
       )}
       {thumbZoom && thumbSrc && <ImageLightbox src={thumbSrc} onClose={() => setThumbZoom(false)} />}
-      {!isForeignSession && (
+      {!(isForeignSession && (isSetAside || onRestore)) && (
         isSetAside || onRestore ? (
           <ModernCardToolbar
             session={session}
@@ -413,7 +413,7 @@ export function ModernSessionCardView({
             session={session}
             onPin={pinnable && onPin ? (e) => onPin(session._id, e) : undefined}
             onLabel={!nested && onOpenLabels ? () => onOpenLabels(session) : undefined}
-            onClose={onClose && (() => onClose(session._id))}
+            onClose={onClose && !isForeignSession ? () => onClose(session._id) : undefined}
           />
         )
       )}

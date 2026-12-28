@@ -11,6 +11,8 @@
 import type { Id } from "./_generated/dataModel";
 import { canAccessConversation } from "./lib/access";
 import { isSessionOwner } from "./sessionOwners";
+import { recordViewerTriage, viewerPins, viewerTriageFor } from "./lib/viewerTriage";
+import { INBOX_WINDOW_CAPS } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 export type ViewerHideKind = "stash" | "dismiss";
@@ -63,6 +65,36 @@ export async function hideConversationForViewer(
   if (existing) await ctx.db.patch(existing._id, { kind, at });
   else await ctx.db.insert("inbox_hides", { user_id: userId, conversation_id: conv._id, kind, at });
   return true;
+}
+
+/**
+ * `userId`'s own pin (null: unpin) of a conversation they can see but do not
+ * run or own: it seats the session in their inbox on every device. The row's
+ * stamp stays the owner's. The caller has established they are neither. The
+ * time is the client's, so its optimistic stamp and the echo are equal.
+ */
+export async function pinConversationForViewer(ctx: Ctx, userId: Id<"users">, conv: any, pinnedAt: number | null): Promise<void> {
+  const held = (await viewerTriageFor(ctx, userId, conv._id)).inbox_pinned_at ?? null;
+  if (pinnedAt) {
+    if (!(await canAccessConversation(ctx, userId, conv))) return;
+    if (!held && (await viewerPins(ctx, userId, INBOX_WINDOW_CAPS.pinned)).size >= INBOX_WINDOW_CAPS.pinned) return;
+    await unhideConversationForViewer(ctx, userId, conv._id);
+  }
+  if (held !== pinnedAt) await recordViewerTriage(ctx, userId, conv._id, { inbox_pinned_at: pinnedAt });
+}
+
+/** The viewer's pins that hold a seat in their inbox: not the ones they since
+ *  hid, whose pin comes back with a restore. */
+export async function seatedViewerPins(ctx: Ctx, userId: Id<"users">): Promise<Map<string, number>> {
+  const pins = await viewerPins(ctx, userId, INBOX_WINDOW_CAPS.pinned);
+  if (pins.size) for (const id of await viewerHiddenConversationIds(ctx, userId)) pins.delete(id);
+  return pins;
+}
+
+/** seatedViewerPins for one session. */
+export async function seatedViewerPin(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">): Promise<number | null> {
+  const pinnedAt = (await viewerTriageFor(ctx, userId, conversationId)).inbox_pinned_at;
+  return pinnedAt && !(await findHide(ctx, userId, conversationId)) ? pinnedAt : null;
 }
 
 /** Drop the viewer's hide, if any. Safe for every caller: a missing row is a no-op. */

@@ -71,6 +71,25 @@ export function overlayViewerTriage(row: any, triage: ViewerTriage | undefined):
   row.is_pinned = !!triage?.inbox_pinned_at;
 }
 
+/** A person's own pins of sessions, newest first, by conversation id. */
+export async function viewerPins(ctx: Db, userId: Id<"users">, cap: number): Promise<Map<string, number>> {
+  const rows = await ctx.db
+    .query("session_viewer_triage")
+    .withIndex("by_user_pinned", (q: any) => q.eq("user_id", userId).gt("inbox_pinned_at", 0))
+    .order("desc")
+    .take(cap);
+  return new Map(rows.map((r: any) => [String(r.conversation_id), r.inbox_pinned_at]));
+}
+
+/** A session as someone who neither runs nor owns it reads it. A pin is
+ *  personal, so the owner's never shows as the reader's. A session the reader
+ *  pinned (viewer_pinned_at) stays in their inbox until they unpin it, so the
+ *  owner's own hides do not take it away from them. */
+export function asForeignViewerReads<T extends Record<string, any>>(conv: T, pinnedAt: number | null | undefined): T & { viewer_pinned_at: number | null } {
+  const cleared = pinnedAt ? Object.fromEntries(VIEWER_TRIAGE_FIELDS.map((k) => [k, undefined])) : {};
+  return { ...conv, ...cleared, inbox_pinned_at: pinnedAt ?? undefined, viewer_pinned_at: pinnedAt ?? null };
+}
+
 /** A team session's visibility patch with anything that would hide it from
  *  the team taken out: private, the private lock, or a summary-only level. */
 export function keepTeamSessionVisible(updates: Record<string, any>): Record<string, any> {

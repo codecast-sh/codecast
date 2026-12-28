@@ -50,6 +50,14 @@ describe("filterInboxScope — mine", () => {
     expect(ids(out)).toEqual([cid(1)]);
   });
 
+  it("keeps a teammate's row I pinned, open or not", () => {
+    const pinned = mk(cid(4), { user_id: THEM, is_pinned: true, viewer_pinned_at: 5 });
+    // The owner's pin, or one an old build kept on this device, seats nothing.
+    const theirs = mk(cid(5), { user_id: THEM, is_pinned: true, inbox_pinned_at: 5 });
+    expect(ids(filterInboxScope(byId([pinned, theirs]), "mine", ME))).toEqual([cid(4)]);
+    expect(ids(filterInboxScope(byId([pinned, theirs]), "team", ME, new Set([cid(9)])))).toEqual([cid(4)]);
+  });
+
   it("keeps a foreign-run session that is routed to me to steer (owner)", () => {
     // A Mr-Bot-style session: run by another account, assigned to me. It belongs
     // in my inbox and IS mine to triage.

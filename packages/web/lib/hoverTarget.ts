@@ -35,7 +35,8 @@ let navigatedSinceMove = false;
 // The sessions an open context menu was opened on ([] once a chord acted from
 // it), how to dismiss it, the menu's own bulk handlers (so a chord says what
 // the item says), and whether the session is a teammate's (whose menu offers
-// only verbs that change nothing, like Copy link); null with no menu open.
+// only verbs that leave the session itself alone: Copy link, and the reader's
+// own pin, label, unread mark and hide); null with no menu open.
 export type MenuVerb = "stash" | "close";
 type MenuHold = {
   ids: string[];
@@ -161,8 +162,8 @@ export function noteRowVerbActed(removed: boolean): void {
 /** The sessions a row verb acts on, given `focused`, the card the surface
  *  acts on when nothing else claims the key (the rule at the top). Empty
  *  means do nothing; when another row's toolbar is why, a hint says so.
- *  `foreignOk`: the verb changes nothing (Copy link), so a teammate's menu
- *  offers it too. */
+ *  `foreignOk`: the verb leaves the session itself alone (Copy link, the
+ *  reader's own pin), so a teammate's menu offers it too. */
 export function rowVerbIds(focused: string | null | undefined, { foreignOk = false } = {}): string[] {
   if (menuTarget) return menuTarget.foreign && !foreignOk ? [] : menuTarget.ids;
   if (navigatedSinceMove) return focused ? [focused] : [];

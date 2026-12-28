@@ -861,6 +861,8 @@ export default defineSchema({
     .index("by_conversation", ["conversation_id"])
     .index("by_team", ["team_id", "added_at"]),
 
+  // It also holds a person's own pin of a teammate's session they neither run
+  // nor own (inboxHides pinConversationForViewer): only inbox_pinned_at.
   // One person's own triage of a team session (a session_team_owners row
   // owns it): their dismiss, stash, snooze and pin. Everyone on the team holds
   // the session, so these are per person, never the conversation's stamps,
@@ -879,6 +881,7 @@ export default defineSchema({
     updated_at: v.number(),
   })
     .index("by_user", ["user_id"])
+    .index("by_user_pinned", ["user_id", "inbox_pinned_at"])
     .index("by_user_conversation", ["user_id", "conversation_id"])
     .index("by_conversation", ["conversation_id"]),
 

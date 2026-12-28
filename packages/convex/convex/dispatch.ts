@@ -107,7 +107,7 @@ import { deleteRecordingRun } from "./callRecordings";
 import { addSessionTeamOwnerRow, isSessionOwner, setSessionOwnerRows } from "./sessionOwners";
 import { canUseTeamSessions } from "./lib/teamFeatureGuard";
 import { VIEWER_TRIAGE_FIELDS, isTeamOwnedConversation, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
-import { hideConversationForViewer, unhideConversationForViewer } from "./inboxHides";
+import { hideConversationForViewer, pinConversationForViewer, unhideConversationForViewer } from "./inboxHides";
 import { patchCommentWithRevision } from "./commentViewWrites";
 import { getComment } from "./commentStore";
 import type { CommentId } from "./lib/conversationCommentRows";
@@ -436,11 +436,11 @@ export async function applyPatches(
           // else who may read it (the people then hear who answered).
           (table === "session_decisions" && (personMayResolve(doc as any, userId) || await userMayRead(ctx as any, userId, doc as any)))
         );
-        // owner_user_id caches only the PRIMARY (first-added) owner; a SECONDARY
-        // owner's triage patch must resolve through the canonical owner set or
-        // it silently drops and the reconcile resurrects their dismiss forever.
+        // owner_user_id caches only the PRIMARY (first-added) owner: a SECONDARY owner's triage patch resolves through the canonical
+        // owner set, or it drops and the reconcile resurrects their dismiss forever. Anyone else keeps only their own pin.
         if (!permitted && doc && table === "conversations") {
           permitted = await isSessionOwner(ctx, doc._id as Id<"conversations">, userId);
+          if (!permitted && "inbox_pinned_at" in safe) await pinConversationForViewer(ctx, userId, doc, safe.inbox_pinned_at ?? null);
         }
         if (!permitted) continue;
         if (table === "session_decisions" && safe.status !== "answered" && safe.status !== "dismissed") continue;

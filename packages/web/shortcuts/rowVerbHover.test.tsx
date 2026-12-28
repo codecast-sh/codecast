@@ -457,13 +457,15 @@ test("the header's session menu holds rename for its conversation, and closes on
   }
 });
 
-test("a teammate's menu (a row's, or the header's): triage chords do nothing, copy link targets that session", async () => {
+test("a teammate's menu (a row's, or the header's): the owner's chords do nothing, pin and copy link target that session", async () => {
   await openMenu(["theirs"], { foreign: true });
   pressClose();
-  dispatch("session.pin");
+  dispatch("session.dim");
   expect(calls).toEqual([]);
   expect(rowVerbIds("lead")).toEqual([]);
   expect(rowVerbIds("lead", { foreignOk: true })).toEqual(["theirs"]);
+  dispatch("session.pin");
+  expect(calls).toEqual(["pin:theirs"]);
   await closeMenu();
   const host = createRoot(document.createElement("div"));
   await act(async () => { host.render(<MenuTarget ids={["theirs"]} foreign />); });
@@ -524,4 +526,17 @@ test("the hint shows only when another row's toolbar blocks the key, once in a w
   await tick();
   expect(hints).toHaveLength(1);
   expect(calls).toEqual(["close:child:false", "close:lead:true"]);
+});
+
+test("on a teammate's session the reader's own verbs act and the owner's do nothing", async () => {
+  const theirs = "jx7theirs000000000000000000000aa";
+  useInboxStore.setState({ currentUser: { _id: "me" }, sessions: { ...useInboxStore.getState().sessions, [theirs]: { _id: theirs, user_id: "them" } } } as any);
+  declareViewNav("gesture");
+  useInboxStore.setState({ currentSessionId: theirs } as any);
+  await act(async () => { dispatch("session.pin"); dispatch("session.moveToBucket"); dispatch("session.dim"); dispatch("session.deferAdvance"); });
+  expect(calls).toEqual([`pin:${theirs}`, `label:${theirs}`]);
+  await act(async () => { root.render(<MemoryRouter initialEntries={["/inbox"]}><ShortcutProvider><Host /><MenuTarget ids={[theirs]} foreign /></ShortcutProvider></MemoryRouter>); });
+  await act(async () => { dispatch("session.pin"); });
+  expect(calls.at(-1)).toBe(`pin:${theirs}`);
+  expect(calls).toHaveLength(3);
 });

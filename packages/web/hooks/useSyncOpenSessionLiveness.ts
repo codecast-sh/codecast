@@ -18,6 +18,11 @@ export function useSyncOpenSessionLiveness(conversationId: string | null | undef
   // Asked once the row is here: its answer is never held, so none can land late over a feed's.
   const ask = useInboxStore((s) => !!id && !!s.currentUser && !!s.sessions[id] && livenessFeedsLeaveOut(s, id));
   const { data } = useQueryNoThrow(api.sessionLiveness.forOpen, id && authSettled && ask ? { conversation_id: id } : "skip");
+  // A teammate's session comes with its row, which no other feed refreshes (sessionLiveness.ts).
   // syncOverlay writes only the fields it is given: what the feeds say of the session's workers stands.
-  useConvexSync(data, useCallback((read: any) => useInboxStore.getState().syncOverlay("sessions", read.liveness), []));
+  useConvexSync(data, useCallback((read: any) => {
+    const store = useInboxStore.getState();
+    if (read.row) store.syncTable("sessions", [read.row], { isDelta: true } as any);
+    store.syncOverlay("sessions", read.liveness);
+  }, []));
 }
