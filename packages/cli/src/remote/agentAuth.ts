@@ -438,7 +438,7 @@ export function keptLoginNote(kept: string): string {
   const held = /^(.*) held$/.exec(kept);
   if (held) return `${held[1]} kept: the host keeps its records (its never-touch list, cast ws hold), so a push deletes nothing there`;
   const env = /^(.*) env-held$/.exec(kept);
-  if (env) return `${env[1]} in the host's ~/.claude/settings.json kept as it is: the host keeps its records (its never-touch list, cast ws hold), so a push removes no key there and overwrites none that has another value`;
+  if (env) return `${env[1]} in the host's ~/.claude/settings.json kept as it is: the host keeps its records (its never-touch list, cast ws hold), so a push removes no key there and overwrites none that no laptop is known to have put there`;
   const pinned = /^(.*) host-profile$/.exec(kept);
   if (pinned) return `${pinned[1]} kept: the host was given its own AWS profiles by a newer change on another machine (cast hosts logins <host> shows and changes this machine's setting)`;
   return `${kept} — the host's copy is newer, so it stays`;
