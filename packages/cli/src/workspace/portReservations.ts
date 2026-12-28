@@ -248,6 +248,9 @@ function operationMayStillRun(holder: { pid: number; pgid?: number }, file: stri
   }
 }
 
+/** Another process, or another call of this one, is working on the workspace right now. */
+export class OperationInProgress extends Error {}
+
 export async function withWorkspaceOperation<T>(repoRoot: string, name: string, fn: () => Promise<T>): Promise<T> {
   const root = fs.realpathSync(repoRoot);
   const file = workspaceOperationFile(root, name);
@@ -259,7 +262,7 @@ export async function withWorkspaceOperation<T>(repoRoot: string, name: string, 
       if (!Number.isInteger(holder.pid) || holder.pid <= 0) throw new Error(`workspace '${name}' has an invalid operation owner`);
       // An owner whose pid now names a process started at another time is gone, as with the reservation lock.
       const gone = pidDead(holder.pid) || (typeof holder.started === "string" && pidReused(holder.pid, holder.started));
-      if (!gone) throw new Error(`workspace '${name}' has an operation in progress (pid ${holder.pid})`);
+      if (!gone) throw new OperationInProgress(`workspace '${name}' has an operation in progress (pid ${holder.pid})`);
       const pgid = Number.isSafeInteger(holder.pgid) && holder.pgid > 0 ? holder.pgid as number : undefined;
       if (operationMayStillRun({ pid: holder.pid, pgid }, file)) {
         throw new Error(`workspace '${name}' has an interrupted operation; inspect remaining child processes before removing ${file}`);

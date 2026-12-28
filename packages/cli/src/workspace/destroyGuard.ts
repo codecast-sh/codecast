@@ -96,8 +96,9 @@ function gitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function git(cwd: string, args: string[], timeout = 60_000): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout, maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+async function git(cwd: string, args: string[], warned?: (said: string) => void): Promise<string> {
+  const { stdout, stderr } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+  if (String(stderr).trim()) warned?.(String(stderr));
   return String(stdout);
 }
 
@@ -183,14 +184,20 @@ function otherHeads(list: string, roots: readonly string[]): string[] {
   return heads;
 }
 
-/** True when origin's default branch already holds everything HEAD does (worktreeGc.ts contentAlreadyInBase). */
-async function contentOnDefault(tree: string): Promise<string | null> {
+/** Origin's default branch as this checkout last fetched it: its name ("origin/main") and its commit. */
+export async function originDefaultTip(tree: string): Promise<{ name: string; oid: string } | null> {
   const ref = (await git(tree, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).catch(() => "")).trim() || "refs/remotes/origin/main";
   const oid = (await git(tree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => "")).trim();
-  if (!oid) return null;
+  return oid ? { name: ref.replace(/^refs\/remotes\//, ""), oid } : null;
+}
+
+/** The default branch's name when it already holds everything HEAD does (worktreeGc.ts contentAlreadyInBase). */
+async function contentOnDefault(tree: string): Promise<string | null> {
+  const base = await originDefaultTip(tree);
+  if (!base) return null;
   const { contentAlreadyInBase } = await import("../worktreeGc.js");
   const { createGitCapabilityStore } = await import("../gitCapability.js");
-  return (await contentAlreadyInBase(tree, oid, createGitCapabilityStore()).catch(() => false)) ? ref.replace(/^refs\/remotes\//, "") : null;
+  return (await contentAlreadyInBase(tree, base.oid, createGitCapabilityStore()).catch(() => false)) ? base.name : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,10 +349,11 @@ async function machineState(): Promise<(rel: string) => boolean> {
   };
 }
 
-/** The changed and untracked files of a checkout, ignored ones and codecast's own left out. Throws when git status fails. */
-export async function uncommittedPaths(tree: string, shared?: readonly string[]): Promise<string[]> {
+/** The changed and untracked files of a checkout, ignored ones and codecast's own left out. Throws when git status fails.
+ *  `warned` gets what a status that ends well says on stderr: a folder it may not read is a warning there, and the files in it are not listed. */
+export async function uncommittedPaths(tree: string, shared?: readonly string[], warned?: (said: string) => void): Promise<string[]> {
   const machine = await machineState();
-  return statusEntries(await git(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).filter(([code, p]) => !isOurs(tree, shared, p) && !(code === "??" && machine(p))).map(([, p]) => p).sort();
+  return statusEntries(await git(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], warned)).filter(([code, p]) => !isOurs(tree, shared, p) && !(code === "??" && machine(p))).map(([, p]) => p).sort();
 }
 
 /** Why `tree` must be kept, as lines a person can act on, and what was seen, for the recheck. Never throws. */
@@ -572,7 +580,7 @@ export function takeGitDirInto(tree: string): boolean {
 }
 
 /** The branch a linked worktree has checked out, read before its git directory is taken in; null when detached. */
-function branchOf(tree: string): string | null {
+export function branchOf(tree: string): string | null {
   try {
     const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(tree, ".git"), "utf-8"));
     const head = m ? fs.readFileSync(path.join(path.resolve(tree, m[1].trim()), "HEAD"), "utf-8").trim() : "";

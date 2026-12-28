@@ -35,8 +35,8 @@ export const LocalBackend: SandboxBackend = {
     return r.workspace;
   },
 
-  release(repoRoot, name) {
-    return releaseWorkspace(repoRoot, name);
+  async release(repoRoot, name) {
+    await releaseWorkspace(repoRoot, name);
   },
 
   heal(repoRoot, name) {

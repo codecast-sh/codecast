@@ -94,12 +94,22 @@ export async function acquireWorkspace(
   return withWorkspaceOperation(repoRoot, name, () => acquireWorkspaceUnlocked(repoRoot, name, opts));
 }
 
+/** The record of `name`. A Merge station's leftover scratch tree acquired by anyone else is theirs from here on: its
+ *  purpose goes, so no sweep of scratch trees (workflow/mergeScratch.ts) sees it any more. */
+function takeOverScratch(repoRoot: string, name: string, opts: AcquireOptions): PersistedWorkspaceState | null {
+  const state = readState(repoRoot, name);
+  if (state?.purpose?.kind !== "merge-scratch" || opts.purpose) return state;
+  const { purpose: _, ...theirs } = state;
+  writeState(repoRoot, { ...theirs, updatedAt: new Date().toISOString() });
+  return readState(repoRoot, name);
+}
+
 async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: AcquireOptions): Promise<AcquireResult> {
   if (name === ROOT_WORKSPACE_NAME) {
     throw new Error(`'${ROOT_WORKSPACE_NAME}' is reserved for the main checkout — use cast ws root`);
   }
   sweepTrashDetached(await worktreeRoots(repoRoot));
-  const previous = readState(repoRoot, name);
+  const previous = takeOverScratch(repoRoot, name, opts);
   const savedInputRoot = previous?.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const inputRoot = savedInputRoot ?? (opts.inputRoot ? fs.realpathSync(opts.inputRoot) : undefined);
   const manifest = savedInputRoot ? previous!.manifest : resolveManifest(repoRoot, inputRoot);
@@ -419,12 +429,12 @@ async function acquireRootCheckoutUnlocked(repoRoot: string, opts: RootCheckoutO
   }
 }
 
-/** Release (tear down) a workspace: stop its Chrome if one runs, run teardown, remove worktree, drop state. Refused while a worktree inside it holds something. */
-export async function releaseWorkspace(repoRoot: string, name: string, hooks?: TrashHooks): Promise<void> {
+/** Release (tear down) a workspace: stop its Chrome if one runs, run teardown, remove worktree, drop state. Refused while a worktree inside it holds something. False when there was no record, so nothing to release. */
+export async function releaseWorkspace(repoRoot: string, name: string, hooks?: TrashHooks): Promise<boolean> {
   return withWorkspaceOperation(repoRoot, name, async () => {
     const state = readState(repoRoot, name);
     if (state && !isRootState(repoRoot, state)) await (await import("./nestedTrees.js")).refuseNested(state.path, repoRoot);
-    await releaseWorkspaceUnlocked(repoRoot, name, hooks);
+    return releaseWorkspaceUnlocked(repoRoot, name, hooks);
   });
 }
 
@@ -456,14 +466,14 @@ export async function destroyWorkspace(repoRoot: string, name: string, opts: imp
   });
 }
 
-async function releaseWorkspaceUnlocked(repoRoot: string, name: string, hooks?: TrashHooks): Promise<void> {
+async function releaseWorkspaceUnlocked(repoRoot: string, name: string, hooks?: TrashHooks): Promise<boolean> {
   const before = readState(repoRoot, name);
   if (before && !isRootState(repoRoot, before)) {
     refuseHeld(before.path);
     await (await import("../launchPaths.js")).requireUnusedLaunchPaths(before.path);
   }
   const state = setState(repoRoot, name, "destroying");
-  if (!state) return; // nothing to release
+  if (!state) return false; // nothing to release
 
   // Stop Chrome first so it releases its CDP port + user-data-dir handles.
   if (state.chrome?.pid && isPidAlive(state.chrome.pid)) {
@@ -512,6 +522,7 @@ async function releaseWorkspaceUnlocked(repoRoot: string, name: string, hooks?: 
     await (fs.existsSync(state.path) ? trashWhile(state.path, finish, hooks) : finish());
   }
   sweepTrashDetached(await worktreeRoots(repoRoot));
+  return true;
 }
 
 /** Idempotent re-run of setup to recover a broken workspace. */

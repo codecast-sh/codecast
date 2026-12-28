@@ -417,6 +417,7 @@ export async function listKept(repoRoot: string): Promise<KeptTree[]> {
     const body = await git(repoRoot, ["log", "-1", "--format=%B", commit]);
     const field = (k: string) => new RegExp(`^codecast-${k}: (.+)$`, "m").exec(body)?.[1] ?? "";
     const id = field("kept");
+    if (!id) continue; // a commit kept by its name alone (workflow/mergeScratch.ts moveBranchToKept), not a tree's record
     try {
       const text = await fsp.readFile(manifestFile(id), "utf-8");
       if (sha256(text) !== field("manifest")) throw new Error("its manifest was altered");
