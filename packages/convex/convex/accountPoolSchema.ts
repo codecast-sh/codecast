@@ -35,6 +35,11 @@ export const accountPoolTables = {
     // Personal row only: the owner's machines the account is narrowed to.
     // Absent: every one of them.
     device_ids: v.optional(v.array(v.string())),
+    // The newest 5 hour limit banner that named this account (lib/limitMarks.ts):
+    // when its window resets, and when the banner was printed. Every row of
+    // the account carries it.
+    limit_until: v.optional(v.number()),
+    limit_seen_at: v.optional(v.number()),
     shared_at: v.number(),
   })
     .index("by_team", ["team_id"])

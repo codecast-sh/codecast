@@ -4511,10 +4511,10 @@ async function publishAccountsInventory(): Promise<void> {
 
 const poolCmd = () => import("./accountPoolCommand.js");
 accountsCmd.command("share <profile> [teams...]").description("Pool an account with a team").option("--yes", "Skip confirm")
-  .addOption(new Option("--pool <label>", "Also open it to a kind of work: line (the team's line hosts)").choices(["line"]))
+  .addOption(new Option("--pool <label>", "Also open it to more machines: line (the team's line hosts), cloud (all its cloud machines)").choices(["line", "cloud"]))
   .action(async (p, t, o) => (await poolCmd()).shareAccount(p, t, o, publishAccountsInventory));
 accountsCmd.command("unshare <profile> [teams...]").description("Take an account out of a team's pool")
-  .addOption(new Option("--pool <label>", "Take only this label off, keeping the team share").choices(["line"]))
+  .addOption(new Option("--pool <label>", "Take only this label off, keeping the team share").choices(["line", "cloud"]))
   .action(async (p, t, o) => (await poolCmd()).unshareAccount(p, t, o));
 accountsCmd.command("devices <profile> [devices...]").description("Show which of your machines an account runs on; name machines to narrow it")
   .option("--all", "All of them again").option("--only-this-machine", "Only the machine holding it")

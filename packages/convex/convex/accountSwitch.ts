@@ -72,6 +72,8 @@ import {
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, MANUAL_SWITCH_FLIGHT_MS, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
+import { keptAccounts, machinesByAccount, rankForMachine, type AccountChoice } from "./lib/accountSpread";
+import { markLimits } from "./lib/limitMarks";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";
 import { poolMasks, requestedLogin } from "./lib/poolLogins";
@@ -1649,6 +1651,17 @@ export async function runningClaudeModels(
   return fleetModels(counted.flatMap((c) => (c.agent_type !== "codex" && c.model ? [c.model] : [])));
 }
 
+/** What this machine weighs beside the meters when it picks its next account. */
+async function accountChoice(ctx: { db: any }, machine: Doc<"devices">, online: Doc<"devices">[], now: number): Promise<AccountChoice> {
+  const machines = machinesByAccount(online, machine.device_id, now);
+  if (machine.is_remote) return { machines };
+  const [shares, devices] = await Promise.all([
+    ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", machine.user_id)).collect(),
+    ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", machine.user_id)).collect(),
+  ]);
+  return { machines, kept: keptAccounts(shares, devices, machine.device_id) };
+}
+
 export const switchAheadCheck = internalMutation({
   // device_id: a cloud host on its own fleet store (recoveryFleet).
   args: { user_id: v.id("users"), device_id: v.optional(v.string()) },
@@ -1684,6 +1697,7 @@ export const switchAheadCheck = internalMutation({
       attempts: state.attempts ?? [],
       lastActionAt: state.last_action_at,
       models,
+      choice: await accountChoice(ctx, primary, online, now),
     });
     if (!decision) return { acted: "stay" };
     await insertSwitchCommands(ctx, args.user_id, {
@@ -1832,7 +1846,8 @@ export const autoSwitchCheck = internalMutation({
       return { acted: "probe_settling" };
     }
     const activeEmail = heldFleet.email;
-    const activeProfiles = dropLineHostRefused(heldProfiles, primary, activeEmail);
+    const marked = await markLimits(ctx, primary, [...listed.blocked, ...listed.skipped], heldProfiles, now);
+    const activeProfiles = dropLineHostRefused(marked, primary, activeEmail);
     const activeProfile = activeProfiles.find((p) => p.email && p.email === activeEmail);
     const codex = primary.codex_accounts;
     const turns = recoveryTurns(pass, now, activeProfile, codex?.profiles.find((p) => p.email === codex.active_email), held ? state.last_action_at : undefined);
@@ -2082,6 +2097,7 @@ export const autoSwitchCheck = internalMutation({
     // The models the fleet mostly runs, parked sessions included: an
     // account's model-scoped week counts only for those (fleetModels).
     const fleetModelIds = await runningClaudeModels(ctx, args.user_id, now, targets);
+    const choice = await accountChoice(ctx, primary, online, now);
     const decision = decideAutoSwitch({
       now,
       // No resetCredit: a Codex reset credit clears a CODEX account's windows
@@ -2099,6 +2115,7 @@ export const autoSwitchCheck = internalMutation({
       // limit-parked sessions until the machine has a live account.
       activeDead,
       models: fleetModelIds,
+      choice,
     });
 
     if (decision.action === "wait") {
@@ -2190,7 +2207,7 @@ export const autoSwitchCheck = internalMutation({
     // human approves through the same requestAccountSwitch the manual button
     // calls, so the ask path and the manual path are one codepath.
     if (askFirst) {
-      const best = fallbackProfiles(activeProfiles, activeEmail, now, fleetModelIds)[0];
+      const best = rankForMachine(fallbackProfiles(activeProfiles, activeEmail, now, fleetModelIds), choice, now)[0];
       if (best) {
         const proposal = buildDecision("propose", best);
         const already =
