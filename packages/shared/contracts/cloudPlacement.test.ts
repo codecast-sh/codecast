@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isCiReservation, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
+import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isCiReservation, isRecordsReservation, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
 
 const host = { platform: "linux", local_project_roots: ["/home/ubuntu/work/codecast"] };
 const mac = { platform: "darwin", local_project_roots: ["/Users/me/src/app"] };
@@ -122,5 +122,15 @@ describe("isCiReservation", () => {
     for (const reserved_for of [undefined, null, "", "evals", "union ci box", "cinema"]) expect(isCiReservation({ reserved_for })).toBe(false);
     expect(isCiReservation(null)).toBe(false);
     expect(isCiReservation(undefined)).toBe(false);
+  });
+});
+
+describe("isRecordsReservation", () => {
+  test("a reservation whose purpose starts with records marks a machine kept for its records", () => {
+    for (const reserved_for of ["records, until further notice", "  Records", "records"]) expect(isRecordsReservation({ reserved_for })).toBe(true);
+  });
+  test("no reservation, another purpose, or records in the middle is not one", () => {
+    for (const reserved_for of [undefined, null, "", "build line", "ci: records", "keep records"]) expect(isRecordsReservation({ reserved_for })).toBe(false);
+    expect(isRecordsReservation(null)).toBe(false);
   });
 });

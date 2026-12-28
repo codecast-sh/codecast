@@ -41,6 +41,7 @@ import {
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import type { BeginResult, RunnerIo, TransferResult } from "./runner.js";
 import { sessionFootprint, type Footprint } from "./footprint.js";
+import { withReservation } from "../remote/recordsHost.js";
 import { hostLoginGap, hostResolver, hostRoom } from "./hosts.js";
 import { rehearsalNotice, rehearseMove } from "./rehearse.js";
 import { HostCastBehind } from "../hosts/installRelease.js";
@@ -240,7 +241,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       const { cloud, host } = await prepareHost(deviceId);
       const { readyHostCast } = await import("../cloud/prepare.js");
       try {
-        await readyHostCast(host, cloud.id, (m) => log(`  ${m}`), { session });
+        await readyHostCast(await withReservation(host), cloud.id, (m) => log(`  ${m}`), { session });
       } catch (err) {
         if (err instanceof HostCastBehind) return err.message;
         throw err;
@@ -301,7 +302,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         log(`  ${readiness}`);
       }
       if (!credentialRefreshed.has(facts.to_device_id)) {
-        refreshRemoteCredential(host);
+        refreshRemoteCredential(await withReservation(host));
         credentialRefreshed.add(facts.to_device_id);
       }
       const moves = readMoves();
