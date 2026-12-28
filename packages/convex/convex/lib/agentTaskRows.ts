@@ -402,6 +402,54 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
   return moved;
 }
 
+export function offCadence(task: Doc<"agent_tasks">, runAt: number): { run_at: number; cadence_slot_at?: number } {
+  return task.schedule_type === "recurring"
+    ? { run_at: runAt, cadence_slot_at: task.cadence_slot_at ?? task.run_at }
+    : { run_at: runAt };
+}
+
+// The newest conversation stamped as a run of this task (linkRunConversation
+// stamps agent_task_id within seconds of the spawn), for callers that hold
+// no run uuid: the reclaim sweep judging a lapsed lease.
+export async function latestRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"conversations"> | null> {
+  if (task.originating_conversation_id) return null;
+  const runs: Doc<"conversations">[] = await ctx.db
+    .query("conversations")
+    .withIndex("by_agent_task", (q: any) => q.eq("agent_task_id", task._id))
+    .collect();
+  const latest = runs.sort((a, b) => b._creationTime - a._creationTime)[0];
+  // Through the stamp, so the run nests under its owner like every other path.
+  return latest ? stampRunConversation(ctx, task.user_id, task, latest.session_id) : null;
+}
+
+/** The run the firing holding the lease started, or null. A run conversation from before this firing's claim belongs
+ *  to an earlier firing: judging a lapsed lease by it retired healthy triggers on a two-day-old run (ct-92447). A row
+ *  claimed before firing_claimed_at existed falls back to when the previous firing ended. */
+export function runOfCurrentFiring<T extends { _creationTime: number }>(
+  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "last_run_at" | "last_precheck_skip_at">,
+  latest: T | null,
+): T | null {
+  const firingBegan = task.firing_claimed_at ?? Math.max(task.last_run_at ?? 0, task.last_precheck_skip_at ?? 0);
+  return latest && latest._creationTime >= firingBegan ? latest : null;
+}
+
+export async function firingRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"conversations"> | null> {
+  return runOfCurrentFiring(task, await latestRunConversation(ctx, task));
+}
+
+/** A firing its daemon lost before any run began: due again at once, with no
+ *  retry counted. A watch keeps the time it was owed, so its overdue alert
+ *  still counts from there. */
+export function lostFiringFields(task: Doc<"agent_tasks">, now: number) {
+  return {
+    status: "scheduled" as const,
+    ...offCadence(task, task.watch ? task.run_at ?? now : now),
+    requested_run_source: task.last_run_source === "manual" ? "manual" as const : undefined,
+    lease_holder: undefined,
+    lease_expires_at: undefined,
+  };
+}
+
 /** The run record of a firing its --precheck gate refused: no agent ran, so
  *  the skip row is the run. `fields` re-arm the trigger as a finished run
  *  would (nextArmingAfterRun) and carry whatever else this skip sets. */

@@ -250,7 +250,7 @@ import {
   EXIT_DO_NOT_RESTART,
   extractPlistProgramArguments,
   shellEscapeForSh,
-  watchdogHeartbeatStale,
+  watchdogSupervisionAction,
   WATCHDOG_HEARTBEAT_FILENAME,
   WATCHDOG_PASS_STAMP_FILENAME,
   WATCHDOG_LOG_FILENAME,
@@ -516,7 +516,8 @@ import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMessage, transcriptTailEndsInterrupted, transcriptTailLastRealRole, transcriptTailLastRealTimestamp, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
 // The launchd job helpers live in launchdDaemonJob.ts; the parser stays importable from here for its tests.
-import { DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
+import { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
+export { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, watchdogSupervisionAction };
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
 import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
@@ -29297,15 +29298,6 @@ const HISTORY_IMPORT_PACE_MS = 250;
 // loaded-only check (the old behavior here) saw "fine" and never revived it. The
 // resident watchdog now stamps a heartbeat file every loop; we treat a stale stamp
 // as a dead loop and kickstart it, mirroring how the watchdog judges the daemon.
-// The detached bootout+bootstrap pair that makes an edited plist take effect:
-// launchd caches the job definition at bootstrap time, so kickstart alone would
-// keep running the old one. bootout kills us (we are the job instance); the same
-// detached shell then bootstraps the rewritten plist. Pure so the wiring is
-// testable without killing a live daemon.
-export function buildLaunchdPlistReloadCommand(uid: number, plistPath: string): string {
-  return `sleep 1; launchctl bootout gui/${uid}/${DAEMON_LAUNCHD_LABEL}; sleep 1; launchctl bootstrap gui/${uid} ${shellEscapeForSh(plistPath)}`;
-}
-
 // One-time fleet migration: rewrite a legacy daemon plist that points launchd
 // directly at the codecast binary into the /bin/sh + launcher-script form, so the
 // login item's BTM identity stops changing on every binary self-update — the
@@ -29355,14 +29347,6 @@ function migrateDaemonPlist(): void {
   } catch (err) {
     log(`Daemon plist migration failed: ${err instanceof Error ? err.message : String(err)}`);
   }
-}
-
-/** What the supervision tick should do, from what it observed. Pure so the
- *  branches are testable without launchd. */
-export function watchdogSupervisionAction(input: { loaded: boolean; plistExists: boolean; heartbeat: string | null; now: number; scriptChanged?: boolean }): "bootstrap" | "plist_missing" | "kickstart" | "none" {
-  if (!input.loaded) return input.plistExists ? "bootstrap" : "plist_missing";
-  // Loaded. A stale heartbeat means the loop is wedged or dead.
-  return input.scriptChanged || watchdogHeartbeatStale(input.heartbeat, input.now) ? "kickstart" : "none";
 }
 
 let lastWatchdogEnsureAt = 0;
@@ -29451,12 +29435,6 @@ function spawnReplacement(): boolean {
   } catch {
     return false;
   }
-}
-
-// A delayed kick must leave a successor started by KeepAlive alone. Only
-// timer self-heal needs an external kill because our own timers have died.
-export function buildLaunchdKickstartCommand(uid: number, force = false): string {
-  return `sleep 1; launchctl kickstart ${force ? "-k " : ""}gui/${uid}/${DAEMON_LAUNCHD_LABEL}`;
 }
 
 function requestLaunchdRestart(force = false): boolean {

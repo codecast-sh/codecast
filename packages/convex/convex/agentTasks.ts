@@ -41,17 +41,12 @@ import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, hand
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
+import { firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
 
 // --- Shared core: CLI (api_token) and web (session auth) entry points resolve
 // to a userId, then go through these so the two surfaces can't drift. ---
-
-function offCadence(task: Doc<"agent_tasks">, runAt: number): { run_at: number; cadence_slot_at?: number } {
-  return task.schedule_type === "recurring"
-    ? { run_at: runAt, cadence_slot_at: task.cadence_slot_at ?? task.run_at }
-    : { run_at: runAt };
-}
 
 async function getOwnedTask(
   ctx: TaskCtx,
@@ -194,20 +189,6 @@ export const nestLooseTriggerRuns = internalMutation({
   },
 });
 
-// The newest conversation stamped as a run of this task (linkRunConversation
-// stamps agent_task_id within seconds of the spawn), for callers that hold
-// no run uuid: the reclaim sweep judging a lapsed lease.
-async function latestRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"conversations"> | null> {
-  if (task.originating_conversation_id) return null;
-  const runs: Doc<"conversations">[] = await ctx.db
-    .query("conversations")
-    .withIndex("by_agent_task", (q: any) => q.eq("agent_task_id", task._id))
-    .collect();
-  const latest = runs.sort((a, b) => b._creationTime - a._creationTime)[0];
-  // Through the stamp, so the run nests under its owner like every other path.
-  return latest ? stampRunConversation(ctx, task.user_id, task, latest.session_id) : null;
-}
-
 export function isUnansweredClaimRetry(
   task: Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "firing_claimed_at">,
   daemonId: string,
@@ -235,21 +216,6 @@ async function boundDeviceAway(ctx: TaskCtx, task: Doc<"agent_tasks">, now: numb
     .withIndex("by_user_device", (q: any) => q.eq("user_id", task.user_id).eq("device_id", task.created_device_id))
     .first();
   return isAwayDevice(device?.last_seen, now);
-}
-
-/** The run the firing holding the lease started, or null. A run conversation from before this firing's claim belongs
- *  to an earlier firing: judging a lapsed lease by it retired healthy triggers on a two-day-old run (ct-92447). A row
- *  claimed before firing_claimed_at existed falls back to when the previous firing ended. */
-export function runOfCurrentFiring<T extends { _creationTime: number }>(
-  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "last_run_at" | "last_precheck_skip_at">,
-  latest: T | null,
-): T | null {
-  const firingBegan = task.firing_claimed_at ?? Math.max(task.last_run_at ?? 0, task.last_precheck_skip_at ?? 0);
-  return latest && latest._creationTime >= firingBegan ? latest : null;
-}
-
-async function firingRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"conversations"> | null> {
-  return runOfCurrentFiring(task, await latestRunConversation(ctx, task));
 }
 
 // The run's agent process is gone: the daemon stamps the managed session
@@ -1044,19 +1010,6 @@ export const claimTask = mutation({
     return { ...task, status: "running" as const, firing_claimed_at: now, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
   },
 });
-
-/** A firing its daemon lost before any run began: due again at once, with no
- *  retry counted. A watch keeps the time it was owed, so its overdue alert
- *  still counts from there. */
-function lostFiringFields(task: Doc<"agent_tasks">, now: number) {
-  return {
-    status: "scheduled" as const,
-    ...offCadence(task, task.watch ? task.run_at ?? now : now),
-    requested_run_source: task.last_run_source === "manual" ? "manual" as const : undefined,
-    lease_holder: undefined,
-    lease_expires_at: undefined,
-  };
-}
 
 // A daemon that is shutting down gives back the firings it claimed and never
 // started (their precheck was still going), so the next daemon claims them on
