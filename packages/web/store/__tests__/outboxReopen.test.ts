@@ -2,7 +2,7 @@ import "./fixtures/signedInPrincipal";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import Dexie from "dexie";
-import { enqueueDispatch, flushLivenessWrites, loadOutbox, purgeLocalCache, removeDispatch, writePatchesToIDB, _reopenForTests } from "../idbCache";
+import { enqueueDispatch, flushLivenessWrites, loadCache, loadOutbox, purgeLocalCache, removeDispatch, savedValuesUnread, writePatchesToIDB, _reopenForTests } from "../idbCache";
 import { action, mutativeMiddleware } from "../mutativeMiddleware";
 
 // ct-121152: what a save may do once Dexie has given up on an open that failed
@@ -200,6 +200,70 @@ it("destroys another account's rows before it saves or reads the outbox", async 
   await saving;
   expect((await loadOutbox()).map((row) => row.id)).toEqual(["mine"]);
 });
+
+// What only this device holds: a typed draft, a review note, and the lock on an unsent change.
+const typed = (id: string) => ({
+  drafts: { [id]: `draft ${id}` },
+  reviewComments: { [id]: [{ note: `note ${id}` }] },
+  pending: { [`tasks:${id}:title`]: { type: "field", value: id, ts: 1 } },
+  currentUser: { _id: "userA" },
+}) as Record<string, any>;
+const typedKeys = ["drafts", "reviewComments", "pending"];
+const write = (state: Record<string, any>) =>
+  writePatchesToIDB(Object.keys(state).map((key) => ({ op: "replace", path: [key], value: state[key] })) as any, state);
+const typedOnDisk = () => onDisk("meta", async (t) => Object.fromEntries((await t.bulkGet(typedKeys)).map((row, i) => [typedKeys[i], row?.value])));
+const pick = (state: Record<string, any>) => Object.fromEntries(typedKeys.map((key) => [key, state[key]]));
+
+it("a window that could not read the disk at boot never writes over what it did not read", async () => {
+  const before = typed("yesterday");
+  write(before);
+  await waitFor(async () => !!(await typedOnDisk()).drafts);
+
+  await bootWithoutStorage();
+  expect(await loadCache(["drafts", "reviewComments", "pending", "currentUser"])).toBeNull();
+  // Storage is back before the boot's later reads: they wait for the locks too.
+  failing = false;
+  await enqueueDispatch(entry("now"));
+  expect(await loadCache(["recentProjects"])).toBeNull();
+  write({ ...typed("today"), recentProjects: ["today"] });
+  await sleep(400); // past the 250ms a meta write waits
+  expect(await savedArgs()).toEqual(["now"]);
+  expect(await typedOnDisk()).toEqual(pick(before));
+  expect(await onDisk("meta", (t) => t.get("recentProjects"))).toBeUndefined();
+  expect(savedValuesUnread()).toBe(true);
+
+  // The next boot reads them, and that window writes as usual.
+  expect(await loadCache()).toMatchObject(pick(before));
+  expect(savedValuesUnread()).toBe(false);
+  write(typed("today"));
+  await waitFor(async () => !!(await typedOnDisk()).drafts?.today);
+  expect(await typedOnDisk()).toEqual(pick(typed("today")));
+});
+
+it("a window that read the disk before the outage goes on saving drafts and notes after it", async () => {
+  write(typed("yesterday"));
+  await waitFor(async () => !!(await typedOnDisk()).drafts);
+  expect(await loadCache()).toMatchObject(pick(typed("yesterday")));
+  await bootWithoutStorage();
+  failing = false;
+  await enqueueDispatch(entry("now"));
+  write(typed("today"));
+  await waitFor(async () => !!(await typedOnDisk()).drafts?.today);
+  expect(await typedOnDisk()).toEqual(pick(typed("today")));
+  expect(savedValuesUnread()).toBe(false);
+});
+
+it("the real store keeps yesterday's draft through an outage at boot, asks for a reload, and gets it back", () => {
+  const result = Bun.spawnSync([process.execPath, `${import.meta.dir}/fixtures/reopenStore.ts`], { stdout: "pipe", stderr: "pipe", timeout: 50_000 });
+  const out = new TextDecoder().decode(result.stdout);
+  expect(out, new TextDecoder().decode(result.stderr)).toContain("RESULT ");
+  expect(JSON.parse(out.split("RESULT ")[1].split("\n")[0])).toEqual({
+    duringOutage: "stalled",
+    afterRecovery: "unread",
+    onDisk: { old: { draft_message: "typed yesterday" } },
+    afterReload: { draft: "typed yesterday", storage: false },
+  });
+}, 60_000);
 
 it("records the first failed open, not every reopen that fails after it", () => {
   // Each record is also a server report, and the record keeps only the last 50.

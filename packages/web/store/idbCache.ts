@@ -210,6 +210,7 @@ export function _reopenForTests(deps: { indexedDB: unknown; IDBKeyRange: unknown
   Object.assign((db as any)._deps, deps);
   rowsMissedDisk = false;
   purgeOwed = false;
+  unreadKeys.clear();
   db.close();
   return db.open();
 }
@@ -396,6 +397,9 @@ export function writePatchesToIDB(patches: Patch[], state: any) {
           }).catch(() => {});
         }
       }
+    } else if (unreadKeys.has(key)) {
+      // One value holds the whole map, and this window never saw what the disk has in it.
+      continue;
     } else if (key === "pending") {
       // The pending map goes to disk with the action that changed it, as its outbox row does: a lock that
       // waited for a quiet spell was lost with a page killed in between, and the reload showed a stale push
@@ -436,7 +440,13 @@ export async function loadCache(
 ): Promise<Record<string, any> | null> {
   try {
     const wanted = keys ? new Set(keys) : null;
+    // Rows are trimmed by the locks in `pending`, so none is read while those are unread.
+    if (wanted && !wanted.has("pending") && unreadKeys.has("pending")) {
+      noteFailedRead(keys);
+      return null;
+    }
     if ((await ensureCacheOwnership()) === null) {
+      if (db.hasFailed()) noteFailedRead(keys);
       // No collection row is served without a matching persisted user row.
       // Pending input is keyed by its owner, so the principal's own rows are
       // theirs whatever the rest of the disk holds; they are served even
@@ -563,8 +573,10 @@ export async function loadCache(
     }
 
     if (result.pending) overlayHeldLocks(result);
+    for (const key of keys ?? META_KEYS) unreadKeys.delete(key);
   return hasData ? result : null;
   } catch {
+    if (db.hasFailed()) noteFailedRead(keys);
     return null;
   }
 }
@@ -788,6 +800,20 @@ let rowsMissedDisk = false;
 // A purge that has not deleted the database yet, or failed to. Reopening then
 // would bring back the rows it was meant to destroy.
 let purgeOwed = false;
+// The meta keys a boot asked for while the database could not be opened. This
+// window's drafts, review notes and locks started empty, so writing them would
+// erase what the disk still holds: they stay off disk until a read succeeds,
+// which is the reload.
+const unreadKeys = new Set<string>();
+
+function noteFailedRead(keys: readonly string[] | undefined): void {
+  for (const key of keys ?? META_KEYS) if (META_KEYS.has(key)) unreadKeys.add(key);
+}
+
+/** Whether this window runs beside saved values it could not read at boot. */
+export function savedValuesUnread(): boolean {
+  return unreadKeys.size > 0;
+}
 
 /** The reopen a save must wait for, or null when the last open did not fail. */
 function reopenAfterFailedOpen(): Promise<void> | null {
@@ -906,6 +932,7 @@ async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise
   try {
     await db.delete();
     purgeOwed = false;
+    unreadKeys.clear();
   } finally {
     closeExpected = null;
     // Dexie 4 does NOT reopen on its own after delete(): every later access

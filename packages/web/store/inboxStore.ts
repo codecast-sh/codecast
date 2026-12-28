@@ -74,7 +74,7 @@ import { currentDraft } from "./currentDraft";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
-import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
+import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, savedValuesUnread, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
   DISPATCH_TABLE_MAP,
   HYDRATION_CRITICAL_READ_KEYS,
@@ -6824,8 +6824,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // "stalled": a write sat past the enqueue watchdog with nothing the user can
   // do about it. "blocked": the schema upgrade is waiting on another window,
   // which the user CAN end by closing or reloading it. Delivery is unaffected
-  // either way; the banner tells the user durability is degraded.
-  storageDegraded: false | "stalled" | "blocked";
+  // either way; the banner tells the user durability is degraded. "unread":
+  // storage failed as this window opened and works again, so the drafts and
+  // notes saved before are neither shown nor written over until it reloads.
+  storageDegraded: false | "stalled" | "blocked" | "unread";
   // Cross-window replication role (store/syncReplication.ts). "host" mounts the
   // global feeders and owns IDB write-through; "follower" receives the shared
   // slice from the host instead. Defaults to host: a window with no transport
@@ -17474,6 +17476,7 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
 
   (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(writePatchesToIDB));
   (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox, updateDispatch);
+  const recovered = () => (savedValuesUnread() ? "unread" : false);
   const setStorageDegraded = (next: InboxStoreState["storageDegraded"]) => {
     if (useInboxStore.getState().storageDegraded === next) return;
     useInboxStore.setState({ storageDegraded: next });
@@ -17482,9 +17485,9 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
     // A write stuck behind a blocked upgrade trips the watchdog too; keep the
     // actionable cause rather than downgrading it to a generic stall.
     if (!healthy && useInboxStore.getState().storageDegraded === "blocked") return;
-    setStorageDegraded(healthy ? false : "stalled");
+    setStorageDegraded(healthy ? recovered() : "stalled");
   });
-  setUpgradeBlockedListener((blocked) => setStorageDegraded(blocked ? "blocked" : false));
+  setUpgradeBlockedListener((blocked) => setStorageDegraded(blocked ? "blocked" : recovered()));
 
   // Salvage any writes parked in the retired local-first v2 databases, then
   // delete those databases. Runs before the first drain can matter: the drain

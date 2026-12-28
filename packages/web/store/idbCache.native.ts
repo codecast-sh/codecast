@@ -871,6 +871,9 @@ async function deleteOwnedKeys(keepPrefix: string | null): Promise<void> {
 // blocked by another window. Present so the store wires one code path.
 export function setUpgradeBlockedListener(_fn: ((blocked: boolean) => void) | null) {}
 
+// Mobile's store has no open to fail and come back from. Same reason.
+export function savedValuesUnread(): boolean { return false; }
+
 // Names the web's cross-window sync lock and channel (syncReplication.ts).
 // Mobile has one process and no other window to elect against, so any value
 // does; the real one lives in idbCache.ts beside the Dexie schema.
