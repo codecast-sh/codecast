@@ -58,6 +58,36 @@ test("a park on a signed-out machine is the person's at once while a login saved
   expect(asked(rows, [mac, signedOut(100)])).toEqual([]);
 });
 
+test("an account with no reading of its current windows is not known to have room, so it asks for nothing", () => {
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const host = machine("host", { current: 100, other: 100 }, { is_remote: true });
+  const kept: LanePoolRow = { mine: true, team_id: null, email: "kept@example.com", device_ids: ["mac"] };
+  const rolled = { fetched_at: now - 8 * 3_600_000, session: { percent: 100, resets_at: now - 3_600_000 } };
+  for (const row of [kept, { ...kept, usage: rolled }]) expect(asked([parked("there", "limit", 180, "host")], [mac, host], [row])).toEqual([]);
+});
+
+test("once recovery has tried every account of a machine, an old reading does not bring one back", () => {
+  // Dec 28: "other" was last read before its window rolled, then refused the sessions 40 minutes ago.
+  const mac = machine("mac", { current: 100, other: 30 }, auto);
+  const old = { fetched_at: now - 8 * 3_600_000, session: { percent: 100, resets_at: now - 3 * 3_600_000 } };
+  const host = (launch_profile: string, read: object, tried = true): any => ({
+    ...machine("host", { current: 100, other: 0 }, { is_remote: true, launch_profile }),
+    profiles: [{ name: "current", email: "current@example.com", usage: usage(100) }, { name: "other", email: "other@example.com", usage: read }],
+    ...(tried ? { auto_switch_state: { exhausted_at: now - 40 * 60_000 } } : {}),
+  });
+  const rows = [parked("there", "limit", 45, "host")];
+  // Both while the machine runs the spent account and while it runs the old-read one.
+  for (const on of ["current", "other"]) {
+    expect(blockedForPerson(rows, [mac, host(on, old)], [], now)).toEqual({ rows: [], atReset: true });
+    expect(asked(rows, [mac, host(on, old, false)])).toEqual(["there"]);
+  }
+  // A reading taken since then that shows room counts.
+  expect(asked(rows, [mac, host("current", usage(5))])).toEqual(["there"]);
+  const executorFor = laneExecutor([mac, host("current", old)]);
+  const [lane] = blockedLanes({ sessions: rows, executorFor: (s) => executorFor(s as any), pool: [], now });
+  expect([lane.state, lane.accounts, lane.unavailable]).toEqual(["wait", [], [["other@example.com", "no room when last tried"]]]);
+});
+
 test("a Codex park is judged on the ChatGPT login it runs on, never on Claude's meters", () => {
   const codex = { ...parked("c", "limit", 180), agent_type: "codex" };
   const login = (percent: number, name = "chatgpt") => ({ name, email: `${name}@example.com`, usage: usage(percent) });

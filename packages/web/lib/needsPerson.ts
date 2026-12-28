@@ -8,7 +8,7 @@
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 import type { MachineWait } from "@codecast/shared/contracts";
-import { recoveryModeOf } from "@codecast/shared/contracts";
+import { recoveryModeOf, switchUsagePercent } from "@codecast/shared/contracts";
 import { runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
 import { blockedLanes, loginMachine, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
@@ -32,7 +32,7 @@ type OnMachine = { owner_device_id?: string | null; agent_type?: string | null; 
  *  login the machine no longer lists, nor for a provider profile's. */
 function codexDevice<D extends LaneDevice>(d: D, sess: OnMachine): D {
   const login = sess.codex_profile ? undefined : codexSessionLogin(d, sess.codex_account);
-  return { ...d, codex: true, fleet_store: false, launch_profile: undefined, line_host: false, active_email: login?.email, profiles: login ? [login] : [] };
+  return { ...d, codex: true, fleet_store: false, launch_profile: undefined, line_host: false, auto_switch_state: undefined, active_email: login?.email, profiles: login ? [login] : [] };
 }
 
 /** The machine a session's account belongs to. A remote on a pushed copy of
@@ -55,7 +55,8 @@ type Parked = OnMachine & { _id: string; pending_api_error_kind?: string | null;
 
 /** `rows`: the parks that are the person's now. `atReset`: some wait for an
  *  account to reopen, so the pool has to be read: an account of the person's
- *  with room, kept off those machines, is one they can open to them. */
+ *  with room, kept off those machines, is one they can open to them. Only a
+ *  reading of its current windows shows room; an unread one is a guess. */
 export function blockedForPerson<S extends Parked>(blocked: S[], accounts: RecoveryAccounts | undefined, pool: readonly LanePoolRow[], now: number): { rows: S[]; atReset: boolean } {
   const limited = blocked.filter((s) => s.pending_api_error_kind === "limit");
   // The person's machine: every machine recovers under its mode (hostRecovery.recoveryFleet).
@@ -64,7 +65,7 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   if (recoveryModeOf({ cc_auto_switch: person.auto_switch, cc_recovery_ask: person.ask_first, cc_auto_continue: person.auto_continue }) !== "auto") return { rows: blocked, atReset: false };
   const executorFor = laneExecutor(accounts);
   const waiting = blockedLanes({ sessions: limited, executorFor, loginMachineFor: loginMachine(accounts, now), pool, now }).filter((lane) => lane.state === "wait");
-  const spent = new Set(waiting.filter((lane) => lane.keptOff.length === 0).flatMap((lane) => lane.sessionIds));
+  const spent = new Set(waiting.filter((lane) => !lane.keptOff.some((a) => switchUsagePercent(a.usage, now) !== null)).flatMap((lane) => lane.sessionIds));
   const signInEnds = new Set(waiting.filter((lane) => lane.signIn).flatMap((lane) => lane.sessionIds));
   const rows = blocked.filter((s) => s.pending_api_error_kind !== "limit" || signInEnds.has(s._id)
     || (!spent.has(s._id) && now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS));
