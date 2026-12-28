@@ -139,6 +139,18 @@ test("the machine on the loopback is listed there and the backend is never asked
   await act(async () => m.root.unmount());
 });
 
+test("a machine that answered on the loopback is waited for there, however slow its next answer", async () => {
+  endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
+  const m = await mount({ query: "/home/a/src/", device: "dev-a" });
+  await settle(300);
+  loopbackDelay["/home/a/other"] = 1_100;
+  await m.set({ query: "/home/a/other/" });
+  await settle(1_500);
+  expect(state(m)).toMatchObject({ names: ["second-on-a"], unreachable: false });
+  expect(mutations()).toEqual([]);
+  await act(async () => m.root.unmount());
+});
+
 test("with no loopback daemon at all the machine is asked through the backend", async () => {
   const m = await mount({ query: "/home/b/src/", device: "dev-b" });
   await settle(1_300);

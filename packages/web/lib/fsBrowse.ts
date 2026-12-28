@@ -43,7 +43,7 @@ const ASKING_SIGN_MS = 400;
 const listings = new Map<string, { at: number; listing: DiskListing }>();
 // What each machine said its home is: "~" and a bare folder resolve there, never against another machine's home.
 const homes = new Map<string, string>();
-// Machines whose daemon answered on the loopback: no need to wait out the longer debounce for them.
+// Machines whose daemon answered the last ask on the loopback: they get the short debounce and no ask beside it.
 const loopbackDevices = new Set<string>();
 let endpointMissAt = 0;
 
@@ -150,21 +150,20 @@ async function askDevice<T>(
   read: (raw: string) => T | null,
   wanted: () => boolean,
 ): Promise<Asked<T>> {
-  const local = daemonAsk<T>(convex, pathAndQuery, { deviceId });
+  const local = daemonAsk<T>(convex, pathAndQuery, { deviceId }).then((a) => {
+    if (deviceId) loopbackDevices[a.reached ? "add" : "delete"](deviceId);
+    return a;
+  });
   if (!deviceId) return local;
   const remote = async (): Promise<Asked<T>> => {
     const answer = await askMachine(convex, deviceId, request, wanted);
     if (answer.kind === "none") return { reached: false, body: null };
     return { reached: true, body: answer.kind === "answer" ? read(answer.raw) : null };
   };
-  const quick = await Promise.race([local, new Promise<null>((r) => setTimeout(() => r(null), HEDGE_MS))]);
-  if (quick?.reached) {
-    loopbackDevices.add(deviceId);
-    return quick;
-  }
-  const asked = await (quick ? remote() : firstReached([local, remote()]));
-  if (asked.reached && quick === null) loopbackDevices.add(deviceId);
-  return asked;
+  // A machine that has answered on the loopback keeps its folders there: a slow answer is waited for, not sent around.
+  const quick = await (loopbackDevices.has(deviceId) ? local : Promise.race([local, new Promise<null>((r) => setTimeout(() => r(null), HEDGE_MS))]));
+  if (quick?.reached) return quick;
+  return quick ? remote() : firstReached([local, remote()]);
 }
 
 /** Directories inside `dir` on this machine; `reached` is false when its
