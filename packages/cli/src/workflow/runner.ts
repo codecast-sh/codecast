@@ -11,7 +11,7 @@ import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
-import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, liveHandFinished, PIN_TAIL, pinIsLastWord, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
+import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, liveHandFinished, pinStands, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
 import { isStopped, keepsStops, notShownGone, stopAndProve, stoppedBySomebody } from "./handStop.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { cliCall } from "./cliCall.js";
@@ -896,15 +896,19 @@ async function waitOnStation(
     if (waiting && clock.park()) console.log(`${c.dim}  ${shortId}: its task waits (${waiting}); the node's clock stops until it clears${c.reset}`);
   };
   // Whether a hand that reads done still stands on its dormant pin; null when that could not be read. Its row reads so
-  // for a moment when codecast restarts under a parked hand, and a changed status alone is nothing new: a pin the run
-  // has seen it wait on stands while its transcript has not moved (heldDormant). One that moved, or a wait this runner
-  // has not seen, is judged by the transcript: the pin stands unless a turn began after it, since a restart also syncs
-  // the rest of the turn that pinned (ct-120442). A hand that ended a further turn without pinning again settles.
-  const standsOnPin = async (pinAt: unknown): Promise<boolean | null> => {
-    if (heldDormant) return true;
-    if (typeof pinAt !== "number") return false;
-    const read = await cliCall(options, "/cli/read", { conversation_id: conversationId, tail: PIN_TAIL });
-    return read ? pinIsLastWord(Array.isArray(read.messages) ? read.messages : [], pinAt) : null;
+  // for a moment when codecast restarts under a parked hand, and a changed status alone is nothing new (ct-120442). Nor
+  // does having held it say so: a hand that ended a further turn without pinning again reads dormant on its old pin for
+  // a while before it reads done. So the transcript decides, once for each pin and length: the pin stands unless a turn
+  // began after it (a restart also syncs the rest of the turn that pinned).
+  const stood: { at?: number; count?: number } = {};
+  const standsOnPin = async (pinned: { at?: unknown } | null | undefined, count: number): Promise<boolean | null> => {
+    // The pin could not be read, of a hand the run has seen wait on one: it waits.
+    if (!pinned) return true;
+    if (typeof pinned.at !== "number") return false;
+    if (stood.at === pinned.at && stood.count === count) return true;
+    const stands = await pinStands((tail) => cliCall(options, "/cli/read", { conversation_id: conversationId, tail }), pinned.at);
+    if (stands) Object.assign(stood, { at: pinned.at, count });
+    return stands;
   };
   let over: string | null = null;
   while (!(over = watch.over())) {
@@ -1134,7 +1138,7 @@ async function waitOnStation(
     }
     // A pin that cannot be read, of a hand the run has seen wait on one, leaves it waiting.
     if (!subject && (pinned ? pinned.status === "dormant" : heldDormant) && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
-      const stands = state !== "done" || asleepOnItsWait(row, "dormant") || (!(dark && answered) && await standsOnPin(pinned?.at));
+      const stands = state !== "done" || asleepOnItsWait(row, "dormant") || (!(dark && answered) && await standsOnPin(pinned, row.message_count ?? 0));
       if (stands === null) {
         askedOnce = false;
         continue;

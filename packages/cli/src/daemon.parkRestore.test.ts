@@ -67,8 +67,9 @@ describe("a restart replays the statuses left on disk", () => {
     } as unknown as SyncService;
     const none = () => undefined;
     const reached: string[] = [];
+    const logged: string[] = [];
     const { handleStatusData } = await cutDaemon(["handleStatusData"], {
-      publishHookStatus: (...args: Parameters<typeof publishHookStatus>) => { reached.push(args[3].status); publishHookStatus(...args); },
+      publishHookStatus: (...args: Parameters<typeof publishHookStatus>) => { reached.push(args[3].status); return publishHookStatus(...args); },
       syncService: sync,
       conversationCache: { [id]: "conv-parked" },
       lastHookStatus: herdTakeForTests.lastHookStatus,
@@ -80,14 +81,14 @@ describe("a restart replays the statuses left on disk", () => {
       readFileTailAsync: async () => "",
       resolveTurnEndStatus: () => "dormant",
       claudeTranscriptFor: none, findSessionFile: none, learnSessionFile: none, noteCompactionStatus: none, persistHookStatus: none,
-      requestPromptSnapshot: none, requestTurnSnapshot: none, markTurnCompleted: none, log: none,
+      requestPromptSnapshot: none, requestTurnSnapshot: none, markTurnCompleted: none, log: (line: string) => { logged.push(line); },
       classifyBypassBlock: () => ({ suppress: false }),
       observedDeadPanes: new Set(), preAskUserQuestionStatus: new Map(), awaitingAskUserQuestion: new Map(), openPermissionDialogs: new Map(),
       idleTimers: new Map(), recentCompactionTs: new Map(), recentSessionInjections: new Map(), postCompactionRecoveryTimers: new Map(),
       permissionRecordPending: new Set(), permissionRecordIds: new Map(), permissionSettling: new Set(), permissionHookWaiters: { releaseSession: none },
     });
     return {
-      writes, completed, claims, sync, reached,
+      writes, completed, claims, sync, reached, logged,
       statusFile: (record: object) => fs.writeFileSync(path.join(statusDir, `${id}.json`), JSON.stringify(record)),
       spool: (record: object) => appendStatusSpool(statusDir, id, record),
       boot: async () => {
@@ -112,6 +113,7 @@ describe("a restart replays the statuses left on disk", () => {
       const settled = status === "idle" ? "dormant" : status;
       expect(w.claims).toContain(status);
       expect(w.reached).toEqual([settled]);
+      expect(w.logged.filter((l) => l.startsWith("Hook status:"))).toEqual([]);
       expect(herdTakeForTests.lastHookStatus.get(id)?.status).toBe(settled as any);
     });
   }
@@ -138,6 +140,7 @@ describe("a restart replays the statuses left on disk", () => {
     const w = await world([id], Date.now() - 2 * HOUR);
     w.statusFile({ status: "working", ts: seconds(Date.now() - HOUR) });
     await w.boot();
+    expect(w.logged.filter((l) => l.startsWith("Hook status:")).length).toBe(1);
     expect(sessionParkStateForTests(id).status).toBe("working");
   });
 

@@ -33,8 +33,9 @@ export function asleepOnItsWait(row: any, pin: unknown = row?.thread_state_statu
 }
 
 type TailMessage = { role?: string; timestamp?: string | number; tool_calls?: unknown[] | null; tool_results?: unknown[] | null };
-/** How much of a hand's transcript is read to tell whether a turn began after its pin. */
-export const PIN_TAIL = 20;
+/** How much of a hand's transcript is read to tell whether a turn began after its pin: the end of it, and further back
+ *  when the turn that pinned wrote more than that after its pin. */
+const PIN_TAILS = [20, 500];
 
 // How long after a finished reply the next words can still be the same turn's.
 const SAME_TURN_MS = 60_000;
@@ -53,6 +54,18 @@ export function pinIsLastWord(messages: TailMessage[], pinAt: number): boolean {
   // A system row (a wake the harness set itself, a turn's figures) is nobody's words, so the pause is read across it.
   const said = messages.filter((m) => m.role !== "system");
   return said.some((m) => at(m) <= pinAt) && !said.some((m, i) => at(m) > pinAt && opensTurn(m, said[i - 1]));
+}
+
+/** pinIsLastWord by the transcript as it stands now, null when that cannot be read. `read` answers its last `tail` messages. */
+export async function pinStands(read: (tail: number) => Promise<{ messages?: TailMessage[] } | null>, pinAt: number): Promise<boolean | null> {
+  for (const tail of PIN_TAILS) {
+    const answer = await read(tail);
+    if (!answer) return null;
+    const messages = Array.isArray(answer.messages) ? answer.messages : [];
+    if (pinIsLastWord(messages, pinAt)) return true;
+    if (messages.length < tail) return false;
+  }
+  return false;
 }
 
 // The watchdog revives a hand that died mid-work on its first pass after a
