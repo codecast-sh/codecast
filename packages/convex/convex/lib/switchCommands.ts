@@ -4,7 +4,8 @@
 
 import { Id, Doc } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { enqueuePendingMessage } from "../pendingMessages";
+import { enqueuePendingMessage, getAuthenticatedActor } from "../pendingMessages";
+import { distinctShortRef, findConversationBySessionReference } from "../conversationSessionLookup";
 import { blockedContinueClientId } from "../inboxFilters";
 import {
   resolveDeviceProfile,
@@ -30,6 +31,40 @@ export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: I
   return false;
 }
 
+/**
+ * Where a switch_account command came from, stored in its args as `cause`, which the machine prints on
+ * its own command log lines (cli commandLogContext), so two switches there can be told apart. The server decides which kind it is: "app" is a signed-in window,
+ * "cast" an API token. The session behind `cast` is the one the CLI names; it is recorded only when it is the caller's
+ * own, and an unnamed or unknown one stays plain "cast".
+ */
+export type SwitchOrigin = "app" | "cast" | `cast in ${string}` | `automatic: ${string}`;
+
+export async function switchOriginOf(ctx: { db: any }, args: { api_token?: string; from_session?: string }): Promise<SwitchOrigin> {
+  const actor = await getAuthenticatedActor(ctx, args.api_token);
+  if (!actor?.tokenId) return "app";
+  const byId = args.from_session ? ctx.db.normalizeId("conversations", args.from_session) : null;
+  const session = byId ? await ctx.db.get(byId) : args.from_session ? await findConversationBySessionReference(ctx, args.from_session, actor.userId) : null;
+  return session && String(session.user_id) === String(actor.userId) ? `cast in ${await distinctShortRef(ctx, session)}` : "cast";
+}
+
+/** The one way a switch_account command is queued: always with its origin. */
+export async function insertSwitchCommand(
+  ctx: { db: any },
+  userId: Id<"users">,
+  origin: SwitchOrigin,
+  deviceId: string,
+  args: Record<string, unknown>,
+  now: number,
+): Promise<Id<"daemon_commands">> {
+  return await ctx.db.insert("daemon_commands", {
+    user_id: userId,
+    command: "switch_account" as const,
+    args: JSON.stringify({ ...args, cause: origin }),
+    created_at: now,
+    target_device_id: deviceId,
+  });
+}
+
 // The switch/revive execution plan shared by the manual mutation and the
 // auto-switch loop: route each blocked conversation to its online owner device
 // (primary as fallback — it can reclaim sessions whose owner died, same rule
@@ -39,6 +74,8 @@ export async function insertSwitchCommands(
   ctx: { db: any },
   userId: Id<"users">,
   opts: {
+    // Who or what asked for this (SwitchOrigin).
+    origin: SwitchOrigin;
     // Machine-local profile name (device-pinned callers: Settings, auto-switch
     // deciding from the primary's inventory). Resolved to an identity below.
     profile?: string;
@@ -259,29 +296,23 @@ export async function insertSwitchCommands(
     sentIds.push(...restart.map((c) => c._id));
     restarted += restart.length;
     commandIds.push(
-      await ctx.db.insert("daemon_commands", {
-        user_id: userId,
-        command: "switch_account" as const,
-        args: JSON.stringify({
-          // Remotes never swap locally — their credential arrives via the
-          // primary's push. They only recycle their blocked sessions.
-          profile: isRemote ? undefined : localProfile,
-          conversation_ids: restart.map((c) => c._id),
-          session_ids: Object.fromEntries(restart.map((c) => [c._id, c.session_id])),
-          continue_blocked: opts.continueBlocked,
-          ...(opts.continueClientIds
-            ? {
-                client_ids: Object.fromEntries(
-                  restart
-                    .map((c) => [c._id, opts.continueClientIds![c._id]] as const)
-                    .filter(([, clientId]) => !!clientId),
-                ),
-              }
-            : {}),
-        }),
-        created_at: opts.now,
-        target_device_id: deviceId,
-      }),
+      await insertSwitchCommand(ctx, userId, opts.origin, deviceId, {
+        // Remotes never swap locally — their credential arrives via the
+        // primary's push. They only recycle their blocked sessions.
+        profile: isRemote ? undefined : localProfile,
+        conversation_ids: restart.map((c) => c._id),
+        session_ids: Object.fromEntries(restart.map((c) => [c._id, c.session_id])),
+        continue_blocked: opts.continueBlocked,
+        ...(opts.continueClientIds
+          ? {
+              client_ids: Object.fromEntries(
+                restart
+                  .map((c) => [c._id, opts.continueClientIds![c._id]] as const)
+                  .filter(([, clientId]) => !!clientId),
+              ),
+            }
+          : {}),
+      }, opts.now),
     );
     // The daemon reports `continued` before it enqueues, then does the enqueue
     // after this handler has already returned. When that loop never lands, the
