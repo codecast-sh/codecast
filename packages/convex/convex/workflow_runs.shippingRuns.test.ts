@@ -107,7 +107,7 @@ describe("workflow_runs.shippingRuns", () => {
     expect(secret.spawner_conversation_id).toBe(ids.secret);
     expect(Object.keys(open).sort()).toEqual([
       "_id", "ask", "check_verdict", "ci_verdict", "created_at", "current_node_id", "current_node_label", "fail_reason", "gate_decision_short_id", "gate_decision_status", "gate_node_id", "gate_prompt", "holds", "lease_place",
-      "merge", "node_statuses", "pr", "primary_conversation_id", "project_path", "review", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
+      "merge", "node_statuses", "owed", "pr", "primary_conversation_id", "project_path", "review", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
       "task_short_id", "task_title", "track", "updated_at", "user_id", "waiting_on_session", "workflow_label", "workflow_slug",
     ]);
   });
