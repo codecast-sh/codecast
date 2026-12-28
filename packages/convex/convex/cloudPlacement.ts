@@ -16,6 +16,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
  * Imports only deviceRouting, sessionRelease, the policy guard and the shared contracts, so
  * devices.ts / conversations.ts / dispatch.ts can all import it.
  */
+import { recordsRefusal, refuseNewWorkOn } from "./lib/recordsMachine";
 import { v } from "convex/values";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { Id } from "./_generated/dataModel";
@@ -126,7 +127,8 @@ export async function findSharedCheckoutOccupant(
  * (the account that runs the session): a team agent box is another user's
  * device and a bot cannot own a cloud park.
  */
-export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, deviceId: string): Promise<any> {
+/** `livingOn`: the machine the session lives on now; a host reserved for its records takes only what already lives there. */
+export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, deviceId: string, livingOn?: string): Promise<any> {
   const device = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", ownerUserId).eq("device_id", deviceId))
@@ -135,6 +137,8 @@ export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, dev
   if (!device || !deviceWakesOnUse(device) || owner?.is_bot) {
     throw new Error("Not a cloud host you own");
   }
+  const records = deviceId !== livingOn ? recordsRefusal(device) : null;
+  if (records) throw new Error(records);
   return device;
 }
 
@@ -316,6 +320,8 @@ export async function parkOnCloudHost(
   opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[] } = {},
 ): Promise<Id<"daemon_commands"> | null> {
   assertNotRegisterOnly(conv);
+  // A park is new work on the host, unless the session already lives there.
+  if (conv.owner_device_id !== cloudDeviceId || conv.cloud_placement === "pending") await refuseNewWorkOn(ctx, userId, cloudDeviceId);
   // Every cloud park passes here (web creates, dispatch, moves, re-parks).
   await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
   // Cloud placement never waits in the work queue (workQueue.ts): a queued
