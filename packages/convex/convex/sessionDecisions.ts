@@ -32,7 +32,7 @@ import { internal } from "./_generated/api";
 import { enqueuePendingMessage, reachableRole, tellRole } from "./pendingMessages";
 import { wakeHostedConversation } from "./pendingMessageWrites";
 import { sayIntoSession } from "./lib/sessionTell";
-import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSessionLookup";
+import { conversationOfSessionRef, ownSessionIdConflict, writingSessionOfRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
@@ -1979,6 +1979,8 @@ async function callerHop(
   sessionId: string | undefined,
 ): Promise<{ role: Doc<"org_roles">; hopIndex: number } | { error: string }> {
   if (!sessionId) return { error: "A role acts from its session: pass --session or run inside one" };
+  const conflict = await ownSessionIdConflict(ctx, sessionId, auth.userId);
+  if (conflict) return { error: conflict };
   const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
   if (!conversation) return { error: "Session not found" };
   if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };
@@ -2066,6 +2068,8 @@ async function answererFor(
   forHuman = false,
 ): Promise<AnsweredBy | { error: string }> {
   if (sessionId) {
+    const conflict = await ownSessionIdConflict(ctx, sessionId, auth.userId);
+    if (conflict) return { error: conflict };
     const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
     if (!conversation) return { error: "Session not found" };
     if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };

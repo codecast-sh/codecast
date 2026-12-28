@@ -260,6 +260,33 @@ export const resolveConversationRefRanked = async (
   return candidates[0];
 };
 
+// Why an agent session id cannot say which conversation is acting: more than one of the caller's own holds it, which
+// happens when a session was linked to a conversation that is not its own. Taking the newest would hand one session
+// another's approvals, so whatever gives access or answers in a session's name refuses instead. Null when the ref is
+// no session id, or names at most one of the caller's conversations.
+export const sessionIdConflict = async (
+  ctx: LookupCtx,
+  ref: string | undefined,
+  isCallers: (conversation: LookupRecord) => boolean | Promise<boolean>
+): Promise<string | null> => {
+  const sessionId = (ref ?? "").trim();
+  if (!sessionId) return null;
+  const own: LookupRecord[] = [];
+  for (const candidate of await sessionIdCandidatesNewestFirst(ctx, sessionId)) {
+    if (await isCallers(candidate)) own.push(candidate);
+  }
+  if (own.length < 2) return null;
+  const refs = await Promise.all(own.map((c) => distinctShortRef(ctx, c)));
+  return `This session's id is on ${own.length} of your conversations (${refs.join(", ")}), so codecast cannot tell which one is asking and refused. A restart of codecast on the session's machine and one new message to the session give each its own id again; leave the restart to a person.`;
+};
+
+/** sessionIdConflict among the conversations of one account. */
+export const ownSessionIdConflict = (
+  ctx: LookupCtx,
+  ref: string | undefined,
+  authUserId: { toString(): string } | string
+): Promise<string | null> => sessionIdConflict(ctx, ref, (c) => hasMatchingUser(c, authUserId));
+
 // The session a command's `--session` names. The CLI passes the agent's own session id when it detects one, and a
 // person passes what codecast shows: a short id or a conversation id. The exact agent session id wins; any other
 // reference resolves like every other session lookup, the caller's own sessions first on a shared short id. Ownership
@@ -288,6 +315,8 @@ export const writingSessionOfRef = async (
   ref: string,
   authUserId: { toString(): string } | string
 ): Promise<{ conversation: LookupRecord | null; error?: string }> => {
+  const conflict = await ownSessionIdConflict(ctx, ref, authUserId);
+  if (conflict) return { conversation: null, error: conflict };
   const chosen = await conversationOfSessionRef(ctx, ref, authUserId);
   if (!chosen || !hasMatchingUser(chosen, authUserId)) return { conversation: chosen };
   const twins = (await otherShortIdMatches(ctx, ref, chosen)).filter((c) => hasMatchingUser(c, authUserId));
