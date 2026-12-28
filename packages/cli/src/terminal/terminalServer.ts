@@ -8,6 +8,7 @@ import { shellSafe, type ControlClientMode } from "./controlClient.js";
 import { TerminalHub, type HubOptions, type JoinRequest } from "./terminalHub.js";
 import { tmuxRunAsync, hasTmux } from "../tmux.js";
 import { isManagedTmuxName } from "../resumeCommand.js";
+import { webBaseUrl } from "../config/readLocalConfig.js";
 
 export const TERM_SESSION_PREFIX = "cast-term-";
 const WS_PATH = "/term/ws";
@@ -16,6 +17,17 @@ const WS_PATH = "/term/ws";
 // CORS, so this server-side check is the only thing standing between an
 // arbitrary web page and a shell on the user's machine. Keep it tight.
 const ALLOWED_ORIGIN = /^https:\/\/(local\.(\d+\.)?)?codecast\.sh$|^https?:\/\/localhost:\d+$|^https?:\/\/127\.0\.0\.1:\d+$/;
+
+/** Whether an origin is the web app of the server this machine is signed in to (config's web_url). Https only: on plain
+ *  http anyone on the network path could answer as that host. Read per call, so `cast config web_url` needs no restart. */
+function isOwnWebOrigin(origin: string): boolean {
+  if (!origin.startsWith("https://")) return false;
+  try {
+    return new URL(webBaseUrl()).origin === origin;
+  } catch {
+    return false;
+  }
+}
 
 export interface TerminalServerOptions {
   token: string;
@@ -175,7 +187,7 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 export function originAllowed(origin: string | undefined, opts: TerminalServerOptions): boolean {
   if (!origin) return false;
-  if (ALLOWED_ORIGIN.test(origin)) return true;
+  if (ALLOWED_ORIGIN.test(origin) || isOwnWebOrigin(origin)) return true;
   return opts.allowOrigin?.(origin) ?? false;
 }
 
