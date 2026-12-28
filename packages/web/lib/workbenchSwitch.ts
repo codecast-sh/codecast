@@ -23,6 +23,17 @@ function restoredViewPath(page: string, snap: WorkbenchSnapshot): string {
   return withView(page, viewFields(decisionView((snapshotViews(snap).decision_view ?? {}) as Parameters<typeof decisionView>[0])));
 }
 
+/** The address a page on screen takes when a layout restores its views, or
+ *  null for one that keeps its own. A decision open beside the list stays
+ *  open, with the set it is walked in, and only the list's view changes. */
+function reopenedAddress(address: string, snap: WorkbenchSnapshot): string | null {
+  const page = pathOnly(address);
+  // A layout saved without a Decisions view leaves the one on screen.
+  if (isDecisionsPath(page) && !("decision_view" in snapshotViews(snap))) return null;
+  if (ADDRESS_VIEW_PAGES.has(page)) return restoredViewPath(page, snap);
+  return isDecisionsPath(page) ? restoredViewPath(address.split("#")[0], snap) : null;
+}
+
 /** A layout's place in the viewer's order. The client key outlives the swap
  *  from the optimistic stub to the server row, so a layout dragged before its
  *  save comes back keeps its place. */
@@ -114,7 +125,7 @@ export function switchToWorkbench(
   const st = useInboxStore.getState();
   // On a split stage (a pinned Priorities beside the inbox) the layout
   // restores its views into every pane and navigates none of them. Each pane
-  // on a view page reopens at its restored address (restoredViewPath), since a
+  // on a view page reopens at its restored address (reopenedAddress), since a
   // pane reads its view from its own address while that names one.
   const layout = st.tabs.find((t) => t.id === st.activeTabId)?.layout;
   if (countLeaves(layout) > 1) {
@@ -129,7 +140,8 @@ export function switchToWorkbench(
     const views = !!(snap.views || snap.priorities);
     stageRepointLeaves((p) => {
       const page = pathOnly(p);
-      if (views && ADDRESS_VIEW_PAGES.has(page)) return restoredViewPath(page, snap);
+      const reopened = views ? reopenedAddress(p, snap) : null;
+      if (reopened) return reopened;
       if (after !== before && page === "/inbox") return after ? `/inbox?s=${after}` : "/inbox";
       return null;
     });
@@ -140,9 +152,16 @@ export function switchToWorkbench(
   // focus using the surface you are arriving on, not the one you are leaving.
   const goes = !!snap.path && !sameSurface(surfaceForPath(snap.path), surfaceForPath(pathname ?? ""));
   useInboxStore.getState().applyWorkbench(snap, id, goes ? snap.path! : pathname);
-  if (goes) nav.push(restoredViewPath(snap.path!, snap));
+  if (goes) {
+    nav.push(restoredViewPath(snap.path!, snap));
+    return;
+  }
   // These lists read their view from the address while it names one, so
   // staying on one would keep the old view over the one the layout just
-  // restored. The bare address reopens the restored view.
-  else if ((snap.views || snap.priorities) && pathname && ADDRESS_VIEW_PAGES.has(pathname)) nav.push(restoredViewPath(pathname, snap));
+  // restored. The caller knows only the path; the active tab holds the rest of
+  // the address.
+  if (!pathname || !(snap.views || snap.priorities)) return;
+  const tabPath = st.tabs.find((t) => t.id === st.activeTabId)?.path;
+  const reopened = reopenedAddress(tabPath && pathOnly(tabPath) === pathname ? tabPath : pathname, snap);
+  if (reopened) nav.push(reopened);
 }
