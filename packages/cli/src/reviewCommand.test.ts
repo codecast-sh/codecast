@@ -241,7 +241,7 @@ describe("cast review lifecycle", () => {
     await run("add", "api.ts:3", "two");
     const out = await run("send", "jx7abcd", "--resolve");
     expect(sendBodies[0].resolve).toBe(true);
-    expect(out).toBe("ok 2 notes sent to jx7abcd, queued until its turn ends and resolved");
+    expect(out).toBe("ok 2 notes sent to jx7abcd, goes in when its turn ends and resolved");
   });
 
   test("--resolve that leaves notes open names them and exits non-zero", async () => {

@@ -108,8 +108,8 @@ describe("queueAhead", () => {
     expect(queueAhead("me", rows)).toBe(2);
     expect(queueAhead("q1", rows)).toBe(0);
     expect(queueAhead("a", rows)).toBe(0);
-    expect(queuedLabel(2)).toBe("queued, 2 ahead");
-    expect(queuedLabel(0)).toBe("queued, next");
+    expect(queuedLabel(2)).toBe("waiting, 2 ahead");
+    expect(queuedLabel(0)).toBe("waiting, next");
   });
 });
 

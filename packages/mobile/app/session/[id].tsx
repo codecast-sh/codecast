@@ -1623,7 +1623,7 @@ function DeliveryFailedRail({ notice, conversationId, timestamp }: { notice: Ret
   const cause = neverReached ? 'never reached the agent' : 'may have run';
   const what = frame ? frame.title : notice.message.trim().split('\n')[0];
   const action = frame?.task_id
-    ? { label: 'Run again', doneLabel: 'Run queued', run: () => useInboxStore.getState().triggerAction(frame.task_id!, 'runNow') }
+    ? { label: 'Run again', doneLabel: 'Runs within a minute', run: () => useInboxStore.getState().triggerAction(frame.task_id!, 'runNow') }
     : notice.complete && conversationId
       ? { label: 'Send again', doneLabel: 'Sent', run: () => useInboxStore.getState().sendMessage(conversationId, notice.message) }
       : null;

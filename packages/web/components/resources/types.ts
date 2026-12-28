@@ -223,6 +223,6 @@ export type ResourceMonitorProps = {
   renderMigration?: (sourceId: string, initialPercent: number) => import("react").ReactNode;
   /** The work queue, while the work_queue feature is on (components/resources/WorkQueue). */
   queue?: WorkQueueView;
-  /** Open on all machines, at the queue (a card's "Queued · Nth" links to /resources#queue). */
+  /** Open on all machines, at the queue (a card's "Waiting to start · Nth" links to /resources#queue). */
   openQueue?: boolean;
 };
