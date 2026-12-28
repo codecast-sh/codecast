@@ -3,7 +3,7 @@ import { blockedHeadlineCause } from "@codecast/convex/convex/ccAccountsShared";
 import { keptStoppedText } from "@codecast/shared/contracts";
 import { tActive } from "@codecast/shared/i18n";
 import { apiErrorBadge } from "./apiErrorBadge";
-import { nothingToContinue } from "./limitContinue";
+import { leftPinnedLine, nothingToContinue, switchedLine } from "./limitContinue";
 import { requestAccountSwitchCommand } from "./sessionCommands";
 import { useInboxStore, type InboxSession } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -54,6 +54,7 @@ export async function reviveBlockedSessions({
   skippedWorkers,
   includeSubagents,
   dismissWorkers,
+  leavePinned,
   executorLabelFor,
 }: {
   target: { email?: string; profile?: string } | undefined;
@@ -61,6 +62,8 @@ export async function reviveBlockedSessions({
   skippedWorkers: InboxSession[];
   includeSubagents: boolean;
   dismissWorkers: boolean;
+  /** Every row was still ticked, so nobody named a trigger's pinned run: it stays on its account. A lone row is named by the press. */
+  leavePinned: boolean;
   executorLabelFor: (sess: InboxSession) => string;
 }): Promise<void> {
   const ids = sessions.map((sess) => sess._id);
@@ -85,11 +88,18 @@ export async function reviveBlockedSessions({
       include_subagents: includeSubagents,
       continue_client_ids: clientIds,
       ...(!dismissWorkers ? { conversation_ids: ids } : {}),
+      ...(leavePinned ? { leave_pinned: true } : {}),
     });
     // A machine kept for its records starts nothing: its sessions got no
     // command either, and each says so itself (session_error).
     const { kept_ids: keptIds = [], kept_on: keptOn = [] } = res as { kept_ids?: string[]; kept_on?: string[] };
     const keptText = keptStoppedText(keptIds.length, keptOn);
+    const left = (res as { left_pinned_ids?: string[] }).left_pinned_ids ?? [];
+    for (const id of left) store.removeOptimisticMessage(id, clientIds[id]);
+    if (left.length > 0) {
+      store.clearBlockedReviveRequested(left);
+      toast.info(leftPinnedLine(left.length));
+    }
     if (nothingToContinue(res)) {
       if (keptText) toast.info(keptText);
       for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
@@ -101,10 +111,6 @@ export async function reviveBlockedSessions({
     // Sessions on a machine that lacks the account got no command: their
     // painted "continue" and revive stamp must not stand.
     const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
-    // Its machine was set aside for its records since the banner was drawn: the server left it stopped.
-    const kept = (res as { kept_ids?: string[] }).kept_ids ?? [];
-    for (const id of kept) store.removeOptimisticMessage(id, clientIds[id]);
-    if (kept.length) store.clearBlockedReviveRequested(kept);
     const unswitchableDevices = (res as { unswitchable_devices?: string[] }).unswitchable_devices ?? [];
     if (unswitchable > 0) {
       const stranded = sessions
@@ -117,7 +123,7 @@ export async function reviveBlockedSessions({
     const dismissed = (res as { dismissed_subagents?: number }).dismissed_subagents ?? 0;
     toast.success(
       (targetLabel
-        ? `Switching to ${targetLabel} — ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} will continue on it`
+        ? switchedLine(targetLabel, res)
         : `Sent "continue" to ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} on the current account` +
           (restarted > 0 ? ` (${restarted} restarted first)` : "")) +
         (res.unreachable > 0 ? ` (${res.unreachable} unreachable: daemon offline)` : "") +
