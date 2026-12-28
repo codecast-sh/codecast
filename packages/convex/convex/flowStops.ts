@@ -6,7 +6,8 @@
 // files a flowstop signal, held while it is the only change
 // stopped that way. Once held or attached stops come from two runs on two
 // different open tasks, each its task's newest run and stopped within a day,
-// their cause is an incident: it goes to the workspace's @release, every run it
+// their cause is an incident: it goes to the workspace's @release, or where it
+// has none to the role lib/orgAccess machineryRole names, every run it
 // holds is marked with it, and each run's task waits on it. Ground and the line
 // leave it alone (holdsFlowStop). When it closes, each of those runs still
 // stopped by it, and not replaced by a newer run of its task, resumes at its
@@ -22,7 +23,7 @@ import { verifyApiToken } from "./apiTokens";
 import { createDataContext, createWorkContext } from "./data";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { isSameWorkspace } from "./lib/access";
-import { liveRoleByHandle } from "./lib/orgAccess";
+import { machineryRole } from "./lib/orgAccess";
 import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
 import { siteUrl } from "./lib/siteUrl";
 import { runWorkflowOf } from "./lib/runGraph";
@@ -38,7 +39,6 @@ import { deviceDisplayName, extractRepoFromRemoteUrl, normalizeRepository } from
 import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
 
 const STOP_PREFIX = "Stopped: ";
-const RELEASE_HANDLE = "release";
 /** The newest signals of one cause read to find the runs it holds. */
 const CAUSE_SIGNALS_READ = 200;
 /** The newest flowstop signals of a workspace read to find its open incidents. */
@@ -65,6 +65,7 @@ export type WithScheduler = { scheduler: { runAfter: (delayMs: number, fn: any, 
  *  incident of it (recordStop), and a run its machine killed resumes itself where it died (machineDeaths.ts). */
 export async function followUpFailure(ctx: WithScheduler, runId: Id<"workflow_runs">, reason: string | undefined): Promise<void> {
   if (isFlowStop(reason)) await ctx.scheduler.runAfter(0, internal.flowStops.recordStop, { run_id: runId });
+  await ctx.scheduler.runAfter(0, internal.owedChanges.note, { run_id: runId });
   if (machineDeathOf(reason)) await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: runId });
 }
 
@@ -245,7 +246,7 @@ export async function openIncidentIfShared(ctx: any, causeId: Id<"tasks">, now: 
   if (tasks.size < 2) return false;
   if (!cause.assignee) {
     // Routing, so the team the cause flows to (team_id), never its access key.
-    const release = await liveRoleByHandle(ctx, cause.team_id ? { team_id: cause.team_id } : { scope_user_id: cause.user_id }, RELEASE_HANDLE);
+    const release = await machineryRole(ctx, cause.team_id ? { team_id: cause.team_id } : { scope_user_id: cause.user_id });
     // Handed by the cause's owner, the system's own act, not by whichever run happened to read first.
     if (release) await handTask(ctx, cause, String(release._id), cause.user_id, `The same stop on ${tasks.size} changes`, now);
   }

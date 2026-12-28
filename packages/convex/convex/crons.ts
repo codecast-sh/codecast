@@ -515,6 +515,7 @@ crons.interval("deploy waiting fixes as the line's role", { minutes: 10 }, (inte
 crons.interval("read deploy targets' live readers", { minutes: 5 }, (internal as any).deployTargets.pollLiveReaders, {});
 crons.interval("deploy targets that go out on green CI", { minutes: 10 }, (internal as any).deployTargets.autoDeployTargets, {});
 // A target whose live commit stays behind main past its deadline: one event and one notice to its owner (deployBehind.ts).
+crons.interval("changes sent to ship that stopped: move each to its next step", { minutes: 2 }, (internal as any).owedChanges.sweep, {});
 crons.interval("deploy targets behind main", { minutes: 10 }, (internal as any).deployBehind.check, {});
 crons.interval("codecast's deploy queue: send what waits once nothing is going out", { minutes: 2 }, (internal as any).deployDispatch.sweep, {});
 crons.interval("deploy sends no daemon picked up: move them to a standby machine or cut them on GitHub", { minutes: 2 }, (internal as any).deploySenders.sweepUnclaimedSends, {});

@@ -6,6 +6,7 @@ import { applyBackground } from "./backgroundPriority.js";
 import { poolStatus } from "./sim/pool.js";
 import fs from "node:fs/promises";
 import { execFileAsync } from "./proc.js";
+import { diskSpace } from "./diskFull.js";
 import type { ProcessInfo } from "./resourceMonitor.js";
 import type { SyncService } from "./syncService.js";
 import { waitingJobs, writeRanks } from "./checkCapacity.js";
@@ -312,12 +313,13 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
   const ioAt = Date.now();
   const rates = previousIo ? ioRates(previousIo.counters, counters, ioAt - previousIo.at) : {};
   previousIo = { at: ioAt, counters };
+  const disk = diskSpace(os.homedir());
   return {
     version: 1, deviceId, platform: process.platform,
     sample: {
       ...memory,
       load1: os.loadavg()[0], logicalCpus: os.cpus().length, ...(snapshot ? { processCount: snapshot.size } : {}),
-      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates,
+      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates, ...(disk ? { diskFreeBytes: disk.free } : {}),
     },
     ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), simulatorHolders())))),
     collectionDurationMs: Math.round(performance.now() - startedMono),
