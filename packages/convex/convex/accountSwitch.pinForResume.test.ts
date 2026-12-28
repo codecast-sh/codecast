@@ -53,4 +53,14 @@ describe("accountSwitch.pinForResume", () => {
     expect(db._patched.length).toBe(1);
     expect(db._tables.conversations[0].cc_account).toBeUndefined();
   });
+
+  test("a trigger run's answer keeps the flag that makes its pin the trigger's, and names the account only to its owner", async () => {
+    const db = world();
+    Object.assign(db._tables.conversations[0], { cc_pin_fixed: true, cc_account_auto: false });
+    expect(await call(db, ANA)).toEqual({ cc_account: "work", cc_account_auto: false, cc_pin_fixed: true });
+    expect(await call(db, BEN)).toEqual({ cc_account: null, cc_account_auto: false, cc_pin_fixed: true });
+    // A person's pin carries no flag.
+    delete db._tables.conversations[0].cc_pin_fixed;
+    expect(await call(db, ANA)).not.toHaveProperty("cc_pin_fixed");
+  });
 });

@@ -8,6 +8,7 @@ import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom"
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
+import { blockedHeadlineCause } from "./lib/blockedWorkers";
 import {
   rankForMachine, type AccountChoice,
   isReservedDevice, isUnattendedConversation,
@@ -479,11 +480,14 @@ export function resumePinFor(
     cc_account?: string | null;
     cc_account_auto?: boolean | null;
     cc_account_model_pin?: ModelPin | null;
+    cc_pin_fixed?: boolean | null;
     model?: string | null;
   },
   device: ContinueDevice | undefined,
   now: number,
 ): string | undefined {
+  // A trigger's pin is who pays for its run: it holds on a parked or spent account too, and the run fails or waits.
+  if (conv.cc_pin_fixed === true && conv.cc_account) return conv.cc_account;
   if (pooledPinOffStore(conv.cc_account, device?.cc_accounts?.profiles, fleetAccount(device?.cc_accounts, now).profile)) conv = { ...conv, cc_account: undefined };
   // A session moved alone onto an account with room on its model
   // (lib/modelLimitPins.ts) resumes there, not on the fleet's account.

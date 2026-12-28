@@ -40,7 +40,7 @@ export interface MockCalls {
 
 export function makeScheduler(
   dueTasks: any[],
-  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string } = {},
+  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string; definition?: (name: string) => Promise<unknown> } = {},
 ) {
   const calls: MockCalls = { claimed: [], failed: [], injected: [], completed: [], prompts: [], handedBack: [], skipped: [] };
   const byId = new Map(dueTasks.map((t) => [t._id, t]));
@@ -69,6 +69,7 @@ export function makeScheduler(
       calls.handedBack.push(firings);
       return firings.length;
     },
+    resolveAgentDefinition: opts.definition ?? (async () => null),
     // The injection path reads the session's inbox filing to decide whether to
     // append the stashed preamble. The real one fails open (null on any error);
     // the fake must exist at all, or the read throws and the whole injection is

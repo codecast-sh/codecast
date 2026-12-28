@@ -7,6 +7,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { shellWord } from "@codecast/shared/contracts/checkouts";
 import { snapshotProcessTableAsync } from "./processTable.js";
 import { agentTempDir, writeAgentTempFile } from "./tempFiles.js";
@@ -20,6 +21,9 @@ const names = (taskId: string) => ({ prompt: `codecast-task-${taskId}.txt`, scri
 /** The tmux session a trigger's run starts in. */
 export const runTmuxSession = (agentType: string, taskId: string): string => `ct-${agentType}-${taskId}`;
 
+/** Where the prompt goes in the argv of a client run: the script puts what it read from the prompt file there. */
+export const RUN_PROMPT_PLACEHOLDER = "@@codecast-run-prompt@@";
+
 /** The run's launch script. A shell script so the shell inside tmux does all quoting and expansion, rather than the
  *  daemon's exec shell expanding $(cat ...) after the prompt's quotes and newlines were already read.
  *  A Claude run starts on the account every other codecast launch uses (`accountPrefix`, from launchAccountPrefix): the
@@ -27,20 +31,25 @@ export const runTmuxSession = (agentType: string, taskId: string): string => `ct
  *  machine's keychain login instead, which can sit signed out for hours: every tr-1245 run from 2026-10-03 19:39Z died
  *  on its first turn that way (ct-56748). */
 export function buildRunScript(input: {
-  agentType: "claude" | "codex";
+  /** "print": another client's own headless form, whose argv carries the prompt at RUN_PROMPT_PLACEHOLDER. */
+  agentType: "claude" | "codex" | "print";
   agentBin: string;
   extraAgentArgs: string[];
   promptFile: string;
   scriptFile: string;
   runSessionUuid?: string;
   accountPrefix?: string;
+  /** Sourcing the managed provider keys, for the clients that read them (providerKeySourcePrefix). */
+  providerKeyPrefix?: string;
 }): string {
   const { agentType, agentBin, extraAgentArgs, promptFile, scriptFile, runSessionUuid } = input;
-  const quotedArgs = extraAgentArgs.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
+  const quotedArgs = extraAgentArgs.map((a) => (agentType === "print" && a === RUN_PROMPT_PLACEHOLDER ? '"$run_prompt"' : `'${a.replace(/'/g, "'\\''")}'`)).join(" ");
   return [
     "#!/bin/bash",
     "unset CLAUDECODE",
-    "unset ANTHROPIC_API_KEY",
+    // Another client may be running on this key (opencode on an Anthropic key): only Claude's and Codex's own
+    // launches have always dropped it.
+    ...(agentType === "print" ? [] : ["unset ANTHROPIC_API_KEY"]),
     // Hand the run's session UUID to the agent so a self-report via
     // `cast trigger complete` can link the run's conversation back to the task
     // (the agent's own session_id IS this UUID, assigned via --session-id above).
@@ -48,7 +57,9 @@ export function buildRunScript(input: {
     `run_prompt="$(cat ${shellWord(promptFile)})"`,
     // Bash keeps the script it is reading open, so it may go too.
     ...(mayDelete(promptFile) ? [`rm -f ${shellWord(promptFile)} ${shellWord(scriptFile)}`] : []),
-    agentType === "codex" ? `${agentBin} "$run_prompt" ${quotedArgs}` : `${input.accountPrefix ?? ""}${agentBin} -p "$run_prompt" ${quotedArgs}`,
+    agentType === "codex" ? `${agentBin} "$run_prompt" ${quotedArgs}`
+      : agentType === "print" ? `${input.providerKeyPrefix ?? ""}${agentBin} ${quotedArgs}`
+      : `${input.accountPrefix ?? ""}${agentBin} -p "$run_prompt" ${quotedArgs}`,
     "",
   ].join("\n");
 }
@@ -110,7 +121,7 @@ function runUuid(script: string): string | undefined {
 }
 
 async function sessionsGone(taskId: string, tmux: typeof tmuxRunAsync): Promise<boolean> {
-  for (const agent of ["claude", "codex"]) {
+  for (const agent of Object.keys(LOCAL_AGENT_CLIENTS)) {
     const session = await tmux(["has-session", "-t", runTmuxSession(agent, taskId)]);
     if (session.status === 0 || !isTmuxSessionMissingError(session)) return false;
   }

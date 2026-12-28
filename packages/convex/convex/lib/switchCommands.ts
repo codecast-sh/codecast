@@ -10,6 +10,8 @@ import { blockedContinueClientId } from "../inboxFilters";
 import {
   resolveDeviceProfile,
   targetAccountEmail,
+  fleetAccount,
+  fallbackProfiles,
   tokenBackedProfile,
   continueTargetPin,
   continueNeedsRestart,
@@ -114,6 +116,8 @@ export async function insertSwitchCommands(
 ): Promise<{
   devices: number;
   routed: number;
+  // Of the routed, in a switch: sessions on a Claude provider profile. They restart on that profile, the account does not reach them.
+  onProfile: number;
   // Of the routed: killed + resumed by a daemon command vs. sent a plain
   // continue (no-switch revives only; a switch restarts everything).
   restarted: number;
@@ -182,6 +186,13 @@ export async function insertSwitchCommands(
   let heldBack = 0;
   for (const conv of blocked) {
     if (withSafetyBlock(conv).pending_api_error_kind === "safety") continue;
+    // A trigger's run holds the account its trigger pinned: no switch moves it (a person switching this one run clears
+    // the flag first) and a plain continue goes out on the same account, never through a restart that would re-pin it
+    // to the machine's login. The trigger re-arms it when that account's window reopens (parkRunAtLimit).
+    if (conv.cc_pin_fixed === true && !(opts.releasePins && switchRequested)) {
+      if (!switchRequested && opts.continueBlocked) await sendContinue(conv);
+      continue;
+    }
     // The primary reclaims a session whose owner is offline only when it is
     // unreserved: a reserved machine runs a switch for its own keychain and
     // never takes over another machine's sessions.
@@ -240,6 +251,7 @@ export async function insertSwitchCommands(
 
   const commandIds: Id<"daemon_commands">[] = [];
   let routed = 0;
+  let onProfile = 0;
   let restarted = 0;
   let unswitchable = 0;
   const unswitchableDevices: string[] = [];
@@ -277,6 +289,8 @@ export async function insertSwitchCommands(
       }
     }
     routed += convs.length;
+    if (switchRequested) onProfile += convs.filter(runsOnClaudeProfile).length;
+    for (const c of convs) if (c.cc_pin_fixed === true && !runsOnClaudeProfile(c)) await ctx.db.patch(c._id, { cc_pin_fixed: false }); // only a switch gets here with one: false = a person moved it (never undefined, which means never pinned)
     deviceIds.push(deviceId);
     // A switch restarts every targeted blocked session because its process is
     // bound to the credential it read at launch. That holds on the fleet store
@@ -303,7 +317,7 @@ export async function insertSwitchCommands(
         ? tokenBackedProfile(device?.cc_accounts, { profile: localProfile }, opts.now)
         : continueTargetPin(device, opts.now);
       for (const c of restart) {
-        if ((c.cc_account ?? undefined) !== pin) await ctx.db.patch(c._id, repin(c, pin));
+        if (!c.claude_profile && (c.cc_account ?? undefined) !== pin) await ctx.db.patch(c._id, repin(c, pin));
       }
     }
     if (restart.length === 0 && !(switchRequested && !isRemote)) continue;
@@ -355,7 +369,7 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, deviceIds, commandIds, sentIds, restartIds };
+  return { devices: commandIds.length, routed, onProfile, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, deviceIds, commandIds, sentIds, restartIds };
 }
 
 // The machines that own parked sessions but are offline, by label. With no
@@ -376,4 +390,50 @@ export async function offlineOwnerLabels(
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   return [...owners].map((id) => devices.find((d) => d.device_id === id)?.label ?? id.slice(0, 8));
+}
+
+// A manual switch moves the whole fleet, the cloud hosts that draw the pool
+// included, so a switch onto an account with no room parks every session
+// again a turn later. On 2026-12-16 agents on several machines each picked a
+// target from a view that showed pool accounts as unmeasured, and one host's
+// fleet went claude@ (week full) -> nora@ (5-hour window full) -> claude7@
+// (week full) in 25 minutes, every hop a fresh round of limit banners. The
+// server holds the one meter that counts (poolUsageOverlay: a pool copy reads
+// its holder's), so it refuses the hop and names the accounts that have room.
+export async function spentTargetRefusal(
+  ctx: { db: any },
+  userId: Id<"users">,
+  online: Doc<"devices">[],
+  primary: Doc<"devices"> | undefined,
+  target: { profile?: string; email?: string },
+  now: number,
+  runningModels: () => Promise<string[]>,
+): Promise<string | null> {
+  const inventories = [primary, ...online.filter((d) => d.device_id !== primary?.device_id)].filter(Boolean) as Doc<"devices">[];
+  let email = target.email?.toLowerCase();
+  for (const d of inventories) {
+    if (email) break;
+    email = targetAccountEmail(d.cc_accounts, target)?.toLowerCase();
+  }
+  if (!email) return null;
+  const base = inventories.find((d) => d.cc_accounts?.profiles?.some((p: any) => p.email?.toLowerCase() === email)) ?? primary;
+  if (!base) return null;
+  const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
+  const hit = profiles.find((p) => p.email?.toLowerCase() === email);
+  if (!hit) return null;
+  if (!usageMayBlockAnyModel(hit.usage, now)) return null;
+  const models = await runningModels();
+  if (!isUsageExhausted(hit.usage, now, models)) return null;
+  const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
+  const fleetEmail = fleetAccount(base.cc_accounts, now).email;
+  const room = fallbackProfiles(profiles, fleetEmail, now, models)
+    .filter((p) => p.email?.toLowerCase() !== email)
+    .slice(0, 3)
+    .map((p) => `${p.name} (${standingLabel(p.usage, now)})`);
+  return (
+    `${hit.email} has no room: ${exhaustedLabel(hit.usage, now)}` +
+    (resetsAt && resetsAt > now ? `, resets in ${formatCountdown(resetsAt - now)}` : "") +
+    `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
+    " Switch anyway with --force."
+  );
 }

@@ -346,6 +346,20 @@ export function gestureToast<T>(message: string, fn: () => T): T {
   return out;
 }
 
+/**
+ * `gestureToast` for a gesture the server has to accept first: the undo entry is recorded when `fn` paints, and the toast
+ * waits for the answer, so a refused write raises none. An entry undone while it waited gets no toast either.
+ */
+export async function gestureToastOnceSaved<T>(message: string, fn: () => Promise<T>): Promise<T> {
+  const before = getUndoHistory().head;
+  const write = fn();
+  const head = getUndoHistory().head;
+  const out = await write;
+  if (!head || head === before) toast.success(message);
+  else if (undoable(head) && !liveEntryToasts.has(head)) CODECAST_UNDO_NOTIFIER.notifyWithUndo!(message, head);
+  return out;
+}
+
 export {
   pushUndo,
   performUndo,

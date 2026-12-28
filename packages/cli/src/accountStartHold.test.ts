@@ -12,11 +12,10 @@ import { codecastPath } from "./codecastDir.js";
 import { isolatedStartOf, isolatedWorktree, recordIsolatedStart } from "./isolatedStart.js";
 import { PendingDeliveryHeldError } from "./pendingDeliveryAdmission.js";
 import { BLANK_START_HOLD_RECHECK_MS, BlankStartHoldError } from "./terminalHold.js";
+import { ACCOUNT_START_SESSION as SESSION, accountStartDaemon, type AccountStartOpts } from "./test-helpers/accountStartDaemon.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { cutDaemon } from "./test-helpers/cutDaemon.js";
 
 const TOKEN = `sk-ant-oat01-${"a".repeat(95)}`;
-const SESSION = "11111111-2222-4333-8444-555555555555";
 const signIn = (name: string) => writeAccountToken(name, TOKEN);
 
 let dir: IsolatedCodecastDir;
