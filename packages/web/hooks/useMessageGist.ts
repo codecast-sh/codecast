@@ -1,6 +1,6 @@
 import { useConvex } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { gistFallback, needsGist } from "@codecast/shared/contracts/messageGist";
+import { GIST_VERSION, gistFallback, needsGist } from "@codecast/shared/contracts/messageGist";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { serverMessageId } from "../lib/pendingBanner";
 import { useWatchEffect } from "./useWatchEffect";
@@ -27,7 +27,7 @@ function flush() {
       client
         .action((api as any).messageGists.forMessages, { conversation_id, message_ids: all.slice(i, i + BATCH) })
         .then((rows: Array<{ message_id: string; gist: string }>) => {
-          if (rows.length) useInboxStore.getState().syncTable("messageGists", rows.map((r) => ({ _id: r.message_id, conversation_id, gist: r.gist, _cachedAt: Date.now() })));
+          if (rows.length) useInboxStore.getState().syncTable("messageGists", rows.map((r) => ({ _id: r.message_id, conversation_id, gist: r.gist, version: GIST_VERSION, _cachedAt: Date.now() })));
         })
         // The row keeps its first sentence.
         .catch((error: unknown) => console.warn("[messageGists] not written", error));
@@ -53,7 +53,10 @@ function ask(client: Client, conversationId: string, messageId: string) {
 export function useMessageGist(body: string, rowId?: string, conversationId?: string): string {
   const messageId = rowId && serverMessageId(rowId);
   const client = useConvex() as Client | undefined;
-  const gist = useInboxStore((s) => (messageId ? ((s as any).messageGists?.[messageId]?.gist as string | undefined) : undefined));
+  const gist = useInboxStore((s) => {
+    const kept = messageId ? (s as any).messageGists?.[messageId] : undefined;
+    return kept?.version === GIST_VERSION ? (kept.gist as string) : undefined;
+  });
   const wanted = !gist && !!client && isConvexId(messageId ?? "") && isConvexId(conversationId ?? "") && needsGist(body);
   useWatchEffect(() => {
     if (!wanted) return;
