@@ -1498,6 +1498,11 @@ export async function performSetDeviceSnippet(ctx: any, userId: Id<"users">, dev
 }
 
 async function applyDeviceSnippet(ctx: any, userId: Id<"users">, device: any, change: DeviceSnippetChange) {
+  // The server's own switch: the machine has no part in it, so it gets no command and `settings` stays the daemon's.
+  if (change.snippet === "app_push") {
+    await ctx.runMutation(internal.lib.hostPushAccess.setAppPush, { user_id: userId, device_id: device.device_id, enabled: change.enabled });
+    return {};
+  }
   // Machine settings ride the same command (the daemon handles them in
   // apply_snippet): codecast's hooks, automatic update, the session trailer.
   const mode = stableModeOf(change);
