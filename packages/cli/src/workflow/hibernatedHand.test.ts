@@ -262,6 +262,16 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
       expect(reads).toBe(8 + times);
     }, 30000);
 
+    // The restart also syncs what the turn wrote after its pin, so the transcript grows with no turn begun.
+    test("stays on the pin when the rest of the turn that pinned is synced with the misread", async () => {
+      rowAt = (n) => ({ message_count: n < 6 ? 90 : 92, ...(n < 3 ? working : n < 6 ? parked : n < 6 + times ? misread : n < 8 + times ? parked : answered) });
+      pinAt = (n) => n < 8 + times ? pin : merged;
+      tailAt = () => pinningTurn;
+      expect(await run()).toBe("completed");
+      expect([reached("merged"), reached("stopped")]).toEqual([true, false]);
+      expect(reads).toBe(8 + times);
+    }, 30000);
+
     test("stays on it under a runner started again, which has not seen the wait", async () => {
       rowAt = (n) => ({ message_count: 90, ...(n <= 1 + times ? misread : n < 4 + times ? parked : answered) });
       pinAt = (n) => n < 4 + times ? pin : merged;
@@ -279,6 +289,16 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     rowAt = (n) => ({ message_count: 90, ...(n < 6 ? misread : answered) });
     pinAt = (n) => n < 6 ? pin : merged;
     tailAt = (n) => n < 4 ? null : pinningTurn;
+    expect(await resume()).toBe("completed");
+    expect(reached("merged")).toBe(true);
+  }, 30000);
+
+  // The harness writes rows of its own after a turn (its figures, a recap): no turn began.
+  test("a system row long after the pin ends nothing", async () => {
+    minutesAt = () => 0;
+    rowAt = (n) => ({ message_count: 90, ...(n < 6 ? misread : answered) });
+    pinAt = (n) => n < 6 ? pin : merged;
+    tailAt = () => [...pinningTurn, { role: "system", content: "Recap", timestamp: after(1800) }];
     expect(await resume()).toBe("completed");
     expect(reached("merged")).toBe(true);
   }, 30000);
@@ -320,16 +340,27 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
       expect([reached("stopped"), reads]).toEqual([true, NEWS + 1]);
     }, 30000);
 
-    test("when it ended a further turn without pinning again", async () => {
+    // Everything a further turn can begin with, as the transcript shows it.
+    const closing = { role: "assistant", content: "Landed.", timestamp: after(3660) };
+    const furtherTurns: Array<[string, Array<Record<string, unknown>>]> = [
+      ["a background task's notice", [{ role: "user", content: "<task-notification><status>completed</status></task-notification>", timestamp: after(3600) }, closing]],
+      ["a monitor's event", [{ role: "user", content: "<task-notification><event>merged</event></task-notification>", timestamp: after(3600) }, closing]],
+      ["a trigger", [{ role: "user", content: "<scheduled-task title=\"Check\">look</scheduled-task>", timestamp: after(3600) }, closing]],
+      ["a wake of the harness's own", [{ role: "system", content: "look again", timestamp: after(3600) }, closing]],
+      ["a prompt the transcript leaves out", [closing]],
+    ];
+
+    test.each(furtherTurns)("when it ended a further turn without pinning again, begun by %s", async (_by, turn) => {
       waitThen({ message_count: 96, agent_status: "done" });
+      tailAt = () => [...pinningTurn, ...turn];
       await run();
       expect([reached("stopped"), reads]).toEqual([true, NEWS]);
     }, 30000);
 
-    test("under a runner started again, when a turn began after the pin", async () => {
+    test.each(furtherTurns)("under a runner started again, when a turn began after the pin by %s", async (_by, turn) => {
       rowAt = () => ({ message_count: 96, ...misread });
       pinAt = () => pin;
-      tailAt = () => [...pinningTurn, { role: "user", content: "<task-notification>", timestamp: after(3600) }, { role: "assistant", content: "Landed.", timestamp: after(3660) }];
+      tailAt = () => [...pinningTurn, ...turn];
       await resume();
       // One read finds the hand, the next settles it.
       expect([reached("stopped"), reads]).toEqual([true, 2]);
