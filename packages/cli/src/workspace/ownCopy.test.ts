@@ -6,8 +6,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
+import { pollUntil } from "../test-helpers/pollUntil";
 import { listKept } from "../worktreeArchive";
-import { KEPT_COPY_REF_PREFIX, markOwnCopy, noteOwnCommits, removeOwnCopy } from "./ownCopy";
+import { KEPT_COPY_REF_PREFIX, markOwnCopy, mayPassOver, noteOwnCommits, removeOwnCopy } from "./ownCopy";
 
 const LINUX_B = "39fb0c61ff273cac";
 const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -213,7 +214,7 @@ describe("a run's own copy stays", () => {
 
 describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => {
   // Which services a machine runs differs, so all that cannot be read are passed over here, except in the last test.
-  const act = (c: Copy, passedOver = (_: string) => true) => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B, passedOver });
+  const act = (c: Copy, passOver = (_: { name: string }) => true) => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B, passOver });
   for (const how of ["its folder", "an open file", "a loaded file"]) {
     test(how, async () => {
       const c = setup();
@@ -229,15 +230,54 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
     }, 30_000);
   }
 
+  test("a process that ended and waits for its parent does not", async () => {
+    const c = setup();
+    const ended = path.join(root, "own-copy-ended");
+    fs.symlinkSync(fs.realpathSync(Bun.which("sleep")!), ended);
+    const p = spawn("bash", ["-c", '"$1" 0 & echo $!; exec sleep 60 > /dev/null', "bash", ended], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] });
+    const pid = await new Promise<string>((done) => p.stdout!.once("data", (d) => done(String(d).trim())));
+    try {
+      await pollUntil(() => / Z /.test(fs.readFileSync(`/proc/${pid}/stat`, "utf-8")), "the process to end");
+      const asked: string[] = [];
+      expect(act(c, ({ name }) => { asked.push(name); return true; })).toMatchObject({ removed: true });
+      expect(asked).not.toContain("own-copy-ended");
+      expect(fs.existsSync(`/proc/${pid}`)).toBe(true);
+    } finally { p.kill(); }
+  }, 30_000);
+
   test("a process that cannot be read and is not on the list", () => {
     const c = setup();
     let hidden = false;
     try { fs.readlinkSync("/proc/1/cwd"); } catch { hidden = true; }
     const asked: string[] = [];
-    const none = () => act(c, (name) => { asked.push(name); return false; });
+    const none = () => act(c, ({ name }) => { asked.push(name); return false; });
     // Everything is this user's to read in a bare container and for root; then there is nothing to keep it for.
-    if (hidden) expectStays(c, /^process \d+ \(.+\) cannot be read$/, none);
+    if (hidden) expectStays(c, /^process \d+ \(.+\) cannot be read and is not on the list of system services$/, none);
     else expect(none()).toMatchObject({ removed: true });
     expect(asked.length > 0).toBe(hidden);
+  });
+});
+
+describe("a process whose open files are hidden", () => {
+  const may = (p: { name: string; parent?: string; uid?: number | null; cgroup?: string | null }) =>
+    mayPassOver({ parent: "1", uid: 0, cgroup: "0::/system.slice/x.service\n", ...p }, 1000, new Set(["cron", "systemd"]), new Set(["sshd"]));
+  test("a listed service in its place is passed over, and so is a kernel thread", () => {
+    expect(may({ name: "cron" })).toBe(true);
+    expect(may({ name: "systemd", cgroup: "0::/init.scope\n" })).toBe(true);
+    expect(may({ name: "systemd", uid: 1000, cgroup: "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n" })).toBe(true);
+    expect(may({ name: "cron", cgroup: null })).toBe(true);
+    expect(may({ name: "kworker/0:1", parent: "2", cgroup: "0::/\n" })).toBe(true);
+  });
+  test("a foreign name keeps the copy, wherever it runs", () => {
+    for (const name of ["git", "cat", "kthreadd", "cron "]) expect(may({ name })).toBe(false);
+  });
+  test("a listed name in the wrong place keeps the copy", () => {
+    for (const cgroup of ["0::/user.slice/user-1000.slice/session-4.scope\n", "0::/user.slice/user-1001.slice/user@1001.service/x\n", "0::/docker/ab\n", "0::/system.slicex/a\n", "0::/\n", ""]) expect(may({ name: "cron", cgroup })).toBe(false);
+  });
+  test("this user's own sshd goes by name; another user's does not", () => {
+    const cgroup = "0::/user.slice/user-1000.slice/session-4.scope\n";
+    expect(may({ name: "sshd", uid: 1000, cgroup })).toBe(true);
+    expect(may({ name: "sshd", uid: 1001, cgroup })).toBe(false);
+    expect(may({ name: "sshd", uid: null, cgroup })).toBe(false);
   });
 });

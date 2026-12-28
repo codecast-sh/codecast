@@ -397,7 +397,7 @@ describe("Local CI station: the change on top of the newest main", () => {
     };
     // This machine's services are not Linux B's, so the copy main has here passes over every process it cannot read.
     const text = fs.readFileSync(path.join(import.meta.dir, "../workspace/ownCopy.ts"), "utf-8");
-    const rule = text.replace("PASSED_OVER.has(name)", "true");
+    const rule = text.replace("mayPassOver(p, os.userInfo().uid)", "true");
     expect(rule).not.toBe(text);
     onMain({ "packages/cli/src/workspace/ownCopy.ts": rule, ".codecast/workspace.toml": "[setup]\n" }, "the rule");
     const home = path.join(root, "home");

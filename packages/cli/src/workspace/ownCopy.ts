@@ -10,7 +10,8 @@
  *   - each commit the copy ever stood on is on GitHub, asked now, or is one the run may stand on besides: a commit of
  *     the run's own branch in this repository, or one the run made in the copy and wrote into the marker
  *   - its last commit has a name of its own, refs/codecast/kept/<run>-<copy>-<commit>, which nothing removes
- *   - no process has anything open in it. A system service whose files only root may see is passed over by name
+ *   - no process has anything open in it. A system service whose files only root may see is passed over by
+ *     its name and the place it runs in (mayPassOver)
  *
  * Then a plain `git worktree remove`, and the local branch the run made for the copy when it is still at that commit.
  *
@@ -28,8 +29,14 @@ import * as path from "node:path";
 /** Where a run may do this, by device id. A machine that is not named here keeps every copy. */
 const MACHINES = ["39fb0c61ff273cac"];
 export const KEPT_COPY_REF_PREFIX = "refs/codecast/kept/";
-/** System services whose open files this user may not read, as Linux B runs them. None of them works in a repository. */
-const PASSED_OVER = new Set<string>([]);
+/** System services whose open files this user may not read, as Linux B runs them, by the 15 letters the kernel keeps. */
+const SERVICES = new Set([
+  "(sd-pam)", "ModemManager", "acpid", "agetty", "amazon-ssm-agen", "chronyd", "cron", "dbus-daemon", "fwupd", "irqbalance", "multipathd",
+  "networkd-dispat", "polkitd", "postgres", "rsyslogd", "snapd", "sshd", "systemd", "systemd-journal", "systemd-logind", "systemd-network",
+  "systemd-resolve", "systemd-udevd", "udisksd", "unattended-upgr",
+]);
+/** Processes of this user that hide theirs as well, wherever they run. */
+const OWN_BY_NAME = new Set(["gpg-agent", "sshd"]);
 const GITHUB = /^(https:\/\/|ssh:\/\/git@|git@)github\.com[:/]/;
 const SHA = /^[0-9a-f]{40}$/;
 /** The folders and files a package install or a build leaves; git ignores them all. */
@@ -170,11 +177,26 @@ function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string
 const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
 const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes(code(err) ?? "");
 
+export interface HiddenProcess { name: string; parent: string; uid: number | null; /** /proc/<pid>/cgroup, or null where it cannot be read. */ cgroup: string | null }
+
+/**
+ * Whether a process that hides its open files may be passed over: a kernel thread, or one that carries a listed name and
+ * runs where such a service does. A foreign process with a listed name runs in a login session or a container instead.
+ */
+export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> = SERVICES, own: Set<string> = OWN_BY_NAME): boolean {
+  if (p.parent === "2" || (p.name === "kthreadd" && p.parent === "0")) return true;
+  if (p.uid === me && own.has(p.name)) return true;
+  if (!services.has(p.name)) return false;
+  if (p.cgroup === null) return true;
+  const at = lines(p.cgroup).find((l) => l.startsWith("0::"))?.slice(3) ?? "";
+  return at === "/init.scope" || at.startsWith("/system.slice/") || at.startsWith(`/user.slice/user-${me}.slice/user@${me}.service/`);
+}
+
 /**
  * No process has its folder, program, an open file or a loaded file in the copy. Read as this user, never through sudo:
- * a process that hides these is passed over only by name, and any other keeps the copy.
+ * a process that hides these is passed over only by mayPassOver; any other keeps the copy, and its name is told.
  */
-function requireNothingOpen(tree: string, passedOver: (name: string) => boolean): void {
+function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolean): void {
   const inside = (at: string) => at === tree || at.startsWith(`${tree}/`) || at === `${tree} (deleted)`;
   const pids = fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d));
   if (!pids.includes(String(process.pid))) stays("the processes of this machine cannot be read");
@@ -194,9 +216,15 @@ function requireNothingOpen(tree: string, passedOver: (name: string) => boolean)
     // Everybody may read this file: "pid (name) state parent ...". Kernel threads are children of process 2.
     const stat = read(() => fs.readFileSync(`${at}/stat`, "utf-8"));
     if (stat === null) continue;
+    const [state, parent, ...more] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    // One that ended and waits for its parent hides its files as well, and has none. The count is of its threads, which
+    // can outlive the first one.
+    if (state === "Z" && Number(more[15]) <= 1) continue;
     const name = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
-    const parent = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
-    if (pid !== "2" && parent !== "2" && !passedOver(name)) stays(`process ${pid} (${name}) cannot be read`);
+    const uid = /^Uid:\s+(\d+)/m.exec(read(() => fs.readFileSync(`${at}/status`, "utf-8")) ?? "")?.[1];
+    const p = { name, parent, uid: uid ? Number(uid) : null, cgroup: read(() => fs.readFileSync(`${at}/cgroup`, "utf-8")) };
+    // One that ended while it was read has nothing open.
+    if (!passOver(p) && fs.existsSync(at)) stays(`process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`);
   }
 }
 
@@ -212,7 +240,7 @@ function keepLastCommit(marker: CopyMarker, head: string): string {
 export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string };
 
 /** Removes the copy `record` marks, for the run that made it. See the top of this file for when it stays. */
-export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; nothingOpen?: (tree: string) => void; passedOver?: (name: string) => boolean } = {}): OwnCopyResult {
+export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; nothingOpen?: (tree: string) => void; passOver?: (p: HiddenProcess) => boolean } = {}): OwnCopyResult {
   try {
     const machine = (deps.machine ?? thisMachine)();
     if (!machine || !MACHINES.includes(machine)) stays("a run removes no copy on this machine");
@@ -231,7 +259,7 @@ export function removeOwnCopy(record: string, runId: string, deps: { machine?: (
     const logs = requireNothingWritten(tree);
     if (line(tree, "rev-parse", "--verify", "HEAD^{commit}") !== head) stays("its commit changed meanwhile");
     if (deps.nothingOpen) deps.nothingOpen(tree);
-    else requireNothingOpen(tree, deps.passedOver ?? ((name) => PASSED_OVER.has(name)));
+    else requireNothingOpen(tree, deps.passOver ?? ((p) => mayPassOver(p, os.userInfo().uid)));
 
     // The logs, and cast's record of the workspace, which would make the next copy of this name read as somebody else's.
     const beside = `${record}.${new Date().toISOString().replace(/[:.]/g, "-")}`;
