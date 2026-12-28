@@ -31,10 +31,13 @@ type LoginFlowState = {
 // server already kicked off, rejected says why and brings the button back.
 export function SignInCta({
   device,
+  signInAs,
   authSessionIds,
   disabled,
 }: {
   device: { device_id: string; label?: string; active_email?: string; login_flow?: LoginFlowState };
+  /** The saved login to sign the machine in as, when not the one it names. */
+  signInAs?: string;
   authSessionIds: string[];
   disabled: boolean;
 }) {
@@ -65,20 +68,20 @@ export function SignInCta({
   const rejectedRecent =
     flow?.status === "rejected" && !!flow.finished_at && now - flow.finished_at < 10 * 60 * 1000;
 
-  // The button always launches a sign-in for the machine's CURRENT login
-  // (requestLoginFlow stamps active_email at click time), so it is labeled
-  // with the live active_email — an account switch under the banner, or a
+  // The button launches a sign-in for `signInAs`, else for the machine's
+  // CURRENT login (requestLoginFlow stamps active_email at click time), so it
+  // is labeled with that or the live active_email — an account switch under the banner, or a
   // cc_login_flow row left over from an earlier incident, must not pin the
   // old address. flow.email only labels the flow it belongs to: the pending
   // spinner and the confirmed panel.
-  const email = device.active_email ?? flow?.email;
+  const email = signInAs ?? device.active_email ?? flow?.email;
   const who = email ?? "your Claude account";
   const flowWho = flow?.email ?? who;
 
   const handleClick = async (force = false) => {
     setLaunching(true);
     try {
-      await requestLogin({ device_id: device.device_id, ...(force ? { force: true } : {}) });
+      await requestLogin({ device_id: device.device_id, ...(signInAs ? { email: signInAs } : {}), ...(force ? { force: true } : {}) });
       // The device row's pending stamp echoes back through listAccountProfiles;
       // keep the local flag briefly so the button can't double-fire meanwhile.
       setTimeout(() => setLaunching(false), 5_000);
