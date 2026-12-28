@@ -1,4 +1,5 @@
-import { Suspense, lazy } from "react";
+import { Suspense } from "react";
+import { lazy } from "../../lib/lazyNamed";
 import { useHuddleStartRequest } from "../../lib/calls/huddleStart";
 
 // The dialog's code (the preview, the device pickers, the call manager behind

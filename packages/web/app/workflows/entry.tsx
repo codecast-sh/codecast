@@ -1,5 +1,5 @@
 // /routines: the workflows page.
-import { lazy } from "react";
+import { lazy } from "../../lib/lazyNamed";
 
 const WorkflowsPage = lazy(() => import("./page"));
 

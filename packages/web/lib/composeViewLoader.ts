@@ -8,8 +8,7 @@
 // only for an open that beats the idle warm-up in boot.tsx, and once it has
 // rendered it stays: swapping the element type under an open composer would
 // remount it and drop the draft.
-import { lazy } from "react";
-import { namedExport } from "./lazyNamed";
+import { lazy, namedExport } from "./lazyNamed";
 import type { ComposeView as ComposeViewType } from "../components/ComposeView";
 
 let loaded: typeof ComposeViewType | null = null;

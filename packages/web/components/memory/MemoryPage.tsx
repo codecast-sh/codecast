@@ -2,7 +2,8 @@
 // links, the MEMORY.md index against its load budget, a table, a health check,
 // and an editor. Read and written through the local daemon (memoryStore).
 
-import { lazy, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy } from "../../lib/lazyNamed";
 import { useConvex } from "convex/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Brain, Plus, Search } from "lucide-react";

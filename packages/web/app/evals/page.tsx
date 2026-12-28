@@ -6,10 +6,9 @@
 // is the area's mount root: it imports the shared stylesheet, its tokens and
 // codecast's own rules once.
 
-import { lazy } from "react";
 import { usePathname } from "next/navigation";
 import { EvalsApp, type EvalsPage, type EvalsPages } from "@platform/evals/react";
-import { namedExport } from "../../lib/lazyNamed";
+import { lazy, namedExport } from "../../lib/lazyNamed";
 import { AuthGuard } from "../../components/AuthGuard";
 import { CodecastEvalsProvider } from "../../components/evals/host";
 import "@platform/evals/react/tokens.css";

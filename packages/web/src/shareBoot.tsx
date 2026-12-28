@@ -1,8 +1,9 @@
-import React, { lazy, Suspense } from "react";
+import React, { Suspense } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router";
 import { ConvexProvider, ConvexReactClient } from "convex/react";
 import { CONVEX_URL } from "../lib/convexUrl";
+import { lazy } from "../lib/lazyNamed";
 import { recoveringWebSocket } from "@codecast/shared/network";
 import SharedMessage from "../app/share/message/[token]/page";
 import SharedDoc from "../app/share/doc/[token]/page";

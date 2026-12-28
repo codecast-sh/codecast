@@ -1,22 +1,28 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import { lazy as reactLazy, type ComponentType, type LazyExoticComponent } from "react";
 
-// React.lazy for a component a module exports by name, the one way packages/web
-// picks a named export lazily. Every React.lazy that does more than
-// `lazy(() => import("./x"))` goes through this file (lazyNamed, namedExport or
-// loadedModule); lib/__tests__/lazyNamed.guard.test.ts fails on one that doesn't.
+// The lazy components of packages/web. Every one is made here, by `lazy` for a
+// module's default export or `lazyNamed` for a named one;
+// lib/__tests__/lazyNamed.guard.test.ts fails on a file that takes React's own.
 //
-// A raw mapping reads `m.X` off whatever the import resolved to. When a stale
-// chunk fails to preload, installStaleChunkReload (lib/chunkReloadGuard.ts)
-// starts a reload and cancels `vite:preloadError`, and Vite then RESOLVES the
-// import with undefined. The raw mapping threw "Cannot read properties of
-// undefined (reading 'SettingsModal')" from DashboardLayout (ct-91263), a
-// TypeError the error boundary cannot tell from a code bug. Here an undefined
-// module stays suspended instead: the page is already leaving.
+// When a stale chunk fails to preload, installStaleChunkReload
+// (lib/chunkReloadGuard.ts) starts a reload and cancels `vite:preloadError`,
+// and Vite then RESOLVES the import with undefined. React's own lazy reads
+// `.default` off that, and a raw mapping reads `m.X`: "Cannot read properties
+// of undefined (reading 'default')" (ct-120849, ct-91263), a TypeError the
+// error boundary cannot tell from a code bug, so the person saw a crash card
+// until the reload came. Here an undefined module stays suspended instead: the
+// page is already leaving.
+export function lazy<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): LazyExoticComponent<T> {
+  return reactLazy(() => loadedModule(load));
+}
+
+// `lazy` for a component a module exports by name. A loader that does more than
+// import a module reads it through namedExport or loadedModule below.
 export function lazyNamed<K extends string, M extends Record<K, ComponentType<any>>>(
   load: () => Promise<M>,
   name: K,
 ): LazyExoticComponent<M[K]> {
-  return lazy(namedExportLoader(load, name));
+  return reactLazy(namedExportLoader(load, name));
 }
 
 // The factory lazyNamed hands React.lazy, exported so a test can drive it

@@ -4,10 +4,10 @@
 // lazy entry of its own instead, which put its 192 KiB name map in the boot
 // graph (the sidebar's mod sections) and split each icon the app imports
 // statically into a file of its own: 150 extra requests on every boot.
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import type { LucideIcon, LucideProps } from "lucide-react";
 import { modIconExportName } from "../../lib/mods/iconName";
-import { loadedModule } from "../../lib/lazyNamed";
+import { lazy, loadedModule } from "../../lib/lazyNamed";
 
 type ModIconProps = LucideProps & { name: string };
 
