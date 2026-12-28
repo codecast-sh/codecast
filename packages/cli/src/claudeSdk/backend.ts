@@ -41,6 +41,9 @@ export function resumeLeavesSdkFolder(bindingCwd: string | undefined, projectPat
 /** The longest a machine waits between tries at a session that keeps failing to start, so one whose cause was fixed is soon back. */
 export const START_PAUSE_MAX_MS = 10 * 60_000;
 
+/** Shift+Tab's cycle in Claude Code. */
+const PERMISSION_MODE_CYCLE = ["default", "acceptEdits", "plan", "bypassPermissions", "auto"];
+
 /** Who chose a session's Claude account: a person (`--account`) or the machine. */
 export type AccountPinBy = "person" | "machine";
 
@@ -604,6 +607,19 @@ export class ClaudeSdkBackend {
   async setPermissionMode(conversationId: string, mode: string): Promise<boolean> {
     const l = this.live.get(conversationId);
     return !!l && !l.client.gone && (await l.client.setPermissionMode(mode)).ok;
+  }
+
+  /** Shift+Tab: the next mode in Claude Code's order that this session takes.
+   *  Claude refuses auto where the account or model lacks it, and bypass where
+   *  the launch did not allow it, so a refused mode is stepped over. Null when
+   *  no host runs it or none was taken. */
+  async stepPermissionMode(conversationId: string): Promise<string | null> {
+    const at = PERMISSION_MODE_CYCLE.indexOf(this.permissionModeFor(conversationId) ?? "default");
+    for (let step = 1; step < PERMISSION_MODE_CYCLE.length; step++) {
+      const mode = PERMISSION_MODE_CYCLE[(at + step) % PERMISSION_MODE_CYCLE.length]!;
+      if (await this.setPermissionMode(conversationId, mode)) return mode;
+    }
+    return null;
   }
 
   /** Interrupt the running turn and wait for it to drain. False when nothing ran here. */
