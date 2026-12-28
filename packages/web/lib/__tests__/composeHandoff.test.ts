@@ -132,6 +132,23 @@ test("an uploaded picture crosses with its bytes, so the other window paints it 
   expect(uploadedImageSrc("kg2")).toStartWith("blob:");
 });
 
+test("the agent's own copy of a sent picture paints from the bytes that were sent", async () => {
+  const { clientId } = await popupSends();
+  const sent = uploadedImageSrc("kg1");
+  expect(sent).toStartWith("blob:");
+  const echo = (images: any[]) => st().setMessages(REAL_ID, [{ _id: "m1", role: "user", content: TEXT, timestamp: Date.now(), client_id: clientId, images }] as any, { initialized: true } as any);
+  echo([{ media_type: "image/jpeg", storage_id: "kg-agent" }]);
+  expect(st().pendingMessages[REAL_ID] ?? []).toEqual([]);
+  expect(uploadedImageSrc("kg-agent")).toBe(sent);
+});
+
+test("an echo that lost a picture is not paired by place", async () => {
+  const { clientId } = await popupSends();
+  st().resolvePendingUploads(REAL_ID, clientId, [{ media_type: "image/png", storage_id: "kg1" }, { media_type: "image/png", storage_id: "kg-other" }] as any);
+  st().setMessages(REAL_ID, [{ _id: "m1", role: "user", content: TEXT, timestamp: Date.now(), client_id: clientId, images: [{ media_type: "image/jpeg", storage_id: "kg-one-of-two" }] }] as any, { initialized: true } as any);
+  expect(uploadedImageSrc("kg-one-of-two")).toBeUndefined();
+});
+
 test("Retry on a handed-over message that failed sends it from this window", async () => {
   const { stubId, clientId, steps } = await popupSends();
   emptyWindow();

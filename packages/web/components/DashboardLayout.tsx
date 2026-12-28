@@ -95,6 +95,7 @@ import { newConversationAgentType } from "../lib/defaultAgent";
 import { ConnectToast } from "./simple/ConnectToast";
 import { pathOnMyMachines, savedDefaultProject } from "../lib/machinePicker";
 import { liveMachineRoster } from "../hooks/useSyncDevices";
+import { SessionDoneHost } from "./inbox/SessionActions";
 import { useShortcutAction, useShortcutContext, useGlobalShortcutActions, useShortcuts } from "../shortcuts";
 import { useFollowMode } from "../hooks/useFollowMode";
 import { usePrefetch } from "../hooks/usePrefetch";
@@ -180,9 +181,9 @@ const noop = () => {};
 // The session list, wherever the shell draws it (the rail, the right peek,
 // the phone drawer). It reads its own highlight pointers, so a session switch
 // re-renders the list, not the shell around it.
-const SessionRailList = memo(function SessionRailList({ pathname, onSessionSelect }: { pathname: string | null; onSessionSelect: (id: string) => void }) {
+const SessionRailList = memo(function SessionRailList({ pathname, onSessionSelect, collapsed }: { collapsed?: boolean; pathname: string | null; onSessionSelect: (id: string) => void }) {
   const activeSessionId = useInboxStore((st) => sessionListActiveIdOf(st, pathname));
-  return <SessionListPanel onSessionSelect={onSessionSelect} activeSessionId={activeSessionId} />;
+  return <SessionListPanel collapsed={collapsed} onSessionSelect={onSessionSelect} activeSessionId={activeSessionId} />;
 });
 
 // The shell's prop-less chrome, grouped into memo leaves: each part reads the
@@ -404,6 +405,7 @@ export function DashboardLayout(props: DashboardLayoutProps) {
   return (
     <DashboardNestCtx.Provider value={true}>
       <DashboardLayoutInner {...props} />
+      <SessionDoneHost />
       <UndoTimelineHost />
     </DashboardNestCtx.Provider>
   );
@@ -1335,7 +1337,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
             {!isMobile && (
               <ErrorBoundary name="SessionList" level="panel">
                 <div className="w-full h-full border-l border-sol-border/30">
-                  <SessionRailList pathname={pathname ?? null} onSessionSelect={sessionListOnSelect} />
+                  <SessionRailList collapsed={!showSessionList} pathname={pathname ?? null} onSessionSelect={sessionListOnSelect} />
                 </div>
               </ErrorBoundary>
             )}
