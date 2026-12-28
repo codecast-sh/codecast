@@ -189,28 +189,28 @@ describe("releaseSessionWorktree", () => {
 });
 
 describe("fetching origin", () => {
-  test("one fetch per repo covers a burst of releases", async () => {
+  test("one question per repo covers a burst of releases", async () => {
     const { origin, repo } = makeRepo();
     const wt = addWorktree(repo, "burst");
     commit(wt, "work", { "feature.txt": "work\n" });
     expect(await probeWorktree(wt, { repoKey: repo })).toMatchObject({ aheadOfOrigin: 1, contentInBase: false });
 
     commit(origin, "merge the branch", { "feature.txt": "work\n" });
-    // The next worktree of the same repo reuses that fetch, so it still reads
-    // the origin refs from before the merge.
+    // The next worktree of the same repo reuses that answer, so it still reads
+    // origin from before the merge.
     expect(await probeWorktree(wt, { repoKey: repo })).toMatchObject({ aheadOfOrigin: 1, contentInBase: false });
     // A different repo is a different remote to refresh, and it sees the merge.
     expect(await probeWorktree(wt, { repoKey: `${repo}-other` })).toMatchObject({ contentInBase: true });
   }, 30_000);
 
-  test("a failed fetch answers from the origin refs already on disk", async () => {
+  test("an origin that does not answer keeps the worktree, whatever the refs on disk say", async () => {
     const { origin, repo } = makeRepo();
     const wt = addWorktree(repo, "offline");
     sh(repo, "git", ["remote", "set-url", "origin", path.join(path.dirname(origin), "gone")]);
 
-    expect(await probeWorktree(wt)).toEqual({ dirty: false, aheadOfOrigin: 0, contentInBase: true });
-    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
-    expect(fs.existsSync(wt)).toBe(false);
+    expect(await probeWorktree(wt)).toEqual({ dirty: false, aheadOfOrigin: null, contentInBase: false });
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "cannot tell whether its commits are on origin" });
+    expect(fs.existsSync(wt)).toBe(true);
   }, 30_000);
 });
 

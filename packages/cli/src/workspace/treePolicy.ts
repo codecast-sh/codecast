@@ -102,11 +102,16 @@ export const realSpelling = (p: string): string => spellings(p).at(-1)!;
  * caller writes only files of `target` itself, so a held tree standing inside it does not count.
  */
 export function heldReason(target: string, ownFiles = false): string | null {
+  return heldAmong([target], ownFiles);
+}
+
+/** heldReason for the first of `targets` the list covers, the list read once. */
+export function heldAmong(targets: readonly string[], ownFiles = false): string | null {
   const policy = readTreePolicy();
   if ("unreadable" in policy) return `this host's never-touch list cannot be read (${treePolicyFile()}: ${policy.unreadable})`;
   if (policy.hold.host) return `on this host's never-touch list: ${policy.hold.host}`;
   if (!policy.hold.paths.length) return null;
-  const at = spellings(target);
+  const at = targets.flatMap(spellings);
   const hit = policy.hold.paths.find((h) => spellings(h.path).some((held) => at.some((t) => within(t, held) || (!ownFiles && within(held, t)))));
   return hit ? `on this host's never-touch list${hit.reason ? `: ${hit.reason}` : ""}` : null;
 }
