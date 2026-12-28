@@ -90,8 +90,9 @@ export function compileIsolationArgs(argv: string[]): string[] {
  * utf-8-validate, and the bundled lookup for them starts from the folder the binary was built in, listing every folder
  * on the way on each start: minutes on a Mac whose temp folder is full. A compiled cast needs neither, and ws skips the
  * lookup when these are set, so they are compiled in as constants. Not set in the environment, which every process
- * cast starts would inherit. In the node dist ws stays external (EXTERNAL_WS) and reads its own process.env, so they
- * change nothing there.
+ * cast starts would inherit. They also remove convex's own copy of the lookup from the node dist, since convex ships
+ * ws inside its dist where EXTERNAL_WS does not reach; only the cast's own `ws` import, which stays external, is
+ * untouched.
  */
 export const WS_NATIVE_DEFINES = ["--define", 'process.env.WS_NO_BUFFER_UTIL="1"', "--define", 'process.env.WS_NO_UTF_8_VALIDATE="1"'];
 
