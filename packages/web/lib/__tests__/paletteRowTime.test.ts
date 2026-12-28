@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
 import { paletteSessionPool } from "../paletteRecents";
-import { sessionActivityAt } from "../sessionActivityAt";
+import { rowActivityAt } from "../rowActivityAt";
 
 // eg-7115, eg-6346: a session without a valid `updated_at` threw "Invalid time
 // value" while Cmd+K drew it, and the whole palette failed to open.
@@ -80,5 +80,5 @@ describe("a session just made a favorite", () => {
 });
 
 it("a row no source has a time for says so", () => {
-  for (const updated_at of [undefined, null, Number.NaN, 0, Infinity]) expect(sessionActivityAt({ updated_at } as never)).toBeUndefined();
+  for (const updated_at of [undefined, null, Number.NaN, 0, Infinity]) expect(rowActivityAt({ updated_at } as never)).toBeUndefined();
 });
