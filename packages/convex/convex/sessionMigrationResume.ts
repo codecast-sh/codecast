@@ -25,7 +25,7 @@ export async function performResumeWithoutSource(
   await clearFence(ctx, row);
   let moved: Awaited<ReturnType<typeof performReassignToDevice>>;
   try {
-    moved = await performReassignToDevice(ctx, userId, { conversation_id: row.conversation_id, device_id: row.to_device_id, allow_cross_user: false });
+    moved = await performReassignToDevice(ctx, userId, { conversation_id: row.conversation_id, device_id: row.to_device_id, allow_cross_user: false, migration_begun: true });
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }

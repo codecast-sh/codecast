@@ -1,5 +1,7 @@
 import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
+import { clearHasPendingIfQuiet } from "./lib/queueWait";
+export { clearHasPendingIfQuiet };
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
@@ -1743,37 +1745,6 @@ export const continueKillCancellation = internalMutation({
     return { cancelled };
   },
 });
-
-// Clear a conversation's has_pending_messages flag once nothing is still in flight — no
-// `pending` and no `injected` message remains. Every terminal transition (delivered, cancelled)
-// funnels through here so the flag, and therefore the inbox "Working" bucket, can never drift
-// from the actual message state.
-export async function clearHasPendingIfQuiet(
-  ctx: { db: any },
-  conversationId: Id<"conversations">
-): Promise<void> {
-  const remainingPending = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", conversationId).eq("status", "pending")
-    )
-    .first();
-  if (remainingPending) return;
-  const remainingInjected = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", conversationId).eq("status", "injected")
-    )
-    .first();
-  if (!remainingInjected) {
-    // Legacy cleanup can encounter a pending row whose conversation was
-    // already removed. The terminal message transition is still valid; there
-    // is simply no denormalized conversation flag left to clear.
-    const conversation = await ctx.db.get(conversationId);
-    if (!conversation) return;
-    await ctx.db.patch(conversationId, { has_pending_messages: false });
-  }
-}
 
 // Mark a single pending message delivered (terminal) and clear the conversation's
 // has_pending_messages flag when nothing else is in flight. Shared by the echo
