@@ -25,6 +25,7 @@ export function sessionLimitUntil(content: string | null | undefined, bannerTs: 
   if (!content || !/you['’]ve hit your (?:5-hour|session) limit\b/i.test(content)) return undefined;
   const m = content.match(/resets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
   if (!m) return undefined;
+  if (Number(m[1]) < 1 || Number(m[1]) > 12 || Number(m[2] ?? "0") > 59) return undefined;
   const hour = (Number(m[1]) % 12) + (m[3].toLowerCase() === "pm" ? 12 : 0);
   // The zone's own date can be a day either side of the UTC one.
   const day = new Date(bannerTs);
@@ -65,7 +66,8 @@ type Mark = Pick<Doc<"account_shares">, "limit_until" | "limit_seen_at">;
 export function withLimitMark<U extends CcUsage | null | undefined>(usage: U, mark: Mark | null | undefined, now: number): U | CcUsage {
   const { limit_until: until, limit_seen_at: seen } = mark ?? {};
   if (!until || !seen || until <= now || (usage?.fetched_at ?? 0) > seen) return usage;
-  return { ...usage, fetched_at: seen, session: { percent: 100, resets_at: until } };
+  // Extra credits that still read as available did not stop the refusal.
+  return { ...usage, fetched_at: seen, session: { percent: 100, resets_at: until }, extra: undefined };
 }
 
 /** Marks the accounts this machine's parked sessions stopped on, and returns
