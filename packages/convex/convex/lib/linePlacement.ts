@@ -148,6 +148,9 @@ export const slotRuns = (device: { line_hold?: unknown; reserved_for?: string | 
 /** Held from line runs: by an operator (devices.line_hold), or as a machine reserved for its records, which takes no new run. */
 export const lineHeld = (device: { line_hold?: unknown; reserved_for?: string | null }): boolean => !!device.line_hold || isRecordsReservation(device);
 
+/** The checkout of `origin` a device offers for line runs; none on one opened for other repositories only (devices.run_repos). */
+const slotOf = (d: any, origin: string) => (d.run_repos?.length && !d.run_repos.includes(origin) ? undefined : (d.line_slots ?? []).find((s: any) => s.origin === origin));
+
 /** The runner's devices that offer any line checkout: their runs are counted by the pool, not the runner's own cap. */
 export async function poolDeviceIds(ctx: Ctx, runner: string): Promise<Set<string>> {
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", runner)).collect();
@@ -231,7 +234,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const worktree = worktreeOfPath(folder)?.path;
   const top = worktree && pathUnderRoot(worktree, checkout.root) ? worktree : checkout.root;
   const subpath = folder.slice(top.length).replace(/^\/+/, "");
-  const offers = (d: any) => (d.line_slots ?? []).some((s: any) => s.origin === origin);
+  const offers = (d: any) => !!slotOf(d, origin);
   const outOf = (ds: any[]) => ds.filter(offers).map((device) => ({ device, missing: isDeviceOnline(device, now) ? missingAgentOn(device, needs, now) : null })).filter((d) => d.missing || !isDeviceOnline(d.device, now));
   const own = await slotsFor(ctx, devices, origin, now, needs, o.known);
   if (own.length) return { origin, subpath, slots: own, out: outOf(devices) };
@@ -257,7 +260,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     // A slot with no runs (a spent account, a full disk, an operator's hold) keeps its machine in the pool with no room,
     // so the run waits for a slot instead of falling back to the runner's own machine (Oct 24: 7 of 10 runs landed on
     // the laptop).
-    const slot = (d.line_slots ?? []).find((s: any) => s.origin === origin);
+    const slot = slotOf(d, origin);
     if (!slot) continue;
     const user = String(d.user_id);
     // A run's decisions are asked by its sessions, which run as the machine's account.

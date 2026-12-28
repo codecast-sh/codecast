@@ -71,6 +71,7 @@ export function RunPage({ model, workspace, selection, select, href }: LineViewP
   const raw = (stored ? settledRun(stored) : null) ?? (workspace.rows.runs.find((r) => r._id === run?.id) as TraceRun | undefined) ?? null;
   const task = useMemo(() => (caseId ? (workspace.rows.tasks as unknown as TaskRow[]).find((x) => x._id === caseId) ?? null : null), [workspace.rows.tasks, caseId]);
   const reviews = useMemo(() => reviewsOf(task), [task]);
+  const waits = (raw as { waiting_for_room?: { why: string } } | null)?.waiting_for_room;
   const trace = useMemo(() => (run ? runTrace(model, run, raw, { reviews }) : []), [model, run, raw, reviews]);
   const vars = useMemo(() => (run ? runVars(run, raw) : null), [run, raw]);
   const resolve = useCallback((name: string) => (vars ? varValue(name, vars) : null), [vars]);
@@ -234,7 +235,7 @@ export function RunPage({ model, workspace, selection, select, href }: LineViewP
               engineReason={atStop && (stop.ending === "failed" || stop.ending === "silent") ? stop.cause?.raw || (raw as { fail_reason?: string } | null)?.fail_reason || null : null}
             />
           ) : (
-            <div className="lw-empty"><b>Not started</b>{run.outcome.text}</div>
+            <div className="lw-empty"><b>{waits ? "Waiting for a machine with room" : "Not started"}</b>{waits?.why ?? run.outcome.text}</div>
           )}
         </main>
       </div>

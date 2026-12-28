@@ -34,6 +34,7 @@ import { requireDestructiveConfirm } from "../destructiveCommands.js";
 import { promptHiddenSecret } from "../hiddenSecret.js";
 import { encryptProviderKey } from "../providerKeyCrypto.js";
 import { deviceListView } from "./listView.js";
+import { registerRunRules, runHoldWords, shortRepo } from "./runRules.js";
 import { deviceLine, pickDevice } from "./resolve.js";
 import { sshHostIntent, sshRouteLines } from "./sshHost.js";
 import { isCurrent, notCurrent, settle, summaryLine, unsettled, verdictLine, versionMark, type Verdict } from "./updateReport.js";
@@ -185,6 +186,8 @@ export function registerDevicesCommand(program: Command): void {
           d.device_id === here ? fmt.accent("this machine") : "",
           d.is_remote ? "cloud" : "",
           d.reserved_for ? fmt.warning(`reserved: ${d.reserved_for}`) : "",
+          runHoldWords(d) ? fmt.warning(runHoldWords(d)!) : "",
+          d.run_repos?.length ? fmt.muted(`runs of ${d.run_repos.map(shortRepo).join(", ")}`) : "",
           machineOutOfService(d, own, now) ? fmt.muted("inactive") : "",
           (d.shared_team_ids?.length ?? 0) ? fmt.accent(`shared: ${sharedNames(d, teams)}`) : "",
         ].filter(Boolean).join("  ");
@@ -228,6 +231,7 @@ export function registerDevicesCommand(program: Command): void {
       }
       row("shared", (d.shared_team_ids?.length ?? 0) ? sharedNames(d, teams) : fmt.muted("private"));
       row("placement", d.reserved_for ? fmt.warning(`reserved for ${d.reserved_for}`) : fmt.muted("any work"));
+      row("runs", [runHoldWords(d) && fmt.warning(runHoldWords(d)!), d.run_repos?.length ? `of ${d.run_repos.map(shortRepo).join(", ")} only` : "by name only", d.run_disk_floor_gb ? `needs ${d.run_disk_floor_gb} GB free disk` : null].filter(Boolean).join(", "));
       const s = d.settings ?? {};
       const on = Object.entries(s.snippets ?? {}).filter(([, v]) => v).map(([k]) => k);
       row("settings", [
@@ -302,6 +306,8 @@ export function registerDevicesCommand(program: Command): void {
       await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, purpose: "" });
       console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} takes any work again`);
     });
+
+  registerRunRules(devices);
 
   devices
     .command("rm [devices...]")

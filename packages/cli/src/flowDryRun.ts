@@ -27,7 +27,8 @@ export async function printDryRun({ found, cwd, on, task, placed, preview, pass,
     for (const f of g.paths) console.log(`  ${f}`);
   }
   for (const h of pass?.held ?? []) console.log(`held out: ${h.path} (${h.why})`);
-  console.log(placed ? `runs on ${placed.name} (${placed.device_id.slice(0, 8)}, ${placed.from}), in its checkout of this repository: the change's branch is pushed to origin and fetched there` : "runs on this machine");
+  if (!("refused" in start) && start.note) console.log(start.note);
+  console.log(placed ? `runs on ${placed.name} (${placed.from}), in its checkout of this repository: the change's branch is pushed to origin and fetched there` : "runs on this machine");
   if (preview) {
     console.log(`${preview.paths.length} file${preview.paths.length === 1 ? "" : "s"}:`);
     // A writer is its codecast session's short id; one codecast never synced has only its agent's session id,

@@ -106,6 +106,12 @@ Choosing a flow:
   read again before every station.
 `;
 
+/** What `cast workflow run --detach --json` printed of the run it made. */
+function startedAnswer(out: string): { runner_device?: string; runner_device_name?: string; waits?: string; note?: string } {
+  const line = out.split("\n").find((l) => l.startsWith("{") && l.includes('"run_id"'));
+  try { return line ? JSON.parse(line) : {}; } catch { return {}; }
+}
+
 export function registerFlowCommands(program: Command, deps: FlowDeps): Command {
 
   const flow = program
@@ -323,14 +329,15 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--only <paths>", "With a session's edits: only these files belong to the change (comma-separated paths or globs)")
     .option("--hold <groups>", "With --checkout: these groups of the pass stay uncommitted in the checkout (comma-separated, as cast ship checkout --dry-run names them: s:jx7abc1, unattributed)")
     .option("--foreground", "Run here and wait, rather than handing the run to this machine's daemon")
-    .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"here\" keeps it on this one. Default: cast config flow.device")
+    .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"auto\" takes one with room among those opened for this repository (cast devices runs-of), \"here\" keeps it on this one. A full machine sends the run to one with room, or it waits. Default: cast config flow.device")
+    .option("--insist", "Start on the machine named (or this one) even though it is full")
     .option("--dry-run", "Say what would run on what, start nothing, and refuse (exit 1) whatever the real start would refuse")
     .option("--carry-unpushed", "With a session's edits: start even though the change carries the checkout's unpushed commits another session (or none) wrote")
     .option("--team <name>", "Read this team's pool (default: the workspace this directory reads)")
     .option("--library", "Run the library's flow of that name even though the repo's default branch has its own")
     .option("--json", "Print {run_id, task, branch, worktree, files} as JSON")
     .option("--no-subject", "With --task, --branch, --pr or --checkout: no session is the run's subject, so none hears its stages or is asked at its gates")
-    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; carryUnpushed?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
+    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; insist?: boolean; dryRun?: boolean; carryUnpushed?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
       // Who asked, read before anything else: this session's own agent, false when a subagent runs this or
       // --no-subject says nobody did (ct-101911).
       const asker = opts.subject ? await deps.subjectSession() : false;
@@ -378,7 +385,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const top = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
       if (!top) { console.error("cast flow run works inside a git checkout"); process.exit(1); }
       // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
-      const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground);
+      let placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground);
       if (placed && opts.checkout) { console.error(`--checkout runs this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
 
       // Which change: a branch or PR names its own; else a session's edits, unless only a task was named.
@@ -456,8 +463,11 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         : sessionTitle ?? `Change from session ${preview?.session ?? "here"}`);
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
       // Every refusal reading can find, asked before anything is made; a dry run prints the plan first, then the same words.
-      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed }, deps)
+      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed, insist: opts.insist,
+        // This machine is asked for its room too, when the change can be sent to another: a problem's line has a pool of its own.
+        ...(!placed && !opts.insist && !opts.foreground && !opts.checkout && (branch || preview) && found.takes.includes("branch") && !graph.serves?.length ? { here: (await import("./remote/device.js")).deviceId() } : {}) }, deps)
         .catch((err: unknown) => ({ refused: err instanceof Error ? err.message : String(err) }));
+      if (!("refused" in start)) placed = start.placedOn;
       if (opts.dryRun) {
         const on = branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`;
         await (await import("./flowDryRun.js")).printDryRun({ found, cwd: deps.realCwd(), on, task: task ?? `a new task "${changeTitle}"`, placed, preview, pass, start });
@@ -552,7 +562,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const runArgs = workflowRunArgs(found, task!, shipsPersonal ? personalHandoff(top, task!) : null);
       if (!opts.foreground) runArgs.push("--detach", "--json");
       runArgs.push(...spawnerArgs(asker, opts.session));
-      if (placed) runArgs.push("--device", placed.device_id, ...(changeFile ? ["--change", changeFile] : []));
+      if (placed) runArgs.push("--device", placed.device_id, ...(changeFile ? ["--change", changeFile] : []), ...(opts.insist ? ["--insist"] : []));
       if (opts.foreground) {
         const { resolveCastInvocation } = await import("./castInvocation.js");
         const { cmd, prefixArgs } = resolveCastInvocation();
@@ -573,6 +583,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const runId = started.out.match(/"run_id"\s*:\s*"([^"]+)"/)?.[1];
       if (started.code !== 0 || !runId) { console.error((started.err || started.out).trim()); process.exit(1); }
       if (startFile) pendingStart.forget(startFile);
+      // Where it went, as the server decided when it made the run.
+      const went = startedAnswer(started.out);
       if (opts.checkout) {
         try {
           (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, task);
@@ -582,10 +594,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           process.exitCode = 1;
         }
       }
-      const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.left_out?.length ? { left_out: change.left_out } : {}), ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed ? { device: placed.device_id } : {}) };
+      const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.left_out?.length ? { left_out: change.left_out } : {}), ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed && went.runner_device ? { device: went.runner_device } : {}), ...(went.waits ? { waits: went.waits } : {}), ...(went.note ? { note: went.note } : {}) };
       if (opts.json) { console.log(JSON.stringify(result)); return; }
       const stages = (await import("./flowStagePath.js")).flowStagePath(found, top);
-      console.log(`${bold(found.label)} started on ${task}${placed ? ` on ${placed.name}` : ""}${stages ? `: ${stages}` : ""}`);
+      console.log(`${bold(found.label)} ${went.waits ? "waits for a machine with room" : "started"} on ${task}${placed && !went.waits ? ` on ${went.runner_device_name ?? placed.name}` : ""}${stages ? `: ${stages}` : ""}`);
+      const said = went.waits ?? went.note ?? (placed || "refused" in start ? undefined : start.note);
+      if (said) console.log(`  ${said}`);
       if (change?.source === "session") {
         console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from session ${change.session} on ${change.branch}`);
         for (const s of change.shared) console.log(`  ${s.path} also holds edits from ${s.also.join(", ")}`);

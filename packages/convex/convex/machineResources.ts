@@ -3,9 +3,10 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { resourceSnapshot } from "./machineResourcesSchema";
-import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, WAITING_JOBS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
+import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, WAITING_JOBS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isRecordsReservation, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
 import { emitNotification } from "./notificationRouter";
 import { drainStartQueue } from "./lib/startQueue";
+import { startWaitingRuns } from "./lib/waitingRuns";
 import { priorityRank, rankPriorityId } from "./lib/startQueueRank";
 import { groupMemo } from "./lib/priorityGroup";
 import type { Doc } from "./_generated/dataModel";
@@ -96,8 +97,12 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   const background_sessions = existing?.background_sessions ?? [];
   // A request to park rides every answer, refused reports included, so a
   // machine reporting faster than the floor still hears it on its next one.
-  const parkRequest = existing?.idle_park_requested_at !== undefined ? { idle_park_requested_at: existing.idle_park_requested_at } : {};
-  if (existing && (snapshot.sample.at <= existing.snapshot.sample.at || now - existing.received_at < RESOURCE_REPORT_MIN_MS)) return { accepted: false, background_sessions, ...parkRequest };
+  // So does whether it may ask its remotes about push access: a machine kept for its records asks nobody (cli pushCheck.ts).
+  const standing = {
+    ...(existing?.idle_park_requested_at !== undefined ? { idle_park_requested_at: existing.idle_park_requested_at } : {}),
+    ...(isRecordsReservation(device) ? {} : { push_checks: true }),
+  };
+  if (existing && (snapshot.sample.at <= existing.snapshot.sample.at || now - existing.received_at < RESOURCE_REPORT_MIN_MS)) return { accepted: false, background_sessions, ...standing };
   const history = [...(existing?.history ?? []).filter(p => now - p.at <= 2 * 3600_000), snapshot.sample].slice(-RESOURCE_HISTORY_LIMIT);
   const data = { user_id: userId, device_id: snapshot.deviceId, received_at: now, snapshot: withCarriedProcesses(snapshot, existing?.snapshot), history };
   const incident = device.is_remote ? null : sustainedResourcePressure(history, now);
@@ -111,7 +116,7 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   if (existing) await ctx.db.patch(existing._id, { ...data, ...stamp, session_attendance });
   else await ctx.db.insert("machine_resources", { ...data, ...stamp, session_attendance });
   if (alert) await notifyOverload(ctx, userId, device, snapshot, alert, now);
-  return { accepted: true, background_sessions, ...parkRequest, unattended_sessions: await unattendedSessions(ctx, session_attendance, now), ...(ranked ? await sessionRanks(ctx, data.snapshot, [...session_attendance, ...(existing?.session_attendance ?? [])]) : {}) };
+  return { accepted: true, background_sessions, ...standing, unattended_sessions: await unattendedSessions(ctx, session_attendance, now), ...(ranked ? await sessionRanks(ctx, data.snapshot, [...session_attendance, ...(existing?.session_attendance ?? [])]) : {}) };
 }
 
 /** Whether the work_queue feature is on for the machine's owner; a failed read is off, so a work queue bug never costs a report. */
@@ -327,6 +332,11 @@ export const report = mutation({
         await drainStartQueue(ctx, auth.userId);
       } catch (err) {
         console.error("work queue drain failed after a resource report", err);
+      }
+      try {
+        await startWaitingRuns(ctx, auth.userId);
+      } catch (err) {
+        console.error("starting waiting runs failed after a resource report", err);
       }
     }
     return stored;

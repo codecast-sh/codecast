@@ -101,6 +101,7 @@ export function WorkflowRunPanel({ run, workflow, defaultExpanded = false }: { r
               {age && <span>{age}</span>}
             </span>
           </div>
+          {run.waiting_for_room && <p className="mx-1 text-meta text-sol-text-muted">{run.waiting_for_room.why}</p>}
           {run.fail_reason && (
             <p className="mx-1 text-meta text-sol-red bg-sol-red/10 rounded px-2 py-1 border border-sol-red/20">
               {run.fail_reason}

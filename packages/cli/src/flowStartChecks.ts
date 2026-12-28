@@ -25,11 +25,25 @@ export type FlowStart = {
   /** The checkout's own pass: its git directory. */
   checkoutGitDir?: string;
   /** The run goes to this other machine. */
-  placedOn?: { device_id: string; name: string } | null;
+  placedOn?: Placement | null;
+  /** No machine was named and the change can go elsewhere: this machine's id, asked for its room like a named one. */
+  here?: string;
+  /** Start on the named machine though it is full. */
+  insist?: boolean;
 };
 
+/** Where a run is handed to: `device_id` is what was asked for (a machine, or auto), `name` the machine the server chose. */
+export type Placement = { device_id: string; name: string; from: string };
+
 /** What a start that is not refused does to others' trees, and what only starting can find out. */
-export type StartOutlook = { will: string[]; unchecked: string[] };
+export type StartOutlook = {
+  will: string[];
+  unchecked: string[];
+  /** The machine the run is handed to, null for this one: this one full sends it elsewhere. */
+  placedOn: Placement | null;
+  /** The server's line about the choice, or about the wait for room. */
+  note?: string;
+};
 
 /** Workspace `name`'s worktree and the checkout it was made from, looked for in every checkout of the repository as `cast ws path` does. */
 export async function workspaceTree(top: string, name: string): Promise<{ path: string; root: string } | null> {
@@ -79,20 +93,33 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   if (refusedRole) throw new Error(refusedRole);
   if (s.task && s.taskNamed && !(await deps.cliPost("/cli/work/get", { short_id: s.task }))) throw new Error(`Task not found: ${s.task}`);
 
-  if (s.placedOn) {
+  let placedOn = s.placedOn ?? null;
+  let note: string | undefined;
+  const target = placedOn?.device_id ?? s.here;
+  if (target) {
     // The server's own answer, by the rule it places the run with (convex runPlacement.ts).
     const { graphToPushPayload } = await import("./workflow/runner.js");
     const { originOf } = await import("./workflow/placedChange.js");
+    const { deviceId } = await import("./remote/device.js");
     const { nodes, serves } = graphToPushPayload(starts);
-    const place = await deps.cliPost("/cli/workflow-runs/placement", {
-      place_device: s.placedOn.device_id,
+    const asked = deps.cliPost("/cli/workflow-runs/placement", {
+      place_device: target,
       place_origin: originOf(s.top) ?? undefined,
+      run_on_device: deviceId(),
+      project_path: s.top,
       workflow_name: starts.name,
       // A role's own review backend takes its review station, as `cast workflow run` gives it.
       nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent })),
       ...(serves ? { serves: true } : {}),
+      ...(s.insist ? { insist: true } : {}),
     });
-    if (place?.refusal) throw new Error(`✗ The run cannot start on ${s.placedOn.name}: ${place.refusal}`);
+    // For this machine the answer only says where there is more room: what refuses it, the start itself says, since a
+    // problem's run may go to its line's machines instead.
+    const place = await (placedOn ? asked : asked.catch(() => null));
+    if (place?.refusal && placedOn) throw new Error(`✗ The run cannot start on ${placedOn.name}: ${place.refusal}`);
+    note = place?.waits ?? place?.note;
+    if (placedOn) placedOn = { ...placedOn, name: place?.name ?? placedOn.name };
+    else if (place?.waits || (place?.device && place.device !== target)) placedOn = { device_id: target, name: place.name ?? "a machine with room", from: "this one is full" };
   }
 
   if (s.checkoutGitDir) {
@@ -109,7 +136,7 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   const hasChange = !!(s.branch || s.preview || s.checkoutGitDir);
   // The worktree an earlier run of this change made, which this run takes over (a placed run's is on its own machine).
   const tree = worktree ? await workspaceTree(s.top, worktree) : null;
-  const takesOver = tree && hasChange && !s.placedOn ? tree : null;
+  const takesOver = tree && hasChange && !placedOn ? tree : null;
   const holder = onto ? await checkRunBranchVia(s.top, worktree, onto, { task: s.task, rewrites: !s.branch, runsOwn: takesOver?.path }, deps.cliPost) : null;
   // The start takes that worktree over only from the checkout it was made from (`cast ws acquire` looks in no other), and
   // from inside it would detach it, or find this very command at work there: either way it would refuse, partway.
@@ -127,7 +154,7 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
     unchecked.push("whether the server can list every live run on this machine, which releasing a worktree asks");
   }
 
-  const earlier = worktree ? earlierRunTree(tree?.path ?? "", hasChange && !s.placedOn ? onto : null) : null;
+  const earlier = worktree ? earlierRunTree(tree?.path ?? "", hasChange && !placedOn ? onto : null) : null;
   // A named branch's own commit; a session's change is frozen into a new one only once the run starts.
   let tip: string | null = null;
   if (s.branch) {
@@ -139,20 +166,20 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
       // The commit the run starts from: origin's when this checkout has none or a superseded one (branchHead), and
       // always for a pull request placed on another machine, which fetches it from origin.
       const remote = await originCommit(s.top, s.branch);
-      const fromOrigin = remote && (!tip || (s.pr && s.placedOn) || (await startsFromOrigin(s.top, s.branch, tip, remote, holder?.tree ?? earlier)));
+      const fromOrigin = remote && (!tip || (s.pr && placedOn) || (await startsFromOrigin(s.top, s.branch, tip, remote, holder?.tree ?? earlier)));
       const from = fromOrigin ? remote : tip;
       const nothing = from ? await nothingBeyondMain(s.top, s.branch, from) : null;
       if (nothing) throw new Error(nothing);
     }
   }
-  if (s.placedOn) {
+  if (placedOn) {
     if (s.branch && !s.pr) {
       const { pushRefusalOf } = await import("./workflow/placedChange.js");
       const refusal = await pushRefusalOf(s.top, s.branch, holder?.tree ?? earlier);
       if (refusal) throw new Error(refusal);
     }
     if (hasChange && !s.pr) unchecked.push("whether origin takes the push of the change's branch");
-    unchecked.push(`${s.placedOn.name}'s own checkout: whether a worktree there holds the branch`);
+    unchecked.push(`${placedOn.name}'s own checkout: whether a worktree there holds the branch`);
   } else if (earlier && worktree && hasChange) {
     const { runHandsVia } = await import("./lineTrialBranch.js");
     const aside = await checkEarlierTree(worktree, earlier, onto!, tip ? [tip] : [], runHandsVia((route, body) => deps.cliPost(route, body)));
@@ -166,5 +193,5 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   if (!s.branch && hasChange) unchecked.push("whether the change can be committed onto its branch");
   if (hasChange) unchecked.push("whether the run's worktree can be made and its setup passes");
   unchecked.push("whether the server takes the run (its machine's room, the team's live flow)");
-  return { will, unchecked };
+  return { will, unchecked, placedOn, ...(note ? { note } : {}) };
 }

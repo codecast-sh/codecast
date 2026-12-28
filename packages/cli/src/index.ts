@@ -22423,7 +22423,8 @@ workflow
   .option("--force", "Start even though the task already has a live run (one problem holds one run)")
   .option("--detach", "Hand the run to a daemon and return at once with its id: this machine's, or for a problem whose role's line has a pool of machines, the one with the most free slots (with none free, the problem waits in the line's queue)")
   .option("--json", "With --detach: print {run_id, task} as JSON")
-  .option("--device <name>", "With --detach: hand the whole run to this machine of yours (id, label or hostname), in its checkout of this repository; refused when it is offline")
+  .option("--device <name>", "With --detach: hand the whole run to this machine of yours (id, label or hostname), in its checkout of this repository; refused when it is offline; \"auto\" takes one with room among those opened for this repository (cast devices runs-of)")
+  .option("--insist", "With --device: start there even though the machine is full")
   .addOption(new Option("--change <file>", "With --device: the frozen change (JSON) that machine fetches and freezes before the run starts (cast flow run writes it)").hideHelp())
   .option("--no-subject", "No session is behind the run: its hands spawn under none, and its gates ask the project lead's session, else the run's own log")
   .addOption(new Option("--spawner <session>", "The session behind the run, named by the cast flow run that started it").hideHelp())
@@ -22508,13 +22509,14 @@ workflow
     // A run placed on another machine (ct-98920): the server maps this folder to that machine's checkout of its origin.
     let placeOn: { device_id: string; name: string } | null = null;
     // The same words as `cast flow run --device`: "here" keeps the run on this machine.
-    const { flowDeviceChoice } = await import("./workflow/placedChange.js");
+    const { flowDeviceChoice, isAutoDevice } = await import("./workflow/placedChange.js");
     const named = options.device ? flowDeviceChoice(String(options.device), undefined, null) : null;
     if (named) {
       if (!options.detach) { console.error("--device hands the run to that machine's daemon: pass --detach too"); process.exit(1); }
       const { resolveOwnDevice } = await import("./workflow/placedChange.js");
-      const target = await resolveOwnDevice(named.name);
-      if (target.device_id !== deviceId()) {
+      const target = isAutoDevice(named.name) ? { device_id: "auto", name: "a machine with room", online: true } : await resolveOwnDevice(named.name);
+      // A change sent by origin goes by the server's choice even when this machine was asked for: it was full.
+      if (target.device_id !== deviceId() || options.change) {
         if (!target.online) { console.error(`${target.name} is offline, so the run cannot start there: bring its daemon back, or run with --device here`); process.exit(1); }
         placeOn = target;
       }
@@ -22594,7 +22596,9 @@ workflow
           ...(noSubject ? { no_subject: true } : {}),
           ...(options.force ? { force: true } : {}),
           ...(options.detach ? { detach: true, run_on_device: deviceId() } : {}),
-          ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).originOf(projectPath) ?? undefined, ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
+          // The repository, by which a machine opened for others only refuses the run.
+          ...(options.detach ? { place_origin: (await import("./workflow/placedChange.js")).originOf(projectPath) ?? undefined } : {}),
+          ...(placeOn ? { place_device: placeOn.device_id, ...(options.insist ? { insist: true } : {}), ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
         });
         if (createResult?.queued) { // the role's machines are full: nothing starts here, and the problem waits in the line's queue
           console.log(options.json ? JSON.stringify({ run_id: null, task: runOpts.taskId ?? null, queued: createResult.queued }) : createResult.queued);
@@ -22606,6 +22610,8 @@ workflow
           runOpts.runnerDevice = createResult.runner_device;
           runOpts.runnerDeviceName = createResult.runner_device_name;
           runOpts.runnerPath = createResult.project_path;
+          runOpts.placeWaits = createResult.waits;
+          runOpts.placeNote = createResult.note;
           runOpts.spawnerSession ??= createResult.spawner_conversation_id || undefined;
         }
       } catch (err: any) {
@@ -22620,8 +22626,9 @@ workflow
     if (options.detach) {
       // The daemon executes it (`cast workflow run-daemon`); nothing runs here.
       if (!runOpts.runId) { console.error("--detach needs a registered run: sign in, and leave out --dry-run"); process.exit(1); }
-      if (options.json) console.log(JSON.stringify({ run_id: runOpts.runId, task: runOpts.taskId ?? null, ...(runOpts.runnerDevice ? { runner_device: runOpts.runnerDevice } : {}), ...(placeOn && runOpts.runnerPath ? { project_path: runOpts.runnerPath } : {}) }));
-      else console.log(`Run ${runOpts.runId} handed to ${placeOn ? `${runOpts.runnerDeviceName ?? placeOn.name}, in ${runOpts.runnerPath ?? "its checkout"}` : runOpts.runnerDevice ? `the line's machine ${runOpts.runnerDevice}` : "this machine's daemon"}${runOpts.taskId ? ` for ${runOpts.taskId}` : ""}`);
+      if (options.json) console.log(JSON.stringify({ run_id: runOpts.runId, task: runOpts.taskId ?? null, ...(runOpts.runnerDevice ? { runner_device: runOpts.runnerDevice } : {}), ...(runOpts.runnerDeviceName ? { runner_device_name: runOpts.runnerDeviceName } : {}), ...(placeOn && runOpts.runnerPath ? { project_path: runOpts.runnerPath } : {}), ...(runOpts.placeWaits ? { waits: runOpts.placeWaits } : {}), ...(runOpts.placeNote ? { note: runOpts.placeNote } : {}) }));
+      else if (runOpts.placeWaits) console.log(`Run ${runOpts.runId} waits${runOpts.taskId ? ` for ${runOpts.taskId}` : ""}: ${runOpts.placeWaits}`);
+      else console.log(`Run ${runOpts.runId} handed to ${placeOn ? `${runOpts.runnerDeviceName ?? placeOn.name}, in ${runOpts.runnerPath ?? "its checkout"}` : runOpts.runnerDevice ? `the line's machine ${runOpts.runnerDevice}` : "this machine's daemon"}${runOpts.taskId ? ` for ${runOpts.taskId}` : ""}${runOpts.placeNote ? `. ${runOpts.placeNote}` : ""}`);
       return;
     }
 

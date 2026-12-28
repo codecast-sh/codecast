@@ -29,7 +29,7 @@ async function world(over: Record<string, unknown> = {}, whose: "me" | "mate" = 
 
 describe("the placement a start asks for", () => {
   test("is the machine's checkout of the origin, or that it reports none", async () => {
-    expect(await (await world()).check()).toEqual({ project_path: "/src/codecast" });
+    expect(await (await world()).check()).toMatchObject({ project_path: "/src/codecast", device: "box" });
     expect(await (await world({ git_plane: [] })).check()).toEqual({ refusal: expect.stringContaining("no checkout of github.com/codecast-sh/codecast") });
   });
 
@@ -41,15 +41,14 @@ describe("the placement a start asks for", () => {
   test("is refused where an agent the flow starts has no sign-in", async () => {
     const { check } = await world({ cc_accounts: { profiles: [] } });
     expect(await check()).toEqual({ refusal: expect.stringContaining("has no Claude sign-in, which change needs") });
-    expect(await check({ nodes: [{ type: "command" }] })).toEqual({ project_path: "/src/codecast" });
+    expect(await check({ nodes: [{ type: "command" }] })).toMatchObject({ project_path: "/src/codecast", device: "box" });
   });
 
-  test("is refused to a line run, and to no other, while an operator holds the machine", async () => {
+  test("is refused to every run while the machine is closed for runs", async () => {
     const { check } = await world({ line_hold: { why: "disk work", at: 1 } });
-    const held = { refusal: expect.stringContaining("is held from line runs (disk work)") };
-    expect(await check()).toEqual({ project_path: "/src/codecast" });
-    expect(await check({ workflow_name: "line" })).toEqual(held);
-    expect(await check({ serves: true })).toEqual(held);
+    const held = { refusal: "Linux B is closed for runs (disk work)" };
+    expect(await check()).toEqual(held);
+    expect(await check({ workflow_name: "line", serves: true })).toEqual(held);
   });
 
   test("is what createFromCli says", async () => {

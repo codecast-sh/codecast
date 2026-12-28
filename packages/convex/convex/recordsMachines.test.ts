@@ -105,7 +105,7 @@ describe("a new run", () => {
     const { t } = await setup();
     const asked = await t.query(api.runPlacement.check, { api_token: TOKEN, place_device: "rec", place_origin: ORIGIN, workflow_name: "a-flow", nodes: [] });
     expect(asked).toMatchObject({ refusal: expect.stringMatching(/reserved for its records.*--device <another machine>/s) });
-    expect(await t.query(api.runPlacement.check, { api_token: TOKEN, place_device: "lap", place_origin: ORIGIN, workflow_name: "a-flow", nodes: [] })).toEqual({ project_path: PATH });
+    expect(await t.query(api.runPlacement.check, { api_token: TOKEN, place_device: "lap", place_origin: ORIGIN, workflow_name: "a-flow", nodes: [] })).toMatchObject({ device: "lap", project_path: PATH });
     await expect(cli(t, { detach: true, run_on_device: "lap", place_device: "rec", place_origin: ORIGIN })).rejects.toThrow(/reserved for its records/);
     expect(await runs(t)).toEqual([]);
   });

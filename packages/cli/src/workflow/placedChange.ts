@@ -16,6 +16,10 @@ import type { RunHands } from "../lineTrialBranch.js";
 /** The words that keep a run on the asking machine, whatever default is set. */
 const HERE = new Set(["here", "local", "this"]);
 
+/** `--device auto`: the server picks among the machines opened for the repository (convex lib/runChoice.ts AUTO_DEVICE). */
+export const AUTO_DEVICE = "auto";
+export const isAutoDevice = (name: string) => name.trim().toLowerCase() === AUTO_DEVICE;
+
 export type FlowDeviceConfig = { device?: string; devices?: Record<string, string> };
 
 /**
@@ -184,6 +188,10 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange): P
 export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground?: boolean): Promise<{ device_id: string; name: string; from: string } | null> {
   const choice = flowDeviceChoice(explicit, config, originOf(top));
   if (!choice) return null;
+  if (isAutoDevice(choice.name)) {
+    if (foreground) { console.error(`--foreground runs here, and ${choice.from} lets codecast choose the machine: pass --device here to run it here`); process.exit(1); }
+    return { device_id: AUTO_DEVICE, name: "a machine with room", from: choice.from };
+  }
   const target = await resolveOwnDevice(choice.name, choice.from);
   const { deviceId } = await import("../remote/device.js");
   if (target.device_id === deviceId()) return null;

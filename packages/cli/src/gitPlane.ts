@@ -82,6 +82,8 @@ export interface RepoPlaneState {
    * for this repo (gitIdentity.ts); absent = the user's own credentials. */
   identity?: "device";
   error?: string;
+  /** Whether this machine may push there (pushCheck.ts); absent = not known. */
+  push_ok?: boolean;
 }
 
 export interface GitPlaneRepo {

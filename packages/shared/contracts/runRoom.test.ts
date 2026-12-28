@@ -33,7 +33,7 @@ describe("runRoom", () => {
 
   test("swap that is full and quiet has room; swap that is half empty and busy is full", () => {
     expect(room({ swapUsedBytes: 2 * GB, swapBytesPerSecond: 16_000 }).state).toBe("room");
-    expect(room({ swapUsedBytes: GB, swapBytesPerSecond: 20 * MB }, {}, { swapBytesPerSecond: 20 * MB })).toMatchObject({ state: "full", why: "swapping 20.0 MB a second" });
+    expect(room({ swapUsedBytes: GB, swapBytesPerSecond: 20 * MB }, {}, { swapBytesPerSecond: 20 * MB })).toMatchObject({ state: "full", why: "swapping 20 MB a second" });
   });
 
   test("one burst of swapping closes nothing, and one with no report before it is not known", () => {

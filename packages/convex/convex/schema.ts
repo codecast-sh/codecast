@@ -3176,9 +3176,15 @@ export default defineSchema({
     local_project_roots: v.optional(v.array(v.string())),
     // The line checkouts this device offers (lib/lineSlotsValidator).
     line_slots: v.optional(lineSlotsValidator),
-    // An operator's hold on this device's line slots (linePool.holdLine): its checkouts stay in the pool with no room,
+    // Closed for runs, until its end when it has one (cast devices close-runs, linePool.holdLine). It takes no new run of
+    // any flow; what runs there goes on. For the line: its checkouts stay in the pool with no room,
     // whatever the heartbeat reports, for a machine that cannot finish a run (no Codex for Review) and cannot be reached.
-    line_hold: v.optional(v.object({ why: v.string(), at: v.number() })),
+    line_hold: v.optional(v.object({ why: v.string(), at: v.number(), until: v.optional(v.number()) })),
+    // The repositories (normalized origins) this machine takes runs of, set by its owner (cast devices runs-of): `auto`
+    // may choose it for them, and it refuses every other. Absent: it takes runs by name only (lib/runChoice.ts).
+    run_repos: v.optional(v.array(v.string())),
+    // The free disk this machine needs for one more run, in GB, in place of the usual limit (shared runRoom.ts).
+    run_disk_floor_gb: v.optional(v.number()),
     // The one job this machine is kept for (e.g. "Union line"), set by its owner in Settings → Machines or
     // `cast devices reserve`. Automatic placement never picks it (deviceRouting.pickOwnerDevice and every
     // other picker go through isReservedDevice): work reaches it only by name (a --device pick, a move, a
@@ -3208,6 +3214,8 @@ export default defineSchema({
       // Fetch fails with an auth error even via the device key: the machine
       // needs to be granted repo access (the devices page renders the grant card).
       needs_access: v.optional(v.boolean()),
+      // Whether this machine may push there, asked of the remote about once a day without pushing. Absent: not known.
+      push_ok: v.optional(v.boolean()),
       // "device" when the per-device fallback git key is the identity in use.
       identity: v.optional(v.string()),
       error: v.optional(v.string()),
@@ -8910,6 +8918,12 @@ export default defineSchema({
     // A run placed on another of its owner's machines (`cast flow run --device`): the change it works on, pushed to
     // origin, which that machine fetches and freezes in its own checkout before the run starts (cli workflow/placedChange.ts).
     placed_change: v.optional(v.any()),
+    // Every machine the run may use is full: it waits, on no machine, and starts by itself (lib/waitingRuns). Since when,
+    // why, and what it asked for. Cleared when it starts or is cancelled.
+    waiting_for_room: v.optional(v.object({
+      since: v.number(), why: v.string(), target: v.string(), needs: v.array(v.string()), flow: v.optional(v.string()),
+      asker: v.optional(v.string()), asker_path: v.optional(v.string()), origin: v.optional(v.string()), slug: v.optional(v.string()),
+    })),
     // The last time a person asked for the run to be resumed (the trace's Resume).
     resume_requested_at: v.optional(v.number()),
     // A rerun from the trial page: its runner sets the earlier run's branch
@@ -8989,6 +9003,8 @@ export default defineSchema({
     .index("by_workspace_graph", ["workspace", "graph_hash", "updated_at"])
     // Sparse in effect: only runs queued to resume carry resume_queued, read oldest first by the sweep.
     .index("by_resume_queued", ["resume_queued.since"])
+    // Runs waiting for a machine with room, oldest first (lib/waitingRuns).
+    .index("by_user_waiting_room", ["user_id", "waiting_for_room.since"])
     // Sparse in effect: the runs an incident holds, resumed when it closes (flowStops.settleIncidentRuns).
     .index("by_incident_status", ["incident_task_id", "status"])
     // The run behind a pull request (changeApprovals.ts).

@@ -46,7 +46,11 @@ import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphVali
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { notStarted } from "./lineRefusal";
 import { flowAgents } from "./lib/linePlacement";
-import { placeNamedRun, unfitFor } from "./runPlacement";
+import { placeNamedRun } from "./runPlacement";
+import { unfitFor } from "./lib/runFit";
+import { insertRunCommand } from "./lib/runCommand";
+import { otherRepoRefusal } from "./lib/runChoice";
+import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
@@ -453,7 +457,7 @@ async function canCancelRun(ctx: Ctx, userId: Id<"users">, run: any): Promise<bo
 export async function cancelCore(ctx: Ctx, run: any, now = Date.now(), reason = "Cancelled by user"): Promise<void> {
   if (run.status === "completed" || run.status === "failed") return;
   await withdrawOpenGate(ctx, { ...run, status: "failed", fail_reason: reason }, now);
-  await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: reason, updated_at: now });
+  await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: reason, waiting_for_room: undefined, updated_at: now });
   await stopStationHands(ctx, run);
   await closeDeployOfStoppedRun(ctx, run, reason, now);
   await tellSpawnerRunStopped(ctx, run, reason);
@@ -671,13 +675,7 @@ export async function queueRunOnDaemon(
   opts: { slug?: string; device?: string; now?: number } = {},
 ): Promise<void> {
   const device = opts.device ?? (await runCheckoutDevice(ctx, userId, runId));
-  await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "run_workflow",
-    args: JSON.stringify({ workflow_run_id: runId, ...(opts.slug ? { workflow_slug: opts.slug } : {}) }),
-    ...(device ? { target_device_id: device } : {}),
-    created_at: opts.now ?? Date.now(),
-  });
+  await insertRunCommand(ctx, userId, runId, { slug: opts.slug, device, now: opts.now ?? Date.now() });
 }
 
 async function runCheckoutDevice(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">): Promise<string | undefined> {
@@ -889,6 +887,8 @@ export const createFromCli = mutation({
     place_device: v.optional(v.string()),
     place_origin: v.optional(v.string()),
     placed_change: v.optional(v.any()),
+    // `place_device` may be "auto"; `insist` starts the run on the named machine though it is full (lib/runChoice).
+    insist: v.optional(v.boolean()),
     // The version the caller's push left (workflows.upsert's version_id): the run pins it, whatever is pushed after.
     workflow_version_id: v.optional(v.string()),
   },
@@ -947,14 +947,15 @@ export const createFromCli = mutation({
     // without a sign-in one of its agents needs, it is no place for this run.
     if (args.place_device && !args.detach) throw new Error("A run placed on a machine is handed to its daemon: pass --detach");
     const named = args.place_device
-      ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, needs, lineRun, flow: workflowName, now })
+      ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, insist: args.insist, needs, flow: workflowName, now })
       : null;
     if (named && "refusal" in named) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${named.refusal}`);
     const chosen = named && "device" in named ? named : null;
-    const asker: any = !chosen && args.detach && args.run_on_device
+    const waits = named && "waits" in named ? named.waits : null;
+    const asker: any = !named && args.detach && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
-    const unfit = asker ? unfitFor(asker, { needs, lineRun, flow: workflowName, now }) : null;
+    const unfit = asker ? unfitFor(asker, { needs, flow: workflowName, now }) ?? (args.place_origin ? otherRepoRefusal(asker, normalizeGitOrigin(args.place_origin)) : null) : null;
 
     // A detached line run on a problem whose role's runs work on a pool of
     // machines takes the sweep's admission (the-line-end-to-end.md LE6): the
@@ -964,7 +965,7 @@ export const createFromCli = mutation({
     // A machine named outright (`--device`) wins over the pool. A run of any flow on a problem whose asking machine
     // cannot run it (a Union starter on a box whose Claude was signed out, Dec 19) takes the same pool rather than
     // dying at its first station there.
-    const lead = args.detach && (lineRun || unfit) && taskRow && !chosen ? await projectLeadRole(ctx, taskRow) : null;
+    const lead = args.detach && (lineRun || unfit) && taskRow && !named ? await projectLeadRole(ctx, taskRow) : null;
     const room = lead ? await admitRoleRun(ctx, lead, now, undefined, needs) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
@@ -980,7 +981,7 @@ export const createFromCli = mutation({
     // A run nobody placed starts on the asking machine, or on the machine of the session that named itself as its
     // starter: none on a machine reserved for its records. The task's lead session (projectLeadSession) is only a
     // stand-in and says nothing about where the run starts. With neither known it starts, a known gap.
-    if (!chosen && !place) await refuseNewWorkOn(ctx, userId, unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
+    if (!named && !place) await refuseNewWorkOn(ctx, userId, unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
@@ -1005,6 +1006,14 @@ export const createFromCli = mutation({
     // A placed run names its machine from the start, so the pool counts it there before a runner claims it.
     if (place) await ctx.db.patch(run_id, { runner_device: place.device });
     else if (chosen) await ctx.db.patch(run_id, { runner_device: chosen.device, ...(args.placed_change ? { placed_change: args.placed_change } : {}) });
+    // No machine has room: the run is filed with what it asked for, and the next report that shows room starts it.
+    if (waits) {
+      await ctx.db.patch(run_id, {
+        ...(args.placed_change ? { placed_change: args.placed_change } : {}),
+        waiting_for_room: { since: now, why: waits, target: args.place_device!, needs, flow: workflowName, ...(args.run_on_device ? { asker: args.run_on_device } : {}), ...(args.project_path ? { asker_path: args.project_path } : {}), ...(args.place_origin ? { origin: args.place_origin } : {}), ...(version ? { slug: version.slug } : {}) },
+      });
+      return { run_id, primary_conversation_id, spawner_conversation_id: spawner?._id ?? null, waits };
+    }
     const runnerDevice = place?.device ?? chosen?.device;
     if (args.detach) await queueRunOnDaemon(ctx, host, run_id, { device: runnerDevice ?? args.run_on_device, ...(version ? { slug: version.slug } : {}), now });
     // The session the run speaks as, resolved here when the caller had none,
@@ -1012,7 +1021,7 @@ export const createFromCli = mutation({
     return {
       run_id, primary_conversation_id, spawner_conversation_id: spawner?._id ?? null,
       ...(runnerDevice ? { runner_device: runnerDevice } : {}),
-      ...(chosen ? { runner_device_name: placeName(chosen.row), project_path: chosen.project_path } : {}),
+      ...(chosen ? { runner_device_name: placeName(chosen.row), project_path: chosen.project_path, ...(chosen.note ? { note: chosen.note } : {}) } : {}),
     };
   },
 });

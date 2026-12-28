@@ -351,7 +351,7 @@ describe("pushRefusalOf: a placed run's push, asked without pushing", () => {
 // (flowCommand.ts asks checkFlowStart for both).
 describe("a run placed on another machine", () => {
   const start = (r: { root: string }, answer: unknown, asked: Array<[string, any]> = []) => checkFlowStart({
-    top: r.root, branch: "feature", placedOn: { device_id: "box-id", name: "Linux B" },
+    top: r.root, branch: "feature", placedOn: { device_id: "box-id", name: "Linux B", from: "--device" },
     graph: parseWorkflowSource(fs.readFileSync(path.join(r.root, ".codecast", "flows", "ship-now.cast"), "utf-8"), r.root),
   }, { cliPost: async (route, body) => { asked.push([route, body]); return route === "/cli/workflow-runs/placement" ? answer : { runs: [] }; } });
 
@@ -362,6 +362,24 @@ describe("a run placed on another machine", () => {
     const [, body] = asked.find(([route]) => route === "/cli/workflow-runs/placement")!;
     expect(body).toMatchObject({ place_device: "box-id", place_origin: r.origin, workflow_name: "ship_now" });
     expect(body.nodes.some((n: any) => n.type === "agent" || n.type === "prompt")).toBe(true);
+  });
+
+  // ct-120181: with no machine named, this one is asked for its room before anything is made.
+  const fromHere = (r: { root: string }, answer: unknown, asked: Array<[string, any]> = []) => checkFlowStart({
+    top: r.root, branch: "feature", here: "me-id",
+    graph: parseWorkflowSource(fs.readFileSync(path.join(r.root, ".codecast", "flows", "ship-now.cast"), "utf-8"), r.root),
+  }, { cliPost: async (route, body) => { asked.push([route, body]); if (route !== "/cli/workflow-runs/placement") return { runs: [] }; if (answer instanceof Error) throw answer; return answer; } });
+
+  test("this machine with room keeps the run; full, it sends it to the one the server names, or it waits", async () => {
+    const r = repo();
+    expect(await fromHere(r, { device: "me-id", name: "Here", project_path: r.root })).toMatchObject({ placedOn: null });
+    expect(await fromHere(r, { device: "box-id", name: "Linux B", project_path: "/b", note: "Here is full; Linux B has room" })).toMatchObject({ placedOn: { device_id: "me-id", name: "Linux B" }, note: "Here is full; Linux B has room" });
+    expect(await fromHere(r, { waits: "every machine for this run is full" })).toMatchObject({ placedOn: { device_id: "me-id" }, note: "every machine for this run is full" });
+  });
+
+  test("this machine's refusal, or no answer, is left to the start itself", async () => {
+    expect((await fromHere(repo(), { refusal: "Here is closed" })).placedOn).toBeNull();
+    expect((await fromHere(repo(), new Error("offline"))).placedOn).toBeNull();
   });
 
   test("goes on when the server would place it", async () => {

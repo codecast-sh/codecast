@@ -66,14 +66,17 @@ const waitingRun: any = {
   _id: "r_wait", status: "paused", task_id: "t2", workflow_name: "line", current_node_id: "decide", gate_node_id: "decide", gate_decision_short_id: "sd-615", created_at: T0, updated_at: T0 + HOUR,
   node_statuses: [n("start", T0, 0), n("ground", T0 + MIN, 2), n("analyze", T0 + 4 * MIN, 3), n("prove", T0 + 8 * MIN, 6), n("implement", T0 + 17 * MIN, 20), n("review", T0 + 40 * MIN, 6), n("decide", T0 + HOUR, 0, "running")],
 };
+// Every machine it may use is full (ct-120181): no station started, and the row says why.
+const roomRun: any = { _id: "r_room", status: "pending", task_id: "t3", workflow_name: "line", created_at: T0, updated_at: T0, node_statuses: [], waiting_for_room: { since: T0, why: "every machine for this run is full: Linux A (20 GB disk free, needs 60 GB)" } };
 const tasks: any[] = [
+  { _id: "t3", short_id: "ct-3", title: "A text sent twice", status: "open", project_id: "proj", created_at: T0, cause: { signal_count: 1, first_seen: T0, last_seen: T0, fingerprints: ["z"] } },
   { _id: "t1", short_id: "ct-58680", title: "Contact asked for a callback time", status: "open", project_id: "proj", created_at: T0, cause: { signal_count: 1, first_seen: T0, last_seen: T0, fingerprints: ["x"] } },
   { _id: "t2", short_id: "ct-59561", title: "A call a person answered is filed as voicemail", status: "in_progress", project_id: "proj", created_at: T0, cause: { signal_count: 9, first_seen: T0, last_seen: T0, fingerprints: ["y"] } },
 ];
-const model = buildLineModel({ runs: [failedRun, waitingRun], tasks, now: NOW }, "line");
-const need = { key: "decide:t2", ref: "sd-615", kind: "decision", counted: true, ask: "Ship this?", title: tasks[1].title, problemRef: "ct-59561", caseId: "t2", projectId: "proj", process: "line", since: T0, runId: "r_wait", decisionRef: "sd-615", cardRef: null, trial: false, note: null, fail: null, why: null, findings: 9 };
+const model = buildLineModel({ runs: [failedRun, waitingRun, roomRun], tasks, now: NOW }, "line");
+const need = { key: "decide:t2", ref: "sd-615", kind: "decision", counted: true, ask: "Ship this?", title: tasks[2].title, problemRef: "ct-59561", caseId: "t2", projectId: "proj", process: "line", since: T0, runId: "r_wait", decisionRef: "sd-615", cardRef: null, trial: false, note: null, fail: null, why: null, findings: 9 };
 
-useInboxStore.setState({ currentUser: { _id: "u1", name: "Me" }, workflowRuns: { r_fail: failedRun, r_wait: waitingRun }, tasks: Object.fromEntries(tasks.map((t) => [t._id, t])), projects: { proj: { _id: "proj", title: "Callers" } } } as any);
+useInboxStore.setState({ currentUser: { _id: "u1", name: "Me" }, workflowRuns: { r_fail: failedRun, r_wait: waitingRun, r_room: roomRun }, tasks: Object.fromEntries(tasks.map((t) => [t._id, t])), projects: { proj: { _id: "proj", title: "Callers" } } } as any);
 
 const selects: any[] = [];
 let root: ReturnType<typeof createRoot>;
@@ -81,7 +84,7 @@ const host = document.createElement("div");
 document.body.appendChild(host);
 async function render(search: string) {
   const selection = readLineSelection(new URLSearchParams(search));
-  const workspace = { rows: { signals: [], runs: [failedRun, waitingRun], tasks, decisions: [] }, needs: [need], now: NOW, names: new Map() } as any;
+  const workspace = { rows: { signals: [], runs: [failedRun, waitingRun, roomRun], tasks, decisions: [] }, needs: [need], now: NOW, names: new Map() } as any;
   const el = React.createElement(RunPage, { model, workspace, selection, select: (p: any, c?: any, o?: any) => selects.push({ ...p, runCase: c, ...o }), href: () => "#" });
   await act(async () => { (root ??= createRoot(host)).render(el); });
 }
@@ -118,6 +121,12 @@ test("a run waiting on a person opens on that step with the thing that waits, ne
   expect(q("[data-line-start-again]")).toBeNull();
 });
 
+test("a run waiting for a machine with room says so, with the machines' numbers", async () => {
+  await render("view=problems&case=t3&run=r_room");
+  expect(host.textContent).toContain("Waiting for a machine with room");
+  expect(host.textContent).toContain("Linux A (20 GB disk free, needs 60 GB)");
+});
+
 test("a step in the trace opens on a click, as a history entry", async () => {
   await render("view=problems&case=t2&run=r_wait");
   selects.length = 0;
@@ -136,7 +145,7 @@ test("a run on a task no finding raised is not a run on a problem: it says so an
   const plain: any = { _id: "r_plain", status: "running", task_id: "t_plain", workflow_name: "line", current_node_id: "implement", created_at: T0, updated_at: T0, node_statuses: [] };
   useInboxStore.setState({ workflowRuns: { ...useInboxStore.getState().workflowRuns, r_plain: plain } } as any);
   const selection = readLineSelection(new URLSearchParams("view=problems&case=t_plain&run=r_plain"));
-  const workspace = { rows: { signals: [], runs: [failedRun, waitingRun], tasks, decisions: [] }, needs: [], now: NOW, names: new Map(), ready: true } as any;
+  const workspace = { rows: { signals: [], runs: [failedRun, waitingRun, roomRun], tasks, decisions: [] }, needs: [], now: NOW, names: new Map(), ready: true } as any;
   await act(async () => { root.render(React.createElement(MemoryRouter, null, React.createElement(RunPage, { model, workspace, selection, select: () => {}, href: () => "#" }))); });
   expect(q("[data-line-run-off]")).not.toBeNull();
   expect(host.textContent).not.toContain("Opening the run");

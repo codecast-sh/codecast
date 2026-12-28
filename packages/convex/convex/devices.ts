@@ -1049,6 +1049,9 @@ export const listDevices = query({
         tailnet: d.tailnet ?? undefined,
         direct_links_off: d.direct_links_off ?? undefined,
         reserved_for: d.reserved_for ?? undefined,
+        line_hold: d.line_hold ?? undefined,
+        run_repos: d.run_repos ?? undefined,
+        run_disk_floor_gb: d.run_disk_floor_gb ?? undefined,
         peer_links: peerLinksFrom(d.device_id),
         online: now - d.last_seen < DEVICE_ONLINE_MS,
       }))

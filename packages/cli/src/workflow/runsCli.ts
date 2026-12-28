@@ -35,6 +35,8 @@ export interface RunListRow {
   _id: string;
   status: string;
   fail_reason?: string;
+  /** Every machine it may use is full: it starts by itself once one has room. */
+  waiting_for_room?: { since: number; why: string };
   runner_device?: string;
   /** The runner machine's name, when the server knows it (an older one sends none). */
   runner_device_name?: string;
@@ -131,6 +133,7 @@ export function formatRunDetail(run: RunListRow, labels: Map<string, string> = n
     run.runner_device ? `machine ${run.runner_device_name ?? run.runner_device.slice(0, 12)}` : null,
   ].filter(Boolean);
   lines.push(`  ${fmt.muted(facts.join(", "))}`);
+  if (run.waiting_for_room) lines.push(`  waits since ${formatAge(now - run.waiting_for_room.since)}: ${run.waiting_for_room.why}`);
   if (run.fail_reason) lines.push(`  ${c.red}failed:${c.reset} ${sessionEndWords(run.fail_reason)}`);
   // Its pull request merged outside the run (deployCarries.recordOutsideMerge): the stations that failed before it are moot.
   const outside = outsideMergeLine(run as OutsideMergeRun);
