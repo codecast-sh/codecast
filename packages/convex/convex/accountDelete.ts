@@ -6,6 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
 import { noteRequestedLogDelete } from "./lib/recordsKept";
+import { deletePhoneLink } from "./lib/textRail";
 import { forgetVoice } from "./lib/voiceForget";
 
 // Deleting an account runs in budgeted background passes: an account with a
@@ -43,6 +44,7 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["voiceprints", "by_user", "user_id"],
   // Their texts with codecast's line, then the paired phone itself.
   ["channel_messages", "by_user_created", "user_id"],
+  ["phone_pair_tokens", "by_user", "user_id"],
   ["phone_links", "by_user", "user_id"],
   ["suggestion_outcomes", "by_user_created", "user_id"],
   ["notifications", "by_recipient", "recipient_user_id"],
@@ -77,7 +79,10 @@ async function deleteOwned(
       .query(table)
       .withIndex(index, (q: any) => q.eq(field, userId))
       .take(budget);
-    for (const row of rows) await ctx.db.delete(row._id);
+    for (const row of rows) {
+      if (table === "phone_links") await deletePhoneLink(ctx, row);
+      else await ctx.db.delete(row._id);
+    }
     if (table === "daemon_logs") await noteRequestedLogDelete(ctx, userId, rows.length);
     budget -= rows.length;
   }
