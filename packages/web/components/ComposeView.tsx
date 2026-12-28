@@ -15,9 +15,9 @@ import { KeyCap } from "./KeyboardShortcutsHelp";
 import { formatShortcutParts } from "../shortcuts";
 import { isElectron, bridge } from "../lib/desktop";
 import { resolveSessionSkills } from "../lib/sessionSkills";
-import { broadcastComposeOptimistic, broadcastComposeStarted } from "../lib/composeBridge";
+import { broadcastComposeStarted } from "../lib/composeBridge";
+import { handOffComposeStart } from "../lib/composeHandoff";
 import { agentDisplayName, isHostedAgentType } from "@codecast/shared/contracts";
-import { promptTitle } from "@codecast/shared/contracts/assistant";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { bindComposeLaunch, bindComposeStart, bindComposeTask, composeDraftContent, findKeptComposeDraft, type ComposeContext, type ComposeInstance } from "../store/composeSlice";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
@@ -77,10 +77,6 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   // Project + agent captured when the blank session is created, so the popup's
   // slash menu resolves the SAME skills the in-app input would for this project.
   const [skillCtx, setSkillCtx] = useState<{ projectPath?: string; agentType?: string }>({});
-  // The last submit's intent. For "send & open" (true) we broadcast the send so
-  // the MAIN window paints the first message optimistically; fire-and-forget
-  // (false) needs no cross-window bubble (the app isn't showing the conversation).
-  const navIntentRef = useRef(false);
   // The session create is DEFERRED: opening the popup seeds only a local stub
   // (beginOptimisticSession deferCreate) so the popup can render and hold a draft
   // with no server conversation yet. materializeRef fires the real create on the
@@ -477,23 +473,15 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     // A hosted create carries the first message, so a refused one marks it.
     const first = hostedFirstRef.current;
     if (first && ready) settleHostedStart(ready, sessionId, first.clientId, (m) => toast.error(m));
-    navIntentRef.current = navigate;
     const store = useInboxStore.getState();
     const resolveConvexId = async () => {
       if (isConvexId(sessionId)) return sessionId;
       return store.getConvexId(sessionId) ?? (await store.awaitConvexId(sessionId).catch(() => undefined));
     };
-    // A hosted first message rides the create, so MessageInput's onDidSend
-    // never fires for it: hand the main window the same bubble here, under
-    // the same gate, once the real id exists.
-    if (first && navigate) {
-      void resolveConvexId().then((id) => {
-        if (id) broadcastComposeOptimistic({ conversationId: id, content: first.content, clientId: first.clientId });
-      });
-    }
     // In-app overlay: dismiss now (the session create + first send finish durably
-    // in the background). "Send & open" then routes onto the new conversation once
-    // its real id resolves; plain Enter leaves the user where they were.
+    // in the background). "Send & open" routes onto the new conversation at once:
+    // this store holds its row and message, and the stub's address follows the
+    // session to its real id. Plain Enter leaves the user where they were.
     if (onClose) {
       onClose();
       // In the app, a hosted ask opens its conversation on plain Enter: the
@@ -511,18 +499,13 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
         }
         return;
       }
-      if (open) void resolveConvexId().then((convexId) => { if (convexId) router.push(`/conversation/${convexId}`); });
+      if (open) router.push(`/conversation/${store.resolveLiveSessionId(sessionId)}`);
       return;
     }
     if (isElectron()) {
       const submit = bridge("composeSubmit");
-      // The popup's store is its own: the main window's recents learn of the session from this, titled by the ask.
-      void resolveConvexId().then((convexId) => {
-        if (!convexId) return;
-        const st = useInboxStore.getState();
-        const asked = (st.pendingMessages[convexId] ?? st.pendingMessages[sessionId] ?? []).find((m) => m.role === "user")?.content;
-        broadcastComposeStarted({ conversationId: convexId, label: promptTitle(asked) || st.sessions[convexId]?.title || undefined });
-      });
+      // The popup's store is its own: the main window takes the session and its first message from this.
+      const held = ready && handOffComposeStart(sessionId, ready);
       // Enter → fire-and-forget: hide the popup + step out of the app now.
       if (!navigate) {
         // composeSubmit (hide popup + app.hide) only exists in builds that
@@ -533,15 +516,16 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
         return;
       }
       // Cmd+Enter → send & open: hide the popup now, then switch Codecast onto
-      // the new conversation once its real id resolves.
+      // the new conversation as soon as the main window holds it, or by its real
+      // id when that comes first (the window still booting, or an older build).
       bridge("paletteHide")?.();
       if (projectKey) {
         bridge("paletteNavigate")?.(newProjectHref(projectKey));
         return;
       }
-      void resolveConvexId().then((convexId) => {
-        if (submit) submit({ conversationId: convexId, navigate: true });
-        else if (convexId) bridge("paletteNavigate")?.(`/conversation/${convexId}`);
+      void Promise.race([resolveConvexId(), ...(held ? [held] : [])]).then((id) => {
+        if (submit) submit({ conversationId: id, navigate: true });
+        else if (id) bridge("paletteNavigate")?.(`/conversation/${id}`);
       });
       return;
     }
@@ -549,9 +533,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
       router.push(newProjectHref(projectKey));
       return;
     }
-    void resolveConvexId().then((convexId) => {
-      if (convexId) router.push(`/conversation/${convexId}`);
-    });
+    router.push(`/conversation/${store.resolveLiveSessionId(sessionId)}`);
   }, [sessionId, router, onClose]);
 
   // Both frames clip their overflow, and the composer inside cannot shrink,
@@ -700,7 +682,6 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : shipOn ? shipAndClose : hosted ? startHosted : undefined}
           composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : hosted ? "Ask anything, or hand me a chore" : startsProject ? "What is the project for? Its first line names it" : undefined}
           onSubmitWithIntent={handleSubmit}
-          onDidSend={(info) => { if (navIntentRef.current) broadcastComposeOptimistic(info); }}
           escapeOwnedRef={escapeOwnedRef}
           clearInputRef={clearInputRef}
           escapeCloses
