@@ -34,7 +34,7 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import { FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
-import { addHeld, blobHere, heldBackShell, heldDoneShell, heldElsewhere, heldOnTheWay, treeWithHeldOf, type HeldChange } from "../snapshotFiles.js";
+import { addHeld, blobHere, heldBackShell, heldElsewhere, heldIndexShell, heldOnTheWay, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
@@ -120,20 +120,19 @@ export function sshBase(host: RemoteHost): string[] {
 }
 
 /**
- * Run `command` on the host and return its stdout. With `quiet`, the remote
- * stderr is kept rather than printed (a report that reads several hosts must
- * not interleave their warnings), and a failure throws its last stderr line,
- * which names the cause, instead of the whole ssh command line.
+ * Run `command` on the host and return its stdout. `quiet` keeps the remote stderr rather than print it (a report over
+ * several hosts must not interleave their warnings), and a failure throws its last line, which names the cause, instead
+ * of the whole ssh command line. `long` sends the command on stdin: Linux takes no argument over 128 KB.
  */
-export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts: { quiet?: boolean } = {}): string {
+export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts: { quiet?: boolean; long?: boolean } = {}): string {
   try {
-    return execFileSync("ssh", [...sshBase(host), sshDestination(host), command], {
+    return execFileSync("ssh", [...sshBase(host), sshDestination(host), opts.long ? "sh" : command], {
       encoding: "utf-8",
-      // Hand the child the environment we hold now. bun otherwise resolves the
-      // binary against the PATH it snapshotted at startup, so a PATH set after
-      // launch (a test's stand-in ssh, a tool added to the path) is not seen.
+      // Hand the child the environment we hold now: bun otherwise resolves the binary against the PATH it snapshotted
+      // at startup, so a PATH set after launch (a test's stand-in ssh, a tool added to the path) is not seen.
       env: process.env,
       maxBuffer: 64 * 1024 * 1024,
+      ...(opts.long ? { input: `{ ${command}\n} </dev/null\n` } : {}),
       ...(opts.quiet ? { stdio: ["ignore", "pipe", "pipe"] as const } : {}),
       ...(timeoutMs ? { timeout: timeoutMs } : {}),
     });
@@ -400,7 +399,7 @@ export async function gitPushWorktree(
     const landing = await planLanding(host, localRoot, remotePath, url, branch, snap.sha);
     if (landing.commit !== snap.sha) push(landing.commit);
     try {
-      ssh(host, landing.apply);
+      ssh(host, landing.apply, undefined, { long: true });
       markSynced(localRoot, host, remotePath, landing.commit);
       return { branch, head: landing.commit };
     } catch (e) {
@@ -493,7 +492,7 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
   const head = isAncestor(start, local) ? local : isAncestor(local, start) ? start : null;
   if (!head) throw new Error(`${branch} has commits on the host that this folder lacks and the other way round; nothing was moved`);
   const ours = sameBranch && hostDirty ? hostSnap : start;
-  const held = await heldOnTheWay(localRoot, { at: hostHead, start, head }, (sh) => ssh(host, `cd ${q} && { ${sh}; }`));
+  const held = await heldOnTheWay(localRoot, { at: hostHead, start, head }, (sh) => ssh(host, `cd ${q} && {\n${sh}\n}`, undefined, { long: true }));
   if (held.switching.length) throw new Error(`the host checkout ${remotePath} is on ${hostBranch} with its own ${held.switching.join(", ")}, and this session is on ${branch}; nothing was moved`);
   const common = gitSafe(localRoot, ["merge-base", start, local]);
   const base = sameBranch && landed !== "-" ? landed : common.ok && common.out ? common.out : start;
@@ -529,15 +528,15 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
  * Shell that takes a checkout's work tree from tree `from` to tree `to`
  * through a throwaway index refreshed against the disk, so read-tree refuses
  * any file that is no longer what `from` says instead of overwriting it, and
- * leaves every file the two trees agree on alone, those in `done` included
- * (already as `to` has them). The real index is not touched.
+ * leaves every file the two trees agree on alone. `held`: files the disk has
+ * otherwise than `from`, and how. The real index stays as it is.
  */
-function retreeShell(from: string, to: string, done: readonly HeldChange[] = []): string {
-  return `t=$(mktemp -d) && (export GIT_INDEX_FILE="$t/index"; git read-tree ${shq(from)} && ${heldDoneShell(done)} && { git update-index -q --refresh >/dev/null; git read-tree -m -u ${shq(from)} ${shq(to)}; }); s=$?; rm -rf "$t"; [ $s = 0 ]`;
+function retreeShell(from: string, to: string, held: readonly HeldFile[] = []): string {
+  return `t=$(mktemp -d) && (export GIT_INDEX_FILE="$t/index"; git read-tree ${shq(from)} && ${heldIndexShell(held, from)} && f=$(git write-tree --missing-ok) && { git update-index -q --refresh >/dev/null; git read-tree -m -u "$f" ${shq(to)}; }); s=$?; rm -rf "$t"; [ $s = 0 ]`;
 }
 
-/** The held files (snapshotFiles.ts) of a host checkout that are not the same here: no snapshot brings them home. */
-function heldOnHost(host: RemoteHost, localRoot: string, remotePath: string): string[] {
+/** The held files (snapshotFiles.ts) of a host checkout, which no snapshot brings home: those that differ here, and those that do not. */
+function heldOnHost(host: RemoteHost, localRoot: string, remotePath: string) {
   const mark = `${HOST_FACT_MARK}held=`;
   return heldElsewhere(localRoot, ssh(host, `cd ${shq(remotePath)} && ${heldBackShell(mark, CLOUD_SEED_EXCLUDES)}`), mark);
 }
@@ -555,18 +554,20 @@ export function clearHostLeftovers(host: RemoteHost, localRoot: string, remoteRo
   const snap = gitSafe(localRoot, ["rev-parse", "--verify", "-q", remoteBackRef(currentBranch(localRoot))]);
   if (!snap.ok) return "no snapshot of the host to compare with";
   const hostHead = git(localRoot, ["rev-parse", `${snap.out}^`]);
+  let held: HeldFile[];
   try {
-    const held = heldOnHost(host, localRoot, remoteRoot);
-    if (held.length) return `${held.join(", ")} on the host did not come home`;
+    const { differ, same } = heldOnHost(host, localRoot, remoteRoot);
+    if (differ.length) return `${differ.join(", ")} on the host did not come home`;
+    held = same;
   } catch { return "the host did not say which files stayed there"; }
   const changed = git(localRoot, ["diff", "--name-only", "-z", hostHead, snap.out]).split("\0").filter(Boolean);
-  if (!changed.length) return null;
+  if (!changed.length && !held.length) return null;
   for (const rel of changed) {
     const there = gitSafe(localRoot, ["rev-parse", "--verify", "-q", `${snap.out}:${rel}`]);
     if ((there.ok ? there.out : null) !== blobHere(localRoot, rel)) return `${rel} on the host differs from this folder`;
   }
   try {
-    ssh(host, `cd ${shq(remoteRoot)} && [ "$(git rev-parse HEAD)" = ${shq(hostHead)} ] && ${retreeShell(git(localRoot, ["rev-parse", `${snap.out}^{tree}`]), git(localRoot, ["rev-parse", `${hostHead}^{tree}`]))} && git reset -q`);
+    ssh(host, `cd ${shq(remoteRoot)} && [ "$(git rev-parse HEAD)" = ${shq(hostHead)} ] && ${retreeShell(git(localRoot, ["rev-parse", `${snap.out}^{tree}`]), git(localRoot, ["rev-parse", `${hostHead}^{tree}`]), held)} && git reset -q`, undefined, { long: true });
     return null;
   } catch {
     return "the host checkout changed after its work came home";
@@ -636,8 +637,8 @@ export async function gitPullWorktree(
     return { ff: false, reason: `could not fetch the remote snapshot: ${(err.stderr?.toString() || err.message || String(e)).slice(0, 200)}` };
   }
   try {
-    const held = heldOnHost(host, localCwd, remotePath);
-    if (held.length) console.error(`  left on the host, named like credentials: ${held.join(", ")}`);
+    const { differ } = heldOnHost(host, localCwd, remotePath);
+    if (differ.length) console.error(`  left on the host, named like credentials: ${differ.join(", ")}`);
   } catch { console.error("  the host did not say which files named like credentials stayed there"); }
   const synced = gitSafe(localCwd, ["rev-parse", "--verify", "-q", `${syncedRef(host, remotePath)}^{commit}`]);
   const applied = await applySnapshotFastForward(localCwd, ref, { start: synced.ok && synced.out ? synced.out : start, skip });
