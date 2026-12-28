@@ -31,6 +31,7 @@ export interface AllocateOptions {
   startIndex?: number;
   /** Indices per search window. Default 10. */
   maxIndices?: number;
+  /** Further windows tried once the first is full. Default 9, so 100 indices: one machine keeps over 40 worktrees with ports. */
   maxExtensions?: number;
   /**
    * Skip the TCP probe (purely arithmetic allocation). Used by tests and by
@@ -82,8 +83,10 @@ export async function allocatePorts(
 ): Promise<PortAllocation> {
   const startIndex = opts.startIndex ?? 0;
   const poolSize = opts.maxIndices ?? 10;
-  const maxExtensions = opts.maxExtensions ?? 3;
-  const lastIndex = startIndex + poolSize * (maxExtensions + 1) - 1;
+  const maxExtensions = opts.maxExtensions ?? 9;
+  // No index past the one whose ports still fit under 65535.
+  const highest = Math.min(...Object.values(manifest.ports).map((spec) => (spec.range > 0 ? Math.floor((65535 - spec.base) / spec.range) : Infinity)));
+  const lastIndex = Math.max(startIndex, Math.min(startIndex + poolSize * (maxExtensions + 1) - 1, highest));
 
   // Trivial case: no ports declared.
   if (Object.keys(manifest.ports).length === 0) {

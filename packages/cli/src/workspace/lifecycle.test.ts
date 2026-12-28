@@ -452,11 +452,11 @@ range = 100
 
   test("names the workspaces holding the ports when even the extended range is full", async () => {
     manifest();
-    for (let index = 0; index < 40; index++) holdIndex(repoRoot, `held-${index}`, index);
+    for (let index = 0; index < 100; index++) holdIndex(repoRoot, `held-${index}`, index);
     const failure = await acquireWorkspace(repoRoot, "late", opts).catch((error: Error) => error.message);
-    expect(failure).toContain("no free port for workspace 'late': every port for indices 0-39 is taken");
+    expect(failure).toContain("no free port for workspace 'late': every port for indices 0-99 is taken");
     expect(failure).toContain("held by: held-0 (web=41000 api=41001)");
-    expect(failure).toContain("and 30 more");
+    expect(failure).toContain("and 90 more");
     expect(failure).toContain("cast ws acquire late --no-ports");
   }, 15000);
 
