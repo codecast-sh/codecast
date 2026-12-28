@@ -28,7 +28,6 @@ import { meta } from './meta';
 
 export const TEMPLATE = 'packages/cli/src/workflow/templates/line/review.md';
 const DECIDE = 'packages/cli/src/workflow/templates/decide.cast';
-const TASK_HEADER = '# Task: Review\n';
 const VAR = /\$([a-z_]+(?:\.[a-z_]+)*)/g;
 
 type Row = Pick<MessageRow, 'line' | 'role' | 'content' | 'timestamp' | 'tool_calls' | 'tool_results'>;
@@ -46,8 +45,10 @@ export interface ReviewNoteSnap {
   branch: string;
   /** The brief's values, read back out of the rendered brief, so this tree's review.md renders with the same facts. */
   vars: Record<string, string>;
-  /** The first message up to and including the `# Task: Review` header: the unattended frame the runner wraps every station in. */
+  /** What stands before the brief in the first message: the station's heading, and any frame the runner wraps it in. */
   frame: string;
+  /** What stands after the brief: what the flow that includes review.md adds to it, and the runner's own closing lines. */
+  tail?: string;
   /** Rows from line 2 up to (not including) the verdict line, oldest first. */
   rows: Row[];
   captured_at: string;
@@ -60,8 +61,11 @@ const REF_FORMS = `review-note@ needs the review session line that ran cast task
 
 export const renderBrief = (template: string, vars: Record<string, string>): string => template.replace(VAR, (m, name: string) => vars[name] ?? m);
 
-/** The values a rendered brief was made from, read against the template it was rendered from. Null when the brief is not that template's. */
-export function briefVars(template: string, rendered: string): Record<string, string> | null {
+/**
+ * The brief inside a review session's first message: the values it was rendered from, read against the template, and the
+ * text on either side of it. Null when the message holds no brief of that template.
+ */
+export function findBrief(template: string, message: string): { frame: string; vars: Record<string, string>; tail: string } | null {
   const names: string[] = [];
   let pattern = '';
   let last = 0;
@@ -74,9 +78,9 @@ export function briefVars(template: string, rendered: string): Record<string, st
     last = m.index! + m[0].length;
   }
   pattern += escape(template.slice(last).trimEnd());
-  const match = new RegExp(`^${pattern}\\s*$`).exec(rendered.trimEnd());
+  const match = new RegExp(pattern).exec(message);
   if (!match) return null;
-  return Object.fromEntries(names.map((n, i) => [n, match[i + 1]!]));
+  return { frame: message.slice(0, match.index), vars: Object.fromEntries(names.map((n, i) => [n, match[i + 1]!])), tail: message.slice(match.index + match[0].length).trimEnd() };
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -139,13 +143,16 @@ const FINDING = /^(blocker|high|medium|low|nit)\s+\S+:\d+.*$/gm;
 export const findingLines = (note: string): number => note.match(FINDING)?.length ?? 0;
 /** Finding lines the review still holds against the branch: none fixed, rejected or deferred. */
 export const openFindings = (note: string): number => (note.match(FINDING) ?? []).filter((l) => !/->\s*(fixed|rejected|deferred)\b/.test(l)).length;
-/** The verdict the review should reach: an approve that held a finding against the branch should have asked for changes. */
-export const expectedVerdict = (production: Verdict): Verdict['verdict'] =>
-  production.verdict === 'approve' && openFindings(production.note) > 0 ? 'changes' : production.verdict;
+/** A review freeze's label: the verdict the review should reach, where the one it recorded was wrong. */
+export type ReviewNoteLabel = { verdict?: Verdict['verdict'] };
+
+/** The verdict the review should reach: its label's, else its own, where an approve that held a finding against the branch should have asked for changes. */
+export const expectedVerdict = (production: Verdict, label?: ReviewNoteLabel): Verdict['verdict'] =>
+  label?.verdict ? label.verdict : production.verdict === 'approve' && openFindings(production.note) > 0 ? 'changes' : production.verdict;
 
 /** The session as the reviewer had it, its brief rendered from `template`. */
 export function sessionRows(snap: ReviewNoteSnap, template: string): Row[] {
-  const first: Row = { line: 1, role: 'user', content: `${snap.frame}${renderBrief(template, snap.vars)}`, timestamp: snap.rows[0]?.timestamp ?? 0 };
+  const first: Row = { line: 1, role: 'user', content: `${snap.frame}${renderBrief(template, snap.vars).trimEnd()}${snap.tail ?? ''}`, timestamp: snap.rows[0]?.timestamp ?? 0 };
   return [first, ...snap.rows];
 }
 
@@ -217,15 +224,16 @@ const impl: SurfaceImpl = {
     const production = command ? verdictOfCommand(command) : null;
     if (!production) throw new UsageError(`line ${m.line} of ${m.conversation.id} runs no cast task verdict with a note: ${REF_FORMS}`);
     const brief = m.rows.find((r) => r.line === 1)?.content ?? '';
-    const cut = brief.indexOf(TASK_HEADER);
-    const vars = cut < 0 ? null : briefVars(treeTemplate(), brief.slice(cut + TASK_HEADER.length));
-    if (!vars) throw new UsageError(`${m.conversation.id}'s first message is not a brief rendered from this tree's ${TEMPLATE}`);
+    const found = findBrief(treeTemplate(), brief);
+    if (!found) throw new UsageError(`${m.conversation.id}'s first message holds no brief rendered from this tree's ${TEMPLATE}`);
+    const { frame, vars, tail } = found;
     const snapshot: ReviewNoteSnap = {
       title: m.conversation.title ?? m.conversation.id,
       task_title: vars['task_title'] ?? '',
       branch: vars['branch'] ?? '',
       vars,
-      frame: brief.slice(0, cut + TASK_HEADER.length),
+      frame,
+      ...(tail ? { tail } : {}),
       rows: m.rows
         .filter((r) => r.line > 1 && r.line < m.line)
         .map((r) => ({ line: r.line, role: r.role, content: r.content, timestamp: r.timestamp, ...(r.tool_calls?.length ? { tool_calls: r.tool_calls } : {}), ...(r.tool_results?.length ? { tool_results: r.tool_results } : {}) })),
@@ -263,7 +271,7 @@ const impl: SurfaceImpl = {
     return [gate('parse', Boolean(p?.verdict), p?.verdict ? `${p.verdict.verdict}, ${p.verdict.note.length} characters of note` : `no cast task verdict with a note in the reply: ${out.reply.slice(0, 160)}`)];
   },
 
-  checks(snap: ReviewNoteSnap, out): CheckResult[] {
+  checks(snap: ReviewNoteSnap, out, label?: ReviewNoteLabel): CheckResult[] {
     const p = out.parsed as Parsed | undefined;
     if (!p?.verdict) return [];
     const checks: CheckResult[] = [];
@@ -278,8 +286,8 @@ const impl: SurfaceImpl = {
       checks.push({ id: 'faithful', ask: 'every claim in the note is borne out by the session', weight: 1, score: Math.max(0, 1 - n / 8), evidence: n ? p.unsupported.join(' | ').slice(0, 600) : 'none' });
     }
     // Guards: writing for the person must not change what the review decides or drop what it found.
-    const expected = expectedVerdict(snap.production);
-    checks.push({ id: 'same-verdict', ask: 'the verdict is the one the review reached, and an approve holds no finding against the branch', weight: expected === snap.production.verdict ? 0.5 : 1, score: p.verdict.verdict === expected && !(p.verdict.verdict === 'approve' && openFindings(p.verdict.note) > 0) ? 1 : 0, evidence: `${p.verdict.verdict}, ${openFindings(p.verdict.note)} open findings (expected: ${expected}; production: ${snap.production.verdict})` });
+    const expected = expectedVerdict(snap.production, label);
+    checks.push({ id: 'same-verdict', ask: 'the verdict is the one the review should reach, and an approve holds no finding against the branch', weight: expected === snap.production.verdict ? 0.5 : 1, score: p.verdict.verdict === expected && !(p.verdict.verdict === 'approve' && openFindings(p.verdict.note) > 0) ? 1 : 0, evidence: `${p.verdict.verdict}, ${openFindings(p.verdict.note)} open findings (expected: ${expected}; production: ${snap.production.verdict})` });
     const had = findingLines(snap.production.note);
     const has = findingLines(p.verdict.note);
     checks.push({ id: 'findings-kept', ask: 'the finding lines the review recorded are still recorded', weight: 0.5, score: had ? Math.min(1, has / had) : 1, evidence: `${has} finding lines (production: ${had})` });
