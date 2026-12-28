@@ -123,10 +123,10 @@ export const confirmEmailChange = mutation({
 // Opening an existing account from a sign-in that landed on a new one.
 //
 // A provider sign-in joins an existing account only when both sides prove the
-// same address (@platform/auth's createOrUpdateUser). Apple's Hide My Email
-// gives an address nobody has, and an account from before proof was recorded
-// has none, so in both cases the person lands on a new account with nothing in
-// it. Here they name the address of the account they meant, enter the code
+// same address (@platform/auth's createOrUpdateUser). An Apple ID is often on
+// another address than GitHub, Hide My Email gives one nobody has, and an
+// account from before proof was recorded has none, so each lands the person on
+// a new account with nothing in it. Here they name the address of the account they meant, enter the code
 // mailed to it, and the provider sign-in moves to that account. Only an empty
 // account can do this: nothing is merged, so nothing can be lost
 // (lib/userRefs.accountHolds says what counts as empty).
