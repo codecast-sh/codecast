@@ -1,6 +1,6 @@
 /**
  * The agent-login receiver on a machine whose never-touch list holds it: a push still writes logins, and deletes
- * nothing. Its python reading of the list answers as heldReason does, over every shape the file can have.
+ * nothing. What it may still write there: a login this device pushed, and what is missing. Its python reading of the list answers as heldReason does, over every shape the file can have.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -134,6 +134,113 @@ d("a push to a held machine deletes nothing", () => {
     for (const f of CODEX_ACCOUNTS) expect(read(f)).toBe("snapshot");
     expect(fs.existsSync(at(".local/share/opencode/auth.json"))).toBe(false);
     expect(r.deleted).toBe(1);
+  });
+});
+
+d("a push to a held machine without a records label renews its own and adds, and takes nothing away", () => {
+  const codex = (last_refresh: string) => JSON.stringify({ tokens: { access_token: "made-up" }, last_refresh });
+  const codexFile = (day: string) => ({ path: "~/.codex/auth.json", content: codex(day), mode: 0o600, last_refresh: Date.parse(day) });
+  const file = (p: string, content: string) => ({ path: p, content, mode: 0o600 });
+  const owned = (files: Record<string, string>) => put(".codecast/agent-auth-origin.json", JSON.stringify({ user_id: "U", device_id: "D", files }));
+  const settings = () => JSON.parse(read(".claude/settings.json"));
+  const manifest = () => JSON.parse(read(".codecast/mirrored-claude-env.json"));
+  const machine = () => {
+    put(".codex/auth.json", codex("2026-12-10T00:00:00Z"));
+    put(".gemini/oauth_creds.json", "gemini-old");
+    put(".grok/auth.json", "made there");
+    put(".kube/config", "E's");
+    owned({ "~/.codex/auth.json": "D", "~/.gemini/oauth_creds.json": "D", "~/.kube/config": "E" });
+    put(".claude/settings.json", JSON.stringify({ model: "x", env: { OWN: "own", SAME_API_KEY: "s", OTHER_API_KEY: "value-there", GONE_API_KEY: "g" } }, null, 2) + "\n");
+    put(".codecast/mirrored-claude-env.json", '["GONE_API_KEY", "OTHER_API_KEY", "SAME_API_KEY"]\n');
+  };
+
+  describe.each<[string, unknown]>([
+    ["the whole host held", { hold: { host: "records are being kept" } }],
+    ["a hold list that cannot be read", "{ hold"],
+  ])("%s", (_name, list) => {
+    test("our own older login is renewed, a missing one is added, one not pushed from here stays", () => {
+      machine();
+      setList(list);
+      const r = run({ files: [codexFile("2026-12-20T00:00:00Z"), file("~/.gemini/oauth_creds.json", "gemini-new"), file("~/.grok/auth.json", "laptop's"), file("~/.kube/config", "laptop's"), file("~/.config/gh/hosts.yml", "added")] });
+      expect(r).toMatchObject({ pushed: true, files: 3, deleted: 0, kept: ["~/.grok/auth.json host-owned", "~/.kube/config host-owned"] });
+      expect(read(".codex/auth.json")).toBe(codex("2026-12-20T00:00:00Z"));
+      expect(read(".gemini/oauth_creds.json")).toBe("gemini-new");
+      expect(read(".config/gh/hosts.yml")).toBe("added");
+      expect(read(".grok/auth.json")).toBe("made there");
+      expect(read(".kube/config")).toBe("E's");
+      expect(stamp()).toMatchObject({ "~/.config/gh/hosts.yml": "D", "~/.kube/config": "E" });
+    });
+
+    test("a newer login stays byte for byte", () => {
+      machine();
+      setList(list);
+      const there = read(".codex/auth.json");
+      expect(run({ files: [codexFile("2026-12-01T00:00:00Z")] })).toMatchObject({ files: 0, kept: ["codex host-fresher"] });
+      expect(read(".codex/auth.json")).toBe(there);
+    });
+
+    test("env: a missing key is added, none disappears, one with another value keeps it and is named without its value", () => {
+      machine();
+      setList(list);
+      const r = run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "value-here", NEW_API_KEY: "n", OWN: "laptop's" } });
+      expect(settings()).toEqual({ model: "x", env: { OWN: "own", SAME_API_KEY: "s", OTHER_API_KEY: "value-there", GONE_API_KEY: "g", NEW_API_KEY: "n" } });
+      expect(r.env).toEqual(["NEW_API_KEY", "SAME_API_KEY"]);
+      expect(r.kept).toEqual(["OWN env-held", "OTHER_API_KEY env-held", "GONE_API_KEY env-held"]);
+      expect(JSON.stringify(r)).not.toContain("value-");
+      expect(keptLoginNote(r.kept[1]!)).toStartWith("OTHER_API_KEY in the host's");
+      // Still listed as mirrored, and the host's own key is not: that decides what goes after the hold.
+      expect(manifest()).toEqual(["GONE_API_KEY", "NEW_API_KEY", "OTHER_API_KEY", "SAME_API_KEY"]);
+      setList({});
+      run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "value-here" } });
+      expect(settings().env).toEqual({ OWN: "own", SAME_API_KEY: "s", OTHER_API_KEY: "value-here" });
+    });
+
+    test("a settings file that cannot be merged with stays byte for byte", () => {
+      machine();
+      setList(list);
+      for (const bytes of [Buffer.from([0x7b, 0xff, 0x7d]), Buffer.from('{"env":["not a map"]}'), Buffer.from("{ broken")]) {
+        fs.writeFileSync(at(".claude/settings.json"), bytes);
+        run({ claudeEnv: { NEW_API_KEY: "n" } });
+        expect(fs.readFileSync(at(".claude/settings.json")).equals(bytes)).toBe(true);
+      }
+    });
+
+    test("the AWS pair: ours is renewed, another laptop's or one under another setting stays", () => {
+      const pair = (t: string) => [file("~/.aws/credentials", `c ${t}`), file("~/.aws/config", `f ${t}`)];
+      const both = () => [read(".aws/credentials"), read(".aws/config")];
+      const pin = (profiles: string[] | null, set_at: number) => ({ awsPin: { profiles, set_at } });
+      const start = (owner: string) => {
+        put(".aws/credentials", "c old");
+        put(".aws/config", "f old");
+        put(".codecast/aws-profiles.json", '{"profiles":["work"],"set_at":5}\n');
+        owned({ "~/.aws/credentials": owner, "~/.aws/config": owner });
+      };
+      setList(list);
+      expect(run({ files: pair("first"), ...pin(["work"], 5) })).toMatchObject({ files: 2, kept: [] });
+      expect(both()).toEqual(["c first", "f first"]);
+      start("D");
+      expect(run({ files: pair("new"), ...pin(["work"], 9) })).toMatchObject({ files: 2, kept: [] });
+      expect(both()).toEqual(["c new", "f new"]);
+      start("E");
+      expect(run({ files: pair("new"), ...pin(["work"], 9) }).kept.sort()).toEqual(["~/.aws/config host-owned", "~/.aws/credentials host-owned"]);
+      expect(both()).toEqual(["c old", "f old"]);
+      start("D");
+      expect(run({ files: pair("narrow"), ...pin(["other"], 9) })).toMatchObject({ files: 0, kept: ["~/.aws other-profiles"] });
+      expect(both()).toEqual(["c old", "f old"]);
+      expect(JSON.parse(read(".codecast/aws-profiles.json"))).toEqual({ profiles: ["work"], set_at: 5 });
+    });
+  });
+
+  test("not held: env keys and another laptop's AWS pair go as before", () => {
+    machine();
+    const r = run({ claudeEnv: { SAME_API_KEY: "s", OTHER_API_KEY: "value-here" } });
+    expect(settings().env).toEqual({ OWN: "own", SAME_API_KEY: "s", OTHER_API_KEY: "value-here" });
+    expect(r.kept).toEqual([]);
+    put(".aws/credentials", "c old");
+    put(".aws/config", "f old");
+    owned({ "~/.aws/credentials": "E", "~/.aws/config": "E" });
+    expect(run({ files: [file("~/.aws/credentials", "c new"), file("~/.aws/config", "f new")], awsPin: { profiles: ["work"], set_at: 9 } })).toMatchObject({ files: 2, kept: [] });
+    expect(read(".aws/credentials")).toBe("c new");
   });
 });
 
