@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { createThreadReader, TAIL_PX, threadLinkStep } from './threadReading';
 
-function reader() {
+function reader(active = true) {
   const marks: string[] = [];
-  return { marks, update: createThreadReader((id) => marks.push(id)) };
+  const update = createThreadReader((id) => marks.push(id));
+  if (active) update({ active: true });
+  return { marks, update };
 }
 
 describe('createThreadReader', () => {
@@ -26,6 +28,16 @@ describe('createThreadReader', () => {
     expect(marks).toEqual(['a']);
     update({ active: true });
     expect(marks).toEqual(['a', 'b']);
+  });
+
+  test('mounted behind another app, in the order the screen reports: nothing until it is in front', () => {
+    const { marks, update } = reader(false);
+    update({ placed: true, marker: 'newest' });
+    update({ focused: true });
+    update({ active: false });
+    expect(marks).toEqual([]);
+    update({ active: true });
+    expect(marks).toEqual(['newest']);
   });
 
   test('marks nothing away from the tail, and marks on scrolling back', () => {

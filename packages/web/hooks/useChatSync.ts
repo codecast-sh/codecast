@@ -386,6 +386,9 @@ export function useThreadSync(rootId: string | undefined): {
   const live = rootId && isConvexId(rootId);
   const { data: result, error } = useQueryNoThrow(api.chat.getThread, live ? { root_id: rootId } : "skip");
   const [landedRoot, setLandedRoot] = useState<string | undefined>(undefined);
+  // Closing or switching forgets it: replies can land while the thread is shut,
+  // so opening it again waits for its page again.
+  if (landedRoot !== undefined && landedRoot !== rootId) setLandedRoot(undefined);
 
   useConvexSync(
     result,

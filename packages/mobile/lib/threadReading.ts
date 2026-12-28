@@ -18,7 +18,7 @@ export type ThreadReadState = {
 
 /** Calls `mark` when the tail comes on screen, and for each newer reply while it stays. */
 export function createThreadReader(mark: (messageId: string) => void) {
-  const state: ThreadReadState = { focused: false, active: true, offset: 0, placed: false, marker: undefined };
+  const state: ThreadReadState = { focused: false, active: false, offset: 0, placed: false, marker: undefined };
   let marked: string | undefined;
   return (patch: Partial<ThreadReadState>): void => {
     Object.assign(state, patch);

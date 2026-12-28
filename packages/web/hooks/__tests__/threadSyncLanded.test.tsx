@@ -29,12 +29,12 @@ afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 test("a thread is loading until its page has been stored, and again on the next thread", async () => {
   const seen: Array<[loading: boolean, stored: boolean]> = [];
-  function Probe({ id }: { id: string }) {
-    seen.push([useThreadSync(id).loading, landed.includes(id)]);
+  function Probe({ id }: { id?: string }) {
+    seen.push([useThreadSync(id).loading, !id || landed.includes(id)]);
     return null;
   }
   const root = createRoot(document.body.appendChild(document.createElement("div")));
-  const render = (id: string) => act(async () => root.render(<Probe id={id} />));
+  const render = (id?: string) => act(async () => root.render(<Probe id={id} />));
   try {
     await render(A);
     expect(seen.at(-1)).toEqual([true, false]);
@@ -45,5 +45,16 @@ test("a thread is loading until its page has been stored, and again on the next 
     await render(B);
     expect(seen.at(-1)).toEqual([false, true]);
     expect(seen.filter(([loading, stored]) => !loading && !stored)).toEqual([]);
+
+    // Closed, then opened again before the server answers.
+    await render(undefined);
+    expect(seen.at(-1)![0]).toBe(false);
+    delete answers[B];
+    seen.length = 0;
+    await render(B);
+    expect(seen.every(([loading]) => loading)).toBe(true);
+    answers[B] = { id: B };
+    await render(B);
+    expect(seen.at(-1)![0]).toBe(false);
   } finally { await act(async () => root.unmount()); }
 });
