@@ -6003,6 +6003,7 @@ export const forkConversation = mutation({
       model_from_default: original.model_from_default,
       ...claudeProfileCarry(original, authUserId, original.agent_type),
       ...codexProfileCarry(original, authUserId, original.agent_type),
+      clean_chat: original.clean_chat,
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -6344,6 +6345,7 @@ export const forkFromMessage = mutation({
       model_from_default: isAgentSwitch ? undefined : original.model_from_default,
       ...claudeProfileCarry(original, userId, daemonAgentType),
       ...codexProfileCarry(original, userId, daemonAgentType),
+      clean_chat: original.clean_chat,
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -9046,6 +9048,7 @@ async function enrichInboxSessionRow(
     // Favorites view (a kept, long-term set) without a second row shape. The
     // favorites query below force-loads these regardless of the recency window.
     is_favorite: !!conv.is_favorite,
+    clean_chat: !!conv.clean_chat,
     // The page an agent offered as a pane; the card wears a small glyph while
     // the offer is unhandled (web lib/browserPaneOffer).
     browser_pane_offer: conv.browser_pane_offer ?? null,
@@ -9105,6 +9108,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     started_at: child.started_at,
     project_path: child.project_path,
     rewind_staged: child.rewind_staged ?? null,
+    clean_chat: !!child.clean_chat,
     priority_id: child.priority_id ?? null,
     priority_step_key: null, // pl-1199 deploy window, as on the row above
     git_root: child.git_root,

@@ -15,7 +15,7 @@ import { knownPullRequestIds, madeInTranscript, transcriptGitOutcomes } from "..
 import { useConversationCommits, useConversationPullRequests, useSyncConversationCommits, useSyncConversationPullRequestLinks, useSyncConversationPullRequests } from "../hooks/useSyncTimeline";
 import { BranchCodeLink } from "./repo/RepositoryLinks";
 import { captureException } from "@sentry/react";
-import { RefreshCw as PaletteRestart, OctagonX as PaletteStop, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, GitBranch as PaletteBranch, Rows3 as PaletteRows } from "lucide-react";
+import { RefreshCw as PaletteRestart, OctagonX as PaletteStop, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, GitBranch as PaletteBranch, Rows3 as PaletteRows, MessageCircle, MessageCircle as PaletteChat } from "lucide-react";
 import { usePaletteSessionCommands } from "../lib/paletteSessionCommands";
 import Link from "next/link";
 import { dragCarriesPane } from "../lib/stage";
@@ -94,7 +94,7 @@ import { SessionCallPill } from "./calls/SessionCallPill";
 import { useSqueezeToFit } from "../hooks/useSqueezeToFit";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { BackControl } from "./nav/BackControl";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "./ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "./ui/dropdown-menu";
 import { ConversationHeaderBar, ConversationHeaderTitle } from "./conversation/ConversationHeaderBar";
 import { HEADER_CHIP } from "../lib/headerChip";
 import { SessionStatusSlot } from "./conversation/SessionStatusSlot";
@@ -208,7 +208,7 @@ import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
 import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, AutomationBlock } from "./conversation/blocks/systemBlocks";
 import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
-import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, type MainLine } from "../lib/cleanThread";
+import { canSetCleanChat, cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, sessionCleanChat, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
@@ -325,9 +325,12 @@ const ConversationViewInner = (
   function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hostsOverview = false, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
   devRenderCount("ConversationView2");
   const renderStart = performance.now();
-  // Clean mode is the seat's own setting (anchors.clean_chat): the page asks
-  // for it, and the agent's switch says whether its thread reads that way.
-  const foldWorkingTurns = useInboxStore((st) => foldAsked && cleanChatOf((st as any).anchors, conversation?._id));
+  // Clean mode on a standing agent's thread is the seat's own setting
+  // (anchors.clean_chat), shown where the page asks for it. On any other
+  // session it is the session's switch, wherever its owner opens it.
+  const seatCleanChat = useInboxStore((st) => foldAsked && cleanChatOf((st as any).anchors, conversation?._id));
+  const cleanChatOn = sessionCleanChat(conversation, isOwner && !guest);
+  const foldWorkingTurns = seatCleanChat || cleanChatOn;
   const fallbackStickyContent = useMemo(() => stickyPromptContent(rawFallbackStickyContent), [rawFallbackStickyContent]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [userScrolled, _setUserScrolled] = useState(false);
@@ -3765,6 +3768,8 @@ const ConversationViewInner = (
   // A share guest has no machine for a resume command to run on, and the hosted assistant has no process at all.
   const hasLocalAgent = !guest && !!conversation?.session_id && !cloudAgentActions.cloud && !isHostedAgentType(conversation?.agent_type);
   const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canForceStop, requestForceStop, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, title: truncatedTitle || "This session", owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
+  const cleanChatOffered = canSetCleanChat(conversation, isOwner && !guest);
+  const toggleCleanChat = () => { if (conversation?._id) useInboxStore.getState().setSessionCleanChat(String(conversation._id), !cleanChatOn); };
   usePaletteSessionCommands(conversation?._id, [
     { key: "view_stop", label: "Stop turn", icon: PaletteStop, available: headerTurnRunning, run: stopTurnFromHeader },
     { key: "view_force_stop", label: "Force stop…", icon: PaletteStop, available: canForceStop, run: requestForceStop },
@@ -3777,6 +3782,7 @@ const ConversationViewInner = (
     { key: "view_tmux", label: "Copy tmux attach command", icon: PaletteCopy, available: !!managedSession?.tmux_session, run: copyTmuxAttach },
     { key: "view_ask", label: "Ask this session…", icon: PaletteAsk, shortcutAction: "conv.ask", available: !guest, run: openAskPanel },
     { key: "view_search", label: "Search in conversation", icon: PaletteSearch, run: () => { setIsLocalSearchOpen(true); setLocalSearchQuery(""); setTimeout(() => localSearchInputRef.current?.focus(), 0); } },
+    { key: "view_clean_chat", label: cleanChatOn ? "Turn off clean chat" : "Turn on clean chat", icon: PaletteChat, available: cleanChatOffered, run: toggleCleanChat },
     { key: "view_thinking", label: showThinking ? "Hide thinking" : "Show thinking", icon: PaletteEye, shortcutAction: "conv.toggleThinking", available: hasAnyThinking, run: () => setShowThinking(s => !s) },
     { key: "view_context", label: showSessionContext ? "Hide schedule and plan" : "Show schedule and plan", icon: PaletteEye, available: minimalStyle, run: () => updateUI({ show_session_context: !showSessionContext }) },
     { key: "view_sticky", label: stickyDisabled ? "Enable sticky headers" : "Disable sticky headers", icon: PalettePin, run: () => { updateUI({ sticky_headers_disabled: !stickyDisabled }); setStickyMsgVisible(false); setActiveStickyMsg(null); } },
@@ -4841,6 +4847,14 @@ const ConversationViewInner = (
                 {headerExtra}
 
                 {!guest && <SessionNotifyIndicator conversation={conversation as any} />}
+                {/* Rows are hidden while clean chat is on, so the way back is on the page. */}
+                {cleanChatOn && (
+                  <ShortcutTooltip label="Clean chat is on: show everything" side="bottom">
+                    <button type="button" data-cc-keep data-clean-chat aria-pressed aria-label="Clean chat" onClick={toggleCleanChat} className="p-1 rounded text-sol-cyan hover:bg-sol-bg-alt transition-colors">
+                      <MessageCircle className="w-3.5 h-3.5" />
+                    </button>
+                  </ShortcutTooltip>
+                )}
 
                 <DropdownMenu open={sessionMenuOpen} onOpenChange={setSessionMenuOpen}>
                   <DropdownMenuTrigger asChild>
@@ -4946,6 +4960,11 @@ const ConversationViewInner = (
                         Ask this session…
                         <MenuKeyCaps action="conv.ask" />
                       </DropdownMenuItem>
+                    )}
+                    {cleanChatOffered && (
+                      <DropdownMenuCheckboxItem checked={cleanChatOn} onCheckedChange={toggleCleanChat} data-session-clean-chat>
+                        Clean chat
+                      </DropdownMenuCheckboxItem>
                     )}
                     <DropdownMenuSub>
                       <DropdownMenuSubTrigger>

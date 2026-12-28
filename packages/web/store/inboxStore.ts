@@ -1079,6 +1079,7 @@ export type InboxSession = ToolBlockerRow & {
   // grouped by project) — the same session cache, filtered. Set optimistically
   // by toggleFavorite and carried on both the inbox and favorites server rows.
   is_favorite?: boolean;
+  clean_chat?: boolean;
   dismissed_at?: number;
   team_id?: string | null;
   is_private?: boolean;
@@ -7314,6 +7315,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   joinTeamMachine: (hostId: string, opts?: { linux_user?: string }) => void;
   /** A standing agent's clean chat: its thread reads as a chat, and it is re-sent its opening to talk that way (anchors.setCleanChat). */
   setAnchorCleanChat: (anchorId: string, on: boolean) => void;
+  /** Any other session's clean chat: its owner reads it as a chat, and its agent is told on its next turn (convex lib/cleanChat). */
+  setSessionCleanChat: (id: string, on: boolean) => void;
   /** Take a member off a team machine (yourself, or anyone when you manage it). */
   removeTeamMachineMember: (memberId: string) => void;
   renameTeamMachine: (hostId: string, name: string) => void;
@@ -10881,6 +10884,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   setAnchorCleanChat: action(function (this: Draft, anchorId: string, on: boolean) {
     const row = (this as any).anchors?.[anchorId];
     if (row) row.clean_chat = on;
+  }),
+  setSessionCleanChat: action(function (this: Draft, id: string, on: boolean) {
+    for (const row of [this.sessions[id], this.conversations[id]] as Array<{ clean_chat?: boolean } | undefined>) if (row) row.clean_chat = on;
   }),
   joinTeamMachine: action(function (this: Draft, hostId: string, _opts?: { linux_user?: string }) {
     const host = this.teamMachines.find((h) => h._id === hostId);

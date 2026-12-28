@@ -122,6 +122,7 @@ export type ConversationData = {
     inbox_pinned_at?: number | null;
   } | null;
   is_favorite?: boolean;
+  clean_chat?: boolean;
   profile_pinned_at?: number;
   workflow_run_id?: string | null;
   is_workflow_primary?: boolean;
