@@ -534,6 +534,9 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // A placed run's machine makes the worktree in its own checkout: the change goes there by origin.
       if (change && placed && landsBranch(graph)) change.lands = true;
       const changeFile = change && placed ? (await import("./workflow/placedChange.js")).handOffPlacedChange(top, runDir, change) : null;
+      // The worktree this start made, if it made one: the run's own once the run has an id (workflow/runOwnCopy.ts).
+      let made: string | null = null;
+      const { madeCopy, markRunCopy } = await import("./workflow/runOwnCopy.js");
       if (change && !placed) {
         // The workspace's setup (its install) runs here, before the run starts: it can take minutes.
         if (!opts.json) console.error(dim(`  making worktree ${worktree} on ${change.branch} (its setup can take a few minutes)`));
@@ -546,6 +549,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           const ws = await acquireWithin(["ws", "acquire", worktree, "--branch", change!.branch, "--skip-pool", "--no-ports", "--json"], top);
           if (ws.stopped) { console.error(acquireStoppedLine(worktree, ws.stopped)); process.exit(1); }
           if (ws.code !== 0) { console.error(acquireFailureLine(worktree, ws.out, ws.err)); process.exit(1); }
+          made = madeCopy(ws.out);
         }, runHandsVia((route, body) => deps.cliPost(route, body))).catch((err: Error) => { console.error(err.message); process.exit(1); });
       }
 
@@ -572,6 +576,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const started = await cast(runArgs, top);
       const runId = started.out.match(/"run_id"\s*:\s*"([^"]+)"/)?.[1];
       if (started.code !== 0 || !runId) { console.error((started.err || started.out).trim()); process.exit(1); }
+      markRunCopy(top, runId, made);
       if (startFile) pendingStart.forget(startFile);
       if (opts.checkout) {
         try {

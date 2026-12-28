@@ -139,6 +139,8 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     const ws = await cast(["ws", "acquire", change.worktree, "--branch", change.branch, "--skip-pool", "--no-ports", "--json"], projectPath);
     if (ws.stopped) throw new Error(acquireStoppedWords(change.worktree, ws.stopped));
     if (ws.code !== 0) throw new Error(acquireFailureWords(change.worktree, ws.out, ws.err));
+    const { madeCopy, markRunCopy } = await import("./runOwnCopy.js");
+    markRunCopy(projectPath, runId, madeCopy(ws.out));
   }, opts.hands);
   writeFrozenChange(runDir, change);
   return change;

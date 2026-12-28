@@ -12,6 +12,7 @@ import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowCh
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
 import { lineRunDir } from "./runner";
+import { runCopyRecord } from "./runOwnCopy";
 
 const ORIGIN = "git@github.com:codecast-sh/codecast.git";
 
@@ -57,8 +58,9 @@ function fakeCast(worktrees: string): CastRun {
     const dir = path.join(worktrees, args[2] ?? "");
     if (args[1] === "path") return { code: 0, out: fs.existsSync(dir) ? dir : "", err: "" };
     if (args[1] === "acquire") {
-      if (!fs.existsSync(dir)) git(cwd, "worktree", "add", "-q", dir, args[4]);
-      return { code: 0, out: JSON.stringify({ path: dir }), err: "" };
+      const created = !fs.existsSync(dir);
+      if (created) git(cwd, "worktree", "add", "-q", dir, args[4]);
+      return { code: 0, out: JSON.stringify({ path: dir, created }), err: "" };
     }
     return { code: 1, out: "", err: `unexpected cast ${args.join(" ")}` };
   };
@@ -94,6 +96,8 @@ describe("a change placed on another machine", () => {
     expect(readFrozenChange(runDir)).toMatchObject({ tip, pushed: true, session: "jx70y3y" });
     const wt = path.join(worktrees, change.worktree);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("two\n");
+    // The run made this worktree, so it is marked as the run's own (runOwnCopy.ts).
+    expect(JSON.parse(fs.readFileSync(runCopyRecord(box, "run1"), "utf-8"))).toMatchObject({ run: "run1", tree: wt });
 
     // The subject freezes its fix on the laptop with cast flow refreeze, which never touches the shared tree, and pushes
     // (the commit below stands in for that freeze); the run fetches, never freezes the box's tree.
@@ -114,7 +118,9 @@ describe("a change placed on another machine", () => {
     fs.writeFileSync(path.join(laptop, "a.ts"), "four\n");
     git(laptop, "commit", "-q", "--amend", "-am", "the fix, again");
     expect(pushChangeBranch(laptop, change)).toBeNull();
-    const again = await preparePlacedChange(box, runDir, change, fakeCast(worktrees));
+    const again = await preparePlacedChange(box, runDir, change, fakeCast(worktrees), "run2");
+    // It found the worktree there, so it is not run2's to remove.
+    expect(fs.existsSync(runCopyRecord(box, "run2"))).toBe(false);
     expect(again.tip).toBe(git(laptop, "rev-parse", "HEAD"));
     expect(git(wt, "rev-parse", "HEAD")).toBe(again.tip);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("four\n");
