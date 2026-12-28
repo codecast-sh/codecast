@@ -1211,6 +1211,17 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["runs"] },
     feeds: ["ciVerdicts.show"],
   },
+  // What a role's clean view draws of its transcript (lib/cleanThreadCache),
+  // keyed by the conversation: messages with the agent's workings left out, so
+  // a thread that worked unattended for a week opens on what it said. Fed by
+  // the open thread and the warm loop (hooks/cleanThreadSync), so delta, and
+  // like messages held per window. Capped like the detail collections.
+  cleanThreads: {
+    persistence: { kind: "collection", key: "cleanThreads" },
+    hydration: { phase: "deferred" },
+    sync: { isDelta: true, deepFields: ["rows"] },
+    feeds: ["conversations.listCleanMessages"],
+  },
   // The names a push put on its target and took off it (deploys.get `adds`,
   // `drops`, up to 500 each), keyed by the deploy's id: what an opened deploy
   // draws. A teamDeploys row carries only their counts. A row exists only for
@@ -2584,6 +2595,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   teamDeploys: "shared",
   deployReach: "local",
   commitCi: "local",
+  cleanThreads: "local",
   deployDetails: "local",
   deployLines: "local",
   shippingRuns: "shared",

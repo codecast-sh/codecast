@@ -1,0 +1,63 @@
+import { describe, expect, test } from "bun:test";
+import { pageCleanRows, CLEAN_PAGE_BYTE_BUDGET } from "./conversations";
+import { makeFakeDb } from "./testDb";
+
+const CONV = "conversations_1" as any;
+let n = 0;
+const row = (m: Record<string, unknown>) => ({ _id: `messages_${++n}`, conversation_id: CONV, timestamp: n * 10, ...m });
+const work = (output: string) => {
+  const id = `t${n}`;
+  return [
+    row({ role: "assistant", content: "", tool_calls: [{ id, name: "Bash", input: `{"command":"git log"}` }] }),
+    row({ role: "user", tool_results: [{ tool_use_id: id, content: output }] }),
+  ];
+};
+const wake = () => row({ role: "user", content: `<scheduled-task title="sweep">look</scheduled-task>` });
+
+async function walk(messages: any[], drawable: number) {
+  const db = makeFakeDb({ messages });
+  const pages = [];
+  let before: number | undefined;
+  for (;;) {
+    const page = await pageCleanRows(db, CONV, { before, drawable });
+    pages.push(page);
+    if (page.next_before === null) return pages;
+    before = page.next_before;
+  }
+}
+
+describe("pageCleanRows", () => {
+  test("one page reaches past a day of machine traffic to what the person said", async () => {
+    const asked = row({ role: "user", content: "what is left?" });
+    const messages = [asked, row({ role: "assistant", content: "Two things." }), ...Array.from({ length: 150 }, () => [wake(), ...work("x".repeat(500))]).flat()];
+    const [page, ...rest] = await walk(messages, 20);
+    expect(rest).toEqual([]);
+    expect(page.rows.map((r) => r.content).filter(Boolean)).toContain("what is left?");
+    expect(page.rows.length).toBeLessThan(6);
+    expect(page.until).toBe(messages[messages.length - 1].timestamp);
+  });
+
+  test("pages end where an exchange opens and together hold every exchange once", async () => {
+    const messages = Array.from({ length: 30 }, (_, i) => [row({ role: "user", content: `q${i}` }), ...work("ok"), row({ role: "assistant", content: `a${i}` })]).flat();
+    const pages = await walk(messages, 7);
+    expect(pages.length).toBeGreaterThan(3);
+    const all = pages.reverse().flatMap((p) => p.rows.map((r: any) => r.content));
+    expect(all).toEqual(Array.from({ length: 30 }, (_, i) => [`q${i}`, `a${i}`]).flat());
+    for (const p of pages) expect(p.rows[0].role).toBe("user");
+  });
+
+  test("a walk past its byte budget stops at the next exchange and says where to go on", async () => {
+    const heavy = "x".repeat(CLEAN_PAGE_BYTE_BUDGET / 4);
+    const messages = Array.from({ length: 12 }, () => [wake(), ...work(heavy)]).flat();
+    const pages = await walk(messages, 20);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(JSON.stringify(pages).length).toBeLessThan(5_000);
+  });
+
+  test("rows sharing the cursor's timestamp are not lost between pages", async () => {
+    const messages = [row({ role: "user", content: "first" }), row({ role: "user", content: "twin a" }), row({ role: "user", content: "twin b" }), row({ role: "user", content: "last" })];
+    messages[1].timestamp = messages[2].timestamp = 5000; messages[3].timestamp = 6000; messages[0].timestamp = 4000;
+    const pages = await walk(messages, 2);
+    expect(pages.flatMap((p) => p.rows.map((r: any) => r.content)).sort()).toEqual(["first", "last", "twin a", "twin b"]);
+  });
+});

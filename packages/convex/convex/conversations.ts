@@ -1,4 +1,5 @@
 import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { cleanRowReducer } from "@codecast/shared/contracts/cleanThreadRows";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
@@ -2201,6 +2202,75 @@ export const getAllMessages = query({
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more_above: hasMore,
       oldest_timestamp: messages.length > 0 ? messages[0].timestamp : null,
+    });
+  },
+});
+
+// How much raw transcript one clean page may walk. Most of it is tool output
+// the page throws away, so the walk is bounded in bytes read, like the
+// navigator's scan: past the first figure it stops at the next exchange, past
+// the second it stops where it is.
+export const CLEAN_PAGE_BYTE_BUDGET = 2_000_000;
+export const CLEAN_PAGE_HARD_BYTE_CEILING = 4_000_000;
+const CLEAN_PAGE_MAX_DRAWABLE = 60;
+
+/**
+ * One page of a conversation as a clean thread draws it (cleanRowReducer),
+ * newest first from `before`. `next_before` is where the older page starts,
+ * null at the transcript's beginning; `until` is the newest row the page
+ * accounts for, drawn or not; `drawable` says about how many rows will show,
+ * so a reader whose page came back thin asks for the next at once.
+ */
+export async function pageCleanRows(
+  db: { query: (table: "messages") => any },
+  conversationId: Id<"conversations">,
+  opts: { before?: number; drawable: number },
+): Promise<{ rows: any[]; next_before: number | null; until: number | null; drawable: number }> {
+  const reducer = cleanRowReducer<any>();
+  let bytes = 0;
+  let until: number | null = null;
+  let last: number | null = null;
+  let stopping = false;
+  const walk = db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q: any) => {
+      const b = q.eq("conversation_id", conversationId);
+      return opts.before === undefined ? b : b.lt("timestamp", opts.before);
+    })
+    .order("desc");
+  for await (const m of walk) {
+    // Rows that share a timestamp stay on one page: the cursor is that timestamp.
+    if (stopping && m.timestamp !== last) return { rows: reducer.rows(), next_before: last, until, drawable: reducer.drawable };
+    until ??= m.timestamp;
+    last = m.timestamp;
+    bytes += approxMessageBytes(m);
+    reducer.push(m);
+    stopping = bytes >= CLEAN_PAGE_HARD_BYTE_CEILING
+      || (reducer.atBoundary && (reducer.drawable >= opts.drawable || bytes >= CLEAN_PAGE_BYTE_BUDGET));
+  }
+  return { rows: reducer.rows(), next_before: null, until, drawable: reducer.drawable };
+}
+
+export const listCleanMessages = query({
+  args: {
+    conversation_id: v.string(),
+    before: v.optional(v.number()),
+    drawable: v.optional(v.number()),
+    share_token: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const authUserId = await getAuthUserId(ctx);
+    const conversation = await getConversationByRawId(ctx, args.conversation_id);
+    if (!conversation) return null;
+    const accessLevel = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
+    if (accessLevel === "denied") return null;
+    const page = await pageCleanRows(ctx.db, conversation._id, {
+      before: args.before,
+      drawable: Math.min(Math.max(args.drawable ?? 20, 1), CLEAN_PAGE_MAX_DRAWABLE),
+    });
+    return sanitizeConvexObjectKeys({
+      ...page,
+      rows: await attachSenderIdentities(ctx, conversation, page.rows, accessLevel, authUserId),
     });
   },
 });

@@ -14033,6 +14033,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const written = Object.keys(gists).filter((id) => gists[id]?.conversation_id === convId);
     for (const id of written) deleteRow(gists as any, id);
     if (written.length && (this as any).syncRole === "host") noteEvictedRows("messageGists", written);
+    const cleanThreads = (this as any).cleanThreads ?? {};
+    if (cleanThreads[convId]) {
+      deleteRow(cleanThreads, convId);
+      noteEvictedRows("cleanThreads", [convId]);
+    }
     if (!this.messages[convId] && !this.userMessages[convId] && !this.pagination[convId]) return;
     delete this.messages[convId];
     delete this.userMessages[convId];

@@ -1,8 +1,9 @@
-import { CLOUD_AGENT_ACTION_SUBTYPE } from "@codecast/shared/contracts";
-import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
+import { cleanKeepsSystemRow } from "@codecast/shared/contracts/cleanThreadRows";
 import { sayTextOf } from "../components/castCommand";
 import { FOLD_KEPT_USER_KINDS, isCleanVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, ToolCall, UserMessageKind } from "../components/conversation/types";
+
+export { cleanKeepsSystemRow };
 
 /**
  * One agent row a clean thread draws: what it said, the cards that wait on the
@@ -92,25 +93,6 @@ export function buildCleanThread({ timeline, userKindOf, resultOf }: {
     awaitingReplyTo = ex.person && header ? ex.opener : null;
   }
   return { rows, awaitingReplyTo };
-}
-
-// System rows that record the agent's own machinery: trigger fires, compaction,
-// hook summaries, local commands. A clean thread leaves them to the session view.
-const MACHINE_SYSTEM_SUBTYPES = new Set(["scheduled_task_prompt", "scheduled_task_fire", "compact_boundary", "compaction_summary", "stop_hook_summary", "local_command", "away_summary", CLOUD_AGENT_ACTION_SUBTYPE]);
-
-/**
- * Whether a clean thread draws a system row. What explains the agent's
- * silence to the person stays (a usage limit, an error, their own message
- * that never reached it); the machinery and a failed delivery of a machine's
- * prompt (a trigger, a colleague's message) do not.
- */
-export function cleanKeepsSystemRow(content: string | undefined, subtype: string | undefined): boolean {
-  if (subtype && MACHINE_SYSTEM_SUBTYPES.has(subtype)) return false;
-  if (subtype === DELIVERY_FAILED_SUBTYPE) {
-    const notice = parseDeliveryFailedNotice(content ?? "");
-    return !!notice && !notice.message.trimStart().startsWith("<");
-  }
-  return true;
 }
 
 /** What a fork chip row says about the line it sits on (BranchSelector's origin chip). */

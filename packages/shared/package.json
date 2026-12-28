@@ -14,6 +14,8 @@
     "./contracts": "./contracts/index.ts",
     "./contracts/modelPreferences": "./contracts/modelPreferences.ts",
     "./contracts/modelRail": "./contracts/modelRail.ts",
+    "./contracts/cleanThreadRows": "./contracts/cleanThreadRows.ts",
+    "./contracts/systemTags": "./contracts/systemTags.ts",
     "./contracts/agentNotice": "./contracts/agentNotice.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
