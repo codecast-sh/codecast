@@ -363,7 +363,6 @@ export async function resolveAssigneeStr(
     const handle = assignee.slice(1).trim();
     const match = lookupTeam ? matchHandle(await teamRoster(ctx, lookupTeam), handle) : null;
     if (match && !match.is_bot) return match._id.toString();
-    // Flows name @release for what their own machinery broke; a team that ended that role still has it handed to someone.
     const role = (await roleByHandle(handle)) ?? (handle.toLowerCase() === "release" && lookupSeat && !opts.read ? await machineryRole(ctx, lookupSeat) : null);
     if (role) return settle(role);
     const anyone = await resolveAssigneeToUserId(ctx, handle, lookupTeam);

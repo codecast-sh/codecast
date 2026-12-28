@@ -17,6 +17,7 @@ const TOKEN = "station-hands-token";
 const modules = {
   "./_generated/server.ts": () => import("./_generated/server"),
   "./workflow_runs.ts": () => import("./workflow_runs"),
+  "./owedChanges.ts": () => import("./owedChanges"),
 };
 
 async function setup() {
