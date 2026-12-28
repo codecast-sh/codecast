@@ -15,7 +15,7 @@ import { isNavigableUserMessage, stripContextTags } from "./userMessagesFilter";
 import { isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { parseSettleNeed, type SettleAsk, type SettleNeed } from "@codecast/shared/contracts/settleAsk";
 import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
-import { callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, type SurfaceRequest } from "./lib/anthropic";
+import { callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, MODEL_CALL_MS, MODEL_JOB_MS, modelCallMs, type SurfaceRequest } from "./lib/anthropic";
 
 // Which rows carry human-readable conversation: real user/assistant text, not
 // tool-result carriers or machine noise (task notifications, interruption
@@ -373,7 +373,7 @@ export function settleRequest(tail: SettleTailMessage[], context?: SettleContext
 /** What one settle check cost and said. `answered` is null when there was nothing to ask. */
 export type SettlePass = { cost_usd: number; answered: boolean | null; verdict?: SettleVerdict; need?: SettleNeed; summary?: string };
 
-async function askSettle(ctx: any, conversationId: any, messages: SettleTailMessage[], context?: SettleContext, timeout_ms?: number): Promise<SettlePass> {
+async function askSettle(ctx: any, conversationId: any, messages: SettleTailMessage[], context: SettleContext | undefined, timeout_ms: number): Promise<SettlePass> {
   if (messages.length === 0) return { cost_usd: 0, answered: null };
   const request = settleRequest(messages, context);
   const { reply, usage, transient } = await callModelMetered({ ...request, label: "Idle summary", timeout_ms, gate: { ctx, scope: { conversationId } } });
@@ -386,13 +386,14 @@ async function askSettle(ctx: any, conversationId: any, messages: SettleTailMess
 }
 
 async function classifySettledTail(ctx: any, conversationId: any, silent?: boolean): Promise<void> {
+  const job_ends_at = Date.now() + MODEL_JOB_MS;
   const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
     conversation_id: conversationId,
   });
   if (!snapshot) return;
 
   try {
-    const { verdict, need, summary } = await askSettle(ctx, conversationId, snapshot.tail, snapshot.context);
+    const { verdict, need, summary } = await askSettle(ctx, conversationId, snapshot.tail, snapshot.context, modelCallMs(job_ends_at));
 
     // The verdict is written even when the summary line fails the prose
     // guards — the two are independent claims about the same settle. A
@@ -410,6 +411,7 @@ async function classifySettledTail(ctx: any, conversationId: any, silent?: boole
       await ctx.runAction(internal.sessionInsights.generateSessionInsight, {
         conversation_id: conversationId,
         reason: "idle",
+        job_ends_at,
       });
     }
   } catch (error) {
@@ -502,8 +504,6 @@ export const silentCheck = internalQuery({
   },
 });
 
-const SILENT_TIMEOUT_MS = 60_000;
-
 export type SilentSettle = SettlePass & { left?: string; waiting: boolean; owner: Id<"users"> | null };
 
 /** Ask about one session. With `run` the answer is written, told to nobody, beside a record that undoes it; without, it is only returned. */
@@ -513,7 +513,7 @@ export const settleSilently = internalAction({
     const { refusal, updated_at, waiting, owner }: SilentCheck = await ctx.runQuery(internal.idleSummary.silentCheck, { conversation_id });
     if (refusal) return { cost_usd: 0, answered: null, left: refusal, waiting, owner };
     const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, { conversation_id });
-    const pass = await askSettle(ctx, conversation_id, snapshot?.tail ?? [], snapshot?.context, SILENT_TIMEOUT_MS);
+    const pass = await askSettle(ctx, conversation_id, snapshot?.tail ?? [], snapshot?.context, MODEL_CALL_MS);
     if (run === undefined || !pass.verdict) return { ...pass, waiting, owner };
     try {
       const left: string | null = await ctx.runMutation(internal.idleSummary.correctSettle, { conversation_id, run, updated_at, idle_summary: pass.summary, settle_verdict: pass.verdict, settle_need: pass.need });

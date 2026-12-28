@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { isRefusalProse } from "./lib/summaryProse";
 import { isHostedAgentType, isToolResultCarrier, parseWorkflowHarnessFrame } from "@codecast/shared/contracts";
 import { withoutNewSessionPreamble } from "@codecast/shared/contracts/priorityNewSession";
-import { callModel, callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, type SurfaceRequest } from "./lib/anthropic";
+import { callModel, callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, MODEL_CALL_MS, MODEL_JOB_MS, modelCallMs, type SurfaceRequest } from "./lib/anthropic";
 import { earlierTitlesAfter } from "./searchCore";
 import { redactSecrets } from "./redact";
 import { askClassifier } from "./lib/priorityClassifierHook";
@@ -68,9 +68,6 @@ export const setTitleAndSubtitle = internalMutation({
   },
 });
 
-/** A stalled call gives up here, so it cannot hold its action to Convex's ten minutes. */
-const TITLE_TIMEOUT_MS = 60_000;
-
 /** What one title pass cost, and whether the model answered it (null: there was nothing to ask). */
 export type TitlePass = { cost_usd: number; answered: boolean | null };
 
@@ -96,7 +93,7 @@ export const generateTitle = internalAction({
 
     try {
       const request = titleRequest(conversation);
-      const { reply, usage, transient } = await callModelMetered({ ...request, label: "Title generation", timeout_ms: TITLE_TIMEOUT_MS, gate: { ctx, scope: { conversationId: args.conversation_id } } });
+      const { reply, usage, transient } = await callModelMetered({ ...request, label: "Title generation", timeout_ms: MODEL_CALL_MS, gate: { ctx, scope: { conversationId: args.conversation_id } } });
       // A call that timed out may still have been billed: count its prompt.
       const billed = usage ?? (transient ? estimatedUsage(request.system, request.prompt) : null);
       if (billed) pass.cost_usd = cheapModelCost(billed);
@@ -148,21 +145,22 @@ const shortTitleTarget = v.union(v.id("conversations"), v.id("tasks"), v.id("pla
 
 export const generateShortTitle = internalAction({
   args: { id: shortTitleTarget },
-  handler: (ctx, args) => nameRow(ctx, args.id),
+  handler: (ctx, args) => nameRow(ctx, args.id, Date.now() + MODEL_JOB_MS),
 });
 
-/** One cron tick's rows in one job, a few model calls at a time. */
+/** One cron tick's rows in one job, a few model calls at a time. Rows its time runs out on stay unnamed, so a later tick picks them. */
 export const SHORT_TITLE_CONCURRENCY = 8;
 export const generateShortTitles = internalAction({
   args: { ids: v.array(shortTitleTarget) },
   handler: async (ctx, args) => {
-    for (let i = 0; i < args.ids.length; i += SHORT_TITLE_CONCURRENCY) {
-      await Promise.all(args.ids.slice(i, i + SHORT_TITLE_CONCURRENCY).map((id) => nameRow(ctx, id)));
+    const job_ends_at = Date.now() + MODEL_JOB_MS;
+    for (let i = 0; i < args.ids.length && Date.now() < job_ends_at; i += SHORT_TITLE_CONCURRENCY) {
+      await Promise.all(args.ids.slice(i, i + SHORT_TITLE_CONCURRENCY).map((id) => nameRow(ctx, id, job_ends_at)));
     }
   },
 });
 
-async function nameRow(ctx: ActionCtx, id: Id<"conversations"> | Id<"tasks"> | Id<"plans">): Promise<void> {
+async function nameRow(ctx: ActionCtx, id: Id<"conversations"> | Id<"tasks"> | Id<"plans">, job_ends_at: number): Promise<void> {
   if (!process.env.ANTHROPIC_API_KEY) return;
   const row = await ctx.runQuery(internal.titleGeneration.getRowForShortTitle, { id });
   // Named since it was queued (by an earlier tick's job, or a title pass).
@@ -171,6 +169,7 @@ async function nameRow(ctx: ActionCtx, id: Id<"conversations"> | Id<"tasks"> | I
     const reply = await callModel({
       ...shortTitleRequest({ kind: row.kind, title: row.title, context: row.context }),
       label: "Short title generation",
+      timeout_ms: modelCallMs(job_ends_at),
       gate: { ctx, scope: row.kind === "session" ? { conversationId: id as Id<"conversations"> } : { workspace: row.workspace } },
     });
     if (!reply) return;

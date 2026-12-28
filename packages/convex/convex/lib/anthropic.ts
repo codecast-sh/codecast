@@ -32,6 +32,14 @@ export function wireModel(model: string): string {
   return model;
 }
 
+/** The longest one model call may take, its OpenRouter retry included. */
+export const MODEL_CALL_MS = 60_000;
+/** The longest a scheduled job may spend on model calls: while it waits it holds one of the few slots every other scheduled job needs. */
+export const MODEL_JOB_MS = 90_000;
+
+/** The limit for a call starting now in a job that ends at `job_ends_at`. */
+export const modelCallMs = (job_ends_at: number): number => Math.max(1, Math.min(MODEL_CALL_MS, job_ends_at - Date.now()));
+
 export interface ModelUsage {
   input_tokens: number;
   output_tokens: number;
@@ -142,6 +150,7 @@ export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { 
  * itself.
  */
 async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGate | null, signal?: AbortSignal): Promise<Response> {
+  stopIfAborted(signal);
   const response = await fetch(`${anthropicBaseUrl()}/v1/messages`, {
     method: "POST",
     signal,
@@ -158,6 +167,7 @@ async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGat
   if (blocked) return kept();
   console.warn(`Anthropic refused (${response.status}: ${refusal.slice(0, 160)}); retrying through OpenRouter`);
   try {
+    stopIfAborted(signal);
     const fallback = await fetch("https://openrouter.ai/api/v1/messages", {
       method: "POST",
       signal,
@@ -177,6 +187,12 @@ async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGat
     console.error("OpenRouter fallback failed:", error);
     return kept();
   }
+}
+
+/** The Convex runtime's fetch ends on an abort that happens while it runs and
+ *  ignores one that came before, so a request is never started on a spent signal. */
+function stopIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("the model call ran out of time before it was sent");
 }
 
 /**
