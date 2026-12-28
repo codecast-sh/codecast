@@ -1,6 +1,19 @@
 import { getBuiltinCommands } from "./builtinCommands";
 import { extractSkillsFromMessages, type SkillItem } from "./conversationProcessor";
 
+// The synced JSON contains every project's skills. Keep only the last source,
+// so switching projects does not parse the whole catalog again.
+let lastSkillsSource: string | undefined;
+let lastSkillsParsed: any;
+function parseSkills(source: string) {
+  if (source !== lastSkillsSource) {
+    const parsed = JSON.parse(source);
+    lastSkillsSource = source;
+    lastSkillsParsed = parsed;
+  }
+  return lastSkillsParsed;
+}
+
 /**
  * Resolve the slash-command list for a session's compose box: the user's
  * available skills (global + project-scoped, synced by the daemon into
@@ -23,7 +36,7 @@ export function resolveSessionSkills(opts: {
   let extracted: SkillItem[] = [];
   if (availableSkills) {
     try {
-      const parsed = JSON.parse(availableSkills);
+      const parsed = parseSkills(availableSkills);
       if (Array.isArray(parsed)) {
         extracted = parsed;
       } else {
@@ -44,7 +57,7 @@ export function resolveSessionSkills(opts: {
   }
   const builtins = getBuiltinCommands(agentType || undefined);
   const names = new Set(extracted.map((s) => s.name.toLowerCase()));
-  return [...extracted, ...builtins.filter((b) => !names.has(b.name.toLowerCase()))];
+  return [...extracted.map((s) => ({ ...s })), ...builtins.filter((b) => !names.has(b.name.toLowerCase()))];
 }
 
 // A slash command opens at the start of the text or of any word, so a skill
