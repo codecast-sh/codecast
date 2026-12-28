@@ -40,8 +40,8 @@ function harness(extra: Partial<ConstructorParameters<typeof LiveSyncJobs>[0]> =
     jobsFile: path.join(dir, "jobs.json"),
     now: () => clock,
     hostSide: (_spec, _h, local): HostSide => ({
-      snapshot: async () => { hostCalls++; await hooks.beforeSnapshot?.(); return runSide<SnapshotResult>({ op: "snapshot", cwd: host, commit: true, ref: "refs/codecast/sync/conv1" }); },
-      land: (sha, expectTree) => { hostCalls++; return hooks.land ? hooks.land() : runSide<LandResult>({ op: "land", cwd: host, sha, expectTree }); },
+      snapshot: async () => { hostCalls++; await hooks.beforeSnapshot?.(); return runSide<SnapshotResult>({ op: "snapshot", cwd: host, commit: true, ref: "refs/codecast/sync/conv1", held: true }); },
+      land: (sha, expectTree) => { hostCalls++; return hooks.land ? hooks.land() : runSide<LandResult>({ op: "land", cwd: host, sha, expectTree, held: true }); },
       fetch: async () => { git(local, "fetch", "-q", host, "+refs/codecast/sync/conv1:refs/codecast/sync/conv1"); },
       send: async (sha) => { git(local, "push", "-q", "--force", host, `${sha}:refs/codecast/sync/conv1-laptop`); },
     }),
@@ -266,5 +266,28 @@ test("a failure the daemon cannot route around shows the error and backs off", a
   await h.jobs.pass();
   expect(failed).toEqual(["host-dev"]);
   expect(h.reports.at(-1)).toMatchObject({ status: "error" });
+  await h.jobs.stop("conv1");
+});
+
+test("a file left out by name is named in the log once and again when it changes, never with what it holds; the laptop copy gets its own", async () => {
+  const lines: string[] = [];
+  const h = harness({ log: (l) => { lines.push(l); } });
+  fs.writeFileSync(path.join(dir, "laptop/.env"), "laptop-value\n");
+  fs.writeFileSync(path.join(h.host, "app.env"), "host-value\n");
+  await h.jobs.handleCommand({ ...spec(), enable: true });
+  await h.jobs.pass();
+  expect(read(path.join(mirrorDir(), ".env"))).toBe("laptop-value\n");
+  expect(read(path.join(mirrorDir(), "app.env"))).toBeNull();
+  h.advance(5_000); await h.jobs.pass();
+  h.advance(5_000); await h.jobs.pass();
+  const about = (f: string) => lines.filter((l) => l.includes(`: ${f} stays on the `));
+  expect(about("app.env")).toHaveLength(1);
+  expect(about("app.env")[0]).toMatch(/cloud side.*sync_always/);
+  expect(about(".env")).toHaveLength(1);
+  fs.writeFileSync(path.join(h.host, "app.env"), "another host-value\n");
+  h.advance(5_000); await h.jobs.pass();
+  expect(about("app.env")).toHaveLength(2);
+  expect(lines.join("\n")).not.toContain("value");
+  expect(h.reports.flatMap((r) => r.skipped ?? []).some((s) => s.path === "app.env" && s.side === "cloud")).toBe(true);
   await h.jobs.stop("conv1");
 });
