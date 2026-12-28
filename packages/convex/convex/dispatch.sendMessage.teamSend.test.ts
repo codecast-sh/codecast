@@ -17,6 +17,7 @@ function createDb(seed: Record<string, Rec[]>) {
   for (const [table, rows] of Object.entries(seed)) tables[table] = rows.map((r) => ({ ...r }));
   const allRows = () => Object.values(tables).flat();
   const db = {
+    normalizeId: () => null,
     async get(id: string) { return allRows().find((r) => r._id === id) ?? null; },
     async insert(table: string, doc: Rec) {
       counters[table] = (counters[table] ?? 0) + 1;
