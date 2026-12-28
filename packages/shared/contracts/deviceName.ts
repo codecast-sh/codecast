@@ -165,7 +165,7 @@ export function compareMachineChips(
 }
 
 /** "Codecast Worker 3" and "Union Mac 1 Intern" each carry a pool and a number. */
-const POOLED_NAME = /^(.*\S) (\d+)(?: .+)?$/;
+const POOLED_NAME = /^(.*\S) (\d+)( .+)?$/;
 
 /** The pool a machine's shown name puts it in ("Codecast Worker"), if it is numbered. */
 export function machinePoolName(d: DeviceNameSource): string | undefined {
@@ -188,6 +188,12 @@ export function nextPoolHostName(pool: string, names: Iterable<string | null | u
   return `${pool}-${highest + 1}`;
 }
 
+/** Whether two of these are logins of one Mac: the same number, each with a login after it ("Union Mac 1 Intern", "Union Mac 1 Admin"). */
+function severalLogins(machines: readonly DeviceNameSource[]): boolean {
+  const numbers = machines.map((d) => POOLED_NAME.exec(deviceDisplayName(d))).filter((m) => m?.[3]).map((m) => m![2]);
+  return new Set(numbers).size < numbers.length;
+}
+
 export interface MachinePool<T> { name: string; machines: T[] }
 
 const ciRepo = (d: { reserved_for?: string | null }) => (isCiReservation(d) ? /^ci:\s*(\S+)/i.exec(d.reserved_for!.trim())?.[1] : undefined);
@@ -206,8 +212,8 @@ export function machinePools<T extends DeviceNameSource & { device_id: string; r
     const pool = machinePoolName(d);
     if (pool) numbered.set(pool, [...(numbered.get(pool) ?? []), d]);
   }
-  // One local machine whose own name ends in a number ("MacBook Pro 2") is a computer, not a pool.
-  for (const [pool, machines] of numbered) if (machines.length === 1 && !isRemoteHost(machines[0]!)) numbered.delete(pool);
+  // Laptops whose names carry a number ("MacBook Pro 14", "MacBook Pro 16") are computers. Local machines make a pool beside a remote one, or as the logins of one Mac.
+  for (const [pool, machines] of numbered) if (!machines.some(isRemoteHost) && !severalLogins(machines)) numbered.delete(pool);
   const ciPools = new Map<string, string>();
   for (const [pool, machines] of numbered) for (const d of machines) { const repo = ciRepo(d); if (repo) ciPools.set(repo, pool); }
   const computers: T[] = [];
