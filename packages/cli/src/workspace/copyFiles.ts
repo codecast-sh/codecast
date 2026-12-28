@@ -75,6 +75,9 @@ export function manifestCopyEntries(root: string, failMessage = "invalid workspa
   }
 }
 
+/** What a project that declares nothing to copy most likely needs. */
+export const SETUP_COPY_FALLBACK: readonly string[] = [".env", ".env.local", ".env.development", ".env.production"];
+
 export interface CollectCopyOptions {
   /** Paths already known to be inside the project; they skip the stat walk.
    *  The cloud path passes its project context here. */

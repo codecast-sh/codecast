@@ -19,6 +19,10 @@
  * retried. The laptop's HEAD follows the host's, where the agent commits; a
  * laptop commit it leaves behind is kept under a backup ref.
  *
+ * Files named like a credential are in neither side's tree (syncSide's `held`),
+ * so each machine keeps its own, and a new laptop copy takes them from the
+ * checkout beside it (fillSyncCopy). A pattern that names one lets it travel.
+ *
  * In `from_cloud` mode the laptop copy only watches: an edit made there
  * stops the sync and says where it is, instead of travelling.
  */
@@ -31,6 +35,9 @@ import { promisify } from "node:util";
 import { shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { refuseCommitsHolding } from "../remote/leaveBehind.js";
+import { collectCopyFiles, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
+import { deepestRealPathSync } from "../realPath.js";
+import { isHeldPath } from "../snapshotFiles.js";
 import { runRemoteSide, runSide, type LandResult, type SnapshotResult, type SyncScope } from "./syncSide.js";
 
 const execFileAsync = promisify(execFile);
@@ -139,7 +146,7 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
   const mode = opts.mode ?? "two_way";
   const [h, l] = await Promise.all([
     host.snapshot(),
-    runSide<SnapshotResult>({ op: "snapshot", cwd: dir, scope: opts.scope, commit: true }),
+    runSide<SnapshotResult>({ op: "snapshot", cwd: dir, scope: opts.scope, commit: true, held: true }),
   ]);
   opts.onHost?.(h);
   opts.onLaptop?.(l);
@@ -147,7 +154,7 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
   const fetchHost = async () => { await host.fetch(h.sha!, state.shared); state.shared = h.sha; };
   const toLaptop = async (sha: string): Promise<string[] | null> => {
     await fetchHost();
-    const r = await runSide<LandResult>({ op: "land", cwd: dir, scope: opts.scope, sha, expectTree: l.tree, moveHead: h.head, backupPrefix: SYNC_BACKUP_PREFIX });
+    const r = await runSide<LandResult>({ op: "land", cwd: dir, scope: opts.scope, sha, expectTree: l.tree, moveHead: h.head, backupPrefix: SYNC_BACKUP_PREFIX, held: true });
     return r.landed ? r.changed : null;
   };
   const toHost = async (sha: string): Promise<string[] | null> => {
@@ -155,6 +162,14 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
     const r = await host.land(sha, h.tree);
     return r.landed ? r.changed : null;
   };
+
+  // What was agreed on before a file stayed out (an older version, a pattern
+  // since removed) still holds it: without it there too, neither side deleted it.
+  if (state.base && (h.tree !== state.base || l.tree !== state.base)) {
+    const clean = await runSide<{ tree: string; paths: string[] }>({ op: "unheld", cwd: dir, scope: opts.scope, held: true, tree: state.base, paths: state.conflicts });
+    if (clean.tree !== state.base) await keep(clean.tree);
+    if (state.conflicts) state.conflicts = clean.paths;
+  }
 
   // First tick: the laptop copy was just made from the laptop's HEAD, so the
   // host's folder is the truth.
@@ -168,7 +183,18 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
   const hostMoved = h.tree !== state.base;
   const laptopMoved = l.tree !== state.base;
   if (mode === "from_cloud" && laptopMoved) return { kind: "local_edit", files: await names(dir, state.base, l.tree) };
-  if (!hostMoved && !laptopMoved) return { kind: "idle" };
+  if (!hostMoved && !laptopMoved) {
+    // A commit on the host that changed only a file no tree holds: the laptop's HEAD follows, and the file with it.
+    if (h.head !== l.head && h.committed !== l.committed) {
+      await fetchHost();
+      if (await git(dir, ["merge-base", "--is-ancestor", l.head, h.head]).then(() => true, () => false)) {
+        const changed = await toLaptop(h.sha!);
+        if (!changed) return { kind: "retry", side: "laptop" };
+        if (changed.length) return { kind: "synced", toLaptop: changed, toHost: [] };
+      }
+    }
+    return { kind: "idle" };
+  }
 
   if (hostMoved && !laptopMoved) {
     const changed = await toLaptop(h.sha!);
@@ -200,7 +226,7 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
   let sentToLaptop: string[] = [];
   if (laptopTree !== l.tree) {
     const sha = await commitTree(dir, laptopTree, h.head);
-    const r = await runSide<LandResult>({ op: "land", cwd: dir, scope: opts.scope, sha, expectTree: l.tree, moveHead: h.head, backupPrefix: SYNC_BACKUP_PREFIX });
+    const r = await runSide<LandResult>({ op: "land", cwd: dir, scope: opts.scope, sha, expectTree: l.tree, moveHead: h.head, backupPrefix: SYNC_BACKUP_PREFIX, held: true });
     if (!r.landed) {
       // The host has the merge; the laptop moved again after it was read.
       // What both now descend from is the laptop as it was read, with the
@@ -223,7 +249,7 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
 export async function resolveConflicts(dir: string, state: SyncState, host: HostSide, keep: "laptop" | "cloud", paths?: string[], scope?: SyncScope): Promise<{ resolved: string[] } | { retry: true }> {
   const pick = (paths?.length ? paths : state.conflicts ?? []).filter((p) => state.conflicts?.includes(p));
   if (!pick.length) return { resolved: [] };
-  const [h, l] = await Promise.all([host.snapshot(), runSide<SnapshotResult>({ op: "snapshot", cwd: dir, scope, commit: true })]);
+  const [h, l] = await Promise.all([host.snapshot(), runSide<SnapshotResult>({ op: "snapshot", cwd: dir, scope, commit: true, held: true })]);
   if (keep === "laptop") {
     const tree = await overlayTree(dir, h.tree, l.tree, pick);
     if (tree !== h.tree) {
@@ -239,7 +265,7 @@ export async function resolveConflicts(dir: string, state: SyncState, host: Host
     const tree = await overlayTree(dir, l.tree, h.tree, pick);
     if (tree !== l.tree) {
       const sha = await commitTree(dir, tree, h.head);
-      if (!(await runSide<LandResult>({ op: "land", cwd: dir, scope, sha, expectTree: l.tree })).landed) return { retry: true };
+      if (!(await runSide<LandResult>({ op: "land", cwd: dir, scope, sha, expectTree: l.tree, held: true })).landed) return { retry: true };
     }
   }
   state.conflicts = (state.conflicts ?? []).filter((p) => !pick.includes(p));
@@ -251,6 +277,30 @@ export async function ensureSyncWorktree(repoRoot: string, name: string): Promis
   const dir = path.join(repoRoot, ".codecast", "worktrees", name);
   if (!fs.existsSync(path.join(dir, ".git"))) await git(repoRoot, ["worktree", "add", "--detach", dir, "HEAD"]);
   return dir;
+}
+
+/**
+ * Give a laptop copy the files the sync leaves out, from the checkout beside
+ * it: what the project's setup copy names, of those named like a credential.
+ * A file already there is never written over. Returns what it copied.
+ */
+export function fillSyncCopy(repoRoot: string, dir: string): string[] {
+  const root = fs.realpathSync(repoRoot);
+  const top = fs.realpathSync(dir);
+  const named = manifestCopyEntries(root);
+  const filled: string[] = [];
+  for (const rel of collectCopyFiles(root, named.length ? named : SETUP_COPY_FALLBACK).filter(isHeldPath)) {
+    const dest = path.join(top, rel);
+    // A folder that is a link would put the file outside the copy.
+    if (!(deepestRealPathSync(path.dirname(dest)) + path.sep).startsWith(top + path.sep)) continue;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    try { fs.copyFileSync(path.join(root, rel), dest, fs.constants.COPYFILE_EXCL); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw e;
+    }
+    filled.push(rel);
+  }
+  return filled;
 }
 
 /**
@@ -286,8 +336,8 @@ export function sshHostSide(host: RemoteHost, remoteCwd: string, name: string, l
   const hostRef = `${SYNC_REF_PREFIX}/${name}`;
   const laptopRef = `${SYNC_REF_PREFIX}/${name}-laptop`;
   return {
-    snapshot: () => runRemoteSide<SnapshotResult>(host, { op: "snapshot", cwd: remoteCwd, scope, commit: true, ref: hostRef }),
-    land: (sha, expectTree) => runRemoteSide<LandResult>(host, { op: "land", cwd: remoteCwd, scope, sha, expectTree }),
+    snapshot: () => runRemoteSide<SnapshotResult>(host, { op: "snapshot", cwd: remoteCwd, scope, commit: true, ref: hostRef, held: true }),
+    land: (sha, expectTree) => runRemoteSide<LandResult>(host, { op: "land", cwd: remoteCwd, scope, sha, expectTree, held: true }),
     fetch: async (sha, have) => {
       if ((await git(localDir, ["cat-file", "-t", sha]).catch(() => "")) === "commit") return;
       // With a commit both hold, one stream carries only the new objects: no

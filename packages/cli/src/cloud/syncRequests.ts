@@ -177,7 +177,7 @@ async function status(args: SyncRequestArgs, deps: SyncRequestDeps, host: Remote
   const job = deps.jobs.describe(args.conversation_id);
   if (job) {
     // What the laptop checkout holds that never came here: the answer to "what am I missing".
-    const checkout = runSide<SnapshotResult>({ op: "snapshot", cwd: args.local_root, scope }).catch(() => null);
+    const checkout = runSide<SnapshotResult>({ op: "snapshot", cwd: args.local_root, scope, held: true }).catch(() => null);
     const r = await deps.jobs.syncNow(args.conversation_id);
     const d = deps.jobs.describe(args.conversation_id)!;
     const head = d.conflicts.length
@@ -196,9 +196,9 @@ async function status(args: SyncRequestArgs, deps: SyncRequestDeps, host: Remote
   // No sync running: compare the cloud folder with the laptop checkout, each against where the session started.
   const [h, l] = await Promise.all([
     fetchHostTree(args, host, scope),
-    runSide<SnapshotResult>({ op: "snapshot", cwd: args.local_root, scope, commit: true }),
+    runSide<SnapshotResult>({ op: "snapshot", cwd: args.local_root, scope, commit: true, held: true }),
   ]);
-  const base = args.seed_tree && (await git(args.local_root, ["cat-file", "-t", args.seed_tree]).catch(() => "")) === "tree" ? args.seed_tree : null;
+  const base = args.seed_tree && (await git(args.local_root, ["cat-file", "-t", args.seed_tree]).catch(() => "")) === "tree" ? await unheld(args, args.seed_tree, scope) : null;
   const changed = async (a: string, b: string) => a === b ? [] : (await git(args.local_root, ["diff", "--name-only", "-z", a, b])).split("\0").filter(Boolean);
   const lines: string[] = [];
   if (base) {
@@ -216,10 +216,14 @@ async function status(args: SyncRequestArgs, deps: SyncRequestDeps, host: Remote
   return { lines: [...lines, ...skippedLines("this machine", h.skipped), ...skippedLines(`the laptop checkout (${args.local_root})`, l.skipped, true)] };
 }
 
+/** `tree` without the files no side's tree holds (syncSide's `held`), so none reads as deleted. */
+const unheld = async (args: SyncRequestArgs, tree: string, scope?: SyncScope) =>
+  (await runSide<{ tree: string }>({ op: "unheld", cwd: args.local_root, scope, held: true, tree })).tree;
+
 /** The host's current tree, reachable in the laptop repo (for comparisons and merges). */
 async function fetchHostTree(args: SyncRequestArgs, host: RemoteHost, scope?: SyncScope): Promise<SnapshotResult> {
   const ref = `refs/codecast/sync/${args.conversation_id}-request`;
-  const snap = await runRemoteSide<SnapshotResult>(host, { op: "snapshot", cwd: args.remote_cwd, scope, commit: true, ref });
+  const snap = await runRemoteSide<SnapshotResult>(host, { op: "snapshot", cwd: args.remote_cwd, scope, commit: true, ref, held: true });
   await git(args.local_root, ["fetch", "--quiet", "--no-tags", gitSshUrl(host, args.remote_cwd), `+${ref}:${ref}`], { GIT_SSH_COMMAND: sshShell(sshBase(host)) });
   return snap;
 }
@@ -248,10 +252,10 @@ async function syncNow(args: SyncRequestArgs, deps: SyncRequestDeps, host: Remot
  * both changed keeps the cloud's version and is named.
  */
 async function pullCheckout(args: SyncRequestArgs, host: RemoteHost, scope?: SyncScope): Promise<SyncAnswer> {
-  const [h, l] = await Promise.all([fetchHostTree(args, host, scope), runSide<SnapshotResult>({ op: "snapshot", cwd: args.local_root, scope, commit: true })]);
+  const [h, l] = await Promise.all([fetchHostTree(args, host, scope), runSide<SnapshotResult>({ op: "snapshot", cwd: args.local_root, scope, commit: true, held: true })]);
   const knownSeed = args.seed_tree && (await git(args.local_root, ["cat-file", "-t", args.seed_tree]).catch(() => "")) === "tree";
   // Without the start, the best common ground is the cloud's last commit.
-  const base = knownSeed ? args.seed_tree! : await git(args.local_root, ["rev-parse", `${h.head}^{tree}`]);
+  const base = await unheld(args, knownSeed ? args.seed_tree! : await git(args.local_root, ["rev-parse", `${h.head}^{tree}`]), scope);
   if (l.tree === base) return { lines: ["nothing changed on the laptop since this session started"] };
   const merged = await mergeTrees(args.local_root, base, l.tree, h.tree);
   const tree = await overlayTree(args.local_root, merged.tree, h.tree, merged.conflicts);
@@ -261,7 +265,7 @@ async function pullCheckout(args: SyncRequestArgs, host: RemoteHost, scope?: Syn
   const sha = await git(args.local_root, ["commit-tree", tree, "-p", h.head, "-m", "codecast sync"], id);
   const side = sshHostSide(host, args.remote_cwd, `${args.conversation_id}-request`, args.local_root, scope);
   await side.send(sha);
-  const r = await runRemoteSide<LandResult>(host, { op: "land", cwd: args.remote_cwd, scope, sha, expectTree: h.tree });
+  const r = await runRemoteSide<LandResult>(host, { op: "land", cwd: args.remote_cwd, scope, sha, expectTree: h.tree, held: true });
   if (!r.landed) return { lines: ["a file here changed while pulling; run it again in a moment"] };
   return {
     lines: [
