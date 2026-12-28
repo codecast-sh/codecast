@@ -12,23 +12,23 @@ const row = (extra: Partial<CardLineRow> = {}): CardLineRow => ({ message_count:
 describe("a queued session's card line", () => {
   test("says its place, as words read it, and marks the reason as the queue's", () => {
     const words = (n: number) => sessionCardLine({ row: row(), status: "starting", now: NOW, queuedPlace: n });
-    expect(words(1)).toMatchObject({ reason: "Queued · 1st", queuedPlace: 1 });
-    expect(words(2).reason).toBe("Queued · 2nd");
-    expect(words(3).reason).toBe("Queued · 3rd");
-    expect(words(4).reason).toBe("Queued · 4th");
-    expect(words(11).reason).toBe("Queued · 11th");
-    expect(words(12).reason).toBe("Queued · 12th");
-    expect(words(13).reason).toBe("Queued · 13th");
-    expect(words(21).reason).toBe("Queued · 21st");
-    expect(words(22).reason).toBe("Queued · 22nd");
-    expect(words(23).reason).toBe("Queued · 23rd");
-    expect(words(111).reason).toBe("Queued · 111th");
-    expect(words(112).reason).toBe("Queued · 112th");
+    expect(words(1)).toMatchObject({ reason: "Waiting to start · 1st", queuedPlace: 1 });
+    expect(words(2).reason).toBe("Waiting to start · 2nd");
+    expect(words(3).reason).toBe("Waiting to start · 3rd");
+    expect(words(4).reason).toBe("Waiting to start · 4th");
+    expect(words(11).reason).toBe("Waiting to start · 11th");
+    expect(words(12).reason).toBe("Waiting to start · 12th");
+    expect(words(13).reason).toBe("Waiting to start · 13th");
+    expect(words(21).reason).toBe("Waiting to start · 21st");
+    expect(words(22).reason).toBe("Waiting to start · 22nd");
+    expect(words(23).reason).toBe("Waiting to start · 23rd");
+    expect(words(111).reason).toBe("Waiting to start · 111th");
+    expect(words(112).reason).toBe("Waiting to start · 112th");
   });
 
   test("is the queue's in any live state, and says nothing of it otherwise", () => {
     for (const status of ["starting", "idle", "working", "needs_you"] as const) {
-      expect(sessionCardLine({ row: row(), status, now: NOW, queuedPlace: 5 })).toMatchObject({ reason: "Queued · 5th", queuedPlace: 5 });
+      expect(sessionCardLine({ row: row(), status, now: NOW, queuedPlace: 5 })).toMatchObject({ reason: "Waiting to start · 5th", queuedPlace: 5 });
     }
     const plain = sessionCardLine({ row: row(), status: "idle", now: NOW });
     expect(plain.queuedPlace).toBeNull();
@@ -44,7 +44,7 @@ describe("a queued session's card line", () => {
   });
 
   test("outranks Sending: its first message is held until a machine has room", () => {
-    expect(sessionCardLine({ row: row(), status: "working", now: NOW, queuedPlace: 3, live: { pendingSend: true } })).toMatchObject({ reason: "Queued · 3rd", queuedPlace: 3 });
+    expect(sessionCardLine({ row: row(), status: "working", now: NOW, queuedPlace: 3, live: { pendingSend: true } })).toMatchObject({ reason: "Waiting to start · 3rd", queuedPlace: 3 });
     expect(sessionCardLine({ row: row(), status: "working", now: NOW, live: { pendingSend: true } }).reason).toBe("Sending");
   });
 });

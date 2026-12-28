@@ -15,7 +15,6 @@ export const conversationZhCN: Record<string, string> = {
   "Viewing": "正在查看",
   "'s session": "的会话",
   "-- reply to fork as your own": "-- 回复即可分叉为你的会话",
-  "Send when this turn ends": "当前轮次结束后发送",
   "Too long to send": "内容过长，无法发送",
   "Collapse editor": "收起编辑器",
   "Expand editor": "展开编辑器",
@@ -129,6 +128,8 @@ export const conversationZhCN: Record<string, string> = {
   "This picture is only for people in its workspace": "此图片仅供其工作区成员查看",
   "This picture could not be loaded": "无法加载此图片",
   "Try again": "重试",
+  "Sending": "发送中",
+  "Sent": "已发送",
   "100 or more pictures stay closed: people with only the link see a grey box in their place.": "有 100 张或更多图片保持关闭：仅持有链接的人会看到灰色方框。",
   "{count, plural, one {1 picture stays closed: people with only the link see a grey box in its place.} other {# pictures stay closed: people with only the link see grey boxes in their place.}}": "{count, plural, other {# 张图片保持关闭：仅持有链接的人会看到灰色方框。}}",
 };

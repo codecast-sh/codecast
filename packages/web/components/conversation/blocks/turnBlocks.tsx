@@ -31,7 +31,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
 import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
 import { startQueuedSessionNow, useCanStartQueuedNow } from "../../../hooks/useWorkQueue";
-import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, ordinal, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
+import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
 import { SentFileBlock, type SentFileData } from "../../tools/SentFileBlock";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
@@ -770,7 +770,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       {bannerState === "waiting_to_start" && (
         <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
           <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
-          <span><Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">Waiting to start{queuedPlace ? ` · ${ordinal(queuedPlace)}` : ""}</Link></span>
+          <span><Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
           {conversationId && canStartNow && (
             <button
               type="button"

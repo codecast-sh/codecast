@@ -1673,7 +1673,7 @@ export const CLIENT_SYNC_REGISTRY = {
     feeds: ["machineResources.getMine"],
   },
   // The work queue (convex/workQueue.ts): each queued session's place, by
-  // conversation id. The one home of a place: the inbox card's "Queued · Nth",
+  // conversation id. The one home of a place: the inbox card's "Waiting to start · Nth",
   // the composer's stuck-send heal and the order of /resources all read it.
   // Fed on the sync host while the work_queue feature is on; not persisted,
   // since a stale place would say a started session is still waiting. A drag
