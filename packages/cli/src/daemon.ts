@@ -141,7 +141,7 @@ import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot }
 import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
 import { hashPath } from "./hash.js";
-import { originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
+import { heldFromFetching, originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
@@ -22632,7 +22632,7 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
     },
   );
   latestGitPlane = states;
-  const bad = states.filter((s) => !s.origin_ok || s.fetch_ok === false);
+  const bad = states.filter((s) => !heldFromFetching(s.root) && (!s.origin_ok || s.fetch_ok === false));
   if (bad.length) {
     log(`[GITPLANE] ${states.length} repos, ${bad.length} unhealthy: ${bad.map((s) => `${path.basename(s.root)}(${!s.origin_ok ? "origin" : s.needs_access ? "needs-access" : "fetch"})`).join(", ")}`);
   }

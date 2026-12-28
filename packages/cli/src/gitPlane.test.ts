@@ -12,6 +12,7 @@ import {
   sweepGitPlane,
   type GitPlaneDeps,
 } from "./gitPlane.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8" }).trim();
@@ -40,6 +41,7 @@ function deps(overrides: Partial<GitPlaneDeps> = {}): GitPlaneDeps & { usable: s
 }
 
 beforeEach(() => {
+  ownReservationIs(null);
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "gitplane-"));
   resetGitPlaneState();
 });

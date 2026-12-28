@@ -28,7 +28,7 @@ export async function headHolds(root: string, sha: string): Promise<boolean> {
 export async function hasCommit(root: string, sha: string): Promise<boolean> {
   const here = async () => (await gitTry(root, ["cat-file", "-e", `${sha}^{commit}`])) !== null;
   if (await here()) return true;
-  await gitTry(root, ["fetch", "-q", "origin"]);
+  await gitTry(root, ["fetch", "-q", "--no-prune", "origin"]);
   return here();
 }
 

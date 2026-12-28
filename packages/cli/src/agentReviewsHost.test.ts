@@ -1,5 +1,8 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { rankAccounts, REVIEWS_DEFAULTS } from "./agentReviewsHost";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
+
+beforeEach(() => ownReservationIs(null));
 
 const NOW = Date.UTC(2026, 9, 21, 8, 41);
 const HOUR = 3_600_000;

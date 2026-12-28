@@ -1,7 +1,7 @@
 /**
  * The background fetches on a machine that keeps its records: one kept for them (a reservation starting "records")
- * fetches nothing, a held one keeps every name and starts none of git's clean-up, and the reservation is read from the
- * server at most every ten minutes into a file of this machine's own. Throwaway repositories, an origin reached over
+ * and a held one fetch nothing, no fetch drops a name, and the reservation is read from the server at most every ten
+ * minutes into a file of this machine's own; one never read counts as kept. Throwaway repositories, an origin reached over
  * ext:: so it counts as a real remote.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { nameClashes, resetGitPlaneState, sweepGitPlane, type GitPlaneDeps } from "./gitPlane.js";
+import { resetGitPlaneState, sweepGitPlane, type GitPlaneDeps } from "./gitPlane.js";
 import { probeWorktree } from "./worktreeGc.js";
 import { deviceId } from "./remote/device.js";
 import { fetchHold, ownReservationFile, readOwnReservation, refreshOwnReservation, resetOwnReservationState, RESERVATION_READ_EVERY_MS } from "./workspace/ownReservation.js";
@@ -66,6 +66,8 @@ function deps(log: string[] = [], over: Partial<GitPlaneDeps> = {}): GitPlaneDep
 /** One sweep past the fetch cadence. */
 const sweep = async (log: string[] = [], over: Partial<GitPlaneDeps> = {}) => (await sweepGitPlane([{ root: machine, conversationIds: ["c1"] }], deps(log, over), (clock += 11 * 60_000)))[0]!;
 
+const kind = async (root = machine, common: string | null = null) => (await fetchHold(root, common))?.kind;
+
 describe("this machine's reservation", () => {
   test("only a row of this device that is there says something; no answer at all is unknown", async () => {
     const log: string[] = [];
@@ -73,24 +75,24 @@ describe("this machine's reservation", () => {
     const ask = (rows: () => Promise<Array<{ device_id: string; reserved_for?: string | null }>>) => refreshOwnReservation({ log: (l) => log.push(l), rows, now: (now += RESERVATION_READ_EVERY_MS) });
     await ask(async () => [{ device_id: "another", reserved_for: "records" }]);
     expect(readOwnReservation()).toEqual({ known: false });
-    expect(fetchHold(machine, null)).toBe("unknown");
+    expect(await kind()).toBe("unknown");
     await ask(async () => [{ device_id: deviceId(), reserved_for: "records, until further notice" }]);
     expect(readOwnReservation()).toMatchObject({ known: true, reservedFor: "records, until further notice" });
-    expect(fetchHold(machine, null)).toBe("records");
+    expect(await kind()).toBe("records");
     // A failed read, and no row for this device, leave the last answer standing.
     await ask(async () => { throw new Error("offline"); });
     await ask(async () => []);
     await ask(async () => []);
-    expect(fetchHold(machine, null)).toBe("records");
+    expect(await kind()).toBe("records");
     // One line for each new kind of failure: no row (twice in a row, said once), offline, no row again.
     expect(log.length).toBe(3);
     await ask(async () => [{ device_id: deviceId() }]);
-    expect(fetchHold(machine, null)).toBe(null);
+    expect(await kind()).toBeUndefined();
   });
 
-  test("an answer read for another device counts as unknown", () => {
+  test("an answer read for another device counts as unknown", async () => {
     fs.writeFileSync(ownReservationFile(), JSON.stringify({ device_id: "copied-from", reserved_for: null, read_at: 1 }));
-    expect(fetchHold(machine, null)).toBe("unknown");
+    expect(await kind()).toBe("unknown");
   });
 
   test("the server is asked at most every ten minutes, after a failure too", async () => {
@@ -118,14 +120,14 @@ describe("this machine's reservation", () => {
     expect(s.error).toBeUndefined();
   });
 
-  test("held and records count as a hold, unknown does not", async () => {
+  test("the list holds by the checkout and by the git directory", async () => {
     await reservation(null);
-    expect(fetchHold(machine, null)).toBe(null);
+    expect(await kind()).toBeUndefined();
     hold();
-    expect(fetchHold(machine, null)).toBe("held");
+    expect(await kind()).toBe("held");
     unhold();
     fs.writeFileSync(treePolicyFile(), JSON.stringify({ hold: { paths: [path.join(machine, ".git")] } }));
-    expect(fetchHold(path.join(dir, "elsewhere"), path.join(machine, ".git"))).toBe("held");
+    expect(await kind(path.join(dir, "elsewhere"), path.join(machine, ".git"))).toBe("held");
   });
 });
 
@@ -169,47 +171,67 @@ describe("a machine kept for its records", () => {
   });
 });
 
+/** This machine's git, with a line of shell before each fetch, and the calls that fetch noted. */
+async function withGit<T>(run: () => Promise<T>, before = ":", after = ":"): Promise<{ out: T; fetches: string[] }> {
+  const bin = fs.mkdtempSync(path.join(dir, "bin-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf-8" }).trim();
+  const calls = path.join(bin, "calls");
+  fs.writeFileSync(calls, "");
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase " $* " in *" fetch "*) echo "$*" >> "${calls}"; ${before}; "${real}" "$@"; c=$?; ${after}; exit $c ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try {
+    const out = await run();
+    return { out, fetches: fs.readFileSync(calls, "utf-8").split("\n").filter(Boolean) };
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
 describe("a held machine", () => {
-  test("keeps a vanished branch's name, and main still moves; once the hold is gone the next fetch prunes as today", async () => {
+  test("fetches nothing, by the sweep or by worktreeGc; once the hold is gone main moves and a vanished branch keeps its name", async () => {
     await reservation(null);
     onOrigin("gone");
     await sweep();
     expect(remoteNames()).toEqual(["origin/gone", "origin/main"]);
     hold();
     onOrigin("-gone");
+    await sweep();
+    await probeWorktree(machine, { repoKey: `k${Math.random()}` });
+    expect(mainMoved()).toBe(false);
+    unhold();
     await sweep();
     expect(mainMoved()).toBe(true);
     expect(remoteNames()).toEqual(["origin/gone", "origin/main"]);
-    unhold();
+  });
+
+  test("an unread reservation fetches nothing either, and the first answer lets the next sweep fetch", async () => {
     onOrigin();
     await sweep();
-    expect(remoteNames()).toEqual(["origin/main"]);
-  });
-
-  test("an unknown reservation keeps the names too", async () => {
-    onOrigin("gone");
-    await sweep();
-    onOrigin("-gone");
-    await sweep();
+    await probeWorktree(machine, { repoKey: `k${Math.random()}` });
     expect(readOwnReservation()).toEqual({ known: false });
-    expect(remoteNames()).toEqual(["origin/gone", "origin/main"]);
+    expect(mainMoved()).toBe(false);
+    await sweep([], { refreshReservation: () => reservation(null) });
+    expect(mainMoved()).toBe(true);
   });
 
-  test("fetch.prune and remote.origin.prune in the repository do not prune", async () => {
+  test("fetch.prune and remote.origin.prune in the repository do not prune, held or not", async () => {
     await reservation(null);
     onOrigin("gone");
     await sweep();
-    hold();
     git(machine, "config", "fetch.prune", "true");
     git(machine, "config", "remote.origin.prune", "true");
-    onOrigin("-gone");
-    await sweep();
-    expect(remoteNames()).toEqual(["origin/gone", "origin/main"]);
-    await probeWorktree(machine, { repoKey: `k${Math.random()}` });
-    expect(remoteNames()).toEqual(["origin/gone", "origin/main"]);
+    for (const set of [hold, unhold]) {
+      set();
+      onOrigin(...(set === hold ? ["-gone"] : []));
+      await sweep();
+      await probeWorktree(machine, { repoKey: `k${Math.random()}` });
+      expect(remoteNames()).toEqual(["origin/gone", "origin/main"]);
+    }
   });
 
-  test("starts none of git's clean-up, and writes no git setting", async () => {
+  test("after a hold, until its names are saved, a fetch starts none of git's clean-up, and none writes a git setting", async () => {
+    await reservation(null);
     // A repository whose own settings would pack its loose objects right after a fetch.
     git(machine, "config", "gc.auto", "1");
     git(machine, "config", "gc.autoDetach", "false");
@@ -217,115 +239,82 @@ describe("a held machine", () => {
     // git judges the loose objects by the ones in objects/17 alone.
     const in17 = () => { try { return fs.readdirSync(path.join(machine, ".git", "objects", "17")).length; } catch { return 0; } };
     const addLoose = () => { for (let i = 0; in17() < 3; i++) execFileSync("git", ["-C", machine, "hash-object", "-w", "--stdin"], { input: `loose ${i} ${Math.random()}`, env: GIT_ENV }); };
+    onOrigin("gone");
+    await sweep();
     hold();
+    onOrigin("-gone");
+    await sweep();
+    unhold();
+    // A ref where the stored name's folder must go: the name cannot be saved.
+    git(machine, "update-ref", "refs/codecast/gone/gone", "HEAD");
     addLoose();
     const before = loose();
-    onOrigin();
-    await sweep();
-    expect(mainMoved()).toBe(true);
-    expect(loose()).toBeGreaterThanOrEqual(before);
-    // The same fetch without a hold does pack them: the check above can see a clean-up.
-    unhold();
-    await reservation(null);
+    for (const go of [() => sweep(), () => probeWorktree(machine, { repoKey: `k${Math.random()}` })]) {
+      onOrigin();
+      await go();
+      expect(mainMoved()).toBe(true);
+      expect(loose()).toBeGreaterThanOrEqual(before);
+    }
+    // Saved, the same fetch does pack them: the check above can see a clean-up.
+    git(machine, "update-ref", "-d", "refs/codecast/gone/gone");
     onOrigin();
     await sweep();
     expect(loose()).toBeLessThan(before);
     expect(gitOr(machine, "config", "--local", "--get", "maintenance.auto")).toBe("");
     expect(git(machine, "config", "--local", "--get", "gc.auto")).toBe("1");
   });
-
-  test("a repository with both settings off keeps them off, one with none still has none", async () => {
-    hold();
-    onOrigin();
-    await sweep();
-    expect(gitOr(machine, "config", "--local", "--get", "gc.auto")).toBe("");
-    expect(gitOr(machine, "config", "--local", "--get", "maintenance.auto")).toBe("");
-    git(machine, "config", "gc.auto", "0");
-    git(machine, "config", "maintenance.auto", "false");
-    onOrigin();
-    await sweep();
-    expect([git(machine, "config", "--local", "--get", "gc.auto"), git(machine, "config", "--local", "--get", "maintenance.auto")]).toEqual(["0", "false"]);
-  });
-
-  test("worktreeGc's fetch keeps the names too", async () => {
-    await reservation(null);
-    onOrigin("gone");
-    await sweep();
-    hold();
-    onOrigin("-gone");
-    await probeWorktree(machine, { repoKey: `k${Math.random()}` });
-    expect(mainMoved()).toBe(true);
-    expect(remoteNames()).toEqual(["origin/gone", "origin/main"]);
-  });
 });
 
 describe("a new branch where a kept name stands", () => {
+  const said = (log: string[]) => log.filter((l) => l.includes("an old bookmark stands where"));
   // x/y after main, a/b before it, and x where x/y stands: git words them alike, and takes every other ref.
   for (const [kept, fresh] of [["x", "x/y"], ["a", "a/b"], ["x/y", "x"]] as const) {
     test(`${fresh} while ${kept} is kept: main moves with the git here, no error, one log line`, async () => {
       await reservation(null);
       onOrigin(kept);
       await sweep();
-      hold();
       onOrigin(`-${kept}`, fresh);
       const log: string[] = [];
       const s = await sweep(log);
       expect(mainMoved()).toBe(true);
       expect(s.fetch_ok).toBe(true);
       expect(s.error).toBeUndefined();
-      // Before git 2.51 the line names the branch; from 2.51 on git names none for a first clash.
-      const said = () => log.filter((l) => l.includes(`origin/${fresh} not fetched`) || l.includes("a new branch on origin not fetched"));
-      expect(said()).toHaveLength(1);
+      expect(said(log)).toEqual([expect.stringContaining(`where ${fresh} would be stored`)]);
       onOrigin();
       await sweep(log);
-      expect(said()).toHaveLength(1);
+      expect(said(log)).toHaveLength(1);
     });
   }
 
-  const hint = "error: some local refs could not be updated; try running\n 'git remote prune origin' to remove any old, conflicting branches\n";
-
-  test("git from 2.51 on: the hint alone is a clash without a name; refname conflict names the others; any other reason stays an error", () => {
-    expect(nameClashes(hint)).toEqual([""]);
-    expect(nameClashes(`${hint}error: fetching ref refs/remotes/origin/x/y failed: refname conflict\n`)).toEqual(["x/y", ""]);
-    expect(nameClashes(`${hint}error: fetching ref refs/remotes/origin/x/y failed: incorrect old value provided\n`)).toBeNull();
-    expect(nameClashes(`${hint}fatal: the remote end hung up unexpectedly\n`)).toBeNull();
-  });
-
-  test("the clash without a name is one log line for the repository, and not again", async () => {
+  test("a git that names no branch for it, as 2.51 does, reads the same: the remote is asked, never git's words", async () => {
     await reservation(null);
     onOrigin("x");
     await sweep();
-    hold();
     onOrigin("-x", "x/y");
     const log: string[] = [];
-    // A git that words it as 2.51 does.
-    const bin = path.join(dir, "bin");
-    fs.mkdirSync(bin);
-    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf-8" }).trim();
-    fs.writeFileSync(path.join(bin, "hint"), hint);
-    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase " $* " in *" fetch "*) "${real}" "$@" 2>/dev/null; c=$?; [ $c = 0 ] || cat "${bin}/hint" >&2; exit $c ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
-    const before = process.env.PATH;
-    process.env.PATH = `${bin}:${before}`;
-    try {
-      const s = await sweep(log);
-      expect(s.fetch_ok).toBe(true);
-      expect(s.error).toBeUndefined();
-      onOrigin();
-      await sweep(log);
-    } finally {
-      process.env.PATH = before;
-    }
-    expect(mainMoved()).toBe(true);
-    expect(log.filter((l) => l.includes("a new branch on origin not fetched"))).toHaveLength(1);
+    const { out } = await withGit(() => sweep(log), "exec 2>/dev/null");
+    expect(out.fetch_ok).toBe(true);
+    expect(said(log)).toEqual([expect.stringContaining("where x/y would be stored")]);
   });
 
-  test("only this clash, git's prune hint and its ref line count; anything else stays an error", () => {
-    const clash = "error: cannot lock ref 'refs/remotes/origin/x/y': 'refs/remotes/origin/x' exists; cannot create 'refs/remotes/origin/x/y'";
-    expect(nameClashes(`${clash}\n ! [new branch]      x/y        -> origin/x/y  (unable to update local ref)\n`)).toEqual(["x/y"]);
-    // Git before 2.51 sums its named lines up with the same hint.
-    expect(nameClashes(`${clash}\n${hint}`)).toEqual(["x/y"]);
-    expect(nameClashes(`${clash}\nfatal: the remote end hung up unexpectedly\n`)).toBeNull();
-    expect(nameClashes("fatal: unable to access 'https://x/': Could not resolve host\n")).toBeNull();
-    expect(nameClashes("")).toBeNull();
+  test("a fetch that fails for another reason beside such a branch stays an error", async () => {
+    await reservation(null);
+    onOrigin("x");
+    await sweep();
+    onOrigin("-x", "x/y");
+    const { out } = await withGit(() => sweep(), ":", "c=128");
+    expect(out.fetch_ok).toBe(false);
   });
+});
+
+test("every fetch of the sweep and of worktreeGc says --no-prune itself", async () => {
+  await reservation(null);
+  onOrigin();
+  const a = await withGit(() => sweep());
+  onOrigin();
+  const b = await withGit(() => probeWorktree(machine, { repoKey: `k${Math.random()}` }));
+  for (const { fetches } of [a, b]) {
+    expect(fetches.length).toBeGreaterThan(0);
+    expect(fetches.filter((l) => !l.includes(" fetch --no-prune "))).toEqual([]);
+  }
 });

@@ -11,6 +11,7 @@ import { keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, rele
 import { sweepLockPath, sweepTrashDetached, TRASH_PREFIX, worktreeRoots, WORKTREES_DIR } from "./workspace/trash";
 import { acquireWorkspace } from "./workspace/lifecycle";
 import { readState, recordWorkspaceSession } from "./workspace/contract";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 
 let savedCodecastDir: string | undefined;
 const repos: string[] = [];
@@ -18,6 +19,7 @@ beforeEach(() => {
   savedCodecastDir = process.env.CODECAST_DIR;
   // The git capability cache is a host file; keep the suite out of the user's.
   process.env.CODECAST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "wtgc-home-"));
+  ownReservationIs(null);
 });
 afterEach(() => {
   for (const dir of [process.env.CODECAST_DIR!, ...repos.splice(0)]) fs.rmSync(dir, { recursive: true, force: true });
@@ -189,28 +191,28 @@ describe("releaseSessionWorktree", () => {
 });
 
 describe("fetching origin", () => {
-  test("one fetch per repo covers a burst of releases", async () => {
+  test("one question per repo covers a burst of releases", async () => {
     const { origin, repo } = makeRepo();
     const wt = addWorktree(repo, "burst");
     commit(wt, "work", { "feature.txt": "work\n" });
     expect(await probeWorktree(wt, { repoKey: repo })).toMatchObject({ aheadOfOrigin: 1, contentInBase: false });
 
     commit(origin, "merge the branch", { "feature.txt": "work\n" });
-    // The next worktree of the same repo reuses that fetch, so it still reads
-    // the origin refs from before the merge.
+    // The next worktree of the same repo reuses that answer, so it still reads
+    // origin from before the merge.
     expect(await probeWorktree(wt, { repoKey: repo })).toMatchObject({ aheadOfOrigin: 1, contentInBase: false });
     // A different repo is a different remote to refresh, and it sees the merge.
     expect(await probeWorktree(wt, { repoKey: `${repo}-other` })).toMatchObject({ contentInBase: true });
   }, 30_000);
 
-  test("a failed fetch answers from the origin refs already on disk", async () => {
+  test("an origin that does not answer keeps the worktree, whatever the refs on disk say", async () => {
     const { origin, repo } = makeRepo();
     const wt = addWorktree(repo, "offline");
     sh(repo, "git", ["remote", "set-url", "origin", path.join(path.dirname(origin), "gone")]);
 
-    expect(await probeWorktree(wt)).toEqual({ dirty: false, aheadOfOrigin: 0, contentInBase: true });
-    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
-    expect(fs.existsSync(wt)).toBe(false);
+    expect(await probeWorktree(wt)).toEqual({ dirty: false, aheadOfOrigin: null, contentInBase: false });
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "cannot tell whether its commits are on origin" });
+    expect(fs.existsSync(wt)).toBe(true);
   }, 30_000);
 });
 
@@ -263,6 +265,7 @@ exec ${JSON.stringify(realGit)} "$@"
       // This host's capability cache belongs to this host's git, shim included.
       CODECAST_DIR: path.join(repo, "old-host-home"),
     };
+    sh(wt, "git", ["fetch", "-q", "origin"]); // that host never read its reservation, so it fetches nothing itself
     const first = await probeOnHost(wt, env);
     expect(first).toMatchObject({ aheadOfOrigin: 1, contentInBase: false });
     expect(keepReason(first)).toBe("1 commit(s) not on origin");
@@ -290,6 +293,7 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
   async function seeded(name: string) {
     const { repo } = makeRepo();
     process.env.CODECAST_DIR = path.join(repo, "host-state");
+    ownReservationIs(null);
     sh(repo, "git", ["checkout", "-qb", "feat/x"]);
     fs.writeFileSync(path.join(repo, "feature.txt"), "feature\n");
     sh(repo, "git", ["add", "feature.txt"]);

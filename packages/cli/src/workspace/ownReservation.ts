@@ -15,7 +15,7 @@ import { codecastPath } from "../codecastDir.js";
 import { writeFileAtomic } from "../fsAtomic.js";
 import { deviceId } from "../remote/device.js";
 import { execFileAsync } from "../proc.js";
-import { heldReason, readTreePolicy, realSpelling } from "./treePolicy.js";
+import { heldAmong, readTreePolicy, realSpelling } from "./treePolicy.js";
 
 /** How often the server is asked, after an answer or after a failed try. */
 export const RESERVATION_READ_EVERY_MS = 10 * 60_000;
@@ -82,9 +82,12 @@ async function ask(deps: { log: (line: string) => void; rows?: () => Promise<Res
       (deps.rows ?? serverRows)(),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${RESERVATION_READ_LIMIT_MS / 1000}s`)), RESERVATION_READ_LIMIT_MS); }),
     ]);
-    const mine = rows.find((r) => r.device_id === id);
-    if (!mine) throw new Error("the server lists no row for this device");
-    writeFileAtomic(ownReservationFile(), JSON.stringify({ device_id: id, reserved_for: mine.reserved_for?.trim() || null, read_at: now }));
+    const mine = rows.filter((r) => r.device_id === id);
+    if (!mine.length) throw new Error("the server lists no row for this device");
+    // Kept for its records when any of its rows says so.
+    const labels = mine.map((r) => r.reserved_for?.trim()).filter((l): l is string => !!l);
+    const label = labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0] ?? null;
+    writeFileAtomic(ownReservationFile(), JSON.stringify({ device_id: id, reserved_for: label, read_at: now }));
     lastFailure = "";
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
@@ -95,24 +98,34 @@ async function ask(deps: { log: (line: string) => void; rows?: () => Promise<Res
   }
 }
 
-/**
- * Why a background fetch of the repository at `root` (its shared git directory `commonDir`) must spare what it would
- * remove: "records" for a machine kept for its records, which fetches nothing; "held" when the never-touch list holds
- * either; "unknown" when the reservation was never read here, which spares the names this time but is no hold seen.
- * Null: fetch as always.
- */
-export function fetchHold(root: string, commonDir: string | null): "records" | "held" | "unknown" | null {
-  const own = readOwnReservation();
-  if (own.known && isRecordsReservation({ reserved_for: own.reservedFor })) return "records";
-  if (heldReason(root) !== null || (commonDir && heldReason(commonDir) !== null)) return "held";
-  return own.known ? null : "unknown";
-}
+export interface FetchHold { kind: "records" | "held" | "unknown"; why: string }
 
 /**
- * What a fetch adds for a hold: no prune, whatever the repository's config says, none of git's clean-up after, and git's
- * own words, which the sweep reads (gitPlane.ts nameClashes) and which a caller joining another's fetch gets too.
+ * Why nothing may be fetched in the background into the repository at `root` (its shared git directory `commonDir`), or
+ * null. "records": a machine kept for its records. "held": the never-touch list covers the checkout, the main checkout,
+ * the git directory or any other worktree of the repository, all of which a fetch writes for, or cannot be read.
+ * "unknown": the reservation was never read here, which counts as kept but is no hold seen (noteHoldSeen).
  */
-export const SPARING_FETCH = { args: ["--no-prune"], config: ["gc.auto=0", "maintenance.auto=false"], env: { LC_ALL: "C" } };
+export async function fetchHold(root: string, commonDir: string | null): Promise<FetchHold | null> {
+  const own = readOwnReservation();
+  if (own.known && isRecordsReservation({ reserved_for: own.reservedFor })) return { kind: "records", why: `this machine is kept for its records (${own.reservedFor})` };
+  const listed = heldAmong([root, ...(commonDir ? [commonDir, ...(path.basename(commonDir) === ".git" ? [path.dirname(commonDir)] : []), ...(await linkedTrees(commonDir))] : [])]);
+  if (listed) return { kind: "held", why: listed };
+  return own.known ? null : { kind: "unknown", why: "this machine's reservation could not be read yet" };
+}
+
+/** Where the linked worktrees of the repository at `commonDir` stand, read only when the list names single paths. */
+async function linkedTrees(commonDir: string): Promise<string[]> {
+  const policy = readTreePolicy();
+  if ("unreadable" in policy || policy.hold.host || !policy.hold.paths.length) return [];
+  const admin = path.join(commonDir, "worktrees");
+  const names = await fs.promises.readdir(admin).catch(() => [] as string[]);
+  const trees = await Promise.all(names.map(async (name) => {
+    const at = (await fs.promises.readFile(path.join(admin, name, "gitdir"), "utf-8").catch(() => "")).trim();
+    return at ? path.dirname(path.resolve(path.join(admin, name), at)) : null;
+  }));
+  return trees.filter((t): t is string => t !== null);
+}
 
 /**
  * When this version last saw a hold: `at` for the whole machine (a hold on the host, a list it cannot read, a machine
@@ -149,8 +162,9 @@ function merged(seen: HoldSeen | null, at: number | undefined, paths: string[], 
   return out;
 }
 
-/** Record a hold seen now, for the machine or for the repository whose shared git directory is `commonDir`. A file that cannot be read is left as it is: it already counts as a hold. */
-export function noteHoldSeen(hold: "records" | "held", commonDir: string, now = Date.now()): void {
+/** Record a hold seen now, for the machine or for the repository whose shared git directory is `commonDir`. A file that cannot be read is left as it is: it already counts as a hold. An unread reservation is no hold seen. */
+export function noteHoldSeen(hold: FetchHold["kind"], commonDir: string, now = Date.now()): void {
+  if (hold === "unknown") return;
   try {
     const seen = readHoldSeen();
     if (seen === "unreadable") return;

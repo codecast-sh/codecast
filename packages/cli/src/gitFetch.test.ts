@@ -10,6 +10,7 @@ import { stopGitGroups } from "./gitGroup.js";
 import { originHead } from "./lineDeploy.js";
 import { snapshotProcessTableAsync } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 
 // Real git against a real origin, with an index-pack that has read the whole pack and is slow to store it: where a far
 // behind repository spends its time, and where a too short limit used to kill git.
@@ -22,6 +23,7 @@ const REAL_GIT = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf-8
 
 let dir: string;
 beforeEach(() => {
+  ownReservationIs(null);
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gitfetch-")));
   resetGitPlaneState();
 });
