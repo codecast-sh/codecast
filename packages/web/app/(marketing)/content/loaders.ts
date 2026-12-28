@@ -1,5 +1,5 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import { loadedModule } from "../../../lib/lazyNamed";
+import type { ComponentType, LazyExoticComponent } from "react";
+import { lazy, loadedModule } from "../../../lib/lazyNamed";
 
 /**
  * Figures for markdown pages. A page's markdown places one with a fence:

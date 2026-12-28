@@ -3,7 +3,8 @@
 // of every directive, and the overlay that wins over all of them, edited in
 // the code editor itself.
 
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
+import { lazy } from "../../../lib/lazyNamed";
 import type { CodeVimrcResponse } from "@codecast/shared/contracts";
 import { SettingsBadge, SettingsOptionGroup, SettingsRow, SettingsSection } from "../ui";
 import { cn, shortenHome } from "../../../lib/utils";

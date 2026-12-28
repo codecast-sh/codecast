@@ -3,7 +3,8 @@
 // splits and Cmd-W like a file. The editor itself (CodeMirror, the
 // multibuffer) loads only on first open.
 
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
+import { lazy } from "../../../lib/lazyNamed";
 
 const SearchResultsEditor = lazy(() => import("./SearchResultsEditor"));
 
