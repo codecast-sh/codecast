@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
-import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { CloudWakeAwsError, findCloudWakeHost, parseCloudWakeAllowlist, startCloudInstance, type CloudWakeHost } from "./cloudWakeAws";
 import { castCredentials, castMachineCapacityLeft, castMachineWakeHost } from "./lib/castMachineAws";
 
@@ -10,6 +10,8 @@ type WakeRequest = { ownerUserId: string; deviceId: string; requestAt: number };
 const MAX_ATTEMPTS = 5;
 const LEASE_MS = 45_000;
 const CHECK_MS = 60_000;
+/** Whether the server may have this device woken without a person asking: a remote one that is not switched off. */
+const wakesByItself = (d: any): boolean => d?.is_remote === true && !isOffReservation(d);
 const refs = () => (internal as any).cloudWake;
 
 export function configuredCloudWakeHosts() {
@@ -55,7 +57,7 @@ const answered = (device: any, requestAt: number) =>
   device.last_seen >= requestAt || device.wake_requested_at !== requestAt;
 
 export async function scheduleCloudWake(ctx: WakeCtx, device: any, requestAt: number): Promise<boolean> {
-  if (!device.is_remote || !(await serverWakeHost(ctx, device.user_id, device.device_id))) return false;
+  if (!wakesByItself(device) || !(await serverWakeHost(ctx, device.user_id, device.device_id))) return false;
   if (device.cloud_wake?.request_at === requestAt) return true;
   if (!ctx.scheduler) throw new Error("Cloud wake requires a scheduler");
   const now = Date.now();
@@ -81,6 +83,12 @@ export async function claimCloudWake(ctx: WakeCtx, args: WakeRequest) {
   const now = Date.now();
   if (state.status === "failed" || state.status === "awake") return { claimed: false as const, reason: "Terminal" };
   if (state.next_attempt_at > now || (state.lease_until ?? 0) > now) return { claimed: false as const, reason: "NotDue" };
+  // Switched off after this wake was planned: the plan is dropped and wake_requested_at stays, so lifting the
+  // reservation plans it anew (scheduleCloudWake returns early for a plan that is still on the row).
+  if (isOffReservation(device)) {
+    await ctx.db.patch(device._id, { cloud_wake: undefined });
+    return { claimed: false as const, reason: "Reserved" };
+  }
   if (state.attempt >= MAX_ATTEMPTS) {
     await ctx.db.patch(device._id, { cloud_wake: { ...state, status: "failed", last_error: "NoHeartbeat", lease_token: undefined, lease_until: undefined } });
     return { claimed: false as const, reason: "Exhausted" };
@@ -160,7 +168,7 @@ export async function recoverPendingCloudWake(ctx: WakeCtx, args: { ownerUserId:
   if (!(await serverWakeHost(ctx, args.ownerUserId, args.deviceId))) return false;
   const device = await getDevice(ctx, args.ownerUserId, args.deviceId);
   const now = Date.now();
-  if (!device?.is_remote || now - device.last_seen < DEVICE_ONLINE_MS) return false;
+  if (!wakesByItself(device) || now - device.last_seen < DEVICE_ONLINE_MS) return false;
   if (typeof device.wake_requested_at === "number" && device.wake_requested_at > device.last_seen) return false;
   const page = await ctx.db.query("conversations").withIndex("by_owner_device", (q: any) =>
     q.eq("user_id", args.ownerUserId).eq("owner_device_id", args.deviceId))
@@ -193,7 +201,7 @@ export async function reconcileCloudWakes(ctx: WakeCtx) {
   const now = Date.now();
   for (const host of configuredCloudWakeHosts()) {
     const device = await getDevice(ctx, host.ownerUserId, host.deviceId);
-    if (!device?.is_remote) continue;
+    if (!wakesByItself(device)) continue;
     const state = device.cloud_wake;
     const requestAt = device.wake_requested_at;
     if (now - device.last_seen >= DEVICE_ONLINE_MS && !(typeof requestAt === "number" && requestAt > device.last_seen)) {
@@ -261,7 +269,7 @@ export async function wakeOfflineDevice(ctx: WakeCtx, ownerUserId: string, devic
  *  heartbeat, and have this backend wake it when it can. Returns whether a
  *  wake is pending; a local device never gets one. */
 async function requestDeviceWake(ctx: { db: any; scheduler?: { runAfter(delay: number, fn: any, args: any): Promise<unknown> } }, device: any): Promise<boolean> {
-  if (!device?.is_remote) return false;
+  if (!wakesByItself(device)) return false;
   const now = Date.now();
   const pending = typeof device.wake_requested_at === "number" && device.wake_requested_at > device.last_seen;
   const retryFailed = device.cloud_wake?.status === "failed" && !!(await serverWakeHost(ctx, device.user_id, device.device_id));
@@ -278,6 +286,7 @@ type WakeableDevice = {
   last_seen: number;
   is_remote?: boolean;
   wake_requested_at?: number;
+  reserved_for?: string;
 };
 
 /**
@@ -293,7 +302,7 @@ export function wakeDevicesFor(
   return devices
     .filter(
       (d) =>
-        d.is_remote === true &&
+        wakesByItself(d) &&
         !serverOwnsCloudWake(d.user_id ?? "", d.device_id) &&
         typeof d.wake_requested_at === "number" &&
         d.wake_requested_at > d.last_seen &&
