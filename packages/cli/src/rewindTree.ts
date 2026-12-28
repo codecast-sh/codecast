@@ -346,12 +346,13 @@ export async function planRewind(
   // What changed between each two of the session's trees, whoever changed it.
   const steps: Array<Set<string>> = [];
   const changed = new Set<string>();
+  const held = new Set<string>();
   for (let i = 1; i < trees.length; i++) {
     const raw = (await gitTry(root, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", `${trees[i - 1].sha}^{tree}`, `${trees[i].sha}^{tree}`])) ?? "";
     const set = new Set(raw.split("\0").filter(Boolean));
     steps.push(set);
-    // A held file's blob here is its commit's, never what was on disk: no rewind writes it back (snapshotFiles.ts).
-    for (const p of set) if (!isHeldPath(p)) changed.add(p);
+    // A held file's blob here is its commit's, never what was on disk: no rewind writes it back, so it is listed (snapshotFiles.ts).
+    for (const p of set) (isHeldPath(p) ? held : changed).add(p);
   }
   // Only edits after the message count; a path the session edited only before it is not part of this rewind.
   // A message delivered mid-turn has no prompt snapshot of its own while the
@@ -360,7 +361,7 @@ export async function planRewind(
   if (!fromPrompt && rows.some((r) => r.source === "prompt" && r.taken_at < at)) {
     throw new RewindRefused("no snapshot was taken when this message was sent (it arrived mid-turn, or snapshots were paused): rewind to the message that started that turn");
   }
-  const others = new Set([...changed].filter((p) => !ours.has(p)));
+  const others = new Set([...held, ...[...changed].filter((p) => !ours.has(p))]);
   // Edited files no snapshot holds (gitignored, inside a submodule) or outside
   // the checkout: never rewound, so listed rather than silently passed over.
   const unseen = [...ours.keys()].filter((p) => !changed.has(p));

@@ -34,7 +34,7 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import { FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
-import { addHeld, blobHere, heldBackShell, heldElsewhere, treeWithHeldOf } from "../snapshotFiles.js";
+import { addHeld, blobHere, heldBackShell, heldDoneShell, heldElsewhere, heldOnTheWay, treeWithHeldOf, type HeldChange } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
@@ -493,6 +493,8 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
   const head = isAncestor(start, local) ? local : isAncestor(local, start) ? start : null;
   if (!head) throw new Error(`${branch} has commits on the host that this folder lacks and the other way round; nothing was moved`);
   const ours = sameBranch && hostDirty ? hostSnap : start;
+  const held = await heldOnTheWay(localRoot, { at: hostHead, start, head }, (sh) => ssh(host, `cd ${q} && { ${sh}; }`));
+  if (held.switching.length) throw new Error(`the host checkout ${remotePath} is on ${hostBranch} with its own ${held.switching.join(", ")}, and this session is on ${branch}; nothing was moved`);
   const common = gitSafe(localRoot, ["merge-base", start, local]);
   const base = sameBranch && landed !== "-" ? landed : common.ok && common.out ? common.out : start;
 
@@ -505,8 +507,8 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
   }));
   const merge = spawnSync("git", ["-C", localRoot, "merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${from}`, mine!, theirs!], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
   const [merged, ...conflicts] = (merge.stdout ?? "").trim().split("\n").filter(Boolean);
-  if (merge.status === 1) {
-    const files = [...new Set(conflicts)];
+  if (merge.status === 1 || (merge.status === 0 && held.clash.length)) {
+    const files = [...new Set([...held.clash, ...(merge.status === 1 ? conflicts : [])])];
     throw new Error(`this folder and the host checkout ${remotePath} both changed ${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}; nothing was moved`);
   }
   if (merge.status !== 0 || !merged) throw new Error(`could not merge with the host checkout: ${(merge.stderr ?? "").trim().slice(0, 300)}`);
@@ -516,7 +518,7 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
     `cd ${q}`,
     `[ "$(git rev-parse HEAD)" = ${shq(hostHead)} ]`,
     ...(sameBranch ? [] : [`git checkout -q -B ${shq(branch)} ${shq(start)}`]),
-    retreeShell(tree(ours), merged),
+    retreeShell(tree(ours), merged, held.done),
     `git reset -q ${shq(head)}`,
     `git update-ref ${LANDED_REF} ${shq(sent)}`,
   ].join(" && ");
@@ -527,11 +529,11 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
  * Shell that takes a checkout's work tree from tree `from` to tree `to`
  * through a throwaway index refreshed against the disk, so read-tree refuses
  * any file that is no longer what `from` says instead of overwriting it, and
- * leaves every file the two trees agree on alone. The real index is not
- * touched.
+ * leaves every file the two trees agree on alone, those in `done` included
+ * (already as `to` has them). The real index is not touched.
  */
-function retreeShell(from: string, to: string): string {
-  return `t=$(mktemp -d) && (export GIT_INDEX_FILE="$t/index"; git read-tree ${shq(from)} && { git update-index -q --refresh >/dev/null; git read-tree -m -u ${shq(from)} ${shq(to)}; }); s=$?; rm -rf "$t"; [ $s = 0 ]`;
+function retreeShell(from: string, to: string, done: readonly HeldChange[] = []): string {
+  return `t=$(mktemp -d) && (export GIT_INDEX_FILE="$t/index"; git read-tree ${shq(from)} && ${heldDoneShell(done)} && { git update-index -q --refresh >/dev/null; git read-tree -m -u ${shq(from)} ${shq(to)}; }); s=$?; rm -rf "$t"; [ $s = 0 ]`;
 }
 
 /** The held files (snapshotFiles.ts) of a host checkout that are not the same here: no snapshot brings them home. */

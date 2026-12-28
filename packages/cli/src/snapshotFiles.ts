@@ -10,7 +10,10 @@
  * place names what it held back (heldBack).
  *
  * The rule reads names alone. A secret under an ordinary name, a held file
- * renamed to one included, is knownValuesInPush's to find.
+ * renamed to one included, is knownValuesInPush's to find. Templates such as
+ * .env.example are held too: people do paste a real value into one, and in
+ * doubt a file stays. The cost is that a snapshot push waits while an unpushed
+ * commit changes one.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -96,12 +99,66 @@ export async function heldBack(cwd: string, exclude: readonly string[] = []): Pr
   return [...new Set(lists.flatMap((l) => l.split("\0")).filter((p) => p && !p.endsWith("/")))].sort();
 }
 
+const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+
 /** heldBack in shell, run at a checkout's root: each file as `<mark><blob id or -> <path>`. */
 export function heldBackShell(mark: string, exclude: readonly string[] = []): string {
-  const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  const specs = [...heldSpecs(), ...exclude.map((p) => `:(top,exclude)${p}`)].map(q).join(" ");
-  return `{ git --no-optional-locks diff --name-only --no-renames --no-relative -z HEAD -- ${specs} && git ls-files -z --others --exclude-standard -- ${specs}; } | tr '\\0' '\\n' | ` +
-    `while IFS= read -r f; do case "$f" in */) continue;; esac; printf '%s%s %s\\n' ${q(mark)} "$(git hash-object --no-filters -- "$f" 2>/dev/null || echo -)" "$f"; done`;
+  const specs = [...heldSpecs(), ...exclude.map((p) => `:(top,exclude)${p}`)].map(shellQuote).join(" ");
+  // Through a file, since a pipe would report the loop's success for a git that failed.
+  return `(l=$(mktemp) && { git --no-optional-locks diff --name-only --no-renames --no-relative -z HEAD -- ${specs} && git ls-files -z --others --exclude-standard -- ${specs}; } > "$l" && tr '\\0' '\\n' < "$l" | ` +
+    `while IFS= read -r f; do case "$f" in */) continue;; esac; printf '%s%s %s\\n' ${shellQuote(mark)} "$(git hash-object --no-filters -- "$f" 2>/dev/null || echo -)" "$f"; done; s=$?; rm -f "$l"; [ $s = 0 ])`;
+}
+
+/** A held file that differs between two commits. A side without it: id "-". */
+export interface HeldChange { path: string; was: string; now: string; mode: string }
+
+async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChange[]> {
+  if (a === b) return [];
+  const raw = (await git(cwd, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", a, b, "--"])).split("\0");
+  const id = (sha: string) => (/^0+$/.test(sha) ? "-" : sha);
+  const out: HeldChange[] = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const [wasMode, mode, was, now] = raw[i]!.slice(1).split(" ");
+    if (isHeldPath(raw[i + 1]!) && wasMode !== "160000" && mode !== "160000") out.push({ path: raw[i + 1]!, was: id(was!), now: id(now!), mode: mode! });
+  }
+  return out;
+}
+
+/**
+ * What another checkout's disk holds of the held files that commits change on
+ * its way from `at` over `start` (a switch of branch) to `head`. Its snapshot
+ * shows them as committed, so only the disk tells. `ask` runs shell at its
+ * root. `switching`: its own version would stop the switch. `clash`: neither
+ * the version the commits start from nor the one they end at. `done`: already
+ * as `head` has it.
+ */
+export async function heldOnTheWay(cwd: string, way: { at: string; start: string; head: string }, ask: (shell: string) => string): Promise<{ switching: string[]; clash: string[]; done: HeldChange[] }> {
+  const first = await heldBetween(cwd, way.at, way.start);
+  const then = await heldBetween(cwd, way.start, way.head);
+  const paths = [...new Set([...first, ...then].map((c) => c.path))];
+  if (!paths.length) return { switching: [], clash: [], done: [] };
+  const mark = "@cast-held:";
+  // By number, so any name is safe; "?" is something there that is no file.
+  const said = ask(paths.map((p, n) => {
+    const f = shellQuote(p);
+    return `if [ -L ${f} ]; then h=$(printf %s "$(readlink ${f})" | git hash-object --stdin); elif [ -e ${f} ]; then h=$(git hash-object -- ${f} 2>/dev/null); else h=-; fi; printf '${mark}%s %s\\n' ${n} "\${h:-?}"`;
+  }).join("; "));
+  const disk = new Map(said.split("\n").filter((l) => l.startsWith(mark)).map((l) => l.slice(mark.length).split(" ")).map(([n, id]) => [paths[Number(n)]!, id!]));
+  if (disk.size !== paths.length) throw new Error("the other checkout did not say which files named like credentials it holds");
+  const switching = first.filter((c) => disk.get(c.path) !== c.was).map((c) => c.path);
+  for (const c of first) disk.set(c.path, c.now);
+  return {
+    switching,
+    clash: then.filter((c) => disk.get(c.path) !== c.was && disk.get(c.path) !== c.now).map((c) => c.path),
+    done: then.filter((c) => disk.get(c.path) === c.now),
+  };
+}
+
+/** Shell that gives the index in use `done` as they are now, so a read-tree to the new commit leaves those files alone. */
+export function heldDoneShell(done: readonly HeldChange[]): string {
+  if (!done.length) return ":";
+  const lines = done.map((c) => shellQuote(`${c.now === "-" ? "0" : c.mode} ${c.now === "-" ? "0".repeat(c.was.length) : c.now}\t${c.path}`));
+  return `printf '%s\\0' ${lines.join(" ")} | git update-index -z --index-info`;
 }
 
 /** Adds to `left`, as absolute paths, the files a snapshot of `root` held back and no setup copy (`copied`) brought either. */
@@ -132,12 +189,14 @@ export function heldElsewhere(root: string, out: string, mark: string): string[]
  * The held files that commits `tip` reaches, and `not` does not, add or
  * change: a push of `tip` sends them whatever its newest tree holds. A merge
  * counts only for what neither of its sides had. Null when git cannot tell.
+ * The names are matched here: as pathspecs they keep git from skipping
+ * unchanged folders, 13 s for 200 commits of this repository instead of 0.3 s.
  */
 export async function heldInCommits(cwd: string, tip: string, not: readonly string[]): Promise<string[] | null> {
   const out = await gitTry(cwd, [
     "-c", "log.showSignature=false", "-c", "log.follow=false", "-c", "log.showRoot=true",
     "log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative", "--full-history", "--diff-filter=ACMRT", "--diff-merges=combined",
-    tip, "--not", ...not, "--", ...heldSpecs(),
+    tip, "--not", ...not, "--",
   ]);
-  return out === null ? null : [...new Set(out.split("\0").map((p) => p.trim()).filter(Boolean))].sort();
+  return out === null ? null : [...new Set(out.split("\0").map((p) => p.trim()).filter((p) => p && isHeldPath(p)))].sort();
 }
