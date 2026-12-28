@@ -1,24 +1,34 @@
-// Cross-window bridge for the compose popup.
+// Cross-window channels for the compose popup.
 //
 // The floating "New Session" palette is a SEPARATE Electron window with its own
-// store, so a first message sent from it can't paint an optimistic bubble in the
-// MAIN window directly. For "send & open" (Cmd+Enter) the popup broadcasts the
-// {conversationId, content, clientId} of the send it ALREADY dispatched; the main
-// window seeds an optimistic bubble with that SAME clientId, so the message shows
-// instantly and still dedupes against the server echo (whose client_id matches).
+// store, so a session started there is unknown to the main window until the
+// server's row syncs. Two channels close that gap:
+//   - handoff: the session's row and its first message, posted as the person
+//     presses send, then every change to that send (lib/composeHandoff says
+//     what each side does with it).
+//   - started: the id and title of a session shipped fire and forget, for the
+//     main window's recents.
 //
-// There is NO second send here — delivery stays on the popup's single durable
-// outbox path, so a missed broadcast (e.g. the main window was closed) degrades to
-// the server pending_messages rail, never to a lost message. Same-origin only
-// (palette + main share an origin); BroadcastChannel never crosses it.
-//
-// Every send from the popup, opened or not, also broadcasts the new session's
-// id and title on a second channel, so the main window puts it in its recents
-// before the session's own row has synced there.
+// There is NO second send here: delivery stays on the popup's single durable
+// outbox path, so a missed broadcast (the main window was closed) degrades to
+// the server's own rows, never to a lost message. Same-origin only (palette +
+// main share an origin); BroadcastChannel never crosses it.
+import type { Message } from "../store/inboxStore";
 
-export type ComposeOptimistic = { conversationId: string; content: string; clientId: string };
+/** One step of a session started in another window, keyed by its stub id. The
+ *  first carries the rows; later ones carry only what moved. */
+export type ComposeHandoff = {
+  conversationId: string;
+  rows?: { session?: Record<string, any>; conversation?: Record<string, any> };
+  message?: Message;
+  /** Bytes of the message's uploaded pictures, by storage id. */
+  pictures?: Record<string, Blob>;
+  /** The server id, once the create landed. */
+  convexId?: string;
+};
 
-const CHANNEL = "codecast-compose-optimistic";
+const HANDOFF_CHANNEL = "codecast-compose-handoff";
+const HANDOFF_ACK_CHANNEL = "codecast-compose-handoff-ack";
 const STARTED_CHANNEL = "codecast-compose-started";
 
 function open(name: string): BroadcastChannel | null {
@@ -40,12 +50,23 @@ function subscribe<T extends { conversationId: string }>(name: string, cb: (info
   return () => { ch.removeEventListener("message", handler); ch.close(); };
 }
 
-export function broadcastComposeOptimistic(info: ComposeOptimistic): void {
-  post(CHANNEL, info);
+/** One channel for a whole handoff, so its steps arrive in order. */
+export function openComposeHandoff(): { post: (step: ComposeHandoff) => void; close: () => void } {
+  const ch = open(HANDOFF_CHANNEL);
+  return { post: (step) => ch?.postMessage(step), close: () => ch?.close() };
 }
 
-export function subscribeComposeOptimistic(cb: (info: ComposeOptimistic) => void): () => void {
-  return subscribe(CHANNEL, cb);
+export function subscribeComposeHandoff(cb: (step: ComposeHandoff) => void): () => void {
+  return subscribe(HANDOFF_CHANNEL, cb);
+}
+
+/** The receiving window holds the session now and can show it. */
+export function ackComposeHandoff(conversationId: string): void {
+  post(HANDOFF_ACK_CHANNEL, { conversationId });
+}
+
+export function subscribeComposeHandoffAck(cb: (info: { conversationId: string }) => void): () => void {
+  return subscribe(HANDOFF_ACK_CHANNEL, cb);
 }
 
 export type ComposeStarted = { conversationId: string; label?: string };
