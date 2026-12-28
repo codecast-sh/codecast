@@ -8,7 +8,7 @@
  * hidden wip ref, which the daemon pushes with the chain behind it.
  */
 
-import { git, gitTry, wipRef } from "./wipSnapshot.js";
+import { fetchWipRef, git, gitTry } from "./wipSnapshot.js";
 
 export interface TurnSnapshotRow {
   sha: string;
@@ -121,8 +121,7 @@ export function snapshotAtLine(rows: TurnSnapshotRow[], messages: TurnMessage[],
 export async function ensureSnapshotLocal(cwd: string, sha: string, conversationId: string, remote: string | null): Promise<boolean> {
   if ((await gitTry(cwd, ["cat-file", "-e", `${sha}^{commit}`])) !== null) return true;
   if (!remote) return false;
-  const ref = wipRef(conversationId);
-  if ((await gitTry(cwd, ["fetch", "--quiet", "--force", "--no-tags", remote, `+${ref}:${ref}`])) === null) return false;
+  if (!(await fetchWipRef(cwd, remote, conversationId).then(() => true, () => false))) return false;
   return (await gitTry(cwd, ["cat-file", "-e", `${sha}^{commit}`])) !== null;
 }
 
