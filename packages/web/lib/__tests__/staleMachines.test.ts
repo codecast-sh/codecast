@@ -32,6 +32,14 @@ describe("staleMachines", () => {
     expect(current.map((d) => d.device_id)).toEqual(["a", "c"]);
     expect(stale.map((d) => d.device_id)).toEqual(["b", "e"]);
   });
+
+  test("a machine sessions wait on is never in the group Remove all clears, however long it has been off", () => {
+    const waitedOn = m({ device_id: "laptop", last_seen: NOW - 2 * STALE_MACHINE_MS });
+    const dead = m({ device_id: "dead", last_seen: NOW - 2 * STALE_MACHINE_MS });
+    const { current, stale } = splitStaleMachines([waitedOn, dead], NOW, new Set(["laptop"]));
+    expect(current.map((d) => d.device_id)).toEqual(["laptop"]);
+    expect(stale.map((d) => d.device_id)).toEqual(["dead"]);
+  });
 });
 
 test("a cloud host whose instance is gone joins the cleanup group; a sleeping one does not", () => {
