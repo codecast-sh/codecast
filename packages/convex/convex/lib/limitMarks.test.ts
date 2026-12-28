@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isUsageExhausted } from "@codecast/shared/contracts";
 import { poolUsageOverlay } from "../accountPool";
 import { makeFakeDb } from "../testDb";
 import { accountAtLimit, markLimits, sessionLimitUntil, withLimitMark } from "./limitMarks";
@@ -18,6 +19,41 @@ describe("sessionLimitUntil", () => {
   test("ignores other banners and a reset no 5 hour window has", () => {
     expect(sessionLimitUntil("You've hit your weekly limit · resets Dec 31, 5am (UTC)", at)).toBeUndefined();
     expect(sessionLimitUntil("You've hit your 5-hour limit · resets 11:30pm (UTC)", at)).toBeUndefined();
+  });
+});
+
+describe("a mark holds the 5 hour window only, and never outlives it", () => {
+  test("no other kind of limit marks an account", () => {
+    for (const banner of [
+      "You've hit your weekly limit · resets 6:10pm (UTC)",
+      "You've hit your Fable limit · resets 6:10pm (UTC)",
+      "You've hit your Fable limit · resets Dec 30 at 2am (America/Los_Angeles). /model to switch",
+      "You've hit your monthly spend limit. Run /usage-credits to manage your limit",
+      "You've hit your usage limit · Resets 6:10pm (UTC)",
+    ]) expect(sessionLimitUntil(banner, at)).toBeUndefined();
+  });
+  test("a missing or unreadable reset leaves no mark", () => {
+    for (const tail of ["", " · resets soon", " · resets 6:10pm", " · resets 6:10pm (Nowhere/Land)", " · resets 18:10pm (UTC)", " · resets 5:75pm (UTC)"]) {
+      expect(sessionLimitUntil(`You've hit your 5-hour limit${tail}`, at)).toBeUndefined();
+    }
+  });
+  test("a mark leaves the spent week and the one model's week as the meter has them", () => {
+    const mark = { limit_until: until, limit_seen_at: at };
+    const week = until + 90 * HOUR;
+    const spentWeek = { fetched_at: at - 1, weekly: { percent: 100, resets_at: week } };
+    expect(isUsageExhausted(withLimitMark(spentWeek, mark, until), until)).toBe(true);
+    const spentModel = { fetched_at: at - 1, weekly: { percent: 5, resets_at: week }, weekly_scoped: { label: "Fable", percent: 100, resets_at: week } };
+    expect(isUsageExhausted(withLimitMark(spentModel, mark, at), at)).toBe(true);
+    expect(isUsageExhausted(withLimitMark(spentModel, mark, until), until)).toBe(false);
+    expect(isUsageExhausted(withLimitMark(spentModel, mark, until), until, ["claude-fable-5-2"])).toBe(true);
+  });
+  test("credits that read as available do not keep a refused account open", () => {
+    const usage = { fetched_at: at - 1, extra: { enabled: true, percent: 10 } } as any;
+    expect(isUsageExhausted(withLimitMark(usage, { limit_until: until, limit_seen_at: at }, at), at)).toBe(true);
+  });
+  test("half a mark is no mark", () => {
+    expect(withLimitMark(undefined, { limit_seen_at: at }, at)).toBeUndefined();
+    expect(withLimitMark(undefined, { limit_until: until }, at)).toBeUndefined();
   });
 });
 

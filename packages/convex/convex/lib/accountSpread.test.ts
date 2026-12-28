@@ -57,3 +57,22 @@ describe("accounts kept for the computers a person sits at", () => {
     expect(rankForMachine([profile("a", 5), profile("b", 85)], { kept }, now)[0].name).toBe("a");
   });
 });
+
+// Spreading only orders what the machine may already use.
+describe("reserved and narrowed accounts stay out of the spreading", () => {
+  const spent = profile("spent", 100);
+  const pick = (profiles: any[], choice: object) => decideAutoSwitch({
+    now, parkedAt: now - 60_000, activeEmail: "spent@x.com", profiles, attempts: [], choice,
+  });
+  // Six machines on the open account, none on the other.
+  const machines = new Map([["open@x.com", 6]]);
+
+  test("an empty reserved account is passed over, even one kept for this machine", () => {
+    const reserved = { ...profile("held", 0), reserved_for: "reviews" };
+    expect(pick([spent, reserved, profile("open", 60)], { machines, kept: new Set(["held@x.com"]) })).toMatchObject({ action: "switch", profile: "open" });
+    expect(pick([spent, reserved], { machines }).action).not.toBe("switch");
+  });
+  test("an account narrowed to other machines is not in this one's list, so being kept elsewhere adds nothing", () => {
+    expect(pick([spent, profile("open", 60)], { machines, kept: new Set(["held@x.com"]) })).toMatchObject({ action: "switch", profile: "open" });
+  });
+});
