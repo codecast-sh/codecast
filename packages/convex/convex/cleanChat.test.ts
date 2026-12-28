@@ -23,14 +23,15 @@ async function world(over: Record<string, unknown> = {}) {
   const set = (who: any, on: boolean) => t.withIdentity({ subject: `${who}|test` }).mutation(api.dispatch.dispatch, { action: "setSessionCleanChat", args: [id, on], patches: {} });
   const row = () => t.run(async (ctx) => (await ctx.db.get(id)) as any);
   const notes = () => t.run(async (ctx) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.client_id?.startsWith("clean-chat:")) as any[]);
-  const talk = () => t.run(async (ctx) => (await computeOrgWhere(ctx as any, owner, undefined, await ctx.db.get(id) as any))?.talk_context);
+  // The test runner hands undefined back as null.
+  const talk = () => t.run(async (ctx) => (await computeOrgWhere(ctx as any, owner, undefined, await ctx.db.get(id) as any))?.talk_context ?? null);
   return { t, owner, other, id, set, row, notes, talk };
 }
 
 describe("setSessionCleanChat", () => {
   test("turning it on marks the session and holds one note that wakes nobody", async () => {
     const w = await world();
-    expect(await w.talk()).toBeUndefined();
+    expect(await w.talk()).toBeNull();
     await w.set(w.owner, true);
     const row = await w.row();
     expect(row.clean_chat).toBe(true);
@@ -61,7 +62,7 @@ describe("setSessionCleanChat", () => {
     const held = (await w.notes()).filter((n) => n.status === "held");
     expect(held).toHaveLength(1);
     expect(held[0].content).toContain("whole transcript");
-    expect(await w.talk()).toBeUndefined();
+    expect(await w.talk()).toBeNull();
   });
 
   test("setting what is already set does nothing", async () => {
