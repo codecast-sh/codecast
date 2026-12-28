@@ -408,7 +408,6 @@ import type * as lib_decisionInbox from "../lib/decisionInbox.js";
 import type * as lib_decisionMatch from "../lib/decisionMatch.js";
 import type * as lib_decisionParkView from "../lib/decisionParkView.js";
 import type * as lib_decisionParkWake from "../lib/decisionParkWake.js";
-import type * as lib_decisionSearch from "../lib/decisionSearch.js";
 import type * as lib_decisionPush from "../lib/decisionPush.js";
 import type * as lib_decisionReaderRoutes from "../lib/decisionReaderRoutes.js";
 import type * as lib_decisionReexplainPrompt from "../lib/decisionReexplainPrompt.js";
@@ -1680,7 +1679,6 @@ declare const fullApi: ApiFromModules<{
   "lib/decisionMatch": typeof lib_decisionMatch;
   "lib/decisionParkView": typeof lib_decisionParkView;
   "lib/decisionParkWake": typeof lib_decisionParkWake;
-  "lib/decisionSearch": typeof lib_decisionSearch;
   "lib/decisionPush": typeof lib_decisionPush;
   "lib/decisionReaderRoutes": typeof lib_decisionReaderRoutes;
   "lib/decisionReexplainPrompt": typeof lib_decisionReexplainPrompt;
