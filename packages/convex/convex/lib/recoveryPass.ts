@@ -44,6 +44,20 @@ export async function readRecoveryPass(
     .first();
 }
 
+/**
+ * The time the next group of a person's stopped sessions may be woken, at `after` or later. All their machines share
+ * one line, so a reset that frees sessions on twenty hosts wakes them at one pace and not at twenty.
+ * Times taken while jobs ran late can lie far ahead, so once the gap has halved the line starts again from `after`.
+ */
+export async function reserveWake(ctx: { db: any }, userId: Id<"users">, after: number, spacing: number): Promise<number> {
+  const row = await readRecoveryPass(ctx, { user_id: userId });
+  const at = (row?.wake_spacing ?? 0) >= 2 * spacing ? after : Math.max(after, row?.next_wake_at ?? 0);
+  const next = { next_wake_at: at + spacing, wake_spacing: spacing };
+  if (row) await ctx.db.patch(row._id, next);
+  else await ctx.db.insert("recovery_passes", { user_id: userId, started_at: 0, ...next });
+  return at;
+}
+
 export type RecoveryDelivery = {
   sentIds: Id<"conversations">[];
   restartIds?: Map<Id<"conversations">, Id<"daemon_commands">>;

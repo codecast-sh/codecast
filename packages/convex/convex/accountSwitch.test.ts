@@ -37,6 +37,8 @@ import {
   throttleContinueAttemptKey,
   THROTTLE_CONTINUE_DELAY_MS,
   THROTTLE_CONTINUE_BATCH,
+  wakePace,
+  wakeRank,
   THROTTLE_CONTINUE_BACKOFF_CAP_MS,
 } from "./ccAccountsShared";
 import { codexErrorKind } from "@codecast/shared/contracts";
@@ -1104,6 +1106,25 @@ describe("pickThrottleContinueBatch", () => {
       [1, 2, 3, 4].map((n) => ({ profile: throttleContinueAttemptKey("s"), at: now - n * 60_000 })),
     );
     expect(afterFour.nextDueAt).toBe(now - 60_000 + THROTTLE_CONTINUE_BACKOFF_CAP_MS);
+  });
+});
+
+describe("the pace of waking stopped sessions (ct-120879)", () => {
+  test("follows how late scheduled jobs start, and never stops altogether", () => {
+    for (const lag of [null, 0, 20_000]) expect(wakePace(lag)).toEqual({ batch: 3, spacing: 20_000 });
+    expect(wakePace(20_001)).toEqual({ batch: 1, spacing: 20_001 });
+    expect(wakePace(60_000)).toEqual({ batch: 1, spacing: 60_000 });
+    expect(wakePace(26 * 60_000)).toEqual({ batch: 1, spacing: 120_000 });
+  });
+
+  test("a session a person waits for goes before the rest, one nobody watches after them", () => {
+    expect(wakeRank({ last_turn_origin: "person" })).toBe(0);
+    expect(wakeRank({ last_turn_origin: "machine" })).toBe(1);
+    expect(wakeRank({})).toBe(1);
+    // Sent off to work by itself: its person asked not to follow it.
+    expect(wakeRank({ last_turn_origin: "person", fire_and_forget: true })).toBe(1);
+    expect(wakeRank({ last_turn_origin: "person", is_subagent: true })).toBe(2);
+    expect(wakeRank({ unattended: true })).toBe(2);
   });
 });
 
