@@ -241,9 +241,8 @@ export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLo
 //              hasn't taken the message yet → calm reassurance.
 // - "in_turn": the agent is mid-turn, so the message waits for its next step (Claude
 //              Code takes a typed-ahead message with the next tool result, or when the
-//              turn ends). The terminal shows such a message as queued under its input
-//              box; the bubble says the same, from the moment it is sent until the agent
-//              takes it.
+//              turn ends). The bubble draws no line for it; the state exists so an
+//              offline or struggling daemon can still say so (withDaemonHealth).
 // - "stuck":   agent idle/gone past a grace and still hasn't taken the message, or a
 //              booting session still not processing past a generous boot budget, OR a
 //              kill & restart is already in flight → show the restart bar.
@@ -273,8 +272,7 @@ export function pendingBannerState(
   if (opts.unconfirmed) return "stuck";
   // Agent alive and mid-turn: the daemon pastes the message into Claude Code's
   // type-ahead box and the agent takes it at its next step. Never a kill &
-  // restart (that would discard live work), and never silence either: a bare
-  // striped bubble through a multi-minute turn read as a message that never sent.
+  // restart (that would discard live work).
   if (midTurn) return "in_turn";
   if (!opts.retryEligible) return "none";
   // The session has no agent yet: a laptop is still preparing its cloud host,
