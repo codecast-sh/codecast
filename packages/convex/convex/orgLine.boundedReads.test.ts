@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, type LineLoads } from "./orgLine";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { HOST, NOW, ROLE, fixtures } from "./orgLine.testkit";
+import { HOST, NOW, ROLE, fixtures, takeNow } from "./orgLine.testkit";
+
+beforeEach(takeNow);
 
 // A pass reads each machine once, however many roles it serves. On Nov 22 Union's pool machines held ~2,500 runs
 // parked at its merge queue (running, but holding no slot), and every one of its 62 roles, each seated in its own
@@ -11,8 +13,8 @@ import { HOST, NOW, ROLE, fixtures } from "./orgLine.testkit";
 const ORIGIN = normalizeGitOrigin("git@github.com:Acme/Growth.git")!;
 const PARKED = 500;
 const OPS = "org_roles_ops";
-const laptop = { _id: "devices_laptop", user_id: HOST, device_id: "dev-laptop", last_seen: NOW, git_plane: [{ root: "/srv", origin: "git@github.com:Acme/Growth.git", origin_ok: true }] };
-const box = { _id: "devices_box", user_id: HOST, device_id: "box", last_seen: NOW, line_slots: [{ root: "/home/ubuntu/box", origin: ORIGIN, runs: 3 }] };
+const laptop = () => ({ _id: "devices_laptop", user_id: HOST, device_id: "dev-laptop", last_seen: NOW, git_plane: [{ root: "/srv", origin: "git@github.com:Acme/Growth.git", origin_ok: true }] });
+const box = () => ({ _id: "devices_box", user_id: HOST, device_id: "box", last_seen: NOW, line_slots: [{ root: "/home/ubuntu/box", origin: ORIGIN, runs: 3 }] });
 
 /** The growth role in /srv/growth, and an ops role seated in /srv/ops of the same repository. */
 function twoFolders(extra: Record<string, any[]>) {
@@ -49,7 +51,7 @@ describe("a pass reads each machine once", () => {
     // One run holds a slot; the rest are parked waiting on a person (a blocking decision), so they hold none.
     const runs = Array.from({ length: PARKED }, (_, n) => run(n, { runner_device: "box" }));
     const decisions = runs.slice(1).map((r, n) => ({ _id: `session_decisions_${n}`, user_id: HOST, status: "pending", blocking: true, workflow_run_id: r._id, conversation_id: "conversations_standing", question: "?", options: [], created_at: NOW }));
-    const { ctx, roles, read } = twoFolders({ devices: [laptop, box], workflow_runs: runs, session_decisions: decisions });
+    const { ctx, roles, read } = twoFolders({ devices: [laptop(), box()], workflow_runs: runs, session_decisions: decisions });
     const loads: LineLoads = new Map();
 
     const growth = await lineLoadFor(ctx, roles[0], NOW, loads, roles);
