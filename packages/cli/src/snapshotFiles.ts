@@ -19,7 +19,13 @@ import { CREDENTIAL_NAME_PATTERNS } from "./secretPatterns.js";
 import { git, gitTry } from "./wipSnapshot.js";
 import { execFileSync } from "./proc.js";
 
-const HELD_NAMES: readonly string[] = [...CREDENTIAL_NAME_PATTERNS, "*.der", "google_accounts.json"];
+const STAGES = ["local", "production", "prod", "development", "dev", "staging", "test", "preview", "bak"];
+// Endings by name rather than `*.env.*`, which would hold a source file such as vite.env.d.ts.
+const HELD_NAMES: readonly string[] = [
+  ...CREDENTIAL_NAME_PATTERNS, "*.der", "google_accounts.json",
+  "*.env", ...STAGES.flatMap((s) => [`*.env.${s}`, `env.${s}`]), ".dev.vars*", ".flaskenv", "local.settings.json",
+  "service-account*.json", "secrets.json", "secrets.yaml", "secrets.yml", "secrets.toml", ".secrets",
+];
 const HELD_RE = new RegExp(`(?:^|/)(?:${HELD_NAMES.map((n) => n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|")})(?:/|$)`, "i");
 
 /** Is `rel`, or a folder on its way, named like a file a snapshot never takes from the disk? */
