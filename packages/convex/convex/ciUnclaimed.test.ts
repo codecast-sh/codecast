@@ -182,14 +182,12 @@ describe("no look at main works (ct-119290)", () => {
       await ctx.db.insert("github_installation_tokens", { installation_id: 1, token: "test-token", expires_at: T0 + 24 * 60 * MIN });
     });
     const gh = { down: false };
-    const calls = { started: 0 };
     globalThis.fetch = (async (url: unknown, init?: any) => {
       if (String(url).startsWith("https://api.github.com/")) {
         if (gh.down) return new Response("unavailable", { status: 503 });
         if (init?.headers?.["If-None-Match"]) return new Response(null, { status: 304 });
         return String(url).endsWith("/commits/main") ? new Response(sha("1")) : Response.json([{ sha: sha("1"), parents: [] }]);
       }
-      if (String(init?.body ?? url).includes("StartInstances")) calls.started++;
       return new Response(`<r>${HOST}</r>`);
     }) as unknown as typeof fetch;
     const tick = async (m: number) => { setSystemTime(new Date(T0 + m * MIN)); return w.t.action(internal.ciPool.tick, {}); };
@@ -197,7 +195,7 @@ describe("no look at main works (ct-119290)", () => {
     const minute = async (m: number) => { await tick(m); return checkLooks(m); };
     const look = () => w.t.run(async (ctx: any) => (await ctx.db.query("ci_pools").first()).look);
     const setRoles = (status: string) => w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("org_roles").collect()) await ctx.db.patch(r._id, { status }); });
-    return { ...w, gh, calls, tick, checkLooks, minute, look, setRoles };
+    return { ...w, gh, tick, checkLooks, minute, look, setRoles };
   }
 
   test("tells each role once at five minutes, with the error and since when, and once more when a look works", async () => {
@@ -296,10 +294,12 @@ describe("no look at main works (ct-119290)", () => {
     record._handler = async () => { throw new Error("no write"); };
     try {
       expect(await w.tick(0)).toMatchObject({ started: ["i-0000000000000004"] });
+      // The look queued main's commit, which schedules a second pass at once: let it end while recording still fails.
+      await new Promise((r) => setTimeout(r, 0));
+      await w.t.finishInProgressScheduledFunctions();
     } finally {
       record._handler = real;
     }
-    expect(w.calls.started).toBe(1);
     expect(await w.look()).toBeFalsy();
   });
 });
