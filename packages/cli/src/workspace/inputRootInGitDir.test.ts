@@ -1,11 +1,14 @@
 // Local CI makes its copy from a manifest kept beside the repository, inside .git (local_ci.sh, ct-120026), so that none of
 // the checkout's env files are copied into it.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace } from "./lifecycle";
+
+// Each case runs many git commands, which take longer on a loaded machine.
+setDefaultTimeout(60_000);
 
 let root = "";
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });

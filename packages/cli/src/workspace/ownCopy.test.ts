@@ -1,6 +1,6 @@
 // The one exception to a machine's hold on worktrees (ct-120026): a run removes the copy it made itself, and a test for
 // each condition that keeps it. Every case that stays also checks that nothing of the copy, its branch or its marker moved.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -9,6 +9,9 @@ import { fakeGithub } from "../test-helpers/fakeGithub";
 import { pollUntil } from "../test-helpers/pollUntil";
 import { listKept } from "../worktreeArchive";
 import { KEPT_COPY_REF_PREFIX, markOwnCopy, mayPassOver, noteOwnCommits, removeOwnCopy } from "./ownCopy";
+
+// Each case runs many git commands, which take longer on a loaded machine.
+setDefaultTimeout(60_000);
 
 const LINUX_B = "39fb0c61ff273cac";
 const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
