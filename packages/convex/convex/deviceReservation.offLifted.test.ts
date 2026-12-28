@@ -7,7 +7,7 @@ import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { makeFakeDb } from "./testDb";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { performSetDeviceReservation, sendHeldMoves } from "./deviceReservation";
+import { performSetDeviceReservation, sendHeldMoves, startParkedSessions } from "./deviceReservation";
 import { claimCloudWake, recoverPending, reconcileCloudWakes, requestRemoteWake, wakeDevicesFor } from "./cloudWake";
 import { performBeginSession, performCreateBatch } from "./sessionMigrations";
 import { reissueWaitingMigrations, runnerRowsOf, WAITING_MIGRATION_LOOKBACK_MS } from "./lib/migrationReissue";
@@ -16,8 +16,8 @@ import { catchUpCameOnline } from "./users";
 
 setDefaultTimeout(30_000);
 
-// A machine that was switched off is opened again: the message and the moves
-// that waited for it go on without anyone sending anything new.
+// A machine that was switched off is opened again: the message, the moves and
+// the parked sessions that waited for it go on without anyone sending anything new.
 const ME = "u".repeat(31) + "m";
 const asleep = () => Date.now() - DEVICE_ONLINE_MS * 3;
 const saved = process.env.CAST_CLOUD_WAKE_HOSTS;
@@ -28,6 +28,7 @@ type Job = { fn: string; args: any; delay: number };
 const HANDLERS: Record<string, any> = {
   "cloudWake:recoverPending": recoverPending,
   "deviceReservation:sendHeldMoves": sendHeldMoves,
+  "deviceReservation:startParkedSessions": startParkedSessions,
 };
 
 function setup(o: { box?: any; laptop?: any; more?: any[]; conversations?: any[]; messageFor?: string; cast?: boolean } = {}) {
@@ -264,7 +265,71 @@ describe("a queued move never starts a machine that is switched off", () => {
   });
 });
 
-test("through the public functions: the runner's batch leaves the row out, and lifting the reservation schedules both halves", async () => {
+describe("a session parked on a machine that was switched off starts once that is lifted", () => {
+  const parked = (id: string, more: any = {}) => onBox(id, {
+    cloud_placement: "pending", cloud_placement_token: `tok-${id}`, project_path: "/Users/me/app", git_root: "/Users/me/app",
+    session_error: "Waiting for Laptop to come online to prepare the cloud host", ...more,
+  });
+  const linux = { box: { platform: "linux" } };
+  const starts = (s: ReturnType<typeof setup>) => (s.db._tables.daemon_commands as any[]).filter((c) => c.command === "cloud_spawn")
+    .map((c) => { const a = JSON.parse(c.args); return [c.target_device_id, a.conversation_id, a.cloud_device_id, a.placement_token]; });
+  const started = [["laptop", "c1", "box", "tok-c1"]];
+
+  test("the laptop stays online: the start goes out once, and lifting it a second time sends nothing more", async () => {
+    const s = setup({ ...linux, conversations: [parked("c1")] });
+    await s.reserve("off: longer");
+    expect(starts(s)).toEqual([]);
+    await s.reserve("");
+    expect(starts(s)).toEqual(started);
+    expect((await s.db.get("c1")).session_error).toBeUndefined();
+    await s.reserve("");
+    await s.reserve("off");
+    await s.reserve("");
+    expect(starts(s)).toEqual(started);
+  });
+
+  test("a start already under way is not doubled", async () => {
+    const s = setup({ ...linux, conversations: [parked("c1")] });
+    await s.db.insert("daemon_commands", { user_id: ME, command: "cloud_spawn", target_device_id: "laptop", created_at: Date.now() - 10 * 60_000, claimed_at: Date.now() - 9 * 60_000, args: JSON.stringify({ conversation_id: "c1", cloud_device_id: "box", placement_token: "tok-c1" }) });
+    await s.reserve("");
+    expect(starts(s)).toEqual(started);
+  });
+
+  test("no laptop is online: nothing is sent, and the one that comes back sends it", async () => {
+    const s = setup({ ...linux, laptop: { last_seen: asleep() }, conversations: [parked("c1")] });
+    await s.reserve("");
+    expect(starts(s)).toEqual([]);
+    await s.db.patch("d1", { last_seen: Date.now() });
+    await (catchUpCameOnline as any)._handler(s.ctx, { user_id: ME, device_id: "laptop" });
+    expect(starts(s)).toEqual(started);
+  });
+
+  test("an account without a laptop: nothing is sent and nothing throws", async () => {
+    const s = setup({ ...linux, laptop: { is_remote: true }, conversations: [parked("c1")] });
+    await s.reserve("");
+    expect(starts(s)).toEqual([]);
+  });
+
+  test("only this machine's sessions start, and not one whose start failed or that was killed", async () => {
+    const s = setup({
+      ...linux,
+      more: [{ _id: "d4", user_id: ME, device_id: "host-2", label: "Host 2", platform: "linux", is_remote: true, last_seen: asleep() }],
+      conversations: [parked("c1"), parked("c2", { owner_device_id: "host-2" }), parked("c3", { cloud_placement_failed_at: 1 }), parked("c4", { inbox_killed_at: 1 })],
+    });
+    await s.reserve("");
+    expect(starts(s)).toEqual(started);
+  });
+
+  test("switched off again before the start is sent: nothing goes out", async () => {
+    const s = setup({ ...linux, conversations: [parked("c1")] });
+    await performSetDeviceReservation(s.ctx, ME as any, "box", "");
+    await performSetDeviceReservation(s.ctx, ME as any, "box", "off");
+    await s.runJobs();
+    expect(starts(s)).toEqual([]);
+  });
+});
+
+test("through the public functions: the runner's batch leaves the row out, and lifting the reservation schedules every part", async () => {
   const t = convexTest(schema, allModules);
   const TOKEN = "off-lifted-test-token";
   const now = Date.now();
@@ -284,6 +349,6 @@ test("through the public functions: the runner's batch leaves the row out, and l
   await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "box", purpose: "" });
   expect((await batch())!.rows).toHaveLength(1);
   const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
-  expect(jobs.map((j) => j.name.replace(/\.[jt]s:/, ":")).sort()).toEqual(["cloudWake:recoverPending", "deviceReservation:sendHeldMoves"]);
+  expect(jobs.map((j) => j.name.replace(/\.[jt]s:/, ":")).sort()).toEqual(["cloudWake:recoverPending", "deviceReservation:sendHeldMoves", "deviceReservation:startParkedSessions"]);
   await t.finishInProgressScheduledFunctions();
 });
