@@ -54,7 +54,7 @@ import { parseSettleVerdict, shapeSettleTail, SETTLE_TAIL_MESSAGES, type SettleT
 
 /** What Close itself settles: a question waiting on the person
  *  (needs_input), or a close that keeps what brings it back (in flight set
- *  aside, a trigger, a park, a flow run), in the Close tooltip's own words.
+ *  aside, a trigger, a park, a flow run), in plain words.
  *  Null when Close keeps nothing: it would only stop it. */
 export function adviceFromFacts(f: CloseFacts): CloseAdvice | null {
   const kind = closeKindOf(f);
@@ -148,7 +148,7 @@ export type SessionFacts = {
   pin: { text: string; status: string | null; at: number; predatesTurn: boolean } | null;
   /** The settle classifier's read of the last settle, if it still describes it. */
   settle: { verdict: string; summary: string | null } | null;
-  /** What a close keeps that brings it back, in the Close tooltip's words
+  /** What a close keeps that brings it back, in plain words
    *  ("stops it, runs its trigger out of sight, back when it's done or needs you"), or null when
    *  closing keeps nothing (adviceFromFacts gives no close). */
   closeKeeps: string | null;

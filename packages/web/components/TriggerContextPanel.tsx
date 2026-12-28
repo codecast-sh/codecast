@@ -861,8 +861,8 @@ function TriggerDetail({
         </span>
       </div>
 
-      {/* The triage-verb contract, stated where the user decides. Stash vs
-          dismiss/kill do different things to a trigger and nothing else in
+      {/* The triage-verb contract, stated where the user decides. Hide and
+          Done do different things to a trigger and nothing else in
           the UI says so at the moment of choice. */}
       {ARMED_STATUSES.has(primary.status) && (
         <p className="text-meta leading-relaxed text-sol-text-dim/80 border-t border-sol-border/20 pt-1.5">

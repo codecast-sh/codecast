@@ -16,7 +16,7 @@
 // its completed items drawn as the Completed timeline (timelineParts), with
 // its sessions' pushes to main and where they went live (ShipLines). A
 // line's ⋯ holds its own actions (web's hover ones: a session's Snooze…,
-// Stash and Close, a task's Done, Drop and Low priority, a plan's Done and
+// and Done, a task's Done, Drop and Low priority, a plan's Done and
 // Drop) and, for a session, Not this priority and Move to… for whoever may move it.
 // The words are lib/prioritiesList's (itemMeta, itemFold, itemRoute).
 import { memo, useMemo, useState, type ReactNode } from 'react';

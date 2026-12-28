@@ -254,8 +254,9 @@ export function sessionMenu(row: Pick<PriorityRow, 'short_id' | 'mine'>, s: Pick
 /** The store actions an item's ⋯ presses (web ItemActions): the inbox's own session verbs, a task's and a plan's update. Each is undoable and paints at once. */
 export type ItemStore = {
   snoozeSession: (id: string, until: number) => void;
-  closeSession: (id: string) => unknown;
-  closeSessions: (ids: string[]) => unknown;
+  /** Done with one session: asks first when something would be lost (reviewedKill). */
+  finishSession: (id: string) => unknown;
+  finishSessions: (ids: string[]) => unknown;
   updateTask: (shortId: string, fields: { priority?: string }) => unknown;
   /** A task's Done or Drop through the close guard: asks first when it has open subtasks (web closeTaskWithGuard). */
   closeTask: (shortId: string, status: 'done' | 'dropped') => void;
@@ -265,7 +266,7 @@ export type ItemStore = {
 /**
  * An item's own actions (web's hover cluster, ItemActions), for a line
  * itemActionable allows, else none: a session Snooze… (`ui.snooze` opens
- * sessionSnoozeItems) and Close, no Stash (a session that waits sleeps by
+ * sessionSnoozeItems) and Done, no Hide (a session that waits sleeps by
  * its own pin, not on a shelf); a task Done, Drop
  * and, while critical, Low priority; a plan Done and Drop. A task off the
  * critical path, or a session standing for one, adds High priority
@@ -279,7 +280,7 @@ export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, stor
     const id = item.id;
     return [
       { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
-      { label: 'Close', icon: 'x', onPress: () => { store.closeSession(id); } },
+      { label: 'Done', icon: 'x', onPress: () => { store.finishSession(id); } },
       ...high,
     ];
   }
@@ -303,15 +304,15 @@ export function sessionSnoozeItems(id: string, store: Pick<ItemStore, 'snoozeSes
   return snoozeSheetItems(now, (until) => store.snoozeSession(id, until));
 }
 
-/** Clear finished's confirm: the sessions it closes by name, and one press that closes them all (closeSessions, one undo). */
-export function clearFinishedAlert(sessions: readonly ItemLine[], store: Pick<ItemStore, 'closeSessions'>): { title: string; message: string; buttons: Array<{ text: string; style?: 'cancel'; onPress?: () => void }> } {
+/** Clear finished's confirm: the sessions it ends by name, what ending them would lose (`losses`, sessionVerbs killLosses), and one press that is Done for them all (one undo). */
+export function clearFinishedAlert(sessions: readonly ItemLine[], store: Pick<ItemStore, 'finishSessions'>, losses: readonly string[] = []): { title: string; message: string; buttons: Array<{ text: string; style?: 'cancel'; onPress?: () => void }> } {
   const n = sessions.length;
   return {
-    title: n === 1 ? 'Close 1 finished session?' : `Close ${n} finished sessions?`,
-    message: sessions.map((s) => itemTitle(s)).join('\n'),
+    title: n === 1 ? 'Finish 1 session?' : `Finish ${n} sessions?`,
+    message: [sessions.map((s) => itemTitle(s)).join('\n'), ...losses].join('\n\n'),
     buttons: [
       { text: 'Cancel', style: 'cancel' },
-      { text: `Close ${n}`, onPress: () => { store.closeSessions(sessions.map((s) => s.id)); } },
+      { text: n === 1 ? 'Done' : `Finish ${n}`, onPress: () => { store.finishSessions(sessions.map((s) => s.id)); } },
     ],
   };
 }

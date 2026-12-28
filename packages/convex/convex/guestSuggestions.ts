@@ -16,7 +16,7 @@ import { query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { formatUserMessage, guestDisplayName } from "@codecast/shared/contracts";
 import { checkConversationAccess } from "./privacy";
-import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, refusedAsDone } from "./pendingMessages";
 import { answerers, askStillOpen, liveSuggestion, personName, withoutEndedPrompts } from "./teamSuggestions";
 
 type Ctx = { db: any };
@@ -134,7 +134,9 @@ export async function sendGuestSuggestionFor(
     }
     const owner = await ctx.db.get(userId);
     const name = body === row.body ? row.guest_name : `${row.guest_name}, edited by ${personName(owner)}`;
-    await enqueuePendingMessage(ctx, conversation, row.author_user_id, { content: formatUserMessage(name, body), human: true, ...(row.queued ? { queue: true } : {}) });
+    // On a session that is done, the owner pressing Send is who reopens it.
+    const sender = await refusedAsDone(ctx, row.author_user_id, conversation) ? userId : row.author_user_id;
+    await enqueuePendingMessage(ctx, conversation, sender, { content: formatUserMessage(name, body), human: true, ...(row.queued ? { queue: true } : {}) });
   } else {
     await enqueuePendingMessage(ctx, conversation, userId, { content: guestMessageContent(row.guest_name, body), human: true });
   }
