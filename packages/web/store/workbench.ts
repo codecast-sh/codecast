@@ -22,7 +22,9 @@
 
 import { sameFilterTerms } from "../lib/inboxViewHistory";
 import { chipBucketFilters, chipProjectFilters, type BucketFilterTerm, type ChipFilterFields, type ProjectFilterTerm } from "./filterTerms";
-import { countLeaves, type StageNode } from "./stageSplit";
+import { countLeaves, leavesOf, type StageNode } from "./stageSplit";
+import { addressedView, isDecisionsPath, shownPrefs } from "../lib/decisions/decisionRows";
+import { VIEW_ID_KEY } from "../lib/savedViews";
 import {
   SLOT_IDS,
   NAV_PANE,
@@ -99,6 +101,18 @@ const VIEW_KEYS: ReadonlySet<string> = new Set(WORKBENCH_VIEW_KEYS);
  *  set, so applying resets it to its default rather than keeping what is up. */
 export function captureViews(ui: Record<string, unknown> | undefined): Record<string, unknown> {
   return Object.fromEntries(WORKBENCH_VIEW_KEYS.map((k) => [k, ui?.[k] ?? null]));
+}
+
+/** The views on screen, for a save or an update. The Decisions page takes its
+ *  tab from its address and opens on Mine without one, so the view it was last
+ *  left on is not what it shows: its view is read from the page as it stands in
+ *  the active tab (the focused pane first, then any other), else as it would
+ *  open. */
+export function viewsOnScreen(ui: Record<string, unknown> | undefined, tab: { path?: string; layout?: StageNode | null } | undefined): Record<string, unknown> {
+  const views = captureViews(ui);
+  const at = [tab?.path ?? "", ...leavesOf(tab?.layout).map((l) => l.path)].find((p) => isDecisionsPath(pathOnly(p)));
+  const shown = shownPrefs(addressedView(at ?? ""), ui?.decision_view as Record<string, string> | undefined, VIEW_ID_KEY);
+  return { ...views, decision_view: Object.keys(shown).length > 0 ? shown : null };
 }
 
 /** The view prefs a snapshot sets: only keys still in WORKBENCH_VIEW_KEYS, and
