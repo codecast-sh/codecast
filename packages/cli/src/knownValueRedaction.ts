@@ -31,6 +31,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mapLimit } from "@codecast/shared/async";
 import { isCredentialName, parseDotenv } from "@codecast/shared/contracts/secretRules";
+import { FULL_LISTING_EVERY_MS, USUAL_ENV_NAMES, listsInBackground, realFolder, usualEnvFiles } from "./knownValueFolders.js";
 import { type KnownValue, type KnownValueMatcher, buildInPieces, buildMatcher, redactWithMatcher, scan } from "./knownValueMatcher.js";
 
 export { type KnownValue, type KnownValueMatcher, buildMatcher, qualifiesAsKnownValue, redactWithMatcher } from "./knownValueMatcher.js";
@@ -334,6 +335,14 @@ export class KnownValueStore {
   // drops them. `dirs` holds every tracked directory, listed or not yet.
   private dirs = new Set<string>();
   private envFiles = new Map<string, string[]>();
+  // Folders listed only in the background (knownValueFolders.ts listsInBackground), by every spelling seen. Every
+  // refresh looks at their usual names; their full listings run apart from the other folders, one at a time, at most
+  // every FULL_LISTING_EVERY_MS per real folder, and what one found (`names`, keyed by real path so seven spellings
+  // cost one listing) stays until the next. A folder that is gone stays here with no files.
+  private laterDirs = new Set<string>();
+  private fullListing = new Map<string, { at: number; names: string[] }>();
+  private laterListing: Promise<void> | null = null;
+  private laterAgain: Promise<void> | null = null;
   private relisting: Promise<void> | null = null;
   private relistAgain: Promise<void> | null = null;
   private syncReadsBlockedUntil = 0;
@@ -414,6 +423,15 @@ export class KnownValueStore {
     for (const dir of root && root !== cwd ? [cwd, root] : [cwd]) {
       this.dirs.add(dir);
       if (this.envFiles.has(dir)) continue;
+      if (listsInBackground(dir)) {
+        // Its usual names now, so the first message is covered for them; the rest comes with the background pass.
+        this.laterDirs.add(dir);
+        const seen = usualEnvFiles(dir);
+        this.envFiles.set(dir, seen);
+        if (seen.length) out.found = true;
+        out.deferred = true;
+        continue;
+      }
       const started = Date.now();
       if (started < this.syncReadsBlockedUntil) {
         out.deferred = true;
@@ -438,12 +456,70 @@ export class KnownValueStore {
 
   /**
    * Relist every tracked directory without blocking the loop, and rebuild if any
-   * .env file came or went. A call during a pass gets one more pass after it, so
-   * what it awaits read the disk after the call.
+   * .env file came or went: the folders listed only in the background in a pass
+   * of their own (refreshLaterDirs), the rest as before (refreshListedDirs).
    */
   refreshDirs(): Promise<void> {
-    if (this.relisting) return (this.relistAgain ??= this.relisting.then(() => { this.relistAgain = null; return this.refreshDirs(); }));
-    const dirs = [...this.dirs];
+    const later = this.refreshLaterDirs();
+    return Promise.all([this.refreshListedDirs(), later]).then(() => {});
+  }
+
+  /** The folders listed only in the background: their usual names on every call, their full listings when due. */
+  private refreshLaterDirs(): Promise<void> {
+    return Promise.all([this.lookAtUsualNames(), this.listLaterDirs()]).then(() => {});
+  }
+
+  /** A folder's files: what its real folder's last full listing found, and its usual names that are there now. True when they changed. */
+  private async settleLater(dir: string): Promise<boolean> {
+    const listed = (this.fullListing.get(await realFolder(dir))?.names ?? []).map((n) => path.join(dir, n));
+    const usual = USUAL_ENV_NAMES.map((n) => path.join(dir, n));
+    const there = (await Promise.all(usual.map((f) => fs.promises.stat(f).then((st) => st.isFile(), () => false)))).flatMap((ok, i) => (ok ? [usual[i]!] : []));
+    const list = [...new Set([...listed, ...there])].sort();
+    const prev = this.envFiles.get(dir);
+    if (prev && prev.length === list.length && prev.every((f, i) => f === list[i])) return false;
+    this.envFiles.set(dir, list);
+    return list.length > 0 || !!prev?.length;
+  }
+
+  /** The usual names of every such folder, on every call: never behind a listing that hangs. */
+  private async lookAtUsualNames(): Promise<void> {
+    let changed = false;
+    for (const dir of [...this.laterDirs]) if (!this.stopped && (await this.settleLater(dir))) changed = true;
+    if (changed && !this.stopped) await this.rebuildSoon();
+  }
+
+  /** Full listings, one real folder at a time. A call during a pass gets one more pass after it, so a folder tracked meanwhile is listed too. */
+  private listLaterDirs(): Promise<void> {
+    if (this.laterListing) return (this.laterAgain ??= this.laterListing.then(() => { this.laterAgain = null; return this.listLaterDirs(); }));
+    const run = async () => {
+      const byFolder = new Map<string, string[]>();
+      for (const dir of [...this.laterDirs]) {
+        const real = await realFolder(dir);
+        byFolder.set(real, [...(byFolder.get(real) ?? []), dir]);
+      }
+      let changed = false;
+      for (const [real, spellings] of byFolder) {
+        if (this.stopped) return;
+        if (Date.now() - (this.fullListing.get(real)?.at ?? 0) < FULL_LISTING_EVERY_MS) continue;
+        let names: string[];
+        try { names = envFilesFrom("", await fs.promises.readdir(spellings[0]!)); } catch (e) {
+          // A read that fails keeps the last listing; a folder that is gone has no files but stays a background folder.
+          if (!dirIsGone(e)) continue;
+          names = [];
+        }
+        this.fullListing.set(real, { at: Date.now(), names });
+        for (const dir of spellings) if (await this.settleLater(dir)) changed = true;
+      }
+      if (changed && !this.stopped) await this.rebuildSoon();
+    };
+    this.laterListing = run().finally(() => { this.laterListing = null; });
+    return this.laterListing;
+  }
+
+  /** Every other tracked folder, one at a time. A call during a pass gets one more pass after it, so what it awaits read the disk after the call. */
+  private refreshListedDirs(): Promise<void> {
+    if (this.relisting) return (this.relistAgain ??= this.relisting.then(() => { this.relistAgain = null; return this.refreshListedDirs(); }));
+    const dirs = [...this.dirs].filter((d) => !this.laterDirs.has(d));
     const run = async () => {
       let changed = false;
       await mapLimit(dirs, RELIST_CONCURRENCY, async (dir) => {
