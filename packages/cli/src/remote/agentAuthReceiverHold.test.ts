@@ -1,0 +1,244 @@
+/**
+ * The agent-login receiver on a machine whose never-touch list holds it: a push still writes logins, and deletes
+ * nothing. Its python reading of the list answers as heldReason does, over every shape the file can have.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { machineCopies } from "@codecast/shared/contracts";
+import { heldReason, treePolicyFile } from "../workspace/treePolicy.js";
+import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
+import { RENEW_RECEIVER } from "./renewOnly.py";
+import { parseAgentAuthReceiverOutput } from "./session-move";
+import { keptLoginNote, type AgentAuthBundle } from "./agentAuth";
+
+const python3 = spawnSync("python3", ["--version"], { encoding: "utf-8" }).status === 0;
+const d = python3 ? describe : describe.skip;
+
+let dir: string, home: string;
+const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR };
+beforeEach(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agent-auth-hold-")));
+  home = path.join(dir, "home");
+  fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
+  fs.mkdirSync(path.join(home, "real", "run"), { recursive: true });
+  fs.symlinkSync(path.join(home, "real"), path.join(home, "link"));
+  // heldReason reads the list the receiver reads, and expands ~ to the same home.
+  process.env.HOME = home;
+  process.env.CODECAST_DIR = path.join(home, ".codecast");
+});
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const setList = (list: unknown) => fs.writeFileSync(path.join(home, ".codecast", "host-trees.json"), typeof list === "string" ? list : JSON.stringify(list));
+const at = (rel: string) => path.join(home, rel);
+const read = (rel: string) => fs.readFileSync(at(rel), "utf-8");
+const put = (rel: string, text: string) => { fs.mkdirSync(path.dirname(at(rel)), { recursive: true }); fs.writeFileSync(at(rel), text); };
+
+/** The receiver's own held() for each target, from its source with main() left out. */
+function pythonHeld(targets: string[]): boolean[] {
+  const script = AGENT_AUTH_RECEIVER.replace("sys.exit(main())", "print(json.dumps([held(t) for t in json.loads(sys.argv[1])]))");
+  // The language of an ssh session: the list is still read as UTF-8.
+  const r = spawnSync("python3", ["-c", script, JSON.stringify(targets)], { encoding: "utf-8", env: { ...process.env, HOME: home, LC_ALL: "C", LANG: "C" }, timeout: 30_000 });
+  if (r.status !== 0) throw new Error(r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+function run(bundle: Partial<AgentAuthBundle> & Record<string, unknown>) {
+  fs.writeFileSync(at(".codecast/config.json"), JSON.stringify({ user_id: "U", auth_token: "t" }));
+  const full = { origin: { user_id: "U", device_id: "D", pushed_at: "2026-12-27T21:00:00Z" }, files: [], absent: [], codexTrustPaths: [], ...bundle };
+  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", AGENT_AUTH_RECEIVER], {
+    input: JSON.stringify(full), encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 30_000,
+  });
+  expect(r.stderr).toBe("");
+  return parseAgentAuthReceiverOutput(r.stdout ?? "", r.status, r.stderr ?? "");
+}
+
+const CODEX_ACCOUNTS = [".codecast/codex-accounts/a.json", ".codecast/codex-accounts.json", ".codecast/codex-usage-accounts.json"];
+const stamp = () => JSON.parse(read(".codecast/agent-auth-origin.json")).files;
+
+/** D pushed an opencode login and a codex login before; the host has its Codex account snapshots. */
+function before(): void {
+  put(".local/share/opencode/auth.json", "{\"old\":1}");
+  put(".codex/auth.json", "{\"old\":1}");
+  for (const f of CODEX_ACCOUNTS) put(f, "snapshot");
+  fs.writeFileSync(at(".codecast/agent-auth-origin.json"), JSON.stringify({ user_id: "U", device_id: "D", files: { "~/.local/share/opencode/auth.json": "D", "~/.codex/auth.json": "D" } }));
+}
+const push = () => run({ files: [{ path: "~/.codex/auth.json", content: "{\"new\":1}", mode: 0o600 }], absent: ["~/.local/share/opencode/auth.json"] });
+
+d("a push to a held machine deletes nothing", () => {
+  test("held: the Codex login is written, the three Codex account paths and a login gone from the sender stay, with its owner", () => {
+    before();
+    setList({ hold: { host: "records are being kept" } });
+    const r = push();
+    expect(r).toMatchObject({ pushed: true, files: 1, deleted: 0 });
+    expect(read(".codex/auth.json")).toBe("{\"new\":1}");
+    for (const f of CODEX_ACCOUNTS) expect(read(f)).toBe("snapshot");
+    expect(read(".local/share/opencode/auth.json")).toBe("{\"old\":1}");
+    expect(stamp()).toEqual({ "~/.codex/auth.json": "D", "~/.local/share/opencode/auth.json": "D" });
+    expect(r.kept.sort()).toEqual(["~/.codecast/codex-accounts held", "~/.codecast/codex-accounts.json held", "~/.codecast/codex-usage-accounts.json held", "~/.local/share/opencode/auth.json held"]);
+    expect(keptLoginNote(r.kept[0]!)).toContain("keeps its records");
+  });
+
+  test("once the hold is lifted, the same push deletes as before", () => {
+    before();
+    setList({ hold: { host: "records are being kept" } });
+    push();
+    setList({ archive: { on: false, idle_days: 3 }, hold: { host: false, paths: [] } });
+    const r = push();
+    expect(r).toMatchObject({ pushed: true, deleted: 1, kept: [] });
+    expect(fs.existsSync(at(".local/share/opencode/auth.json"))).toBe(false);
+    for (const f of CODEX_ACCOUNTS) expect(fs.existsSync(at(f))).toBe(false);
+    expect(stamp()).toEqual({ "~/.codex/auth.json": "D" });
+  });
+
+  test("not held: as today", () => {
+    before();
+    const r = push();
+    expect(r).toMatchObject({ pushed: true, files: 1, deleted: 1, kept: [] });
+    for (const f of CODEX_ACCOUNTS) expect(fs.existsSync(at(f))).toBe(false);
+  });
+
+  test("a hold set while the receiver waits for the lock counts", async () => {
+    before();
+    fs.writeFileSync(at(".codecast/config.json"), JSON.stringify({ user_id: "U", auth_token: "t" }));
+    // A live holder of the mirror lock: this test's own process.
+    fs.writeFileSync(at(".codecast/mirror.lock"), JSON.stringify({ pid: process.pid, token: "test", at: "2026-12-27T21:00:00Z" }));
+    const full = { origin: { user_id: "U", device_id: "D", pushed_at: "2026-12-27T21:00:00Z" }, files: [{ path: "~/.codex/auth.json", content: "{\"new\":1}", mode: 0o600 }], absent: ["~/.local/share/opencode/auth.json"], codexTrustPaths: [] };
+    const child = Bun.spawn(["/bin/sh", "-c", "umask 077; python3 -c \"$0\"", AGENT_AUTH_RECEIVER], { stdin: new Blob([JSON.stringify(full)]), stdout: "pipe", stderr: "pipe", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "30" } });
+    await new Promise((r) => setTimeout(r, 1500));
+    setList({ hold: { host: "records are being kept" } });
+    fs.rmSync(at(".codecast/mirror.lock"));
+    const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(stderr).toBe("");
+    expect(parseAgentAuthReceiverOutput(stdout, await child.exited, stderr)).toMatchObject({ pushed: true, files: 1, deleted: 0 });
+    for (const f of CODEX_ACCOUNTS) expect(read(f)).toBe("snapshot");
+    expect(read(".local/share/opencode/auth.json")).toBe("{\"old\":1}");
+  }, 60_000);
+
+  test("a list that cannot be read holds everything", () => {
+    before();
+    setList("{ hold");
+    expect(push()).toMatchObject({ pushed: true, deleted: 0 });
+    for (const f of CODEX_ACCOUNTS) expect(read(f)).toBe("snapshot");
+  });
+
+  test("a path entry holds what is under it, and only that", () => {
+    before();
+    setList({ hold: { paths: ["~/.codecast"] } });
+    const r = push();
+    for (const f of CODEX_ACCOUNTS) expect(read(f)).toBe("snapshot");
+    expect(fs.existsSync(at(".local/share/opencode/auth.json"))).toBe(false);
+    expect(r.deleted).toBe(1);
+  });
+});
+
+d("a hold does not stop the renewal a machine kept for its records still gets", () => {
+  const renew = (body: unknown) => {
+    const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", RENEW_RECEIVER], {
+      input: JSON.stringify({ kind: "agents", body }), encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 30_000,
+    });
+    expect(r.stderr).toBe("");
+    return parseAgentAuthReceiverOutput(r.stdout ?? "", r.status, r.stderr ?? "");
+  };
+  const codex = (last_refresh: string) => JSON.stringify({ tokens: { access_token: "made-up" }, last_refresh });
+
+  test("the whole host held: a login this device pushed, still there and older, is renewed, and nothing is deleted", () => {
+    // The label that sends a push down this path.
+    expect(machineCopies({ reserved_for: "records: kept as they are" }).signIns).toBe("renewals");
+    before();
+    put(".codex/auth.json", codex("2026-12-01T00:00:00Z"));
+    fs.writeFileSync(at(".codecast/config.json"), JSON.stringify({ user_id: "U", auth_token: "t" }));
+    setList({ hold: { host: "records are being kept" } });
+    expect(heldReason(at(".codex/auth.json"))).not.toBeNull();
+    const newer = codex("2026-12-20T00:00:00Z");
+    const r = renew({
+      origin: { user_id: "U", device_id: "D", pushed_at: "2026-12-27T21:00:00Z" },
+      files: [{ path: "~/.codex/auth.json", content: newer, mode: 0o600, last_refresh: Date.parse("2026-12-20T00:00:00Z") }],
+      absent: ["~/.local/share/opencode/auth.json"], codexTrustPaths: [],
+    });
+    expect(r).toMatchObject({ pushed: true, files: 1, deleted: 0, kept: [] });
+    expect(r.errors).toBeUndefined();
+    expect(read(".codex/auth.json")).toBe(newer);
+    for (const f of CODEX_ACCOUNTS) expect(read(f)).toBe("snapshot");
+    expect(read(".local/share/opencode/auth.json")).toBe("{\"old\":1}");
+  });
+});
+
+d("the receiver reads the never-touch list as heldReason does", () => {
+  const targets = () => [at("real/run"), at(".codecast/codex-accounts"), at(".local/share/opencode/auth.json")];
+  const both = () => {
+    const mine = pythonHeld(targets());
+    expect(mine).toEqual(targets().map((t) => heldReason(t) !== null));
+    return mine;
+  };
+
+  test("no list, and a list that is not a readable file", () => {
+    expect(treePolicyFile()).toBe(at(".codecast/host-trees.json"));
+    expect(both()).toEqual([false, false, false]);
+    fs.mkdirSync(at(".codecast/host-trees.json"));
+    expect(both()).toEqual([true, true, true]);
+  });
+
+  test.each<[string, unknown]>([
+    ["nothing held", { archive: { on: true, idle_days: 3 }, hold: { host: false, paths: [] } }],
+    ["an empty object", {}],
+    ["nulls", { archive: null, hold: null }],
+    ["the host, with a reason", { hold: { host: "why" } }],
+    ["the host, true", { hold: { host: true } }],
+    ["the host, an empty reason", { hold: { host: "" } }],
+    ["the host, a number", { hold: { host: 1 } }],
+    ["the host, zero", { hold: { host: 0 } }],
+    ["the folder itself", { hold: { paths: ["~/real/run"] } }],
+    ["a folder over it", { hold: { paths: ["~/real"] } }],
+    ["a folder in it", { hold: { paths: [{ path: "~/real/run/runs/r1", reason: "why" }] } }],
+    ["through a link", { hold: { paths: ["~/link/run"] } }],
+    ["everything", { hold: { paths: ["/"] } }],
+    ["another folder", { hold: { paths: ["~/real/runs", "~/other"] } }],
+    ["the codecast folder", { hold: { paths: ["~/.codecast"] } }],
+    ["a relative path", { hold: { paths: ["real/run"] } }],
+    ["two leading slashes over it", { hold: { paths: ["//HOME/real"] } }],
+    ["a reason that is not ASCII", { hold: { paths: [{ path: "~/other", reason: "réservé ✓" }] } }],
+    ["one bad entry among good ones", { hold: { paths: ["~/other", { path: 1 }] } }],
+    ["an entry with an unknown key", { hold: { paths: [{ path: "~/other", why: "x" }] } }],
+    ["a reason that is no text", { hold: { paths: [{ path: "~/other", reason: 1 }] } }],
+    ["a reason that is null", { hold: { paths: [{ path: "~/other", reason: null }] } }],
+    ["paths that are no list", { hold: { paths: "~/other" } }],
+    ["an unknown key", { holds: {} }],
+    ["an unknown key in hold", { hold: { hosts: true } }],
+    ["an unknown key in archive", { archive: { days: 1 } }],
+    ["archive.on that is no answer", { archive: { on: "yes" } }],
+    ["archive.on that is a number", { archive: { on: 1 } }],
+    ["too few days", { archive: { idle_days: 0 } }],
+    ["days that are true", { archive: { idle_days: true } }],
+    ["days that are text", { archive: { idle_days: "3" } }],
+    ["a list for a file", []],
+    ["null for a file", null],
+  ])("%s", (_name, list) => {
+    setList(JSON.stringify(list).replaceAll("HOME", home.slice(1)));
+    both();
+  });
+
+  test.each([
+    ["days that are Infinity", '{"archive":{"idle_days":Infinity}}'],
+    ["days that are NaN", '{"archive":{"idle_days":NaN}}'],
+    ["days that are -Infinity", '{"archive":{"idle_days":-Infinity}}'],
+  ])("%s, which is no JSON", (_name, text) => {
+    setList(text);
+    expect(both()).toEqual([true, true, true]);
+  });
+
+  test("two leading slashes hold what is under them", () => {
+    setList({ hold: { paths: [`/${home}/real`] } });
+    expect(both()).toEqual([true, false, false]);
+  });
+
+  test("text that is no JSON", () => {
+    setList("{ hold");
+    expect(both()).toEqual([true, true, true]);
+  });
+});

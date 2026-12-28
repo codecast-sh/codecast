@@ -445,6 +445,8 @@ export function keptLoginNote(kept: string): string {
   if (alone) return `${alone[1]} is not on the host, so its other ~/.aws file stays as it is: the two only change together, and nothing is added there`;
   if (kept === "~/.aws other-profiles") return "~/.aws kept: the host holds another set of AWS profiles than this machine's setting for it, and its files and its setting stay as they are (cast hosts logins <host> shows both)";
   if (kept.endsWith(" not-there")) return `${kept.slice(0, -" not-there".length)} login not there, so not added`;
+  const held = /^(.*) held$/.exec(kept);
+  if (held) return `${held[1]} kept: the host keeps its records (its never-touch list, cast ws hold), so a push deletes nothing there`;
   const pinned = /^(.*) host-profile$/.exec(kept);
   if (pinned) return `${pinned[1]} kept: the host was given its own AWS profiles by a newer change on another machine (cast hosts logins <host> shows and changes this machine's setting)`;
   return `${kept} — the host's copy is newer; run codex login on this machine to re-own the grant`;
