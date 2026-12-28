@@ -118,7 +118,8 @@ import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
-import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, type RemoteHost } from "./remote/session-move.js";
+import { copyAgentAuthToRemoteAsync, currentBranch, listScalewayHosts, remoteHome, type RemoteHost } from "./remote/session-move.js";
+import { LoginRounds, readKeyStore } from "./remote/loginRounds.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
@@ -4447,9 +4448,6 @@ async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
 // delivers the healthy blob within a minute of the local login recovering.
 const REMOTE_CRED_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 const REMOTE_CRED_CHANGE_TICK_MS = 60 * 1000;
-let remoteCredPushInFlight = false;
-let lastPushedCredHash: string | null = null;
-let lastCredSkipReason: string | null = null;
 
 /**
  * Every transfer host worth pushing to right now: the Scaleway Macs plus any
@@ -4493,88 +4491,18 @@ async function reachableTransferHosts(): Promise<RemoteHost[]> {
   return reachableCredentialHosts(listScalewayHosts());
 }
 
-async function pushCredentialToRemoteHosts(
-  reason: string,
-  opts: { onlyIfChanged?: boolean } = {},
-): Promise<void> {
-  if (isRemoteDevice() || remoteCredPushInFlight) return;
-  remoteCredPushInFlight = true;
-  try {
-    if (opts.onlyIfChanged) {
-      const gate = await readPushableCredentialAsync();
-      const hash = gate.cred ? createHash("sha256").update(gate.cred).digest("hex") : null;
-      if (hash !== null && hash === lastPushedCredHash) return; // in step — the common case
-    }
-    const hosts = await reachableTransferHosts();
-    if (!hosts.length) return;
-    let res: Awaited<ReturnType<typeof copyCredentialToRemoteAsync>> | null = null;
-    for (const host of hosts) {
-      res = await copyCredentialToRemoteAsync(host);
-      if (!res.pushed) break; // an unpushable credential is unpushable everywhere
-      log(`[REMOTE-AUTH] pushed fresh credential to ${host.user}@${host.address} (${reason})`);
-    }
-    if (!res) return;
-    if (!res.pushed) {
-      // Log a skip once per distinct reason, not every 60s tick: the state is
-      // what matters ("local login is down"), not the polling.
-      if (res.reason !== lastCredSkipReason) {
-        log(`[REMOTE-AUTH] push skipped (${reason}): ${res.reason}`);
-        lastCredSkipReason = res.reason ?? "unknown";
-      }
-      return;
-    }
-    lastCredSkipReason = null;
-    const hash = createHash("sha256").update(res.cred!).digest("hex");
-    const changed = hash !== lastPushedCredHash;
-    lastPushedCredHash = hash;
-    // A changed credential is the recovery event for remote sessions parked on
-    // "Login expired" (CC re-reads the store on its next turn) — nudge them.
-    if (changed && syncServiceRef) {
-      syncServiceRef
-        .reviveRemoteAuthBlocked()
-        .then((n) => { if (n > 0) log(`[REMOTE-AUTH] queued continue for ${n} auth-blocked remote session(s)`); })
-        .catch((err) => log(`[REMOTE-AUTH] remote auth revive failed: ${err instanceof Error ? err.message : String(err)}`));
-    }
-  } catch (err) {
-    log(`[REMOTE-AUTH] credential push failed (${reason}): ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    remoteCredPushInFlight = false;
-  }
+/** The Claude login and provider key rounds (remote/loginRounds.ts); the agent logins below share its line on why a machine only gets renewals. */
+const loginRounds = new LoginRounds({ hosts: reachableTransferHosts, readKeys: () => readKeyStore(providerKeyStorePath(CONFIG_DIR)), revive: async () => (await syncServiceRef?.reviveRemoteAuthBlocked()) ?? 0, log: (line) => log(line) });
+async function pushCredentialToRemoteHosts(reason: string, opts: { onlyIfChanged?: boolean } = {}): Promise<void> {
+  if (!isRemoteDevice()) await loginRounds.claude(reason, opts);
 }
 
 // Provider-key store fan-out (pl-207): the same one-way primary→remote push as the
 // CC credential. The primary is canonical; a remote never originates keys. Deduped
 // by content hash so an unchanged store is a no-op. An absent local store pushes
-// `null`, which removes the remote file — clearing a key here clears it there.
-let remoteKeysPushInFlight = false;
-let lastPushedKeysHash: string | null = null;
-
-function readLocalProviderKeysBlob(): string | null {
-  try { return fs.readFileSync(providerKeyStorePath(CONFIG_DIR), "utf-8"); } catch { return null; }
-}
-
+// `null`, which removes the remote file — clearing a key here clears it there. One that cannot be read pushes nothing.
 async function pushProviderKeysToRemoteHosts(reason: string, opts: { onlyIfChanged?: boolean } = {}): Promise<void> {
-  if (isRemoteDevice() || remoteKeysPushInFlight) return;
-  remoteKeysPushInFlight = true;
-  try {
-    const blob = readLocalProviderKeysBlob();
-    const hash = blob === null ? "∅" : createHash("sha256").update(blob).digest("hex");
-    if (opts.onlyIfChanged && hash === lastPushedKeysHash) return; // in step — the common case
-    const hosts = await reachableTransferHosts();
-    if (!hosts.length) return;
-    for (const host of hosts) {
-      await copyProviderKeysToRemoteAsync(host, blob);
-    }
-    const changed = hash !== lastPushedKeysHash;
-    lastPushedKeysHash = hash;
-    if (changed) {
-      log(`[REMOTE-KEYS] pushed provider keys to ${hosts.map((h) => `${h.user}@${h.address}`).join(", ")} (${reason}${blob === null ? ", cleared" : ""})`);
-    }
-  } catch (err) {
-    log(`[REMOTE-KEYS] provider-key push failed (${reason}): ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    remoteKeysPushInFlight = false;
-  }
+  if (!isRemoteDevice()) await loginRounds.keys(reason, opts);
 }
 
 // Agent logins fan-out (remote/agentAuth.ts): codex, grok, gemini, opencode
@@ -4665,6 +4593,7 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
     const hosts = planAgentAuthPush(members, hash, lastPushedAgentAuthHashByHost, opts);
     for (const host of hosts) {
       const key = agentAuthHostKey(host);
+      loginRounds.renewalsOnly(host);
       const res = await copyAgentAuthToRemoteAsync(host, bundle);
       const changed = lastPushedAgentAuthHashByHost.get(key) !== hash;
       lastPushedAgentAuthHashByHost.set(key, hash);
@@ -4681,7 +4610,7 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
       }
       if (!res.kept.length) for (const kk of [...agentAuthKeptLogged]) if (kk.startsWith(`${key}:`)) agentAuthKeptLogged.delete(kk);
       for (const e of res.errors ?? []) log(`[REMOTE-AUTH] ${key}: ${e}`, "warn");
-      if (changed) log(`[REMOTE-AUTH] pushed agent logins (${describeBundle(bundle)}) to ${key} (${reason})`);
+      if (changed) log(`[REMOTE-AUTH] ${res.said ? `${key}: ${res.said}` : `pushed agent logins (${describeBundle(bundle)}) to ${key}`} (${reason})`);
     }
     }
   } catch (err) {

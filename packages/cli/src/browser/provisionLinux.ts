@@ -30,6 +30,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installHostRelease, type CastRelease, type HostCastSource } from "../hosts/installRelease.js";
 import type { RemoteHost } from "../remote/session-move.js";
+import { withReservation } from "../remote/recordsHost.js";
 import { copyCredentialToRemote, ensureRemoteClaudeReady, shq, sshDestination, sshIdentity } from "../remote/session-move.js";
 import { readInstalledClientVersions } from "../remote/agentAuth.js";
 import { cwdGitRoot } from "../cloud/hostGit.js";
@@ -870,7 +871,7 @@ export async function provisionHostCast(
   // only they can read: their logins go there as on a private host.
   onProgress("pushing codecast identity + claude credential…");
   await pushCodecastConfig(host);
-  const cred = copyCredentialToRemote(host);
+  const cred = copyCredentialToRemote(await withReservation(host));
   if (!cred.pushed) onProgress(`  (claude credential not pushed: ${cred.reason} — sessions there will need a healthy local login)`);
 
   onProgress("agent logins + host tools + host git setup + mirroring instruction files and agent config…");
