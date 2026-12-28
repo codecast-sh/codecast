@@ -606,6 +606,23 @@ describe("triggers", () => {
     expect(s().agentTasks[TR]).toMatchObject({ prompt: "digest", title: "Nightly digest", interval_ms: 3_600_000 });
   });
 
+  it("editTrigger that changes the agent and takes its pin off brings both back, and a profile pin the same", async () => {
+    useInboxStore.setState({
+      agentTasks: { [TR]: { _id: TR, title: "Sweep", prompt: "p", mode: "apply", agent_type: "claude", cc_account: "work", status: "scheduled", schedule_type: "recurring", interval_ms: 3_600_000, run_at: 10 } },
+      foreignTriggers: {},
+    } as any);
+    const undo = await undoOfSettled(() => s().editTrigger(TR, { agent_type: "codex", cc_account: "" }));
+    expect(undo).toEqual([["editTrigger", [TR, { agent_type: "claude", cc_account: "work" }]]]);
+    expect(s().agentTasks[TR]).toMatchObject({ agent_type: "claude", cc_account: "work" });
+    useInboxStore.setState({ agentTasks: { [TR]: { ...s().agentTasks[TR], cc_account: undefined, claude_profile: "claude-go" } } } as any);
+    _resetUndoStacks();
+    const forward = s().editTrigger(TR, { claude_profile: "" });
+    expect(forward).toBe(true);
+    expect(s().agentTasks[TR].claude_profile).toBeUndefined();
+    expect(undoEntry(getUndoHistory().items[0]!.id)).toBe(true);
+    expect(s().agentTasks[TR].claude_profile).toBe("claude-go");
+  });
+
   it("editTrigger from recurring to an event goes back to the cadence", async () => {
     useInboxStore.setState({
       agentTasks: { [TR]: { _id: TR, title: "Watch", prompt: "p", status: "paused", schedule_type: "recurring", interval_ms: 3_600_000, run_at: 10 } },

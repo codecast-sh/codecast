@@ -318,6 +318,29 @@ describe("what a teammate is not sent by the sync log and the Lock Screen strip"
   });
 });
 
+describe("a run that carries a trigger's pin, of a person who hides nothing", () => {
+  const text = ACCOUNT_TEXTS["a start for an account this machine does not have"];
+  for (const fixed of [true, false]) {
+    test(`with the pin ${fixed ? "held" : "moved off by a person"}, no reader but its person gets the account from the error`, async () => {
+      const w = await world({ miaHides: false });
+      const now = Date.now();
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.ids.conv, { cc_pin_fixed: fixed, session_error: text } as any);
+        for (const user_id of [w.ids.mia, w.ids.ada]) {
+          await ctx.db.insert("managed_sessions", { session_id: `ms-${String(user_id).slice(-4)}`, user_id, conversation_id: w.ids.conv, pid: 1, last_heartbeat: now, agent_status: "working", agent_status_updated_at: now, started_at: now } as any);
+        }
+      });
+      for (const who of ["tess", "ada"] as const) {
+        for (const [reader, seen] of Object.entries(await w.reads(who))) if (seen !== undefined) expect([who, reader, seen]).toEqual([who, reader, ACCOUNT_ERROR_TEXT]);
+      }
+      expect((await w.reads("mia")).inbox).toBe(text);
+      const strip = (who: "mia" | "ada") => w.t.run((ctx) => collectLiveActivitySessions(ctx, w.ids[who], now));
+      expect((await strip("ada")).map((s) => s.detail)).toEqual([ACCOUNT_ERROR_TEXT]);
+      expect((await strip("mia"))[0].detail).toContain(NAME);
+    });
+  }
+});
+
 describe("sessionErrorFor", () => {
   test("keeps an ordinary error, an empty one and one its reader may read", () => {
     expect(sessionErrorFor("Connection refused", false)).toBe("Connection refused");

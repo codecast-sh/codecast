@@ -172,14 +172,17 @@ export function accountStartKills(conversationId: string): number {
   return kills.get(conversationId) ?? 0;
 }
 
+/** What a session's readers are told of a refused start: a trigger's pin is its owner's, so it names no account (the log keeps it). */
+const shownProblem = (args: Record<string, unknown>, problem: string): string => (args.cc_pin_fixed === true ? "the account this trigger is pinned to is not available on this machine" : problem);
+
 /** Why start_session refuses this start, saved for later and said on the session, or undefined for one that goes ahead. */
 export function refuseAccountStart(id: string, args: Record<string, unknown>, conversationId: string | undefined, sync: SessionErrors, log: (line: string) => void): string | undefined {
   const problem = startAccountProblem(args);
   if (!problem) return undefined;
   if (conversationId) recordAccountStart(conversationId, { id, args: JSON.stringify(args), at: Date.now() });
   log(`[REMOTE] start_session refused: ${problem}`);
-  if (conversationId) sync?.setSessionError(conversationId, `Not started: ${problem}`).catch(() => {});
-  return `Not started: ${problem}`;
+  if (conversationId) sync?.setSessionError(conversationId, `Not started: ${shownProblem(args, problem)}`).catch(() => {});
+  return `Not started: ${shownProblem(args, problem)}`;
 }
 
 /**
@@ -192,10 +195,12 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
   if (accountStartKills(conversationId) !== killsBefore) throw new BlankStartHoldError("claude", STOPPED, "it is tried again within 5 minutes");
   const start = refusedStart(conversationId);
   if (!start) return false;
-  const ready = heldStartArgs(JSON.parse(start.args), start.at !== undefined);
+  const saved = JSON.parse(start.args);
+  // A trigger's pin says who pays, so its run waits for that account wherever the machine's store has moved to.
+  const ready = heldStartArgs(saved, start.at !== undefined && saved.cc_pin_fixed !== true);
   if ("problem" in ready) {
-    sync?.setSessionError(conversationId, `Not started: ${ready.problem}`).catch(() => {});
-    throw new BlankStartHoldError("claude", ready.problem, "it is sent within 5 minutes of the account being ready here");
+    sync?.setSessionError(conversationId, `Not started: ${shownProblem(saved, ready.problem)}`).catch(() => {});
+    throw new BlankStartHoldError("claude", shownProblem(saved, ready.problem), "it is sent within 5 minutes of the account being ready here");
   }
   const config = daemon.readConfig();
   const { promise: done, resolve: settle } = Promise.withResolvers<void>();

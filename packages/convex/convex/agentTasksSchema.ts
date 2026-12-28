@@ -47,6 +47,11 @@ export const agentTaskTables = {
     // `cast trigger add --as <name>`: the agent definition a SPAWNED run
     // launches as (resolved by the scheduler at run time).
     agent_definition: v.optional(v.string()),
+    // `cast trigger add --account <name>`: the saved Claude account a SPAWNED run launches on. A pin the machine no
+    // longer has fails the run; it never falls back to the fleet account or the active login. Absent = the fleet's.
+    cc_account: v.optional(v.string()),
+    // `cast trigger add --profile <id>`: the Claude provider profile a SPAWNED run launches under (same rule).
+    claude_profile: v.optional(v.string()),
     // Device that created the task (CLI `cast trigger add`). When set, only
     // that device's scheduler may claim it. Absent on web-created/legacy tasks,
     // which fall back to checkout-existence eligibility.
@@ -257,6 +262,8 @@ export const agentTaskTables = {
       mode: v.union(v.literal("propose"), v.literal("apply")),
       agent_type: v.optional(v.string()),
       model: v.optional(v.string()),
+      cc_account: v.optional(v.string()),
+      claude_profile: v.optional(v.string()),
       project_path: v.optional(v.string()),
       max_runtime_ms: v.optional(v.number()),
       watch: v.optional(v.boolean()),

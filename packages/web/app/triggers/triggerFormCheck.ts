@@ -1,0 +1,35 @@
+// What the trigger form can judge before it closes: the shared rule (`triggerRefusalOf`) over what the form is about to
+// save, worded for a person. The form holds no definition, so a limit a definition puts on the client is the server's to
+// refuse, and the form shows that reason when it comes (see the awaited save in page.tsx).
+import { TRIGGER_CLIENT_SUPPORT, triggerClientOf, triggerRefusalOf } from "@codecast/shared/contracts/triggerAgent";
+import type { TriggerRunValues } from "./triggerFormFields";
+
+export interface TriggerPin { cc_account?: string; claude_profile?: string }
+
+/** The pin a stored or copied trigger carries, as the form shows it. Names reach only the trigger's owner. */
+export function pinOf(t: { cc_account?: string | null; claude_profile?: string | null } | undefined): TriggerPin {
+  return { ...(t?.cc_account ? { cc_account: t.cc_account } : {}), ...(t?.claude_profile ? { claude_profile: t.claude_profile } : {}) };
+}
+
+/** Why what the form holds cannot run, in plain words, or null. An edit that touches none of agent, mode or pin is
+ *  not judged (the server does the same: a row that was fine stays editable), and an edit that leaves the agent and mode
+ *  alone is the existing trigger the shared rule keeps its one old read-only codex for. */
+export function formRefusal(
+  init: TriggerRunValues,
+  now: Pick<TriggerRunValues, "agent" | "mode">,
+  pin: { before: TriggerPin; after: TriggerPin },
+  opts: { isEdit: boolean; storedAgent?: string | null },
+): string | null {
+  const agentMoved = now.agent !== init.agent;
+  const modeMoved = now.mode !== init.mode;
+  const pinMoved = pin.before.cc_account !== pin.after.cc_account || pin.before.claude_profile !== pin.after.claude_profile;
+  if (opts.isEdit && !agentMoved && !modeMoved && !pinMoved) return null;
+  return triggerRefusalOf({ agent_type: now.agent, mode: now.mode, ...pin.after, existing: opts.isEdit && !agentMoved && !modeMoved, storedAgent: opts.storedAgent })?.plain ?? null;
+}
+
+/** Whether the read-only choice is offered: a client with no fence cannot hold it, so it is offered only to a run that
+ *  already is read-only (to turn off, or the old codex row that keeps going). */
+export function readOnlyOffered(agent: string, mode: string): boolean {
+  const client = triggerClientOf(agent);
+  return mode === "propose" || (client !== null && TRIGGER_CLIENT_SUPPORT[client].readOnlyFence);
+}

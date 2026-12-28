@@ -102,6 +102,19 @@ describe("spawnAgentTmux — arg sanitization", () => {
 });
 
 describe("spawnAgentTmux — managed-session tagging", () => {
+  test("tags @codecast_cc_account before the command is typed, and only when the run holds an account", async () => {
+    for (const ccAccount of ["work", undefined]) {
+      const { runner, calls } = recordingTmux();
+      await spawnAgentTmux({ tmuxSession: "ct-claude-acct01", cwd: REAL_DIR, agentType: "claude", command: "bash /tmp/run.sh", ccAccount }, baseDeps({ tmux: runner }));
+      const tag = calls.findIndex((a) => a[0] === "set-option" && a.includes("@codecast_cc_account"));
+      expect(tag >= 0).toBe(ccAccount !== undefined);
+      if (ccAccount) {
+        expect(calls[tag]).toContain("work");
+        expect(tag).toBeLessThan(calls.findIndex((a) => a[0] === "send-keys"));
+      }
+    }
+  });
+
   test("tags @codecast_session_id and @codecast_agent_type so orphans can't slip", async () => {
     const { runner, calls } = recordingTmux();
     const res = await spawnAgentTmux(
