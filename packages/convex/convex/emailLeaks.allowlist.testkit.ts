@@ -65,7 +65,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
   ["accountPool.ts:setAccountShares", arg(1)],
-  ["accountSwitch.ts:autoSwitchCheck", account(21)], // the notice names the logins to the device's owner only
+  ["accountSwitch.ts:autoSwitchCheck", account(22)], // the notice names the logins to the device's owner only
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(4)],
@@ -111,7 +111,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["ccAccountsShared.ts:activeCodexProfile", account(2)],
   ["ccAccountsShared.ts:activeTokenProfile", account(2)],
   ["ccAccountsShared.ts:claudeSignedOut", account(1)],
-  ["ccAccountsShared.ts:decideAutoSwitch", account(3)],
+  ["ccAccountsShared.ts:decideAutoSwitch", account(4)],
   ["ccAccountsShared.ts:fleetAccount", account(3)],
   ["ccAccountsShared.ts:isFleetProfile", account(5)],
   ["ccAccountsShared.ts:listOnlineDevices", account(1)],
@@ -122,7 +122,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["ccAccountsShared.ts:splitAuthParks", account(3)],
   ["ccAccountsShared.ts:targetAccountEmail", account(3)],
   ["ccSwitchAhead.ts:awaitsManualTarget", account(1)],
-  ["ccSwitchAhead.ts:decideSwitchAhead", account(3)],
+  ["ccSwitchAhead.ts:decideSwitchAhead", account(4)],
   ["ccSwitchAhead.ts:dropLineHostRefused", account(2)],
   ["ccSwitchAhead.ts:fleetHostFollowsSwitch", account(2)],
   ["ccSwitchAhead.ts:holdsManualTarget", account(1)],
@@ -216,6 +216,10 @@ export const ALLOWED = new Map<string, Allowed>([
   ["issueSync.ts:taskPushContext", other(1, "a teammate's addresses go to the connected tracker only to find the person there")],
   ["lib/callRecordingRuns.ts:teammateName", named(1)],
   ["lib/forkedFromDetails.ts:forkedFromDetails", named(1)],
+  ["lib/accountSpread.ts:accountOf", account(2)], // counts the machines on each login, on the server only
+  ["lib/accountSpread.ts:keptAccounts", account(1)],
+  ["lib/limitMarks.ts:accountAtLimit", account(3)],
+  ["lib/limitMarks.ts:markLimits", account(4)], // matches a login to its share rows, which get the time its limit ends
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
   ["lib/spawnAccount.ts:accountSpawnProblem", account(4)],
   ["lib/recoveryRecord.ts:recoveryDecision", account(4)], // the switch notice names the logins to the device's owner only
