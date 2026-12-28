@@ -359,6 +359,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/dispatchBinding.ts:CALLER_REPORTED_ACTIONS": CONSTANT,
   "lib/dispatchBinding.ts:QUIET_ACTIONS": CONSTANT,
   "lib/imageByteCache.ts:opaqueOrigins": IMAGE_URLS,
+  "lib/uploadedImages.ts:uploaded": { shared: "pictures a person uploaded, by storage id; the sim uploads none, so it stays empty" },
+  "lib/uploadedImages.ts:storedAs": { shared: "filled only for a picture held in uploaded, which the sim leaves empty" },
   "lib/inboxViewHistory.ts:applying": { shared: "true only inside a synchronous popstate re-apply, which the sim never drives" },
   "lib/migrationPlan.ts:CLAUDE_TYPES": CONSTANT,
   "lib/migrationPlan.ts:MID_TURN_STATUSES": CONSTANT,

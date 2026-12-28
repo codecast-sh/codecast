@@ -21,6 +21,7 @@ import type { AccessInput, AccessSummary } from "@codecast/shared/contracts/secr
 import { withoutSecrets } from "@codecast/shared/contracts/secretShapes";
 import { followersSig, sameViewAnchor, type FollowerRow, type ViewAnchor } from "../lib/follow";
 import { settingsDataKey } from "../lib/settingsData";
+import { linkEchoedImages } from "../lib/uploadedImages";
 import { declaredOfPlacement } from "../lib/threadState";
 import type { ThreadStateStatus } from "@codecast/shared/contracts";
 import { crawlScopesClearedBy, crawlWatermarkScope } from "../hooks/syncMetaKeys";
@@ -8112,6 +8113,9 @@ function prunePendingEchoes(draft: any, convId: string, incoming: Message[]) {
   if (pending.length === 0) return;
   const kept = pending.filter((m: Message) => m._isLocalQueue || !(pendingSendEchoed(m, incoming) || settledSendPassed(m, incoming)));
   if (kept.length !== pending.length) {
+    for (const m of pending as Message[]) {
+      if (m._clientId && m.images?.length) linkEchoedImages(m.images, incoming.find((e) => e.client_id === m._clientId)?.images);
+    }
     draft.pendingMessages[convId] = kept;
   }
 }
