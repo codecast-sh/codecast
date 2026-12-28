@@ -214,7 +214,7 @@ describe("code_paths", () => {
 describe("typecheck", () => {
   const checkToml = Bun.TOML.parse(
     readFileSync(new URL("../../.codecast/check.toml", import.meta.url), "utf8"),
-  ) as { projects: Record<string, string> };
+  ) as { projects: Record<string, string>; bun: { version: string } };
   // The pool's one group (CI_WIDE), then the groups GitHub runs, for a push and a pull request alike.
   const matrixSets: Array<Array<{ key: string; programs: string }>> = [...String(jobs.typecheck.strategy.matrix.include).matchAll(/'(\[.*?\])'/g)].map((m) => JSON.parse(m[1]!));
   const run: string = jobs.typecheck.steps.find((step: any) => step.name === "Typecheck").run;
@@ -236,7 +236,8 @@ describe("typecheck", () => {
     expect(run).toContain('bun check -p "$tsconfig" --no-pretty --all --no-script');
     expect(run).toContain("|| status=1");
     const setup = jobs.typecheck.steps.find((step: any) => step.uses === SETUP_BUN);
-    expect(setup.with["bun-version"]).toBe("1.5.0");
+    // The bun `cast check` runs on every machine, so a Ship's Check and CI give one verdict.
+    expect(setup.with["bun-version"]).toBe(checkToml.bun.version);
   });
 });
 

@@ -26,7 +26,7 @@ Main deploys itself; nobody presses deploy. Web rebuilds on every push, the back
 
 Typecheck with `cast check`; never run `tsc --noEmit` yourself (thirty fresh `tsc` runs put this machine into swap and stalled everything on it). This tree's programs are listed in `.codecast/check.toml`: `cli`, `web`, `convex`, `mobile`, `sim`, `evals`, `playground` and `ci-scripts`. `cast check` runs those your changes since origin/main reach, or all when nothing changed; `--all` runs every one, `cast check web` one.
 
-When a check is red with errors nobody wrote ("has no exported member 'X'" for an export that is on disk), a watcher is holding a half-written tree: confirm the code on disk, then run `cast check <project> --fresh` before changing anything.
+When a check is red with errors nobody wrote ("has no exported member 'X'" for an export that is on disk), the run read the tree while another session was writing it: confirm the code on disk, then run `cast check <project>` again before changing anything. Each ask reads the disk, so `--fresh`, which rechecks every file, is only for a verdict that stays wrong.
 
 ## Tests
 

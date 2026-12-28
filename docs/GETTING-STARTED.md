@@ -251,7 +251,7 @@ cast check --all                    # every program listed there
 cast check web                      # one program
 ```
 
-`cast check` keeps one `tsc --watch` per program and answers in seconds after the first pass. Don't run `tsc --noEmit` yourself: each fresh run rebuilds the whole program, and many at once push the machine into swap.
+`cast check` runs `bun check` with the bun that `.codecast/check.toml` pins, which it downloads once per machine and keeps apart from your own. The first check of a tree takes a minute or two; later ones take seconds. Don't run `tsc --noEmit` yourself: each fresh run rebuilds the whole program, and many at once push the machine into swap.
 
 ## 9. Landing a Change
 
