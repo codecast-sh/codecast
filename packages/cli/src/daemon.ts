@@ -2219,13 +2219,6 @@ const HEARTBEAT_LOG_THROTTLE_MS = 5 * 60 * 1000;
 // live sessions dead fleet-wide.
 type PermissionMode = "default" | "plan" | "acceptEdits" | "bypassPermissions" | "dontAsk" | "auto";
 const PERMISSION_MODES: ReadonlySet<string> = new Set(["default", "plan", "acceptEdits", "bypassPermissions", "dontAsk", "auto"]);
-// Shift+Tab's cycle in Claude Code, for an SDK session asked to step its mode
-// (codecast launches every Claude with bypass allowed, so bypass is in it).
-const SDK_PERMISSION_MODE_CYCLE = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
-function nextSdkPermissionMode(current: string | null | undefined): string {
-  const i = SDK_PERMISSION_MODE_CYCLE.indexOf((current ?? "default") as (typeof SDK_PERMISSION_MODE_CYCLE)[number]);
-  return SDK_PERMISSION_MODE_CYCLE[(i + 1) % SDK_PERMISSION_MODE_CYCLE.length];
-}
 // Claude Code paints the active permission mode in its composer footer
 // ("⏵⏵ bypass permissions on (shift+tab to cycle)", "⏸ plan mode on",
 // "⏸ manual mode on"). Which mode a shift+tab lands on is the TUI's own
@@ -8542,9 +8535,8 @@ async function executeRemoteCommand(
         }
         // A Claude SDK session changes mode through its host: no footer to press.
         if (claudeSdkBackend?.owns(conversationId)) {
-          const current = claudeSdkBackend.permissionModeFor(conversationId);
-          const mode = target ?? nextSdkPermissionMode(current);
-          if (await claudeSdkBackend.setPermissionMode(conversationId, mode)) {
+          const mode = target ?? await claudeSdkBackend.stepPermissionMode(conversationId);
+          if (mode && (!target || await claudeSdkBackend.setPermissionMode(conversationId, mode))) {
             result = mode;
             log(`[REMOTE] set_permission_mode: SDK session for ${conversationId.slice(0, 12)} now ${mode}`);
           } else error = `The Claude SDK session for ${conversationId} is not running`;
