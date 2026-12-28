@@ -69,8 +69,9 @@ export async function putBackHeld(top: string, changes: readonly IndexChange[], 
   if (back.length) await git(top, ["update-index", "-z", "--index-info"], env, back.map((c) => `${c.treeMode} ${c.treeSha}\t${c.path}\0`).join(""));
 }
 
-/** `commit`'s tree with its held paths as `from` has them. */
-export async function treeWithHeldOf(cwd: string, commit: string, from: string): Promise<string> {
+/** `commit`'s tree with its held paths as `from` has them, from any folder of the checkout. */
+export async function treeWithHeldOf(folder: string, commit: string, from: string): Promise<string> {
+  const cwd = await git(folder, ["rev-parse", "--show-toplevel"]);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-held-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index") };
@@ -108,15 +109,16 @@ const fileShell = (hash: string) => `m=0; if [ -L "$f" ]; then m=120000; h=$(pri
 /** heldBack in shell, run at a checkout's root: each file as `<mark><blob id> <mode> <path>` (fileShell). */
 export function heldBackShell(mark: string, exclude: readonly string[] = []): string {
   const specs = [...heldSpecs(), ...exclude.map((p) => `:(top,exclude)${p}`)].map(shellQuote).join(" ");
-  // Through a file, since a pipe would report the loop's success for a git that failed.
-  return `(l=$(mktemp) && { git --no-optional-locks diff --name-only --no-renames --no-relative -z HEAD -- ${specs} && git ls-files -z --others --exclude-standard -- ${specs}; } > "$l" && tr '\\0' '\\n' < "$l" | ` +
-    `while IFS= read -r f; do case "$f" in */) continue;; esac; ${fileShell("git hash-object --no-filters")}; printf '%s%s %s %s\\n' ${shellQuote(mark)} "$h" "$m" "$f"; done; s=$?; rm -f "$l"; [ $s = 0 ])`;
+  // Through a file, since a pipe would report the loop's success for a git that failed. A line break in a name
+  // travels as \001 and the file as "?": it is named, and never taken for the same.
+  return `(l=$(mktemp) && { git --no-optional-locks diff --name-only --no-renames --no-relative -z HEAD -- ${specs} && git ls-files -z --others --exclude-standard -- ${specs}; } > "$l" && tr '\\n\\0' '\\001\\n' < "$l" | ` +
+    `while IFS= read -r f; do case "$f" in */) continue;; esac; ${fileShell("git hash-object --no-filters")}; case "$f" in *'${"\x01"}'*) h=?;; esac; printf '%s%s %s %s\\n' ${shellQuote(mark)} "$h" "$m" "$f"; done; s=$?; rm -f "$l"; [ $s = 0 ])`;
 }
 
 /** A held file as one side has it. Gone: id "-". */
 export interface HeldFile { path: string; now: string; mode: string }
 /** One that differs between two commits. */
-interface HeldChange extends HeldFile { was: string }
+interface HeldChange extends HeldFile { was: string; wasMode: string }
 
 async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChange[]> {
   if (a === b) return [];
@@ -125,7 +127,7 @@ async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChang
   const out: HeldChange[] = [];
   for (let i = 0; i + 1 < raw.length; i += 2) {
     const [wasMode, mode, was, now] = raw[i]!.slice(1).split(" ");
-    if (isHeldPath(raw[i + 1]!) && wasMode !== "160000" && mode !== "160000") out.push({ path: raw[i + 1]!, was: id(was!), now: id(now!), mode: mode! });
+    if (isHeldPath(raw[i + 1]!) && wasMode !== "160000" && mode !== "160000") out.push({ path: raw[i + 1]!, was: id(was!), now: id(now!), mode: mode!, wasMode: wasMode! });
   }
   return out;
 }
@@ -136,7 +138,9 @@ async function heldBetween(cwd: string, a: string, b: string): Promise<HeldChang
  * shows them as committed, so only the disk tells. `ask` runs shell at its
  * root, of any length: a commit can bring a thousand such files. `switching`:
  * its own version would stop the switch. `clash`: neither the version the
- * commits start from nor the one they end at. `done`: already as `head` has it.
+ * commits start from nor the one they end at. `done`: the text is already as
+ * `head` has it, or only the executable bit is, each with the bit the disk has
+ * when the commits change it.
  */
 export async function heldOnTheWay(cwd: string, way: { at: string; start: string; head: string }, ask: (shell: string) => string): Promise<{ switching: string[]; clash: string[]; done: HeldFile[] }> {
   const first = await heldBetween(cwd, way.at, way.start);
@@ -145,16 +149,22 @@ export async function heldOnTheWay(cwd: string, way: { at: string; start: string
   if (!paths.length) return { switching: [], clash: [], done: [] };
   const mark = "@cast-held:";
   // By number, so any name is safe.
-  const said = ask([`id() { ${fileShell("git hash-object")}; printf '${mark}%s %s\\n' "$1" "$h"; }`, ...paths.map((p, n) => `f=${shellQuote(p)}; id ${n}`)].join("\n"));
-  const disk = new Map(said.split("\n").filter((l) => l.startsWith(mark)).map((l) => l.slice(mark.length).split(" ")).map(([n, id]) => [paths[Number(n)]!, id!]));
+  const said = ask([`id() { ${fileShell("git hash-object")}; printf '${mark}%s %s %s\\n' "$1" "$h" "$m"; }`, ...paths.map((p, n) => `f=${shellQuote(p)}; id ${n}`)].join("\n"));
+  const disk = new Map(said.split("\n").filter((l) => l.startsWith(mark)).map((l) => l.slice(mark.length).split(" ")).map(([n, now, mode]) => [paths[Number(n)]!, { now: now!, mode: mode! }]));
   if (disk.size !== paths.length) throw new Error("the other checkout did not say which files named like credentials it holds");
-  const switching = first.filter((c) => disk.get(c.path) !== c.was).map((c) => c.path);
-  for (const c of first) disk.set(c.path, c.now);
-  return {
-    switching,
-    clash: then.filter((c) => disk.get(c.path) !== c.was && disk.get(c.path) !== c.now).map((c) => c.path),
-    done: then.filter((c) => disk.get(c.path) === c.now),
-  };
+  const asWas = (c: HeldChange) => disk.get(c.path)!.now === c.was && (c.was === "-" || disk.get(c.path)!.mode === c.wasMode);
+  const switching = first.filter((c) => !asWas(c)).map((c) => c.path);
+  for (const c of first) disk.set(c.path, c);
+  const clash: string[] = [];
+  const done: HeldFile[] = [];
+  for (const c of then) {
+    const { now, mode } = disk.get(c.path)!;
+    // A bit only the disk changed stays as it is.
+    if (now === c.now) done.push({ path: c.path, now, mode: c.mode === c.wasMode ? c.mode : mode });
+    else if (now === c.was && mode === c.mode && mode !== c.wasMode) done.push({ path: c.path, now, mode });
+    else if (!asWas(c)) clash.push(c.path);
+  }
+  return { switching, clash, done };
 }
 
 /** Shell that gives the index in use `files` as they are on disk; `id` is any object id of the repository. */
