@@ -87,7 +87,7 @@ import { usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { RESUME_TEXT, switchContinueClientId, switchOwesResume } from "./pendingMessageWrites";
-import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
+import { hasUndeliveredContinue, insertSwitchCommand, insertSwitchCommands, switchOriginOf, type SwitchOrigin, offlineOwnerLabels } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
 
@@ -295,6 +295,8 @@ async function dismissSkippedWorkers(ctx: { db: any }, skipped: Doc<"conversatio
 export const continueAllBlocked = mutation({
   args: {
     api_token: v.optional(v.string()),
+    // The session `cast` runs in, recorded as where the switch came from (switchOriginOf).
+    from_session: v.optional(v.string()),
     kinds: v.optional(v.array(v.string())),
     // Subagent workers are skipped unless explicitly included (their parent
     // has usually moved on — reviving them is wasted spend).
@@ -338,6 +340,7 @@ export const continueAllBlocked = mutation({
     const now = Date.now();
     const { online, primary } = await listOnlineDevices(ctx, userId, now);
     const res = await insertSwitchCommands(ctx, userId, {
+      origin: await switchOriginOf(ctx, args),
       profile: undefined,
       blocked,
       online,
@@ -369,6 +372,8 @@ export const continueAllBlocked = mutation({
 export const requestAccountSwitch = mutation({
   args: {
     api_token: v.optional(v.string()),
+    // The session `cast` runs in, recorded as where the switch came from (switchOriginOf).
+    from_session: v.optional(v.string()),
     profile: v.optional(v.string()),
     // The target account's identity. Profile NAMES are machine-local aliases,
     // so a cross-device switch passes the email and each executing device
@@ -495,6 +500,7 @@ export const requestAccountSwitch = mutation({
     // empty there and Settings' account switch never touches a session.
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
     const res = await insertSwitchCommands(ctx, userId, {
+      origin: await switchOriginOf(ctx, args),
       profile: wanted.profile,
       email: wanted.email,
       blocked,
@@ -721,6 +727,7 @@ export const reviveAuthBlockedOnRemotes = mutation({
     // "continue" alone answers "Not logged in" again: the no-switch revive
     // restarts those sessions, and the resume reads the fresh credential.
     const res = await insertSwitchCommands(ctx, userId, {
+      origin: "automatic: new login pushed",
       blocked: targets,
       online,
       primary,
@@ -955,6 +962,7 @@ export const completeLoginFlow = mutation({
           !(c.owner_device_id && remoteIds.has(c.owner_device_id)),
       );
       const res = await insertSwitchCommands(ctx, userId, {
+        origin: "automatic: signed in again",
         profile: undefined,
         blocked: authBlocked,
         online,
@@ -1046,13 +1054,7 @@ export const saveAccountProfile = mutation({
       throw new Error("Remote devices run a pushed copy of the primary's credential — save profiles on the primary machine");
     }
 
-    const commandId = await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "switch_account" as const,
-      args: JSON.stringify({ save_as: args.name }),
-      created_at: Date.now(),
-      target_device_id: target.device_id,
-    });
+    const commandId = await insertSwitchCommand(ctx, userId, await switchOriginOf(ctx, args), target.device_id, { save_as: args.name }, Date.now());
     return { command_id: commandId, device_id: target.device_id };
   },
 });
@@ -1091,13 +1093,7 @@ export const removeAccountProfile = mutation({
       );
     }
 
-    const commandId = await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "switch_account" as const,
-      args: JSON.stringify({ remove: name }),
-      created_at: Date.now(),
-      target_device_id: target.device_id,
-    });
+    const commandId = await insertSwitchCommand(ctx, userId, await switchOriginOf(ctx, args), target.device_id, { remove: name }, Date.now());
     await ctx.db.patch(target._id, {
       cc_accounts: {
         ...accounts,
@@ -1203,6 +1199,7 @@ async function continueLimitParks(
   const bucket = probe?.bucket ?? Math.floor(now / 60_000);
   const sending = probe ? blocked.filter((c) => c._id === probe.conversation_id) : blocked;
   const res = await insertSwitchCommands(ctx, userId, {
+    origin: "automatic: limit check",
     profile: undefined,
     blocked: sending,
     online,
@@ -1286,6 +1283,7 @@ export const throttleContinueCheck = internalMutation({
         }
       }
       const res = await insertSwitchCommands(ctx, args.user_id, {
+        origin: "automatic: throttle check",
         profile: undefined,
         blocked: step.batch,
         online,
@@ -1324,6 +1322,7 @@ export const throttleContinueCheck = internalMutation({
       return { acted: "nothing_throttled", dismissed };
     }
     const res = await insertSwitchCommands(ctx, args.user_id, {
+      origin: "automatic: throttle check",
       profile: undefined,
       blocked: batch,
       online,
@@ -1378,7 +1377,7 @@ async function enqueueMintFlow(
   userId: Id<"users">,
   target: Doc<"devices">,
   shown: string,
-  opts: { force?: boolean; now: number },
+  opts: { force?: boolean; now: number; origin: SwitchOrigin },
 ): Promise<{ device_id: string; profile: string; email?: string; started_at: number; already_pending?: boolean; command_id?: Id<"daemon_commands"> }> {
   const { masks, wanted: { profile } } = await requestedLogin(ctx, userId, { profile: shown, device_id: target.device_id });
   const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
@@ -1391,13 +1390,7 @@ async function enqueueMintFlow(
   await ctx.db.patch(target._id, {
     cc_mint_flow: { status: "pending" as const, profile, email: row.email, started_at: startedAt },
   });
-  const commandId = await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "switch_account" as const,
-    args: JSON.stringify({ mint: profile, mint_started_at: startedAt, force: true }),
-    created_at: opts.now,
-    target_device_id: target.device_id,
-  });
+  const commandId = await insertSwitchCommand(ctx, userId, opts.origin, target.device_id, { mint: profile, mint_started_at: startedAt, force: true }, opts.now);
   return { command_id: commandId, device_id: target.device_id, profile: shown, email: masks.email(row.email), started_at: startedAt };
 }
 
@@ -1427,7 +1420,7 @@ export const requestMintToken = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const now = Date.now();
     const target = await mintTarget(ctx, userId, args.device_id, now);
-    return await enqueueMintFlow(ctx, userId, target, args.profile, { force: args.force === true, now });
+    return await enqueueMintFlow(ctx, userId, target, args.profile, { force: args.force === true, now, origin: await switchOriginOf(ctx, args) });
   },
 });
 
@@ -1441,10 +1434,7 @@ export const cancelMintToken = mutation({
     if (!device) throw new Error("Unknown device");
     if (device.cc_mint_flow?.status !== "pending" || device.cc_mint_flow.started_at !== args.started_at) return;
     await ctx.db.patch(device._id, { cc_mint_flow: { ...device.cc_mint_flow, status: "cancelled", url: undefined, finished_at: Date.now() } });
-    await ctx.db.insert("daemon_commands", {
-      user_id: userId, command: "switch_account", target_device_id: device.device_id,
-      created_at: Date.now(), args: JSON.stringify({ cancel_mint: true, mint_started_at: args.started_at }),
-    });
+    await insertSwitchCommand(ctx, userId, "app", device.device_id, { cancel_mint: true, mint_started_at: args.started_at }, Date.now());
   },
 });
 
@@ -1460,10 +1450,7 @@ export const submitMintCode = mutation({
     if (device.cc_mint_flow?.status !== "pending" || device.cc_mint_flow.started_at !== args.started_at
       || Date.now() - args.started_at >= MINT_FLOW_STALE_MS) throw new Error("This mint has ended. Start again.");
     if (args.payload.provider !== "claude-mint-code" || args.payload.ct.length > 8192) throw new Error("Invalid approval code");
-    return await ctx.db.insert("daemon_commands", {
-      user_id: userId, command: "switch_account", target_device_id: device.device_id,
-      created_at: Date.now(), args: JSON.stringify({ mint_code: args.payload, mint_started_at: args.started_at }),
-    });
+    return await insertSwitchCommand(ctx, userId, "app", device.device_id, { mint_code: args.payload, mint_started_at: args.started_at }, Date.now());
   },
 });
 
@@ -1481,13 +1468,8 @@ export const removeSetupToken = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const now = Date.now();
     const target = await mintTarget(ctx, userId, args.device_id, now);
-    const commandId = await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "switch_account" as const,
-      args: JSON.stringify({ remove_token: (await poolMasks(ctx, userId)).unName(args.profile, target.device_id) }),
-      created_at: now,
-      target_device_id: target.device_id,
-    });
+    const removed = { remove_token: (await poolMasks(ctx, userId)).unName(args.profile, target.device_id) };
+    const commandId = await insertSwitchCommand(ctx, userId, await switchOriginOf(ctx, args), target.device_id, removed, now);
     return { command_id: commandId, device_id: target.device_id, profile: args.profile };
   },
 });
@@ -1573,13 +1555,7 @@ export const requestUsageRefresh = mutation({
     if (target.is_remote) {
       throw new Error("Remote devices mirror the primary's account — refresh on the primary machine");
     }
-    const commandId = await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "switch_account" as const,
-      args: JSON.stringify({ refresh_usage: true }),
-      created_at: now,
-      target_device_id: target.device_id,
-    });
+    const commandId = await insertSwitchCommand(ctx, userId, await switchOriginOf(ctx, args), target.device_id, { refresh_usage: true }, now);
     return { command_id: commandId, device_id: target.device_id };
   },
 });
@@ -1689,6 +1665,7 @@ export const switchAheadCheck = internalMutation({
     });
     if (!decision) return { acted: "stay" };
     await insertSwitchCommands(ctx, args.user_id, {
+      origin: "automatic: switch-ahead check",
       profile: decision.profile,
       blocked: [],
       online,
@@ -1996,18 +1973,12 @@ export const autoSwitchCheck = internalMutation({
         // parked sessions on the SAME account. The daemon owns both halves (it
         // re-checks its own config before spending and skips the revive when
         // the redeem refused), so this is one command.
-        const commandId = await ctx.db.insert("daemon_commands", {
-          user_id: args.user_id,
-          command: "switch_account" as const,
-          args: JSON.stringify({
-            codex_reset_credit: { profile: codexDecision.profile },
-            conversation_ids: codexLimit.map((c) => c._id),
-            session_ids: Object.fromEntries(codexLimit.map((c) => [c._id, c.session_id])),
-            continue_blocked: true,
-          }),
-          created_at: now,
-          target_device_id: primary.device_id,
-        });
+        const commandId = await insertSwitchCommand(ctx, args.user_id, "automatic: limit check", primary.device_id, {
+          codex_reset_credit: { profile: codexDecision.profile },
+          conversation_ids: codexLimit.map((c) => c._id),
+          session_ids: Object.fromEntries(codexLimit.map((c) => [c._id, c.session_id])),
+          continue_blocked: true,
+        }, now);
         const retryAt = now + AUTO_SWITCH_COOLDOWN_MS + 5_000;
         await recordAction(
           `redeem_reset_credit:${codexDecision.profile}`,
@@ -2048,6 +2019,7 @@ export const autoSwitchCheck = internalMutation({
 
     if (authRestart.length > 0) {
       await insertSwitchCommands(ctx, args.user_id, {
+        origin: "automatic: limit check",
         profile: undefined,
         blocked: authRestart,
         online,
@@ -2154,6 +2126,7 @@ export const autoSwitchCheck = internalMutation({
       const targetProfile = activeProfiles.find((p) => p.name === decision.profile);
       const outgoingProfile = activeProfiles.find((p) => p.email && p.email === activeEmail);
       const res = await insertSwitchCommands(ctx, args.user_id, {
+        origin: "automatic: limit check",
         profile: decision.profile,
         blocked: switched,
         online,
