@@ -1,10 +1,37 @@
-import { mutation } from "./functions";
+import { internalMutation, mutation } from "./functions";
+import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { cleanReservationPurpose, isRecordsReservation } from "@codecast/shared/contracts";
 import { releaseRecordsMachine } from "./lib/recordsHold";
+import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
+import { sendMovesHeldFor } from "./lib/heldMoves";
 import { ownDevice } from "./lib/startQueue";
 import { getAuthenticatedUserId } from "./permissions";
+
+/** How often, and how many times, the moves that waited are looked at again: long enough for a runner's longest idle wait. */
+const HELD_MOVES_RECHECK_MS = 10 * 60 * 1000;
+const HELD_MOVES_RECHECKS = 36;
+
+/**
+ * A remote machine is no longer switched off, so the work that waited goes on:
+ * queued moves are sent, and a message that waits wakes it (recoverPending). One
+ * that stopped under two minutes ago still reads as online, so the scan runs
+ * when that reading is settled; a machine that beats by then needs no wake.
+ */
+async function resumeWaitingWork(ctx: any, userId: Id<"users">, device: any) {
+  const settled = Math.max(0, device.last_seen + DEVICE_ONLINE_MS - Date.now());
+  await ctx.scheduler.runAfter(settled, (internal as any).cloudWake.recoverPending, { ownerUserId: userId, deviceId: device.device_id, lifted: true });
+  await ctx.scheduler.runAfter(0, (internal as any).deviceReservation.sendHeldMoves, { user_id: userId, device_id: device.device_id, tries: 0 });
+}
+
+export const sendHeldMoves = internalMutation({
+  args: { user_id: v.id("users"), device_id: v.string(), tries: v.number() },
+  handler: async (ctx, { user_id, device_id, tries }) => {
+    if (!(await sendMovesHeldFor(ctx, user_id, device_id)) || tries >= HELD_MOVES_RECHECKS) return;
+    await ctx.scheduler.runAfter(HELD_MOVES_RECHECK_MS, (internal as any).deviceReservation.sendHeldMoves, { user_id, device_id, tries: tries + 1 });
+  },
+});
 
 /**
  * Keep one of the caller's machines for one job (purpose), or open it again
@@ -27,6 +54,7 @@ export async function performSetDeviceReservation(ctx: any, userId: Id<"users">,
   }
   await ctx.db.patch(device._id, { reserved_for: reserved_for ?? undefined, records_allow: records ? allow ?? device.records_allow : undefined });
   if (isRecordsReservation(device) && !records) await releaseRecordsMachine(ctx, userId, deviceId);
+  if (device.is_remote && isOffReservation(device) && !isOffReservation({ reserved_for })) await resumeWaitingWork(ctx, userId, device);
   return { reserved_for };
 }
 

@@ -3,6 +3,7 @@
 // A leaf, so users.ts (every heartbeat) does not load sessionMigrations.ts.
 import type { Id } from "../_generated/dataModel";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { isOffReservation } from "../deviceRouting";
 
 /** Wake one executor to run its rows of a batch (`cast migrate run`). */
 export async function enqueueRunner(ctx: { db: any }, userId: Id<"users">, batchId: string, executor: string, now: number): Promise<string> {
@@ -16,6 +17,57 @@ export async function enqueueRunner(ctx: { db: any }, userId: Id<"users">, batch
   return id.toString();
 }
 
+/** The machine a row's runner starts: the destination of a move to the cloud, the session's own host for a move back. */
+export const startedBy = (row: any, conv: any): string | undefined =>
+  row.direction === "to_cloud" ? row.to_device_id : conv?.owner_device_id ?? row.from_device_id;
+
+/** Why a row must stay queued for now: the machine its runner would start is switched off. Null when it may run. */
+export function offMachineRefusal(row: any, conv: any, devices: ReadonlyArray<any>): string | null {
+  const machine = devices.find((d) => d.device_id === startedBy(row, conv));
+  return isOffReservation(machine) ? `${machine.label ?? "its machine"} is switched off; the row waits until that is lifted` : null;
+}
+
+/** The conversation startedBy reads; a move to the cloud names its machine on the row. */
+export const sourceOf = async (ctx: { db: any }, row: any) => row.direction === "to_cloud" ? null : await ctx.db.get(row.conversation_id);
+
+/** The user's queued rows that may not run now, asked row by row (offMachineRefusal). */
+async function offMachineWaits(ctx: { db: any }, userId: Id<"users">): Promise<(row: any) => Promise<boolean>> {
+  const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  if (!devices.some(isOffReservation)) return async () => false;
+  return async (row) => row.status === "queued" && offMachineRefusal(row, await sourceOf(ctx, row), devices) !== null;
+}
+
+/**
+ * The rows of a batch its runner on `deviceId` is handed. One that waits for a
+ * switched off machine is left out: every runner, older ones too, takes the
+ * rows it is given and leaves the rest of the batch alone.
+ */
+export async function runnerRowsOf(ctx: { db: any }, userId: Id<"users">, batchId: string, deviceId: string): Promise<any[]> {
+  const waits = await offMachineWaits(ctx, userId);
+  const rows: any[] = [];
+  for (const row of await batchRowsOf(ctx, batchId)) {
+    if (row.executor_device_id === deviceId && !(await waits(row))) rows.push(row);
+  }
+  return rows.sort((a, b) => a.position - b.position);
+}
+
+/** The runner commands still on their way to a machine, by batch id. */
+export async function runnersOnTheirWay(ctx: { db: any }, userId: Id<"users">, now: number): Promise<(deviceId: string, batchId: string) => boolean> {
+  const pending = await ctx.db
+    .query("daemon_commands")
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
+    .collect();
+  const sent = new Set(pending
+    .filter((c: any) => c.command === "migrate_sessions" && now - (c.created_at ?? c._creationTime) < DAEMON_COMMAND_TTL_MS)
+    .map((c: any) => { try { return `${c.target_device_id} ${JSON.parse(c.args).batch_id}`; } catch { return null; } }));
+  return (deviceId, batchId) => sent.has(`${deviceId} ${batchId}`);
+}
+
+export const recentBatches = async (ctx: { db: any }, userId: Id<"users">, now: number): Promise<any[]> => await ctx.db
+  .query("migration_batches")
+  .withIndex("by_user_created", (q: any) => q.eq("user_id", userId).gte("created_at", now - WAITING_MIGRATION_LOOKBACK_MS))
+  .collect();
+
 /** How far back a machine coming online looks for rows still waiting for it. */
 export const WAITING_MIGRATION_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -26,23 +78,16 @@ export const WAITING_MIGRATION_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
  * this is what makes them run, however long the machine was gone.
  */
 export async function reissueWaitingMigrations(ctx: { db: any }, userId: Id<"users">, deviceId: string, now = Date.now()): Promise<string[]> {
-  const batches = await ctx.db
-    .query("migration_batches")
-    .withIndex("by_user_created", (q: any) => q.eq("user_id", userId).gte("created_at", now - WAITING_MIGRATION_LOOKBACK_MS))
-    .collect();
-  const pending = await ctx.db
-    .query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
-    .collect();
-  const queuedFor = new Set(pending
-    .filter((c: any) => c.command === "migrate_sessions" && c.target_device_id === deviceId && now - (c.created_at ?? c._creationTime) < DAEMON_COMMAND_TTL_MS)
-    .map((c: any) => { try { return JSON.parse(c.args).batch_id; } catch { return null; } }));
+  const onItsWay = await runnersOnTheirWay(ctx, userId, now);
+  const waits = await offMachineWaits(ctx, userId);
   const issued: string[] = [];
-  for (const batch of batches) {
-    if (batch.cancelled_at || !batch.executor_device_ids?.includes(deviceId) || queuedFor.has(batch.batch_id)) continue;
-    const rows = await batchRowsOf(ctx, batch.batch_id);
-    if (!rows.some((r: any) => r.status === "queued" && r.executor_device_id === deviceId)) continue;
-    issued.push(await enqueueRunner(ctx, userId, batch.batch_id, deviceId, now));
+  for (const batch of await recentBatches(ctx, userId, now)) {
+    if (batch.cancelled_at || !batch.executor_device_ids?.includes(deviceId) || onItsWay(deviceId, batch.batch_id)) continue;
+    for (const row of await batchRowsOf(ctx, batch.batch_id)) {
+      if (row.status !== "queued" || row.executor_device_id !== deviceId || (await waits(row))) continue;
+      issued.push(await enqueueRunner(ctx, userId, batch.batch_id, deviceId, now));
+      break;
+    }
   }
   return issued;
 }

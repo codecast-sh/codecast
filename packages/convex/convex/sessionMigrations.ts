@@ -64,7 +64,7 @@ import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
   type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
-import { enqueueRunner, batchRowsOf } from "./lib/migrationReissue";
+import { enqueueRunner, batchRowsOf, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
 export { planMigration };
 
@@ -453,9 +453,7 @@ export const runnerBatch = query({
     if (!userId) return null;
     const batch = await loadBatch(ctx, userId, args.batch_id);
     if (!batch) return null;
-    const rows = (await batchRowsOf(ctx, args.batch_id))
-      .filter((r: any) => r.executor_device_id === args.device_id)
-      .sort((a: any, b: any) => a.position - b.position);
+    const rows = await runnerRowsOf(ctx, userId, args.batch_id, args.device_id);
     return {
       batch_id: batch.batch_id,
       to_device_id: batch.to_device_id,
@@ -555,6 +553,9 @@ export async function performBeginSession(
   // The direction was decided at planning time; refuse if the world moved.
   if (row.direction === "to_cloud" && owner?.is_remote) return fail("the session is already on a cloud host");
   if (row.direction === "to_local" && !owner?.is_remote) return fail("the session is no longer on a cloud host");
+  // Switched off since the runner loaded its rows: the row stays queued as it is (runnerRowsOf leaves it out too).
+  const off = offMachineRefusal(row, conv, devices);
+  if (off) return { ok: false, reason: off };
 
   const managed = conv.session_id
     ? await ctx.db
