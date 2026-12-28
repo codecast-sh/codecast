@@ -14512,7 +14512,7 @@ roleGroup
 // where it is and its owner is told; `cast role move` and Move now still work.
 roleGroup
   .command("failover")
-  .description("Whether codecast moves a role off a machine that is offline, frozen, too old or refusing input: on (the default) | off, it stays on its machine and you are told when that machine is in trouble")
+  .description("Whether codecast moves a role off a machine that is offline, too old or refusing input: on (the default) | off, it stays on its machine and you are told when that machine is in trouble")
   .argument("<handle>", "@handle, or-N, or id")
   .argument("<on|off>", "on | off")
   .option("--team <name|id>", "Team workspace")
