@@ -5,10 +5,10 @@ import { type TaskCtx, followArmedTrigger, projectQuiet, patchTask, scheduleProj
 import { armedTriggerKindFor } from "../dormancy";
 import { type HostedRoutine, hostedRoutineRefusal, hostedOwnerRefusal, hostedHomeStamp, hostedWallCadence } from "../assistant/routines";
 import type { Doc, Id } from "../_generated/dataModel";
-import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal } from "@codecast/shared/contracts";
+import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal, normalizeRepository, DEPLOY_LIVE_EVENT, DEPLOY_FAILED_EVENT, MAIN_RED_EVENT, MAIN_GREEN_EVENT } from "@codecast/shared/contracts";
 import type { EventFilter } from "./eventFilterValidator";
 import { canAccessProject } from "./access";
-import { makePermanent } from "./accessKeys";
+import { makePermanent, parseWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
 import { mainSessionRefusal, mainSessionFor } from "./projectMainSession";
 import { nextShortId } from "../counters";
 import { internal } from "../_generated/api";
@@ -132,6 +132,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
   });
 
   const event_filter = await storedEventFilter(ctx, userId, args.project_path, args.event_filter);
+  await assertHearsRepository(ctx, userId, args.project_path, event_filter);
   const project = args.project_id ? await ctx.db.get(args.project_id) : null;
   if (args.project_id && !(project && (await canAccessProject(ctx as any, userId, project)))) throw new Error("Project not found");
   if (project) await requireProjectMayWatch(ctx, project, event_filter);
@@ -247,6 +248,34 @@ export async function triggerWorkspaceKey(ctx: { db: any }, task: Pick<Doc<"agen
     return (await createDataContext(ctx, { userId: task.user_id, project_path: task.project_path })).workspaceKey;
   } catch {
     return null;
+  }
+}
+
+/** The events of a repository's deploy targets, which carry the targets' workspace. */
+const TARGET_EVENTS = new Set<string>([DEPLOY_LIVE_EVENT, DEPLOY_FAILED_EVENT, MAIN_RED_EVENT, MAIN_GREEN_EVENT]);
+
+/**
+ * Refuses a trigger that names a repository whose deploys belong to another
+ * workspace than its runs land in: the event would skip it every time without
+ * a word (ct-121093). Only a workspace the owner can read is named, and a
+ * repository with no known target is let through, since nothing says where its
+ * deploys will be recorded. Create and edit both run it.
+ */
+export async function assertHearsRepository(ctx: TaskCtx, userId: Id<"users">, project_path: string | undefined, filter: EventFilter | undefined): Promise<void> {
+  if (!filter?.repository || !TARGET_EVENTS.has(filter.event_type)) return;
+  const repository = normalizeRepository(filter.repository);
+  const targets = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50)).filter((t: Doc<"deploy_targets">) => !t.retired_at);
+  const workspaces = [...new Set<string>(targets.map((t: Doc<"deploy_targets">) => t.workspace))];
+  if (!workspaces.length || workspaces.includes((await triggerWorkspaceKey(ctx, { user_id: userId, project_path })) ?? "")) return;
+  for (const workspace of workspaces) {
+    if (!(await workspaceGrantsAccess(ctx, userId, workspace))) continue;
+    const key = parseWorkspaceKey(workspace);
+    const team = key?.type === "team" ? (await ctx.db.get(key.teamId))?.name || "the team" : null;
+    const owner = team ?? "your personal workspace";
+    const fix = team
+      ? `Arm it from a folder shared with ${team} (cast teams mappings lists them). Sharing this folder also works, but shows its sessions to the team, so that is its owner's choice`
+      : "Arm it from a folder shared with no team";
+    throw new Error(`This trigger would never fire: ${filter.event_type} for ${repository} goes to ${owner}, and ${project_path ? `${project_path} is` : "a trigger with no folder is"} not in it. ${fix}`);
   }
 }
 

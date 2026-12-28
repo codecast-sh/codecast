@@ -725,6 +725,11 @@ cancelled the macOS job after 16 minutes, and the commit was held.
 
 A deploy that goes live fires `deploy_live`, one that fails `deploy_failed`
 (trigger events, `source` the target), whoever sent it.
+They wake only a trigger whose folder is in the deploy's workspace
+(`triggerWorkspaceKey`). One that names a repository whose targets belong to
+another workspace could never fire, so arming it, or moving it to such a folder,
+is refused with the way to fix it (`assertHearsRepository`; `main_red` and
+`main_green` too).
 
 ## DP14. Backfill
 
