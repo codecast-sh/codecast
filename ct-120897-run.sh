@@ -8,7 +8,11 @@ AFTER=e82e1e1e0941b2bfbac68cc4f763fa821aafc9c8
 END_UTC=2355
 MAX_LOAD=14
 MAX_5H=80
-ACCOUNT=pool-claude-2
+ACCOUNT=pool-claude-2      # a saved account, used by name: the machine's active account is neither read nor changed
+MIN_START_MB=48000         # free disk to start
+MIN_FREE_MB=45000          # free disk below which it stops
+MAX_OWN_MB=2500            # the most it may write
+ONLY_MADE=${ONLY_MADE:-0}  # 1: the eleven made-up cases alone, no text from a real session
 TREE=$HOME/src/codecast/.codecast/worktrees/change-ct-118702
 HOME_BRANCH=codecast/ship-117092-devices
 SHARED=$HOME/.local/share/codecast/evals
@@ -22,30 +26,33 @@ say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$LOG"; }
 die() { say "STOPPED: $*"; exit 1; }
 originals() { for c in $OLD; do for f in "$SHARED/freezes/${c%%:*}.json" "$SHARED/snapshots/review-note/${c##*:}.json"; do stat -c '%n %s %y %i' "$f" || echo "missing $f"; done; done; }
 same() { originals | cmp -s - "$OWN/originals.before"; }
-# The five-hour window's percent. An account that has not opened one lists none and counts as 0; a reading that is
-# missing or older than 30 minutes counts as 100, so not knowing stops the run.
-used() { cast usage --json 2>/dev/null | python3 -c '
+# The five-hour window's percent of $ACCOUNT. An account that has not opened one lists none and counts as 0; a row that
+# is missing or older than 30 minutes counts as 100, so not knowing stops the run.
+used() { cast usage --all --json 2>/dev/null | python3 -c '
 import json,sys,time
 try:
-    a=json.load(sys.stdin)["active"]
+    a=[x for x in json.load(sys.stdin) if x["name"]==sys.argv[1]][0]
     if time.time()*1000-a["fetched_at"]>30*60000 or not a["windows"]: raise ValueError
     print(int(max([x["percent"] for x in a["windows"] if "5h" in x["label"]] or [0])))
-except Exception: print(100)'; }
-active() { cast usage --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["active"]["name"])' 2>/dev/null; }
+except Exception: print(100)' "$ACCOUNT"; }
+free_mb() { df -Pm /var/tmp | awk 'NR==2 {print $4}'; }
+own_mb() { du -sm "$OWN" | cut -f1; }
 over() { # why the run must stop now, or nothing
   local now load u
   now=$(date -u +%H%M); [ "$now" -ge "$END_UTC" ] || [ "$now" -lt 2200 ] && { echo "outside 22:00 to 23:55 UTC"; return; }
   same || { echo "an original case changed"; return; }
   grep -qiE "usage limit|limit reached|hit your .*limit" "$OWN"/check-*.log 2>/dev/null && { echo "a usage limit was hit"; return; }
   load=$(cut -d. -f1 /proc/loadavg); [ "$load" -ge "$MAX_LOAD" ] && { echo "load is $load"; return; }
-  [ "$(active)" = "$ACCOUNT" ] || { echo "the active account is not $ACCOUNT"; return; }
-  u=$(used); [ "$u" -ge "$MAX_5H" ] && echo "the five-hour window is at $u percent or unreadable"
+  [ "$(free_mb)" -ge "$MIN_FREE_MB" ] || { echo "free disk is $(free_mb) MiB"; return; }
+  [ "$(own_mb)" -lt "$MAX_OWN_MB" ] || { echo "it has written $(own_mb) MiB"; return; }
+  u=$(used); [ "$u" -ge "$MAX_5H" ] && echo "the five-hour window of $ACCOUNT is at $u percent or unreadable"
 }
 watch_run() { while sleep 30; do why=$(over); [ -n "$why" ] && { say "stop: $why"; echo "$why" > "$STOP"; return; }; done; }
 
 [ "$(hostname)" != MacBook-Pro-182 ] || { echo "never on the Main Mac"; exit 1; }
 umask 077; mkdir -p "$OWN/freezes" "$OWN/snapshots/review-note"; chmod 700 "$OWN"
 rm -f "$STOP"; for f in "$OWN"/check-*.log; do [ -e "$f" ] && mv "$f" "$f.$(date +%s).old"; done
+[ "$(free_mb)" -ge "$MIN_START_MB" ] || die "free disk is $(free_mb) MiB, it needs $MIN_START_MB to start"
 [ -e "$OWN/originals.before" ] || originals > "$OWN/originals.before"
 grep -q '^missing' "$OWN/originals.before" && die "an original case is missing"
 why=$(over); [ -z "$why" ] || die "$why"
@@ -56,26 +63,30 @@ WATCH=; back() { [ -n "$WATCH" ] && kill "$WATCH" 2>/dev/null; cd "$TREE" && git
 trap back EXIT; trap 'exit 1' INT TERM
 git fetch -q origin codecast/review-cleanups codecast/review-cleanups-before || die "fetch failed"
 
-for c in $OLD; do
+[ "$ONLY_MADE" = 1 ] || for c in $OLD; do
   ln -sfn "$SHARED/freezes/${c%%:*}.json" "$OWN/freezes/${c%%:*}.json"
   ln -sfn "$SHARED/snapshots/review-note/${c##*:}.json" "$OWN/snapshots/review-note/${c##*:}.json"
 done
-export CODECAST_EVALS_HOME="$OWN" CODECAST_EVALS_ANTHROPIC_KEY=none
-unset EVALS_HOME CODECAST_EVALS_ACCOUNT
+export CODECAST_EVALS_HOME="$OWN" CODECAST_EVALS_ANTHROPIC_KEY=none CODECAST_EVALS_ACCOUNT="$ACCOUNT"
+unset EVALS_HOME
 
 # The real reviews of ct-120859, frozen once, from the old prompt's tree.
 git switch -q --detach "$BEFORE" || die "cannot switch to the old prompt"
-for r in $REAL; do
+[ "$ONLY_MADE" = 1 ] || for r in $REAL; do
   grep -q "^$r " "$OWN/real.txt" 2>/dev/null && continue
   id=$(./evals freeze create "review-note@$r" --name "review-note ci marks ${r##*:}" --json 2>>"$LOG" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("freeze",d)["id"])') || die "could not freeze $r"
   echo "$r $id" >> "$OWN/real.txt"
 done
-[ "$(wc -l < "$OWN/real.txt")" -eq 4 ] || die "not all four real reviews are frozen"
+[ "$ONLY_MADE" = 1 ] || [ "$(wc -l < "$OWN/real.txt")" -eq 4 ] || die "not all four real reviews are frozen"
 same || die "an original case changed while freezing"
 MADE=$(grep -l '"surface": "review-note"' packages/evals/freezes/*.json | xargs -n1 basename | sed 's/\.json$//')
 [ "$(echo "$MADE" | wc -l)" -eq 11 ] || die "expected eleven made-up cases"
+if [ "$ONLY_MADE" = 1 ]; then NEW=$MADE; GUARDS=; FIRST=$(echo "$MADE" | head -1)
+else
 NEW="c7cc16c4-3778-4a0c-9fb0-971926c9bfb4 $MADE $(cut -d' ' -f2 "$OWN/real.txt")"
 GUARDS=$(for c in $OLD; do echo "${c%%:*}"; done | grep -v '^c7cc16c4')
+FIRST=4d666bbf-69e5-4cc7-ab0d-b0a4767836a5
+fi
 
 check() { # check <name> <commit> <reps> <batch> <against or -> <ids...>
   local name=$1 commit=$2 reps=$3 batch=$4 against=$5 code left; shift 5
@@ -92,9 +103,10 @@ check() { # check <name> <commit> <reps> <batch> <against or -> <ids...>
   [ "$code" -ne 3 ] || die "$name stopped before its end"
 }
 watch_run & WATCH=$!
-[ -e "$OWN/smoke.ok" ] || { check smoke "$BEFORE" 1 ct-120897-smoke - 4d666bbf-69e5-4cc7-ab0d-b0a4767836a5; [ -n "$(ls -A "$OWN/runs" 2>/dev/null)" ] && ! grep -qiE "crash|refused" "$OWN/check-smoke.log" || die "the first case did not run cleanly"; touch "$OWN/smoke.ok"; }
+[ -e "$OWN/smoke.ok" ] || { check smoke "$BEFORE" 1 ct-120897-smoke - "$FIRST"; [ -n "$(ls -A "$OWN/runs" 2>/dev/null)" ] && ! grep -qiE "crash|refused" "$OWN/check-smoke.log" || die "the first case did not run cleanly"; touch "$OWN/smoke.ok"; }
 check new-before "$BEFORE" 5 ct-120897-before - $NEW
 check new-after "$AFTER" 5 ct-120897-after ct-120897-before $NEW
+[ -z "$GUARDS" ] && { say "ALL DONE, made-up cases only"; exit 0; }
 check guards-before "$BEFORE" 5 ct-120897-before - $GUARDS
 check guards-after "$AFTER" 5 ct-120897-after ct-120897-before $GUARDS
 say "ALL DONE"
