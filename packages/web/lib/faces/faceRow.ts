@@ -60,6 +60,7 @@ import { callTargets, ringOutCard } from "./faceCardParts";
 import { selfMemberOf } from "./selfMember";
 import { subscribeCoarseTick } from "../../hooks/useCoarseNow";
 import { subscribeWindowRole } from "../desktop";
+import { seatsIn, withoutAnsweredRings } from "./answeredRings";
 import { machineMayHoldSeat, mySeatedRoom, seatedRoomOf, seatIsHere, withoutLeftRoom } from "./ownSeat";
 import {
   idOf,
@@ -295,26 +296,6 @@ const ENGAGED: ReadonlySet<FaceState> = new Set([
 ]);
 
 const EMPTY_ROW: FaceRow = { entries: [], links: [], card: { kind: "none" }, me: null, room: null };
-
-/** Every seat the model knows in a room: the occupancy feed, and the live
- *  rooms list for rooms the occupancy subscription has not opened. */
-function seatsIn(input: FaceRowInput, roomKey: string | null): FaceSeat[] {
-  if (!roomKey) return [];
-  const seated = input.occupancy[roomKey];
-  if (seated && seated.length > 0) return seated;
-  return input.liveRooms.find((r) => r.room_key === roomKey)?.members ?? [];
-}
-
-/** A ring into the call the viewer is already in is answered: being seated
- *  is the answer, whichever path seated them, and the server settles the
- *  invite on the seat (calls.answerRingsInto). Until its push lands the ring
- *  reads answered here, so the live card is never covered by "X is calling".
- *  A burst the viewer is only listening to is not that call: a ring into it
- *  still asks whether to make it one. */
-function withoutAnsweredRings(input: FaceRowInput, room: string | null, mode: string | null): FaceRowInput {
-  if (!room || mode !== "call" || !input.rings.incoming.some((r) => r.room_key === room)) return input;
-  return { ...input, rings: { ...input.rings, incoming: input.rings.incoming.filter((r) => r.room_key !== room) } };
-}
 
 /**
  * THE ROOM THE VIEWER IS ENGAGED IN. The walkie's live room is canonical: it
