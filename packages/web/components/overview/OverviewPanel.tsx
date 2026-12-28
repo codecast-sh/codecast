@@ -11,6 +11,7 @@ import { SessionStatusLabel } from "../inbox/SessionStatusMark";
 
 type Who = Parameters<typeof askerLabel>[1];
 type Jump = (messageId: string, at: number) => void;
+type Links = { conversationId: string; onJump: Jump };
 
 /**
  * The overview's body: where the session stands, large, then what it is
@@ -19,7 +20,7 @@ type Jump = (messageId: string, at: number) => void;
  * an overview is written, `first` holds the session's pinned line and what
  * people asked, with nothing said about what came of it.
  */
-export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, waiting }: { view: OverviewView; first: FirstLook & { line: string }; coveredAt?: number; updating: boolean; who: Who; onJump: Jump; waiting?: ReactNode }) {
+export function OverviewPanel({ conversationId, view, first, coveredAt, updating, who, onJump, waiting }: { conversationId: string; view: OverviewView; first: FirstLook & { line: string }; coveredAt?: number; updating: boolean; who: Who; onJump: Jump; waiting?: ReactNode }) {
   const t = useT();
   const locale = useLocale();
   const now = useCoarseNow(60_000);
@@ -85,7 +86,7 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
           {view.steps.map((s, i) => (
             <Fragment key={`${s.asked.message_id}:${s.ask}`}>
               {view.gap?.before === i && gap}
-              <Step step={s} time={stepTime(s.asked.at, locale, now)} who={who} onJump={onJump} />
+              <Step step={s} time={stepTime(s.asked.at, locale, now)} who={who} conversationId={conversationId} onJump={onJump} />
             </Fragment>
           ))}
           {view.gap?.before === view.steps.length && gap}
@@ -104,7 +105,7 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
         <section className="cc-overview-part">
           <h3>{t("Still to do")}</h3>
           <ul className="cc-overview-left">
-            {view.left.map((l) => <li key={l.text}><Sentence line={l} onJump={onJump} /></li>)}
+            {view.left.map((l) => <li key={l.text}><Sentence line={l} conversationId={conversationId} onJump={onJump} /></li>)}
           </ul>
         </section>
       )}
@@ -112,9 +113,21 @@ export function OverviewPanel({ view, first, coveredAt, updating, who, onJump, w
   );
 }
 
-/** One sentence of the overview. A link and not a button, so a story wraps as one passage. */
-function Sentence({ line, onJump }: { line: NarrativeLine; onJump: Jump }) {
-  return <a href={`#msg-${line.message_id}`} className="cc-overview-line" onClick={(e) => { e.preventDefault(); onJump(line.message_id, line.at); }}>{line.text}</a>;
+/** One sentence of the overview. A link and not a button, so a story wraps as one passage, and a click with a modifier opens the message in a tab of its own. */
+function Sentence({ line, conversationId, onJump }: { line: NarrativeLine } & Links) {
+  return (
+    <a
+      href={`/conversation/${conversationId}#msg-${line.message_id}`}
+      className="cc-overview-line"
+      onClick={(e) => {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        onJump(line.message_id, line.at);
+      }}
+    >
+      {line.text}
+    </a>
+  );
 }
 
 /** When a line was asked, after who asked it when that was not the reader. */
@@ -123,7 +136,7 @@ function askedBy(t: ReturnType<typeof useT>, name: string | undefined, asker: Re
   return from ? `${from}, ${time}` : time;
 }
 
-function Step({ step, time, who, onJump }: { step: OverviewView["steps"][number]; time: string; who: Who; onJump: Jump }) {
+function Step({ step, time, who, conversationId, onJump }: { step: OverviewView["steps"][number]; time: string; who: Who } & Links) {
   const t = useT();
   const end = step.end === "done" ? t("Done") : step.end === "replaced" ? t("Replaced") : t("Not finished");
   return (
@@ -133,9 +146,9 @@ function Step({ step, time, who, onJump }: { step: OverviewView["steps"][number]
         <span className="cc-overview-when">{askedBy(t, undefined, askerLabel(step.asked, who), time)}</span>
         {step.ask}
       </button>
-      {step.story.length > 0 && <p className="cc-overview-story">{step.story.map((l, i) => <Fragment key={i}>{i > 0 && " "}<Sentence line={l} onJump={onJump} /></Fragment>)}</p>}
+      {step.story.length > 0 && <p className="cc-overview-story">{step.story.map((l, i) => <Fragment key={i}>{i > 0 && " "}<Sentence line={l} conversationId={conversationId} onJump={onJump} /></Fragment>)}</p>}
       {step.image && (
-        <button type="button" className="cc-overview-image" onClick={() => onJump(step.shown.message_id, step.shown.at)} aria-label={t("Open the picture's message")}>
+        <button type="button" className="cc-overview-image" onClick={() => { const at = step.pictured ?? step.shown; onJump(at.message_id, at.at); }} aria-label={t("Open the picture's message")}>
           <img src={step.image} alt="" loading="lazy" />
         </button>
       )}

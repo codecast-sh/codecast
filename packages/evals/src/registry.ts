@@ -22,6 +22,7 @@ import { meta as orgReview } from './surfaces/orgReview/meta';
 import { meta as reviewNote } from './surfaces/reviewNote/meta';
 import { meta as roleWake } from './surfaces/roleWake/meta';
 import { meta as route } from './surfaces/route/meta';
+import { meta as sessionNarrative } from './surfaces/sessionNarrative/meta';
 import { meta as settle } from './surfaces/settle/meta';
 import { meta as suggest } from './surfaces/suggest/meta';
 import { meta as title } from './surfaces/title/meta';
@@ -29,7 +30,7 @@ import { meta as title } from './surfaces/title/meta';
 // Every surface's meta, statically: light, so `stale` and `status` answer
 // without loading a single implementation. Implementations load on demand.
 
-const PHASE1: SurfaceMeta[] = [settle, title, insight, callSummary, ask, handoff, suggest, changesStory, changesEdition, route, ground, automaticReview, cardWrite, orgReview, roleWake, anchorBrief, expectations, guidance, limits, decide, reviewNote, intentRead, closeAdvice, messageGist];
+const PHASE1: SurfaceMeta[] = [settle, title, insight, callSummary, ask, handoff, suggest, changesStory, changesEdition, route, ground, automaticReview, cardWrite, orgReview, roleWake, anchorBrief, expectations, guidance, limits, decide, reviewNote, intentRead, closeAdvice, messageGist, sessionNarrative];
 
 /** The test surface joins only when a test asks for it. */
 export const testMode = (): boolean => process.env.CODECAST_EVALS_TEST === '1';
