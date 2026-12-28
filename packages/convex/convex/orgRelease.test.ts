@@ -13,7 +13,7 @@ import { hashToken } from "./apiTokens";
 import { performCreateRole, performProvisionRole, performResetOrg, performRetireRole } from "./orgRoles";
 import { applyRetire } from "./orgInit";
 import { HANDOFF_DEADLINE_MS } from "./orgHandoff";
-import { performUndo, planUndo } from "./orgChanges";
+import { performUndo, planUndo, undoPagesCore } from "./orgChanges";
 import { performReparentSession } from "./sessionOwnership";
 import { RELEASE_PAGE, RELEASE_STALLED_MS } from "./orgRelease";
 
@@ -359,21 +359,41 @@ describe("an undo or redo that cannot put every session back", () => {
     expect(await s.filed(s.role)).toBe(60);
   });
 
-  test("an undo after the redo stops the redo's own pages", async () => {
-    const s = await seed(60);
-    await s.retireNow();
-    await s.settle();
-    const batch = await s.batchOf();
-    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
-    await s.settle();
-    const { batch: redo }: any = await s.t.run((ctx) => performUndo({ db: ctx.db, scheduler: { runAfter: async () => {} } } as any, s.me, { batch }, true));
-    await s.t.mutation(api.orgChanges.undo, { batch, api_token: s.api_token });
-    await s.t.mutation(api.orgChanges.undoPages, { batch: redo });
-    await s.settle();
-    expect(await s.failures()).toEqual([]);
-    expect((await s.row(s.role)).status).toBe("active");
-    expect(await s.filed(s.role)).toBe(60);
-  });
+  // Undo and redo pressed at any moment, with pages of the last one still to run.
+  for (const heir of [true, false]) {
+    for (const ran of [0, 2]) {
+      test(`an undo after ${ran} of the redo's pages stops the rest, and it can be redone, ${heir ? "with" : "without"} an heir`, async () => {
+        const s = await seed(60);
+        if (!heir) await s.t.run((ctx) => ctx.db.patch(s.head, { status: "retired" } as any));
+        await s.retireNow();
+        await s.settle();
+        const batch = await s.batchOf();
+        const go = async (verb: "undo" | "redo") => {
+          const out: any = await s.t.mutation(api.orgChanges[verb], { batch, api_token: s.api_token });
+          await s.settle();
+          expect(await s.failures()).toEqual([]);
+          expect(await s.keptIn(out.batch)).toBe(0);
+          expect((await s.row(s.role)).status).toBe(verb === "undo" ? "active" : "retired");
+          expect(await s.filed(s.role)).toBe(verb === "undo" ? 60 : 0);
+        };
+        await go("undo");
+        const cut = { runAfter: async () => {} };
+        const { batch: redo }: any = await s.t.run((ctx) => performUndo({ db: ctx.db, scheduler: cut } as any, s.me, { batch }, true));
+        for (let i = 0; i < ran; i++) await s.t.run((ctx) => undoPagesCore({ db: ctx.db, scheduler: cut } as any, redo));
+        expect(await s.filed(s.role)).toBe(50 - ran * RELEASE_PAGE);
+        await go("undo");
+        expect((await s.row(redo)).undoing).toBeUndefined();
+        const preview = await s.t.run(async (ctx) => (await planUndo(ctx as any, s.me, batch)).preview);
+        expect(preview.refused).toBeUndefined();
+        expect(new Set(preview.will_change.flatMap((r: any) => (r.effects.sessions_released ?? []).map((c: any) => c.conversation_id))).size).toBe(60);
+        for (const verb of ["redo", "undo", "redo", "undo"] as const) await go(verb);
+        // The redo that was cut off stays off, whatever ran since.
+        await s.t.mutation(api.orgChanges.undoPages, { batch: redo });
+        expect(await s.filed(s.role)).toBe(60);
+        expect(await s.keptIn(redo)).toBe(0);
+      });
+    }
+  }
 });
 
 describe("what a retire reports", () => {
