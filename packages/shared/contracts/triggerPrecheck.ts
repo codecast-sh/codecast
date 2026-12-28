@@ -17,6 +17,9 @@ export const TRIGGER_PRECHECK_TIMEOUT_MS = 60_000;
 /** Combined stdout+stderr kept on a skip row — enough to see why, not a log. */
 export const TRIGGER_PRECHECK_OUTPUT_CHARS = 2_000;
 
+/** How much of its last printed line the skip reason quotes: one line on a row. */
+export const TRIGGER_PRECHECK_REASON_CHARS = 200;
+
 /**
  * How a precheck's run is read.
  *   exit     exit 0 runs, anything else skips (the default, stored as absent).
@@ -142,7 +145,9 @@ export function describeTriggerPrecheckFailure(result: TriggerPrecheckResult): s
     return `precheck timed out after ${Math.round(result.durationMs / 1000)}s`;
   }
   if (result.error) return `precheck could not run: ${result.error}`;
-  return `precheck exited ${result.exitCode ?? "with no status"}`;
+  // What it said last tells a command that broke from one that answered "not yet".
+  const said = (result.output ?? "").trim().split("\n").pop()!.trim().slice(0, TRIGGER_PRECHECK_REASON_CHARS);
+  return `precheck exited ${result.exitCode ?? "with no status"}${said ? `: ${said}` : ""}`;
 }
 
 /** Why a trigger is firing right now. Three of the four come from its own

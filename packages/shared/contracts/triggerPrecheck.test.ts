@@ -80,6 +80,11 @@ describe("precheck outcome", () => {
 
   test("the reason names what went wrong", () => {
     expect(describeTriggerPrecheckFailure({ ...base, exitCode: 3 })).toBe("precheck exited 3");
+    // tr-39404 skipped for hours on a command that could not run, and read like a plain "not yet".
+    expect(describeTriggerPrecheckFailure({ ...base, exitCode: 1, output: "checking\nNo session detected.\n" })).toBe(
+      "precheck exited 1: No session detected."
+    );
+    expect(describeTriggerPrecheckFailure({ ...base, exitCode: 1, output: "x".repeat(5000) }).length).toBeLessThan(250);
     expect(describeTriggerPrecheckFailure({ ...base, timedOut: true, durationMs: 60_000 })).toBe(
       "precheck timed out after 60s"
     );

@@ -362,6 +362,17 @@ describe("cast decide answer from a plain shell on the wire", () => {
     expect("session_id" in answer!.body).toBe(false);
     expect(answer!.body.answer_index).toBe(0);
   });
+
+  // tr-39404 and tr-44799 gate on this read; a precheck runs under the daemon, where no session is detected.
+  it("shows a decision with no session", async () => {
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, deps);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    expect(calls).toEqual([{ path: "/cli/decide/show", body: { decision_id: "sd-1" } }]);
+  });
 });
 
 describe("cast decide show names its task's status now", () => {

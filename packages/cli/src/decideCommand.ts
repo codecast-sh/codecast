@@ -759,7 +759,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       const sessionId: string | null = options.session || deps.detectCurrentSessionId();
       // A person hands a decision on from a plain shell too: pass --to and escalate need no session.
       const handoff = question === "escalate" || question === "comment" || (question === "pass" && (options.to as string[]).length > 0);
-      if (!sessionId && question !== "answer" && !handoff) fail("No session detected. Run inside a codecast session or pass --session <id>.");
+      // show only reads: a trigger's precheck runs it under the daemon, outside any session.
+      if (!sessionId && question !== "answer" && question !== "show" && !handoff) fail("No session detected. Run inside a codecast session or pass --session <id>.");
 
       const sub = question && DECIDE_SUBCOMMANDS.has(question) ? question : null;
       const spec: DecideSpec | null = options.spec ? parseDecideSpec(bodyFromArg(options.spec, "--spec")) : null;
