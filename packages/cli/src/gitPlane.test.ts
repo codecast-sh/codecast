@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   isRendezvousUrl,
+  originRepositoryOf,
   repoRootFor,
   resetGitPlaneState,
   sweepGitPlane,
@@ -42,6 +43,78 @@ beforeEach(() => {
 });
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// What the level sweep asks every minute about every checkout. Blocking on it froze a busy Mac for minutes an hour (ct-120134).
+describe("originRepositoryOf", () => {
+  const realPath = process.env.PATH;
+  let calls: string;
+  /** From here on `git` notes its arguments and runs `before` first. */
+  function gitRuns(before: string): void {
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    const real = Bun.which("git", { PATH: realPath })!;
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\necho "$*" >> "${calls}"\n${before}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${realPath}`;
+  }
+  const runs = () => (fs.existsSync(calls) ? fs.readFileSync(calls, "utf-8").trim().split("\n") : []);
+  /** A config written within one tick of the last would show the same mtime. */
+  const touchConfig = (repo: string) => fs.utimesSync(path.join(repo, ".git", "config"), new Date(), new Date(Date.now() + 5_000));
+  beforeEach(() => { calls = path.join(dir, "calls"); });
+  afterEach(() => { process.env.PATH = realPath; });
+
+  test("the event loop goes on while git is slow, and later asks run no git, for the repository's worktrees neither", async () => {
+    const repo = makeRepo("app");
+    git(repo, "remote", "add", "origin", "git@github.com:Acme/App.git");
+    git(repo, "worktree", "add", "-q", path.join(dir, "wt"));
+    gitRuns("sleep 0.4");
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 20);
+    expect(await originRepositoryOf(repo)).toBe("acme/app");
+    clearInterval(timer);
+    expect(ticks).toBeGreaterThan(10);
+    expect(await originRepositoryOf(path.join(dir, "wt"))).toBe("acme/app");
+    expect(runs().filter((r) => r.includes("get-url"))).toHaveLength(1);
+    const before = runs().length;
+    for (const root of [repo, path.join(dir, "wt")]) expect(await originRepositoryOf(root)).toBe("acme/app");
+    expect(runs()).toHaveLength(before);
+  });
+
+  test("a changed, removed or added origin is seen at the next ask", async () => {
+    const repo = makeRepo("app");
+    expect(await originRepositoryOf(repo)).toBeNull();
+    git(repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    expect(await originRepositoryOf(repo)).toBe("acme/app");
+    git(repo, "remote", "set-url", "origin", "https://github.com/acme/moved.git");
+    touchConfig(repo);
+    expect(await originRepositoryOf(repo)).toBe("acme/moved");
+    git(repo, "remote", "remove", "origin");
+    fs.utimesSync(path.join(repo, ".git", "config"), new Date(), new Date(Date.now() + 9_000));
+    expect(await originRepositoryOf(repo)).toBeNull();
+  });
+
+  test("a read that takes too long or fails keeps the last name, holds nobody up, and is tried again", async () => {
+    const repo = makeRepo("app");
+    git(repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    expect(await originRepositoryOf(repo)).toBe("acme/app");
+    git(repo, "remote", "set-url", "origin", "https://github.com/acme/moved.git");
+    touchConfig(repo);
+    gitRuns("exit 128");
+    expect(await originRepositoryOf(repo)).toBe("acme/app");
+    gitRuns("sleep 1");
+    const at = Date.now();
+    expect(await originRepositoryOf(repo, 100)).toBe("acme/app");
+    expect(await originRepositoryOf(repo, 100)).toBe("acme/app"); // waits on the same read, and starts no second
+    expect(Date.now() - at).toBeLessThan(900);
+    expect(runs()).toHaveLength(2);
+    expect(await originRepositoryOf(repo)).toBe("acme/moved");
+  });
+
+  test("the daemon's checkout report asks this, never the command line's blocking read", () => {
+    const daemon = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf-8");
+    expect(daemon).toContain("repositoryOf: originRepositoryOf");
+    expect(daemon).not.toContain("readLocalGitContext");
+  });
 });
 
 describe("isRendezvousUrl", () => {

@@ -139,7 +139,7 @@ import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot }
 import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
 import { hashPath } from "./hash.js";
-import { repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
+import { originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
@@ -22299,14 +22299,13 @@ async function reportCheckoutsAfterSweep(outcomes: import("./land/levelSweep.js"
   const token = getAuthToken();
   if (!siteUrl || !token || !outcomes.length) return;
   const { reportCheckouts } = await import("./land/checkoutReport.js");
-  const { readLocalGitContext } = await import("./prCommand.js");
   const post = async (urlPath: string, body: Record<string, unknown>) => {
     const resp = await fetch(`${siteUrl}${urlPath}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: token, ...body }) });
     const data = await resp.json().catch(() => null);
     if (!resp.ok || data?.error) throw new Error(data?.error ?? `${urlPath} answered ${resp.status}`);
     return data;
   };
-  await reportCheckouts(outcomes, { post, sendBrief, deviceId: deviceId(), repositoryOf: (root) => readLocalGitContext(root).repository ?? null, log }).catch((e) => log(`[LEVEL] checkout report: ${(e as Error)?.message ?? e}`));
+  await reportCheckouts(outcomes, { post, sendBrief, deviceId: deviceId(), repositoryOf: originRepositoryOf, log }).catch((e) => log(`[LEVEL] checkout report: ${(e as Error)?.message ?? e}`));
 }
 // Each one walks a whole checkout. Two leave the disk room for the prompt and
 // turn snapshots that other checkouts take while the sweep runs.

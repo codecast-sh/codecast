@@ -400,7 +400,7 @@ export async function tellWriters(deps: { sendBrief: SendBrief }, report: Checko
  * After a sweep: each root's level state moved on, held files settled (settleBy), and every
  * checkout whose report changed sent (checkouts.report). Roots no longer on disk are reported gone.
  */
-export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; attribute?: typeof attributeInSlices }): Promise<{ sent: number; filed: number }> {
+export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null | Promise<string | null>; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; attribute?: typeof attributeInSlices }): Promise<{ sent: number; filed: number }> {
   const now = deps.now ?? Date.now();
   let left = deps.budgetMs ?? REPORT_BUDGET_MS;
   const spend = (a: Attribution | null) => { left = Math.max(0, left - (a?.tookMs ?? 0)); return a; };
@@ -414,7 +414,7 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
   // otherwise spend each pass's budget ahead of the rest.
   const groupedAt = (o: LevelSweepOutcome) => state.roots[o.root]?.grouped?.at ?? 0;
   for (const o of [...defaultFolders(outcomes)].sort((a, b) => groupedAt(a) - groupedAt(b))) {
-    const repository = deps.repositoryOf(o.root);
+    const repository = await deps.repositoryOf(o.root);
     if (!repository) continue;
     await yieldToLoop();
     const prev = state.roots[o.root] ?? {};
