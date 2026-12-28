@@ -187,6 +187,7 @@ describe("no look at main works (ct-119290)", () => {
     const calls = { started: 0 };
     globalThis.fetch = (async (url: unknown, init?: any) => {
       if (String(url).startsWith("https://api.github.com/")) {
+        await new Promise((r) => setTimeout(r, 100));
         if (gh.down) return new Response("unavailable", { status: 503 });
         if (init?.headers?.["If-None-Match"]) return new Response(null, { status: 304 });
         return String(url).endsWith("/commits/main") ? new Response(sha("1")) : Response.json([{ sha: sha("1"), parents: [] }]);
@@ -246,7 +247,7 @@ describe("no look at main works (ct-119290)", () => {
   test("a tick that stopped, or never recorded a look, alerts too and says so", async () => {
     const w = await looking();
     await w.minute(0);
-    for (const m of [1, 4]) expect(await w.checkLooks(m)).toBeNull();
+    for (const m of [1, 4]) { expect(await w.checkLooks(m)).toBeNull(); await new Promise((r) => setTimeout(r, 300)); }
     expect(await w.checkLooks(5)).toBe("raised");
     expect((await w.told())[0]![1]).toContain("No look is being recorded at all");
 
@@ -301,6 +302,7 @@ describe("no look at main works (ct-119290)", () => {
     } finally {
       record._handler = real;
     }
+    await new Promise((r) => setTimeout(r, 400));
     expect(w.calls.started).toBe(1);
     expect(await w.look()).toBeFalsy();
   });
