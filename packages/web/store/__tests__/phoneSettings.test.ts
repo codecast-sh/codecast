@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import type { MyPhone } from "../phoneSettingsSlice";
-import { liveAgentBlock, makeAgentPrivate, phoneScreen } from "../../lib/phoneSettings";
+import { liveAgentBlock, makeAgentPrivate, pairingText, phoneScreen, smsLink } from "../../lib/phoneSettings";
 
 // Settings › Phone in the store (myPhone, localFirst): a pairing press shows
 // the number as pairing in the same tick and hands the server's code back to
@@ -34,6 +34,14 @@ describe("Settings › Phone", () => {
     }, { owner });
   });
   afterEach(() => st()._clearDispatch(owner));
+
+  it("returns a token to the caller without storing it or sending a number", async () => {
+    const pairing = { pairing_id: "fixture-id", token: "CC7-ABCD-EFGH-JKMN", expires_at: Date.now() + 900_000, line: LINE };
+    answer = () => pairing;
+    expect(await st().startPhoneTokenPairing()).toEqual(pairing);
+    expect(calls).toEqual([{ action: "startPhoneTokenPairing", args: [] }]);
+    expect(st().myPhone).toEqual(base());
+  });
 
   it("pairing shows the typed number as pairing at once, resolves with the code, and the feed flips it to paired", async () => {
     answer = (a) => (a === "startPhonePairing" ? { code: "123456", expires_at: Date.now() + 900_000, line: LINE } : null);
@@ -90,4 +98,13 @@ describe("Settings › Phone", () => {
     expect(liveAgentBlock(base({ agent_block: "co_owned" }), { is_private: true, team_visibility: "private" })).toBe("co_owned");
     expect(liveAgentBlock(base({ agent_block: "no_anchor", agent_id: null }), null)).toBe("no_anchor");
   });
+});
+
+it("prefills the same message on iPhone, Android and a desktop QR", () => {
+  const body = pairingText("CC7-ABCD-EFGH-JKMN");
+  const encoded = "Pair%20my%20phone%20with%20codecast%3A%20CC7-ABCD-EFGH-JKMN";
+  expect(smsLink(LINE, body, "ios")).toBe(`sms:${LINE}&body=${encoded}`);
+  expect(smsLink(LINE, body, "android")).toBe(`sms:${LINE}?body=${encoded}`);
+  expect(smsLink(LINE, body, "qr")).toBe(`sms:${LINE}?&body=${encoded}`);
+  expect(smsLink(LINE, "A+B & C?", "android")).toEndWith("A%2BB%20%26%20C%3F");
 });

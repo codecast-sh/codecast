@@ -88,3 +88,21 @@ export function spacedCode(code: string): string {
 
 /** A pairing number as typed is acceptable when it normalizes to E.164. */
 export { normalizeHandle } from "@codecast/convex/convex/lib/phoneHandle";
+
+export function pairingText(token: string): string {
+  return `Pair my phone with codecast: ${token}`;
+}
+
+/** iOS looks for &body, Android reads a query parameter. A QR can be
+ * scanned by either, so include both delimiters with an empty first field. */
+export function smsLink(line: string, body: string, platform: "ios" | "android" | "qr"): string {
+  const separator = platform === "ios" ? "&" : platform === "android" ? "?" : "?&";
+  return `sms:${line}${separator}body=${encodeURIComponent(body)}`;
+}
+
+export function phoneDeliveryLabel(phone: MyPhone | null | undefined): string {
+  if (!phone) return "…";
+  if (!phone.line) return "Unavailable";
+  if (!phone.verified) return "Not paired";
+  return phone.opted_out ? "Texts off" : "Paired";
+}
