@@ -166,3 +166,5 @@ export * from "./resourceOffloadPolicy";
 export * from "./testArtifacts";
 // Codecast for outside agents (MCP): the address, the read tools, what a connection can do.
 export * from "./speakerTurns";
+// What a held message says to a person, and the press that clears it.
+export * from "./deliveryHoldWords";

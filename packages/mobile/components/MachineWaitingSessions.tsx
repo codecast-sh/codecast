@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { machineWaitDetail, machineWaitStatusLabel, type MachineWaitReason } from '@codecast/web/lib/machineWait';
+import { machineWaitCause, machineWaitDetail, rowBlock, type MachineWaitReason } from '@codecast/web/lib/machineWait';
 import { compactAge } from '@codecast/web/lib/threadState';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
 import type { MachineWait } from '@codecast/shared/contracts';
@@ -18,13 +18,17 @@ export function MachineWaitingSessions({ wait, now, reason = 'unreachable' }: { 
   const Theme = useTheme();
   const router = useRouter();
   const [all, setAll] = useState(false);
+  const cause = machineWaitCause(wait.rows, reason);
   return (
     <RNView style={styles.box}>
-      <RNText style={styles.head}>{machineWaitStatusLabel(reason)}</RNText>
+      <RNText style={styles.head}>{cause.label}</RNText>
       <RNText style={styles.sub}>{machineWaitDetail(wait, now)}</RNText>
       {(all ? wait.rows : wait.rows.slice(0, SHOWN)).map(({ row, since }) => (
         <TouchableOpacity key={row._id} style={styles.row} accessibilityRole="button" activeOpacity={0.6} onPress={() => router.push(`/session/${row._id}`)}>
-          <RNText style={styles.title} numberOfLines={1}>{sessionTitle(row as never)}</RNText>
+          <RNView style={styles.titleBox}>
+            <RNText style={styles.title} numberOfLines={1}>{sessionTitle(row as never)}</RNText>
+            {!cause.shared && <RNText style={styles.age} numberOfLines={1}>{rowBlock(row, reason).label}</RNText>}
+          </RNView>
           <RNText style={styles.age}>{compactAge(now - since)}</RNText>
           <FontAwesome name="chevron-right" size={10} color={Theme.textMuted0} />
         </TouchableOpacity>
@@ -43,6 +47,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   head: { fontSize: 13, fontWeight: '600', color: Theme.orange, paddingHorizontal: Spacing.md },
   sub: { fontSize: 13, color: Theme.textMuted, paddingHorizontal: Spacing.md, paddingBottom: 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingHorizontal: Spacing.md },
-  title: { flex: 1, fontSize: 14, color: Theme.text },
+  titleBox: { flex: 1, minWidth: 0 },
+  title: { fontSize: 14, color: Theme.text },
   age: { fontSize: 13, color: Theme.textMuted },
 }));
