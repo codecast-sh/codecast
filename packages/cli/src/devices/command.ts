@@ -202,7 +202,7 @@ export function registerDevicesCommand(program: Command): void {
           line(t, fmt.muted(`${owner} · ${teamName}`));
         }
       }
-      const stale = own.filter((d) => !d.online && machineOutOfService(d, own, now));
+      const stale = own.filter((d) => !d.online && !d.reserved_for?.trim() && machineOutOfService(d, own, now));
       if (stale.length) console.log(fmt.muted(`\n${stale.length} inactive (not seen in ${STALE_MACHINE_MS / 3_600_000}h): cast devices rm --stale`));
       if (view.hiddenTeam) console.log(fmt.muted(`${stale.length ? "" : "\n"}${view.hiddenTeam} team machine${view.hiddenTeam === 1 ? "" : "s"} out of service not shown: cast devices --all`));
     });
@@ -339,12 +339,12 @@ export function registerDevicesCommand(program: Command): void {
       const own = await ownDevices(b);
       const now = Date.now();
       const targets = o.stale
-        ? own.filter((d) => !d.online && machineOutOfService(d, own, now))
+        ? own.filter((d) => !d.online && !d.reserved_for?.trim() && machineOutOfService(d, own, now))
         : needles.map((n) => { const r = pickDevice(own, n, "machine of yours"); if ("error" in r) die(r.error); return r.device; });
       if (!targets.length) { console.log(o.stale ? "no inactive machines" : "name machines to remove, or pass --stale"); return; }
       const res = await b.client.mutation(b.api.devices.removeDevices, { api_token: b.token, device_ids: targets.map((d: any) => d.device_id) });
       for (const id of res.removed) console.log(`${fmt.success("removed")} ${deviceLine(own.find((d) => d.device_id === id) ?? { device_id: id })}`);
-      for (const s of res.skipped) console.log(`${fmt.warning("kept")}    ${deviceLine(own.find((d) => d.device_id === s.device_id) ?? { device_id: s.device_id })}: ${s.reason === "online" ? "online; stop its daemon (cast stop) first" : s.reason}`);
+      for (const s of res.skipped) console.log(`${fmt.warning("kept")}    ${deviceLine(own.find((d) => d.device_id === s.device_id) ?? { device_id: s.device_id })}: ${s.reason === "online" ? "online; stop its daemon (cast stop) first" : s.reason === "reserved" ? "reserved; cast devices unreserve it first" : s.reason}`);
       if (res.skipped.length) process.exitCode = 1;
     });
 
