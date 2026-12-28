@@ -90,7 +90,7 @@ describe("Review popover: send to session", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await press(button("Send to session"));
     expect(handCalls()[0].args).toMatchObject({ pull_request_id: "pr_1", resolve: true });
-    expect(toasts).toEqual([{ kind: "success", text: "2 notes sent to jx7abcd, queued until its turn ends and resolved" }]);
+    expect(toasts).toEqual([{ kind: "success", text: "2 notes sent to jx7abcd, goes in when its turn ends and resolved" }]);
   });
 
   test("a failed send stays on screen with a retry, never a clipboard fallback", async () => {

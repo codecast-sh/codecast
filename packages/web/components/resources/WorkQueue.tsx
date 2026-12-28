@@ -68,7 +68,7 @@ const waited = (at: number, now: number) => fmtAgo(at, now).replace(" ago", "");
 /** The queue section; with `machineName` set, the one-machine summary instead, and only that machine's (`machineId`) waiting asks. */
 export function WorkQueueSection({ view, now, machineName, machineId, onAll }: { view: WorkQueueView; now: number; machineName?: string; machineId?: string; onAll: () => void }) {
   const ref = React.useRef<HTMLElement>(null);
-  // A card's "Queued · Nth" links here: bring the queue into view once it draws.
+  // A card's "Waiting to start · Nth" links here: bring the queue into view once it draws.
   React.useEffect(() => {
     if (typeof window !== "undefined" && window.location.hash === "#queue") ref.current?.scrollIntoView({ block: "start" });
   }, []);

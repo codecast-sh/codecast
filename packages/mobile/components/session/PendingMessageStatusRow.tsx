@@ -64,7 +64,7 @@ export function PendingMessageStatusRow({
     }
     void useInboxStore.getState().retryPendingMessage(conversationId, pendingCancelRef(item._id, conversationPending)).then(
       (status) => {
-        if (status === 'cancelled' || status === 'not_found') showToast('This message is no longer queued');
+        if (status === 'cancelled' || status === 'not_found') showToast('This message is no longer waiting');
         else if (status === 'delivered' || status === 'injected') showToast('This message has already reached the session');
       },
       (e) => { if (!wasDispatchFailureReported(e)) showToast("Couldn't resend. Check your connection and try again."); },

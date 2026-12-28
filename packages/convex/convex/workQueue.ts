@@ -261,7 +261,7 @@ async function drainPreview(ctx: Ctx, userId: Id<"users">, rows: Doc<"conversati
   return out;
 }
 
-/** The caller's queued sessions' places (1 = next), by conversation id: what an inbox card shows as "Queued · Nth". */
+/** The caller's queued sessions' places (1 = next), by conversation id: what an inbox card shows as "Waiting to start · Nth". */
 export const places = query({
   args: {},
   handler: async (ctx): Promise<Record<string, number>> => {
