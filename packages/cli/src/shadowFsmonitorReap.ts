@@ -21,10 +21,15 @@
  *   gone:     the shadow directory no longer exists;
  *   orphaned: no Claude Code process is among its ancestors;
  *   idle:     its session has done nothing for longer than IDLE_MS;
- *   old:      it has run longer than MAX_AGE_MS.
+ *   old:      it has run longer than MAX_AGE_MS;
+ *   crowded:  more than MAX_LIVE_DAEMONS are left after the rules above, and
+ *             this one is among the oldest of them.
  * A daemon of a live session is safe to stop: Claude's next Bash diff
  * still comes out right without it, and it starts a fresh, small one in a new
- * shadow directory shortly after (measured on the same Mac).
+ * shadow directory shortly after (measured on the same Mac). A few hundred
+ * young ones, each small, still starved the machine: on 2026-12-27 about 225
+ * of them drove the load average near 500 and the daemon could not finish
+ * typing into Grok, so messages sat on "Queued" until the extras were stopped.
  * A daemon for any other repository is never touched, and one whose git
  * directory cannot be read is left alone.
  */
@@ -41,8 +46,14 @@ export const MAX_AGE_MS = 60 * 60_000;
 /** Every file change in a checkout wakes each daemon on it, and an idle session
  *  needs none until its next Bash command: on 2026-12-28 one Mac ran 133, of
  *  them 78 on one checkout. Working sessions on one checkout each keep their
- *  own: stopping one only makes its Claude start another and scan again. */
+ *  own, up to MAX_LIVE_DAEMONS on the machine: stopping one makes its Claude
+ *  start another and scan again. */
 export const IDLE_MS = 10 * 60_000;
+
+/** How many shadow daemons may stay once the gone, orphaned, idle and old ones
+ *  are out. Past this, the oldest stop: the newest are the ones a Bash command
+ *  just started. */
+export const MAX_LIVE_DAEMONS = 32;
 
 /** The shadow directories live under a folder of exactly this name. */
 const SHADOW_SEGMENT = "/bash-edit-diff/";
@@ -71,7 +82,7 @@ export function isShadowGitDir(gitDir: string): boolean {
   return gitDir.includes(SHADOW_SEGMENT);
 }
 
-export type ShadowReapReason = "gone" | "orphaned" | "idle" | "old";
+export type ShadowReapReason = "gone" | "orphaned" | "idle" | "old" | "crowded";
 
 export interface ShadowDaemon {
   row: ProcRow;
@@ -113,6 +124,8 @@ export function claudeIdleSince(pid: number, configDirs: string[] = claudeConfig
  * The pure decision: for each of this user's fsmonitor daemons on a shadow
  * repository, why it should stop now, or null to keep it. `gitDirs` maps a pid
  * to the git directory read for it; a daemon without one is not judged.
+ * At most MAX_LIVE_DAEMONS of the survivors stay; the oldest beyond it are
+ * crowded.
  */
 export function planShadowReap(
   procs: ProcRow[],
@@ -139,6 +152,15 @@ export function planShadowReap(
             ? "old"
             : null;
     out.push({ row, gitDir, reason });
+  }
+  const kept = out.filter((d) => d.reason === null);
+  if (kept.length > MAX_LIVE_DAEMONS) {
+    const startedMs = (d: ShadowDaemon) => {
+      const t = d.row.startedAt ? Date.parse(d.row.startedAt) : NaN;
+      return Number.isFinite(t) ? t : 0;
+    };
+    const oldest = [...kept].sort((a, b) => startedMs(a) - startedMs(b));
+    for (const d of oldest.slice(0, kept.length - MAX_LIVE_DAEMONS)) d.reason = "crowded";
   }
   return out;
 }
