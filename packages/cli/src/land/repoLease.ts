@@ -69,8 +69,6 @@ const RENEW_MS = 60_000;
 /** How long one renewal may take to be answered: past the request's own time limit (cliHttp.ts), whose words are
  *  better, and inside RENEW_MS, so a hung one is over before the next is due. */
 const RENEW_LIMIT_MS = 50_000;
-/** How long the look at the step's progress may hold a renewal up. */
-const SAMPLE_LIMIT_MS = 15_000;
 /** Half the server's ten-minute lease: a holder that has not renewed for this long may have lost it. */
 const STALE_MS = 5 * 60_000;
 /** How long a held step may show no progress before its holder gives the lease up: the server's STALL_MS. */
@@ -114,7 +112,7 @@ const clock = (ms: number) => `${new Date(ms).toISOString().slice(11, 19)} UTC`;
 
 /** `work`'s answer, or an error once `ms` has passed without one. The timer keeps the process alive: a holder waiting
  *  on a hung ask must hear that it hung. */
-async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+export async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${span(ms)}`)), ms); });
   try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
@@ -183,9 +181,9 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  must never wait on a step that has stopped, nor deploy beside one that is still running.
  *  `whileWaiting`: asked after each answer that leaves the taker in line. `{ note }` replaces the note the next asks
  *  leave on the place (the server keeps the newest); `{ leave }` gives the place up and throws LeftLine with its words.
- *  `renewLimitMs` and `sampleLimitMs`: how long one renewal, and the look at the step's progress before it, may take.
+ *  `renewLimitMs`: how long one renewal may take.
  *  `now` and `sleep` stand in for the clock and the waits between asks. */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; stillKept?: () => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; renewLimitMs?: number; sampleLimitMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; stillKept?: () => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; renewLimitMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
   const pollMs = o.pollMs ?? POLL_MS;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
@@ -335,8 +333,9 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     checkFrozen();
     lastTick = now();
     if (stalled) return;
-    // A look that fails or hangs leaves the step judged by its output alone; it never holds the renewal up.
-    if (o.progress) await within(o.sampleLimitMs ?? SAMPLE_LIMIT_MS, o.progress.sample()).then(() => { sampleFault = ""; }, (err) => {
+    // A look that could not be read ends within its own limit and gives the step the benefit of the doubt
+    // (stepProgress.ts), so it neither holds the renewal up nor counts as a stall, here or on the server.
+    if (o.progress) await o.progress.sample().then(() => { sampleFault = ""; }, (err) => {
       const fault = errorText(err).slice(0, 200);
       if (fault !== sampleFault) { sampleFault = fault; o.log(`could not see whether the running step is moving (${fault}) at ${clock(now())}; renewing the lease on ${o.repository} without it`); }
     });
