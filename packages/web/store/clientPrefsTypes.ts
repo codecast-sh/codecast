@@ -152,7 +152,7 @@ export type ClientDismissed = {
   // Setup nudge strip (lib/setupProgress): per step, when it was last
   // dismissed and how many times, so each dismiss holds longer.
   [k: `setup_nudge_${string}`]: number | undefined;
-  // The sidebar's setup meter closed: hidden for a week.
+  // The sidebar's setup meter dismissed, and when: it stays gone.
   setup_meter?: number;
   // The /priorities call banner closed (CallLiveLine): the end time of the call
   // it named, so that call stays gone and the next call shows.

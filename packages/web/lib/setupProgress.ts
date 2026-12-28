@@ -164,6 +164,3 @@ export function pickSetupNudge(steps: SetupStep[], dismissed: DismissBag, now = 
   }
   return null;
 }
-
-/** The sidebar meter hides for a week when closed, then comes back. */
-export const METER_SNOOZE_MS = 7 * DAY;

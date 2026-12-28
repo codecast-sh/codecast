@@ -72,7 +72,7 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
   }, [user, devices, features, readiness, team, usesDesktop, s.clientStateInitialized]);
 }
 
-/** Close the meter for a week. */
-export function snoozeSetupMeter() {
+/** Close the sidebar meter for good. */
+export function dismissSetupMeter() {
   useInboxStore.getState().updateClientDismissed("setup_meter", Date.now());
 }
