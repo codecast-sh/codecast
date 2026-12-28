@@ -33,12 +33,19 @@ A row counts as new only while its `new_seq` equals its `seq`. A backend without
 
 The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size and `heldChanges` its entries. Nothing downloads a held version yet. `convex/lib/dataSyncHold.ts` holds the rules, and the comment at `setHold` the order for switching it off.
 
-A push from a tree without this code takes the hold off production. The push record then lists `fn:dataSync:heldTotals`, `fn:dataSync:heldChanges`, `fn:dataSync:setHold` and `table:data_sync_held` as dropped. To repair it, run `packages/convex/deploy.sh` from current main. What reached other machines in between stays there.
+A backend without this code would end the hold, so `deploy.sh` and the dev watcher refuse a push that would drop `data_sync_held` from production (`packages/convex/scripts/held-list.ts`). That includes the change flow's Land when it sends main out again after a failed landing: production keeps the hold, and the change that carries it is landed again.
 
-A record that names no drops does not prove the hold stayed:
+These can still take the hold off:
 
-- Recorded without lists: a push by the change flow's Land, also when it puts main back after a failed landing; a push that could not read production; a `deploy.sh` whose cast is older than `cast ship mark --changes`.
-- Not recorded: a watcher started before Nov 23, 2026 (ce1a70f493) or whose cast is older than `cast ship mark --via`; a watcher or `deploy.sh` whose cast is missing, signed out or offline; a push that exits with an error, even if part of it went out; a raw convex command.
+- a dev watcher started before that check (bf4a3af0e, Dec 28, 2026), or one in an older checkout that cannot fetch main; an older checkout's `deploy.sh` refuses, because the checkout is behind main
+- a raw convex command
+
+The push record then lists `fn:dataSync:heldTotals`, `fn:dataSync:heldChanges`, `fn:dataSync:setHold` and `table:data_sync_held` as dropped. To repair it, run `packages/convex/deploy.sh` from current main. What reached other machines in between stays there.
+
+A missing record, or one that names no drops, does not prove the hold stayed:
+
+- Recorded without lists: a watcher's push that could not read production or its own tree.
+- Not recorded: a watcher started before Nov 23, 2026 (ce1a70f493), or whose cast is missing, signed out, offline or older than `cast ship mark --via`; a push that exits with an error, even if part of it went out; a raw convex command.
 - Taken off the record: drops that a later push by the same watcher puts back at the same commit.
 
 ## A pass
