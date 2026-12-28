@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
-import { HeldSendRow } from '@/components/HeldSendRow';
+import { HeldSendRow, machineOfflineLine, useMessageMachine } from '@/components/HeldSendRow';
 import { hostedConnectionWords } from '@codecast/web/components/conversation/HostedConnection';
 import type { ConnectionChipCopy } from '@codecast/web/hooks/useAppOffline';
 import { cancelPendingSend } from '@codecast/web/lib/cancelPendingSend';
@@ -40,6 +40,7 @@ export function PendingMessageStatusRow({
   showToast: (msg: string) => void;
 }) {
   const Theme = useTheme();
+  const offline = machineOfflineLine(useMessageMachine(conversationId));
   const isQueued = !!item._isQueued;
   const isPending = !!item._isOptimistic || isQueued;
   const key = item._clientId ?? item._id;
@@ -77,7 +78,7 @@ export function PendingMessageStatusRow({
     });
   };
 
-  if (kind === 'held' && holdReason) return <HeldSendRow reason={holdReason} />;
+  if (kind === 'held' && holdReason) return <HeldSendRow conversationId={conversationId} reason={holdReason} showToast={showToast} />;
 
   if (kind === 'unconfirmed') {
     return (
@@ -115,7 +116,7 @@ export function PendingMessageStatusRow({
       <RNText style={[styles.text, { color: Theme.textDim }]}>
         {kind === 'mid_turn'
           ? "Queued · goes in at the agent's next step"
-          : (hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued')}
+          : (hosted && linkDown ? hostedConnectionWords(linkDown, true) : !hosted && offline ? offline : 'Queued')}
       </RNText>
     </RNView>
   );
