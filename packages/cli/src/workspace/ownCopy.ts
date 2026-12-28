@@ -48,8 +48,8 @@ const SHA = /^[0-9a-f]{40}$/;
 /** The folders and files a package install or a build leaves; git ignores them all. */
 const BUILT_DIRS = new Set(["node_modules", "dist", "dist-ssr", ".turbo"]);
 const BUILT_FILES = /\.(bun-build|tsbuildinfo)$/;
-/** What a build writes into its folder. Results and records are JSON more often than a build's output is, so that is not here. */
-const BUILT_IN_DIR = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|map|css|html|wasm|svg|ico|woff2?|ttf|tsbuildinfo)$|^(package|manifest)\.json$/;
+/** What a build writes into its folder. A person's report or result can be JSON, a page or a picture, so those are not here. */
+const BUILT_IN_DIR = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|map|css|wasm|ico|woff2?|ttf|tsbuildinfo)$|^(package|manifest)\.json$/;
 const SETUP_LOGS = ".codecast/logs/";
 
 export interface CopyMarker {
@@ -298,8 +298,11 @@ export function removeOwnCopy(record: string, runId: string, deps: { machine?: (
   try {
     const machine = (deps.machine ?? thisMachine)();
     if (!machine || !MACHINES.includes(machine)) return { removed: false, why: "a run removes no copy on this machine" };
-    const reserved = (deps.reservedFor ?? reservedFor)(machine);
-    if (reserved) stays(`this machine is reserved: ${reserved}`);
+    const requireNotReserved = () => {
+      const purpose = (deps.reservedFor ?? reservedFor)(machine);
+      if (purpose) stays(`this machine is reserved: ${purpose}`);
+    };
+    requireNotReserved();
     if (!fs.existsSync(record)) stays("no run left a marker for it");
     const marker = readMarker(record);
     const { tree, repo, branch } = marker;
@@ -329,6 +332,7 @@ export function removeOwnCopy(record: string, runId: string, deps: { machine?: (
 
     const nothingOpen = deps.nothingOpen ?? ((at: string) => requireNothingOpen(at, deps.passOver ?? ((p) => mayPassOver(p, os.userInfo().uid))));
     nothingOpen(tree);
+    requireNotReserved();
     // Again, since something that ended meanwhile may have written there: git refuses for a changed or untracked file,
     // but an ignored one would go without a word.
     const last = look();

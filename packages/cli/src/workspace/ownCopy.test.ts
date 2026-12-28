@@ -146,6 +146,9 @@ describe("a run's own copy stays", () => {
     const c = setup();
     const as = (reservedFor: () => string | null) => () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B, reservedFor, nothingOpen: () => {} });
     expectStays(c, "this machine is reserved: records, until lifted", as(() => "records, until lifted"));
+    let asked = 0;
+    expectStays(c, "this machine is reserved: records", as(() => (++asked === 2 ? "records" : null)));
+    expect(asked).toBe(2);
     expectStays(c, "no answer", as(() => { throw new Error("no answer"); }));
   });
   test.skipIf(process.getuid?.() === 0)("a folder that cannot be listed", () => {
@@ -182,6 +185,7 @@ describe("a run's own copy stays", () => {
     ["a dump in an ignored folder", (c: Copy) => c.write("notes/db.sql"), "it holds 1 ignored file not known to be rebuildable, the first is notes/db.sql"],
     ["recordings", (c: Copy) => { c.write("dist/calls/a.webm"); c.write("dist/calls/b.webm"); }, "it holds 2 ignored files not known to be rebuildable, the first is dist/calls/a.webm"],
     ["a result file in a build folder", (c: Copy) => c.write("dist/results.json"), "it holds 1 ignored file not known to be rebuildable, the first is dist/results.json"],
+    ["a report in a build folder", (c: Copy) => c.write("dist/report.html"), "it holds 1 ignored file not known to be rebuildable, the first is dist/report.html"],
     ["a link in a build folder", (c: Copy) => fs.symlinkSync("/etc", path.join(c.tree, "dist/etc")), "it holds 1 ignored file not known to be rebuildable, the first is dist/etc"],
     ["an archive in a build folder", (c: Copy) => c.write("dist/backup.tar.gz"), "it holds 1 ignored file not known to be rebuildable, the first is dist/backup.tar.gz"],
     ["a file beside packages in a build folder", (c: Copy) => c.write("dist/node_modules/.env", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is dist/node_modules/.env"],
