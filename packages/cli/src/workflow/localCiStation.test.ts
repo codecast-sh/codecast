@@ -79,7 +79,8 @@ case "$verb" in
   acquire) [ -n "\${FAKE_DISK_FULL:-}" ] && { echo "acquire failed: no new worktree on box: disk 100% full, 41 MB free; new work waits for 14.5 GB free. Free space (cast ws ls)." >&2; exit 3; }
     shift 3; branch="codecast/$name"; from=HEAD; echo "$name" >> "${bin}/acquires"
     while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; [ "$1" = --start-point ] && from=$2; shift; done
-    git -C "${change}" worktree add -q -b "$branch" "$dir" "$from" || exit 1
+    if git -C "${change}" show-ref -q --verify "refs/heads/$branch"; then git -C "${change}" worktree add -q "$dir" "$branch" || exit 1
+    else git -C "${change}" worktree add -q -b "$branch" "$dir" "$from" || exit 1; fi
     [ "\${ATTACHES:-}" = "$name" ] && echo "attached: $name" || echo "created: $name" ;;
   destroy) echo "destroy $*" >> "${bin}/destroys"; [ -d "$dir" ] || exit 1; [ -z "\${FAKE_HELD:-}" ] || { echo "\${HELD_AS:-this machine keeps every workspace}" >&2; exit 1; }; git -C "${change}" worktree remove --force "$dir" ;;
   *) exit 9 ;;
@@ -113,7 +114,7 @@ function setup(changeFiles: Record<string, string>) {
 
 type Setup = { bin: string; runDir: string; repo: string };
 function station(s: Setup, ctx: Record<string, string>, extraEnv: Record<string, string>) {
-  const script = expandScriptVars(SCRIPT, { worktree: "change", run_dir: s.runDir, diff_base: "origin/main", default_branch: "main", ...ctx });
+  const script = expandScriptVars(SCRIPT, { worktree: "change", run_dir: s.runDir, run_id: "run-1", diff_base: "origin/main", default_branch: "main", ...ctx });
   const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, PATH: `${s.bin}:${process.env.PATH}`, ...extraEnv };
   delete env.CAST_STATION_OUTCOME;
   return { args: ["-c", script], env };
@@ -435,6 +436,20 @@ describe("Local CI station: the change on top of the newest main", () => {
       expect(named).toEqual(named.map(() => "the change"));
     }
     expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
+  }, 60_000);
+
+  test.skipIf(!onLinux)("on that machine a copy another run of the same task left is used again and stays", () => {
+    const { s, env, isMachine } = withRule();
+    runStation(s, {}, held("local-ci-change", env));
+    isMachine("39fb0c61ff273cac");
+    // The same folder for the run's files, as two runs of one task have.
+    const r = runStation(s, { run_id: "run-2" }, held("local-ci-change", env));
+    expect(inTree(r)).toBe("local-ci-change");
+    expect(r.out).toContain("and the run may not remove it itself: another run made it");
+    expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
+    // The run that made it may.
+    expect(runStation(s, {}, held("local-ci-change", env)).out).toContain("Removed the run's own copy ");
+    scratchGone(s.repo);
   }, 60_000);
 
   test.skipIf(!onLinux)("on that machine a copy refused for another reason than the hold stays", () => {

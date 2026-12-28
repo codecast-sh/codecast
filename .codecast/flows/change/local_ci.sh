@@ -48,11 +48,12 @@ scratch_log="$run_dir/local-ci-tree.log"
 scratch_records="$(git rev-parse --path-format=absolute --git-common-dir)/codecast/local-ci-scratch"
 # On a machine whose hold refuses cast ws destroy, a run may still remove a copy it made itself, and only by the rule in
 # packages/cli/src/workspace/ownCopy.ts. Read from the default branch, as this script is: the change's tree may be older.
-run_id="$run_dir"
-run_id="${run_id##*/}"
+# The run and not its folder, which a later run of the same task uses again.
+own_run="$run_id"
 run_branch="$(git symbolic-ref -q --short HEAD)"
 own_file="$run_dir/ownCopy.ts"
-git show "origin/$default_branch:packages/cli/src/workspace/ownCopy.ts" > "${own_file}" 2>/dev/null || rm -f "${own_file}"
+if git show "origin/$default_branch:packages/cli/src/workspace/ownCopy.ts" > "${own_file}.$$" 2>/dev/null; then mv -f "${own_file}.$$" "${own_file}"
+else rm -f "${own_file}.$$" "${own_file}"; fi
 own_copy() {
   own_verb="$1"
   shift
@@ -87,7 +88,7 @@ tree_in_use() {
     [ -z "${read_any}" ]
   }
 }
-# open_scratch <name> <commit> [more for cast ws acquire]: a workspace with that commit checked out, off any branch: the
+# open_scratch <name> <commit>: a workspace with that commit checked out, off any branch: the
 # first of <name>, <name>-2, <name>-3 that does not exist, or that Local CI left clean at the commit it recorded with
 # nobody at work in it. Any other is left alone and named: nobody can say from here what it holds. A name is free only
 # where cast says there is no such workspace, and one is this round's only where cast says it made it: acquire attaches
@@ -95,7 +96,6 @@ tree_in_use() {
 open_scratch() {
   base="$1"
   scratch_at="$2"
-  shift 2
   for n in "" -2 -3; do
     scratch="${base}${n}"
     scratch_reuse=""
@@ -114,16 +114,22 @@ open_scratch() {
         return 0
       fi
     elif ! cast ws path "${scratch}" 2>&1 | grep -qF "Workspace '${scratch}' not found"; then why="cast could not say whether it exists"
-    elif git show-ref -q --verify "refs/heads/codecast/${scratch}"; then why="its branch exists"
+    # Made here and only where there is none, so that it is this round's: acquire takes over one that exists.
+    elif ! git update-ref "refs/heads/codecast/${scratch}" "${scratch_at}" "0000000000000000000000000000000000000000" 2>> "${scratch_log}"; then why="its branch exists"
     else
       # Made from the manifest alone, so none of the checkout's env files or notes are copied into it: CI has none either,
       # and a copy that holds them is not Local CI's to remove.
       inputs="${scratch_records}/${scratch}.input"
       mkdir -p "${inputs}/.codecast"
       git show "${scratch_at}:.codecast/workspace.toml" > "${inputs}/.codecast/workspace.toml" 2>/dev/null || { rm -r "${inputs}"; inputs=""; }
-      made="$(cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports ${inputs:+--input-root "${inputs}"} "$@" 2>&1)"
+      made="$(cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports ${inputs:+--input-root "${inputs}"} 2>&1)"
       acquired=$?
       printf '%s\n' "${made}" >> "${scratch_log}"
+      # Nothing was made with it, so it goes again, as long as nobody moved it or has it checked out.
+      if ! printf '%s\n' "${made}" | grep -qxE "(created|attached): ${scratch}" \
+        && ! git worktree list --porcelain | grep -qxF "branch refs/heads/codecast/${scratch}"; then
+        git update-ref -d "refs/heads/codecast/${scratch}" "${scratch_at}" 2>> "${scratch_log}"
+      fi
       [ "${acquired}" -eq 3 ] && return 3
       if printf '%s\n' "${made}" | grep -qxF "attached: ${scratch}"; then why="somebody else made it meanwhile"
       else
@@ -131,7 +137,7 @@ open_scratch() {
         tree="$(cast ws path "${scratch}" 2>/dev/null)" && [ -d "${tree}" ] || return 1
         scratch_made=1
         record_scratch
-        own_copy mark --run "${run_id}" --tree "${tree}" --branch "codecast/${scratch}" ${run_branch:+--run-branch "${run_branch}"} >> "${scratch_log}" 2>&1
+        own_copy mark --run "${own_run}" --tree "${tree}" --branch "codecast/${scratch}" ${run_branch:+--run-branch "${run_branch}"} >> "${scratch_log}" 2>&1
         [ "${acquired}" -eq 0 ] || return 1
         git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${scratch_at}" >> "${scratch_log}" 2>&1 || return 1
         record_scratch
@@ -167,7 +173,11 @@ refresh_packages() {
 # without looking. Moved back to the commit it was opened at, which origin or the change's own branch has, it needs no
 # --force. Its branch goes only once the scratch is gone. Where a hold on the machine refuses the removal, the run's own
 # rule decides (own_copy); if that keeps it too, both stay and the next round uses them again. What stays is named.
-forget_scratch() { rm -rf "${scratch_records}/${scratch}.head" "${scratch_records}/${scratch}.run" "${scratch_records}/${scratch}.input"; }
+forget_inputs() {
+  rm -f "${scratch_records}/${scratch}.head" "${scratch_records}/${scratch}.input/.codecast/workspace.toml"
+  rmdir "${scratch_records}/${scratch}.input/.codecast" "${scratch_records}/${scratch}.input" 2>/dev/null
+}
+forget_scratch() { forget_inputs; rm -f "${scratch_records}/${scratch}.run"; }
 drop_scratch() {
   cd "${wt}" || return 0
   [ -n "${scratch_made}" ] || return 0
@@ -182,13 +192,17 @@ drop_scratch() {
     if ! refused="$(cast ws destroy "${scratch}" 2>&1)"; then
       printf '%s\n' "${refused}" >> "${scratch_log}"
       kept="its removal was refused (${scratch_log})"
-      # Refused by the machine's hold, and by nothing else: the run's own rule decides, on the copy as the run left it.
-      if printf '%s\n' "${refused}" | grep -qF "${scratch} is kept: on this host's never-touch list" \
+      # Refused by the machine's hold, which cast asks before anything else: the run's own rule decides, on the copy as
+      # the run left it.
+      if [ -z "${stopped}" ] && printf '%s\n' "${refused}" | grep -qF "${scratch} is kept: on this host's never-touch list" \
         && git -c core.hooksPath=/dev/null -C "${tree}" checkout -q --detach "${last}" >> "${scratch_log}" 2>&1; then
         record_scratch
-        if own="$(own_copy remove --run "${run_id}" 2>&1)"; then
+        own="$(own_copy remove --run "${own_run}" 2>&1)"
+        removed=$?
+        if [ "${removed}" -eq 0 ] || [ "${removed}" -eq 3 ]; then
           echo "${own}" | tee -a "${scratch_log}"
-          forget_scratch
+          # The marker is the rule's to put away: where that failed, its line says so.
+          [ "${removed}" -eq 3 ] || forget_inputs
           return 0
         fi
         kept="${kept}, and the run may not remove it itself: ${own}"
@@ -203,20 +217,22 @@ drop_scratch() {
   else git branch -D "codecast/${scratch}" >> "${scratch_log}" 2>&1; fi
 }
 trap 'drop_scratch; unlock_scratch' EXIT
-trap 'exit 143' TERM INT
+# A stopped station has seconds left, too few to remove a copy whole, so the run's own removal is left out then.
+stopped=""
+trap 'stopped=1; exit 143' TERM INT
 # main_check [more for the check]: whose the failing files are, run alone on main in a scratch of their own. In a shell
 # of its own, so this round's own scratch and lock stay as they are.
 main_check() (
   scratch_lock=""
   scratch_made=""
   trap 'drop_scratch; unlock_scratch' EXIT
-  trap 'exit 143' TERM INT
+  trap 'stopped=1; exit 143' TERM INT
   here="$(pwd)"
   main_at="$(git rev-parse "origin/$default_branch")"
   # Everything in this copy is main's, so the run's branch says nothing about it.
   run_branch=""
   cd "${wt}" || exit 2
-  open_scratch "local-main-${wt##*/}" "${main_at}" --start-point "${main_at}"
+  open_scratch "local-main-${wt##*/}" "${main_at}"
   opened=$?
   cd "${here}" || exit 2
   problem=""
@@ -249,7 +265,7 @@ base=$diff_base
 onto="${base:-origin/$default_branch}"
 
 # The commits the rebase made in the scratch, and none the change already had.
-note_rebased() { own_copy made $(git rev-list "${onto}..HEAD" --not "${head_sha}") >> "${scratch_log}" 2>&1; }
+note_rebased() { own_copy made --run "${own_run}" $(git rev-list "${onto}..HEAD" --not "${head_sha}") >> "${scratch_log}" 2>&1; }
 
 if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
   head_sha="$(git rev-parse HEAD)"

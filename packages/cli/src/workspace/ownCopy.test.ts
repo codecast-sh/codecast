@@ -33,7 +33,9 @@ function setup(kind: "main" | "change" = "main") {
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
   const { env, bare } = fakeGithub(root, repo);
-  for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+  const home = path.join(root, "home");
+  fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
+  for (const [k, v] of Object.entries({ ...env, HOME: home })) { saved[k] = process.env[k]; process.env[k] = v; }
   fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n.env*\n*.log\nnotes/\n.codecast/\n*.tsbuildinfo\n");
   fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
   git(repo, "add", "-A");
@@ -55,7 +57,8 @@ function setup(kind: "main" | "change" = "main") {
   const cast = path.join(repo, ".codecast/workspaces", name);
   fs.mkdirSync(cast, { recursive: true });
   fs.writeFileSync(path.join(cast, "state.json"), "{}");
-  return { repo, bare, tree, record, name, write, cast, branch: `codecast/${name}` };
+  const holds = (text: string) => fs.writeFileSync(path.join(home, ".codecast/host-trees.json"), text);
+  return { repo, bare, holds, tree, record, name, write, cast, branch: `codecast/${name}` };
 }
 type Copy = ReturnType<typeof setup>;
 const remove = (c: Copy, run = "run-1", machine: string | null = LINUX_B, nothingOpen: (tree: string) => void = () => {}) =>
@@ -99,10 +102,22 @@ describe("a run's own copy goes", () => {
     git(c.tree, "checkout", "-q", "--detach");
     git(c.tree, "rebase", "-q", "--keep-empty", "origin/main");
     const head = git(c.tree, "rev-parse", "HEAD");
-    noteOwnCommits(c.record, [head]);
+    noteOwnCommits(c.record, "run-1", [head]);
     expect(remove(c).removed).toBe(true);
     expect(kept(c)).toEqual([head]);
     expect(git(c.repo, "log", "-1", "--format=%s", "run-branch")).toBe("the change");
+  });
+
+  test("commits of a rebase that was given up are named as well", () => {
+    const c = setup("change");
+    git(c.tree, "checkout", "-q", "--detach");
+    const change = git(c.tree, "rev-parse", "HEAD");
+    git(c.tree, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten");
+    const given = git(c.tree, "rev-parse", "HEAD");
+    noteOwnCommits(c.record, "run-1", [given]);
+    git(c.tree, "reset", "-q", "--hard", change);
+    expect(remove(c)).toMatchObject({ removed: true });
+    expect(kept(c).sort()).toEqual([change, given].sort());
   });
 
   test("a branch that moved stays, and the line says so", () => {
@@ -146,6 +161,10 @@ describe("a run's own copy stays", () => {
     ["notes", (c: Copy) => c.write("notes/a"), "it holds notes, which git ignores"],
     ["a log beside the setup log", (c: Copy) => c.write(".codecast/logs/mine.log"), "it holds .codecast/logs"],
     ["a copy inside it", (c: Copy) => c.write(".codecast/worktrees/other/a"), "it holds .codecast/worktrees, which git ignores"],
+    ["a table in a build folder", (c: Copy) => c.write("dist/a/results.csv"), "dist/a/results.csv may be somebody's"],
+    ["a file without an ending in a build folder", (c: Copy) => c.write("dist/notes"), "dist/notes may be somebody's"],
+    ["a repository in a build folder", (c: Copy) => { c.write("dist/own/a"); git(path.join(c.tree, "dist/own"), "init", "-q"); }, "another repository lies in it"],
+    ["a file beside the packages", (c: Copy) => c.write("node_modules/note.txt"), "a file lies loose in node_modules"],
     ["an env file in a build folder", (c: Copy) => c.write("dist/server/.env", "KEY=1"), "dist/server/.env may be somebody's"],
   ] as Array<[string, (c: Copy) => void, string]>) {
     test(what, () => { const c = setup(); change(c); expectStays(c, why); });
@@ -173,6 +192,12 @@ describe("a run's own copy stays", () => {
     git(c.tree, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten");
     expectStays(c, /is nowhere else$/);
   });
+  test("a commit another run wrote down", () => {
+    const c = setup("change");
+    git(c.tree, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten");
+    noteOwnCommits(c.record, "run-2", [git(c.tree, "rev-parse", "HEAD")]);
+    expectStays(c, /is nowhere else$/);
+  });
   test("the change is no longer on the run's branch", () => {
     const c = setup("change");
     git(c.repo, "reset", "-q", "--hard", "main");
@@ -183,13 +208,13 @@ describe("a run's own copy stays", () => {
     const c = setup();
     const ref = `${KEPT_COPY_REF_PREFIX}run-1-local-main-x-${git(c.tree, "rev-parse", "HEAD").slice(0, 12)}`;
     git(c.repo, "update-ref", ref, "run-branch");
-    expectStays(c, `the name that would keep its last commit points elsewhere (${ref})`);
+    expectStays(c, `the name that would keep its commit points elsewhere (${ref})`);
     expect(refs(c)).toContain(`${ref} ${git(c.repo, "rev-parse", "run-branch")}`);
   });
   test("the name for its last commit cannot be set", () => {
     const c = setup();
     git(c.repo, "update-ref", KEPT_COPY_REF_PREFIX.replace(/\/$/, ""), "main");
-    expectStays(c, /^its last commit could not be given a name/);
+    expectStays(c, /^its commit could not be given a name/);
   });
 
   test("a rebase under way, a lock, a session", () => {
@@ -203,12 +228,56 @@ describe("a run's own copy stays", () => {
     fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}');
     expectStays(c, "a session worked in it");
   });
-  test("something is written while it is judged", () => {
+  // git itself would refuse for the first, and say nothing about the others.
+  for (const [what, change, why] of [
+    ["an untracked file", (c: Copy) => c.write("late.txt"), "it holds files that are not committed"],
+    ["an ignored file", (c: Copy) => c.write(".env.local", "KEY=1"), "it holds .env.local, which git ignores"],
+    ["a commit, made and left again", (c: Copy) => { git(c.tree, "commit", "-q", "--allow-empty", "-m", "own"); git(c.tree, "reset", "-q", "--hard", "HEAD~1"); }, "its commit changed meanwhile"],
+    ["a session's start", (c: Copy) => fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}'), "a session worked in it"],
+  ] as Array<[string, (c: Copy) => void, string]>) {
+    test(`${what} while it is judged`, () => {
+      const c = setup();
+      expect(remove(c, "run-1", LINUX_B, () => change(c))).toEqual({ removed: false, why });
+      expect(fs.existsSync(path.join(c.tree, "a.txt"))).toBe(true);
+    });
+  }
+
+  test("a hold on this very copy, on what it lies in or on something in it", () => {
     const c = setup();
-    const r = remove(c, "run-1", LINUX_B, () => c.write("late.txt"));
-    // git itself refuses a plain removal then.
-    expect(r.removed).toBe(false);
-    expect(fs.readFileSync(path.join(c.tree, "late.txt"), "utf-8")).toBe("x");
+    for (const held of [c.tree, path.dirname(c.tree), path.join(c.tree, "dist")]) {
+      for (const entry of [held, { path: held, reason: "mine" }]) {
+        c.holds(JSON.stringify({ hold: { host: "records", paths: [entry] } }));
+        expectStays(c, "the machine's hold list names it");
+      }
+    }
+  });
+  test("a hold list that cannot be read, or says something unknown", () => {
+    const c = setup();
+    for (const text of ['{"hold":{"host":true,"until":"x"}}', '{"hold":{"paths":"/a"}}', '{"hold":{"paths":[{"path":"/a","by":"x"}]}}', '{"hold":{"paths":[1]}}', '{"other":1}', "[]"]) {
+      c.holds(text);
+      expectStays(c, "the machine's hold list cannot be read");
+    }
+    c.holds("{ half");
+    expectStays(c, /JSON|parse/i);
+  });
+  test("a hold on the whole machine, or on another folder, is not on the copy", () => {
+    const c = setup();
+    c.holds(JSON.stringify({ archive: { on: false, idle_days: 7 }, hold: { host: "records", paths: [`${c.tree}-other`, "~/elsewhere"] } }));
+    expect(remove(c)).toMatchObject({ removed: true });
+  });
+
+  test.skipIf(process.getuid?.() === 0)("a removal git cannot finish is told as that, and never as a copy that stays", () => {
+    const c = setup();
+    const stuck = path.join(c.tree, "node_modules/p");
+    const head = git(c.tree, "rev-parse", "HEAD");
+    fs.chmodSync(stuck, 0o555);
+    try {
+      const r = remove(c);
+      expect(r).toMatchObject({ removed: false, partly: true });
+      expect((r as { why: string }).why).toStartWith(`Only part of the run's own copy ${c.tree} at ${head} is removed: `);
+      expect(kept(c)).toEqual([head]);
+      expect(fs.existsSync(c.record)).toBe(true);
+    } finally { fs.chmodSync(stuck, 0o755); }
   });
 });
 
@@ -265,14 +334,14 @@ describe("a process whose open files are hidden", () => {
     expect(may({ name: "cron" })).toBe(true);
     expect(may({ name: "systemd", cgroup: "0::/init.scope\n" })).toBe(true);
     expect(may({ name: "systemd", uid: 1000, cgroup: "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n" })).toBe(true);
-    expect(may({ name: "cron", cgroup: null })).toBe(true);
+    expect(may({ name: "cron", cgroup: "0::/system.slice/system-postgresql.slice/postgresql@16-main.service\n" })).toBe(true);
     expect(may({ name: "kworker/0:1", parent: "2", cgroup: "0::/\n" })).toBe(true);
   });
   test("a foreign name keeps the copy, wherever it runs", () => {
     for (const name of ["git", "cat", "kthreadd", "cron "]) expect(may({ name })).toBe(false);
   });
   test("a listed name in the wrong place keeps the copy", () => {
-    for (const cgroup of ["0::/user.slice/user-1000.slice/session-4.scope\n", "0::/user.slice/user-1001.slice/user@1001.service/x\n", "0::/docker/ab\n", "0::/system.slicex/a\n", "0::/\n", ""]) expect(may({ name: "cron", cgroup })).toBe(false);
+    for (const cgroup of ["0::/user.slice/user-1000.slice/session-4.scope\n", "0::/user.slice/user-1001.slice/user@1001.service/x\n", "0::/docker/ab\n", "0::/system.slicex/a.service\n", "0::/system.slice/docker-ab.scope\n", "0::/system.slice/docker-ab.scope/a.service\n", "0::/system.slice/codecast-daemon.service\n", "0::/\n", "", null]) expect(may({ name: "cron", cgroup })).toBe(false);
   });
   test("root's sshd of an SSH login is passed over, and only as root, by that name, in a session of this user", () => {
     const session = "0::/user.slice/user-1000.slice/session-6157.scope\n";
