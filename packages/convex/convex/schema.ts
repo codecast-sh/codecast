@@ -2731,6 +2731,9 @@ export default defineSchema({
     // the composer folded in quotes, mention context or attachments. The part
     // of the message that is theirs (lib/messageProvenance.typedPart).
     typed_text: v.optional(v.string()),
+    // Codecast's own "continue" after an account limit (pendingMessageWrites.ts).
+    // Server-set; no caller can declare it.
+    codecast_resume: v.optional(v.boolean()),
     status: v.union(
       v.literal("pending"),
       v.literal("injected"),
