@@ -1946,6 +1946,21 @@ export function startAccountProblem(args: Record<string, unknown>): string | nul
   return args.cc_account_required === true && typeof args.cc_account === "string" ? pinnedAccountProblem(args.cc_account) : null;
 }
 
+/** The args a start refused for its account runs with now, or the problem that still holds it. The spawner chose the
+ *  account while the machine was on it; the shared store has moved on since, and may never come back. So on a machine
+ *  whose store carries an account the start runs there, like one that names none, rather than wait for good. A login
+ *  of the machine's own that needs signing in is still waited for: that one a person can bring back.
+ *  `cc_account_left` rides back with the start's result, so the server takes the name off the session.
+ *  `mayMove` false: the start waits for its account whatever the store carries. */
+export function heldStartArgs(args: Record<string, unknown>, mayMove = true): { args: Record<string, unknown> } | { problem: string } {
+  const problem = startAccountProblem(args);
+  if (!problem) return { args };
+  const named = String(args.cc_account);
+  if (!mayMove || !storeProfile() || (readProfileIndex().profiles[named] && !isPoolCopy(named))) return { problem };
+  const { cc_account: _named, cc_account_required: _required, ...rest } = args;
+  return { args: { ...rest, cc_account_left: named } };
+}
+
 /** An outgoing login may hold the only fresh token. A failed save must
  * abort a switch before the active credential is replaced. */
 export async function resnapshotActiveProfile(credential?: string | null): Promise<string | null> {

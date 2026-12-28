@@ -31,6 +31,8 @@ export type LaneDevice = {
   active_email?: string;
   launch_profile?: string;
   fleet_store?: boolean;
+  /** Set on a machine read through its ChatGPT login (needsPerson.codexDevice): the pool holds Claude accounts only. */
+  codex?: boolean;
   profiles: LaneProfile[];
 };
 
@@ -84,6 +86,7 @@ const reachable = (p: LaneProfile, now: number) =>
 const usableOn = (d: LaneDevice, p: LaneProfile, now: number) => reachable(p, now) && !(d.line_host && p.line_refused);
 
 function laneLabel(devices: LaneDevice[]): string {
+  if (devices[0]?.codex) return `${laneLabel(devices.map((d) => ({ ...d, codex: false })))} · Codex`;
   if (devices.length === 0) return "Offline machine";
   if (devices.every((d) => d.line_host)) return devices.length === 1 ? devices[0].label : `${devices.length} line hosts`;
   if (devices.length === 1) return devices[0].label;
@@ -94,7 +97,7 @@ function laneLabel(devices: LaneDevice[]): string {
 /** Machines that hold the same accounts and run the same one decide the same way. */
 function inventoryKey(d: LaneDevice, now: number): string {
   const emails = [...new Set(d.profiles.map((p) => emailKey(p.email)).filter(Boolean))].sort();
-  return `${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
+  return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
 }
 
 export function blockedLanes(input: {
@@ -187,7 +190,7 @@ export function blockedLanes(input: {
     const personal = input.pool.filter((r) => r.mine && !r.team_id);
     const keptOff: KeptOffAccount[] = [];
     const arriving: string[] = [];
-    if (state === "wait") {
+    if (state === "wait" && !devices.some((d) => d.codex)) {
       for (const r of personal) {
         const email = emailKey(r.email);
         if (isUsageExhausted(r.usage ?? undefined, now, models)) continue;

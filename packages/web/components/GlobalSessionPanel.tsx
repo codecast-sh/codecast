@@ -77,9 +77,11 @@ import { soundKill } from "../lib/sounds";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
 import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
-import { BlockedSessionsBanner } from "./BlockedSessionsBanner";
+import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanner";
+import { accountProfilesOf } from "../lib/accountProfiles";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { useMachineWaits } from "../hooks/useMachineWaits";
+import { blockedForPerson, waitsForPerson } from "../lib/needsPerson";
 import { useAppOffline } from "../hooks/useAppOffline";
 import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
 import type { Device } from "../lib/deviceRow";
@@ -87,7 +89,7 @@ import { rosterDeviceOf } from "./DeviceBadge";
 export { BlockedSessionsBanner } from "./BlockedSessionsBanner";
 export { SignInCta } from "./SignInCta";
 import { blockedLanes } from "../lib/blockedLanes";
-import { useSyncAccountPool } from "../hooks/useSyncAccountPool";
+import type { PoolAccount } from "../hooks/useSyncAccountPool";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
 import { CardWorkersLine } from "./inbox/SessionCardParts";
 import { railRowSelector } from "../lib/subagentRows";
@@ -1531,6 +1533,19 @@ function SessionListPanelImpl({
     const blockedSessions = unstamped.filter((sess) => !inFlight.has(sess._id));
     return { blockedSessions, queuedCount: unstamped.length - blockedSessions.length };
   }, [s.sessions, s.blockedReviveRequestedAt, reviveStamps, coarseNow, meId]);
+  // The ones a press of the person's ends (lib/needsPerson.ts): what opens the
+  // banner. The pill counts and shows them all. Usage readings move the
+  // account rows all day, so they are read on the clock, not subscribed to.
+  const accountsKnown = useInboxStore((st) => !!accountProfilesOf(st));
+  const poolSize = useInboxStore((st) => Object.keys(st.accountPool ?? {}).length);
+  const { rows: blockedToAct, atReset: blockedAtReset } = useMemo(
+    () => {
+      const st = useInboxStore.getState();
+      return blockedForPerson(blockedSessions, accountsKnown ? accountProfilesOf(st)?.devices : undefined, Object.values(st.accountPool ?? {}) as PoolAccount[], Date.now());
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the clock re-reads the account and pool rows
+    [blockedSessions, accountsKnown, poolSize, coarseNow],
+  );
   // Sessions waiting on an offline, overloaded, or unresponsive machine
   // (contracts/machineWait.ts): unified into the same inbox pill + banner as
   // account-blocked sessions, deduplicated so no session is ever double-counted.
@@ -1543,6 +1558,10 @@ function SessionListPanelImpl({
       .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id)) }))
       .filter((w) => w.rows.length > 0);
   }, [appOffline, rawMachineWaits, blockedSessions]);
+  const waitsToAct = useMemo(
+    () => waitsForPerson(machineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id)),
+    [machineWaits, s.machineRoster],
+  );
   const stuckMachineCount = useMemo(
     () => machineWaits.reduce((sum, w) => sum + w.rows.length, 0),
     [machineWaits],
@@ -1551,10 +1570,11 @@ function SessionListPanelImpl({
 
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
-  // It gets the quiet pill instead, the way back to the banner after its X.
+  // It gets the quiet pill instead, the way back to the banner after its X, and
+  // so does work codecast is bringing back by itself.
   const blockedHasNonSub = useMemo(
-    () => stuckMachineCount > 0 || blockedSessions.some((sess) => !runsInParentProcess(sess)),
-    [blockedSessions, stuckMachineCount],
+    () => waitsToAct.length > 0 || blockedToAct.some((sess) => !runsInParentProcess(sess)),
+    [blockedToAct, waitsToAct],
   );
   // A LIVE incident transition of either account blocks (0→N, or crossing the
   // 2-session fleet threshold past a lone safety stop) or stuck-machine waits
@@ -1574,17 +1594,17 @@ function SessionListPanelImpl({
   useWatchEffect(() => {
     const prevBlocked = prevAccountBlockedRef.current;
     const prevWaiting = prevWaitingCountRef.current;
-    prevAccountBlockedRef.current = blockedSessions.length;
-    prevWaitingCountRef.current = stuckMachineCount;
+    prevAccountBlockedRef.current = blockedToAct.length;
+    prevWaitingCountRef.current = waitsToAct.length;
     const freshAccountIncident =
-      (prevBlocked === 0 && blockedSessions.length > 0) ||
-      (prevBlocked < 2 && blockedSessions.length >= 2);
-    const freshWaitIncident = prevWaiting === 0 && stuckMachineCount > 0;
+      (prevBlocked === 0 && blockedToAct.length > 0) ||
+      (prevBlocked < 2 && blockedToAct.length >= 2);
+    const freshWaitIncident = prevWaiting === 0 && waitsToAct.length > 0;
     if (totalBlockedCount === 0) setBlockedBannerForced(false);
     else if ((freshAccountIncident || freshWaitIncident) && Date.now() - blockedMountedAtRef.current > 5000) {
       setBlockedIncidentTs(Date.now());
     }
-  }, [blockedSessions.length, stuckMachineCount, totalBlockedCount]);
+  }, [blockedToAct.length, waitsToAct.length, totalBlockedCount]);
   useWatchEffect(() => {
     if (!blockedIncidentTs) return;
     const el = scrollContainerRef.current?.querySelector<HTMLElement>("[data-blocked-banner]");
@@ -2669,9 +2689,10 @@ function SessionListPanelImpl({
             {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queuedCount })}
           </div>
         )}
+        {blockedAtReset && <AccountPoolFeeder />}
         <BlockedSessionsBanner
-          blocked={blockedSessions}
-          waits={machineWaits}
+          blocked={blockedBannerForced ? blockedSessions : blockedToAct}
+          waits={blockedBannerForced ? machineWaits : waitsToAct}
           onOpen={handleSelect}
           forced={blockedBannerForced}
           onClearForced={() => setBlockedBannerForced(false)}
