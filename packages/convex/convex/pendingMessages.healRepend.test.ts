@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { EXPIRE_CONTINUES_PER_PASS, performSessionSend, collectDeliverableForOwner, healAndNotifyStuckMessages } from "./pendingMessages";
+import { EXPIRE_CONTINUES_AFTER_COUNT_MS, EXPIRE_CONTINUES_PER_PASS, OLD_CONTINUES_COUNTED, performSessionSend, collectDeliverableForOwner, healAndNotifyStuckMessages } from "./pendingMessages";
 import { world } from "./sendWorld.testkit";
 
 describe("stuck-message healer on an already-pending row", () => {
@@ -69,12 +69,14 @@ describe("stuck-message healer on an already-pending row", () => {
 
 // Two finished sessions read as waiting for 10 and 7 days over a "continue" account recovery had queued (2026-12-27).
 describe("an automatic continue nobody took", () => {
-  const queued = async (client_id: string | undefined, ageMs: number) => {
+  const counted = (db: any, at: number) => db.insert("drain_markers", { key: OLD_CONTINUES_COUNTED, scheduled: false, scheduled_at: at });
+  const queued = async (client_id: string | undefined, ageMs: number, countedAgoMs: number | null = EXPIRE_CONTINUES_AFTER_COUNT_MS) => {
     const now = Date.now();
     const { ctx, db, tables } = world({ now });
     await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", body: "continue" });
     const msg = tables.pending_messages[0];
     await db.patch(msg._id, { created_at: now - ageMs, status: "injected", client_id });
+    if (countedAgoMs !== null) await counted(db, now - countedAgoMs);
     await healAndNotifyStuckMessages(ctx as any, now);
     const row = await db.get(msg._id);
     return { status: row?.status, from: row?.expired_from, waiting: !!(await db.get("convBob"))?.has_pending_messages };
@@ -83,6 +85,10 @@ describe("an automatic continue nobody took", () => {
 
   test("is withdrawn after a day, and the session stops waiting", async () => {
     expect(await queued("auto-switch-continue-c1-1", 25 * HOUR)).toEqual({ status: "cancelled", from: "injected", waiting: false });
+  });
+  test("stays while the old ones are uncounted, and for an hour after the count", async () => {
+    expect(await queued("auto-switch-continue-c1-1", 25 * HOUR, null)).toMatchObject({ waiting: true });
+    expect(await queued("auto-switch-continue-c1-1", 25 * HOUR, HOUR / 2)).toMatchObject({ waiting: true });
   });
   test("stays queued before that", async () => {
     expect(await queued("auto-switch-continue-c1-1", 23 * HOUR)).toMatchObject({ waiting: true });
@@ -96,6 +102,7 @@ describe("an automatic continue nobody took", () => {
     for (let i = 1; i <= EXPIRE_CONTINUES_PER_PASS; i++) {
       await db.insert("pending_messages", { ...row, created_at: now - 25 * HOUR, client_id: `auto-switch-continue-c1-${i}` });
     }
+    await counted(db, now - EXPIRE_CONTINUES_AFTER_COUNT_MS);
     const open = () => tables.pending_messages.filter((m: any) => m.status !== "cancelled").length;
     await healAndNotifyStuckMessages(ctx as any, now);
     expect(open()).toBe(1);
