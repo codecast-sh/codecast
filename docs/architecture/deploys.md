@@ -156,8 +156,10 @@ code, the change flow's one independent review, a yes a written rule reserves
 for a person, or a production pause a person ordered or a rollback brought
 (DP17, DP19) stops a change. The session whose change broke main or a deploy
 fixes it. When it does not, or none is named, `@eng` on codecast and `@ops` on
-Union answer for it with a fix forward or a revert. A person who holds the
-pause permission orders a rollback.
+Union answer for it with a fix forward or a revert. A rollback needs the
+pause permission (DP17): a session of someone who holds it may roll back its
+own change's regression, and any other session fixes forward or reverts and
+brings the need for a rollback to someone who holds it.
 
 What lets the role deploy is a person's act: the role's `deploy` authority
 grant (org-hire.md H4: id `deploy`, kind `publish`, a `per_day` limit and an
