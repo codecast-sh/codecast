@@ -79,7 +79,7 @@ test("local quiet, offline, overloaded, stalled and draining states surface and 
   expect(pillShape("[data-global]")).toBe("pill");
   expect(globalText()).toContain("quiet 8 min");
   expect(syncLabel()).toBe("Sync status: daemon quiet 8 min");
-  expect(sessionText("laptop")).toContain("Delivery delayed");
+  expect(sessionText("laptop")).toContain("MacBook isn't responding · 8 min");
   expect(host.querySelector('[data-session="laptop"] button')?.textContent).toBe("cast status");
   await update({ last_seen: Date.now() - 2 * 3_600_000 });
   expect(globalText()).toContain("CLI on macOS - MacBook offline for 2h.");
@@ -115,7 +115,9 @@ test("a machine gone dark offers its stuck message a move to one that is up (sd-
   expect(sessionText("mini")).toContain("quiet");
   expect(move()).toBeNull();
   await owner(24 * 60);
-  expect(sessionText("mini")).toContain("Delivery delayed");
+  expect(sessionText("mini")).toContain("Mac-mini is offline");
+  // The command would run on the machine that is down, which the reader is not sitting at.
+  expect(host.querySelector('[data-session="mini"] [data-testid="pending-message-daemon"]')?.textContent).not.toContain("cast restart");
   expect(move()?.textContent).toBe("Move to MacBook");
   expect(host.querySelector('[data-session="laptop"] [data-testid="pending-message-move"]')).toBeNull();
 });
@@ -125,14 +127,14 @@ test("a cut-off app blames its own link for a waiting message, not the daemon", 
   const rows = healthRows(Date.now());
   const quiet = (min: number) => act(() => useInboxStore.getState().setMachineRoster(rows.map(d => d.device_id === "laptop" ? { ...d, last_seen: Date.now() - min * 60_000 } : d)));
   await quiet(7);
-  expect(sessionText("laptop")).toContain("Delivery delayed");
+  expect(sessionText("laptop")).toContain("isn't responding");
   // The link drops: the roster stops moving, so the same daemon reads quieter
   // by the minute while it is beating normally on the far side.
   forcedOffline = { offline: true, online: true };
   await quiet(8);
   expect(sessionText("laptop")).toContain("Server unreachable");
   expect(sessionText("laptop")).toContain("your message is kept");
-  expect(sessionText("laptop")).not.toContain("Delivery delayed");
+  expect(sessionText("laptop")).not.toContain("isn't responding");
   expect(sessionText("laptop")).not.toContain("daemon");
   expect(host.querySelector('[data-session="laptop"] [data-testid="pending-message-app-offline"]')).not.toBeNull();
   forcedOffline = { offline: true, online: false };

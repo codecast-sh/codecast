@@ -1432,6 +1432,10 @@ export default defineSchema({
     // Why a queued message is held on a terminal screen only a person can clear:
     // its delivery_disposition_reason (lib/queueWait.ts). Unset while none is.
     send_held: v.optional(v.string()),
+    // Why a queued message is held for any other cause (its folder is missing, its
+    // agent is not installed): the same column, on a row with no screen. Never set
+    // beside send_held; read both through heldMessageOf (shared machineWait).
+    pending_hold_reason: v.optional(v.string()),
     // When messages already waiting last became this machine's to deliver: the
     // session left the start queue, finished a move, or changed machine. No
     // message counts as waiting on the machine before it (lib/queueWait.ts).
@@ -2805,6 +2809,8 @@ export default defineSchema({
     // dialog, so the person deciding what to do sees what it saw. Set and
     // cleared together with delivery_disposition_reason.
     delivery_hold_screen: v.optional(v.string()),
+    // The status an automatic "continue" had when the healer closed it for age.
+    expired_from: v.optional(v.string()),
     // The person chose "Send anyway" on a held message: the next delivery
     // types it past the dialog check, once.
     delivery_force: v.optional(v.boolean()),
@@ -3258,6 +3264,9 @@ export default defineSchema({
     // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
     // (read only while that is unset); the heartbeat never writes these.
     cc_auto_switch: v.optional(v.boolean()),
+    // The agent CLIs installed on this machine (AgentClientId), heartbeat-reported.
+    // Unset: not known (an older daemon, or no login PATH recorded there).
+    agent_clis: v.optional(v.array(v.string())),
     // Same-account resume once the limit window resets (no switch). Only an
     // explicit true turns it on; unset is off (recoveryModeOf). Shares cc_auto_switch_state.
     cc_auto_continue: v.optional(v.boolean()),

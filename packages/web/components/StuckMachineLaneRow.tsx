@@ -12,12 +12,13 @@ import { useT } from "../hooks/useI18n";
 import { cleanTitle } from "../lib/conversationProcessor";
 import { copyToClipboard } from "../lib/utils";
 import { compactAge } from "../lib/threadState";
-import { machineWaitReason, machineWaitStatusLabel, type MachineWaitReason } from "../lib/machineWait";
+import { machineWaitCause, machineWaitReason, machineWaitStatusLabel, rowBlock, type MachineWaitReason } from "../lib/machineWait";
 import { moveRefusal, moveTargetsForWait, type MoveTargetOption } from "../lib/machineWaitMove";
 import type { Device } from "../lib/deviceRow";
 import { DeviceDot, DeviceIcon, deviceWakesOnUse, useDevices } from "./DeviceBadge";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
 import { teamMachineMoveLedger, teamMachineRunner } from "./consequential/teamMachineMoveLedger";
+import { HoldFixButton } from "./HoldFixButton";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { modernFocusRing } from "./ui/styles";
@@ -39,7 +40,7 @@ function reasonTooltip(name: string, reason: MachineWaitReason, count: number, a
     case "overloaded":
       return tActive("{machine}'s daemon is overloaded and slow to pick up queued messages ({age}).", { machine: name, age });
     case "stalled":
-      return tActive("{machine} is online, but {count, plural, one {# session hasn't} other {# sessions haven't}} picked up queued messages (oldest {age}). Move them, restart the daemon, or kill stale ones.", { machine: name, count, age });
+      return tActive("{machine} is online. {count, plural, one {# session has} other {# sessions have}} a message waiting, the oldest for {age}.", { machine: name, count, age });
     case "unreachable":
       return tActive("{machine} is not in your active machine roster ({age}).", { machine: name, age });
   }
@@ -95,7 +96,12 @@ export function StuckMachineLaneRow({
   const isLocal = !!localDeviceId && wait.deviceId === localDeviceId;
   const name = device ? deviceDisplayName(device) : t("Machine");
   const reason = machineWaitReason(device);
-  const statusLabel = machineWaitStatusLabel(reason);
+  const cause = machineWaitCause(wait.rows, reason);
+  const statusLabel = cause.label;
+  // What the machine itself is late with. A session held for a cause of its own
+  // (its agent isn't installed) is not helped by another machine or a daemon restart.
+  const machineLate = reason !== "stalled" || wait.rows.some(({ row }) => row.has_pending && !row.pending_hold_reason);
+  const offersMove = machineLate || wait.rows.some(({ row }) => rowBlock(row, reason).fix === "move");
   const age = compactAge(now - wait.since);
 
   const allIds = wait.rows.map((r) => r.row._id);
@@ -195,8 +201,9 @@ export function StuckMachineLaneRow({
   const showControls = !collapsible || expanded;
   // Single authoritative placement for Kill N: in the secondary bar whenever
   // that bar is shown or there's only 1 row; otherwise on the select-all row.
-  const killInSecondaryBar = (isLocal && hasAnyMovableOption) || collapsible || wait.rows.length === 1;
-  const showSecondaryBar = (isLocal && hasAnyMovableOption) || (killInSecondaryBar && selectedIds.size > 0);
+  const offersRestart = isLocal && hasAnyMovableOption && machineLate;
+  const killInSecondaryBar = offersRestart || !offersMove || collapsible || wait.rows.length === 1;
+  const showSecondaryBar = offersRestart || (killInSecondaryBar && selectedIds.size > 0);
 
   return (
     <div data-stuck-machine-lane={wait.deviceId} data-wait-reason={reason}>
@@ -244,7 +251,7 @@ export function StuckMachineLaneRow({
 
       {showControls && (
         <div className={hideHeader ? "px-2.5 py-2" : "px-2.5 pb-2 pt-0.5"}>
-          <div className="flex items-center gap-1.5">
+          {offersMove && <div className="flex items-center gap-1.5">
             {hasAnyMovableOption ? (
               <>
                 <MoveDestinationPicker
@@ -319,11 +326,11 @@ export function StuckMachineLaneRow({
                 </button>
               </div>
             )}
-          </div>
+          </div>}
 
           {showSecondaryBar && (
             <div className="mt-1.5 flex items-center gap-1.5">
-              {isLocal && hasAnyMovableOption && (
+              {offersRestart && (
                 <>
                   <span className="text-mark text-sol-text-dim">{t("Or restart:")}</span>
                   <RestartCommandChip copied={copiedRestart} onCopy={() => void handleCopyRestart()} />
@@ -371,6 +378,7 @@ export function StuckMachineLaneRow({
               {wait.rows.map(({ row, since }) => {
                 const title = cleanTitle(row.title || "") || t("Untitled session");
                 const project = getProjectName(row.git_root, row.project_path);
+                const block = rowBlock(row, reason);
                 return (
                   <div
                     key={row._id}
@@ -388,9 +396,13 @@ export function StuckMachineLaneRow({
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       title={project ? `${title} · ${project}` : title}
                     >
-                      <span className="min-w-0 flex-1 truncate text-meta text-sol-text">{title}</span>
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-meta text-sol-text">{title}</span>
+                        {!cause.shared && <span className="truncate text-mark text-sol-text-dim">{block.label}</span>}
+                      </span>
                       <span className="shrink-0 text-mark tabular-nums text-sol-text-dim">{compactAge(now - since)}</span>
                     </button>
+                    <HoldFixButton fix={block.fix} session={row} device={device} />
                     <button
                       type="button"
                       onClick={() => handleKill([row._id])}
