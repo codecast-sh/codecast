@@ -56,6 +56,7 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
     (s) => s.clientStateInitialized,
     (s) => s.machineRosterLive,
   ]);
+  const phonePaired = useInboxStore((s) => s.myPhone?.line ? s.myPhone.verified : undefined);
   const { devices } = useDevices();
   const features = useAvailableAgentFeatures();
 
@@ -94,6 +95,7 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
         total: features.length,
       },
       notifications: readiness,
+      phonePaired,
       // In the desktop app itself, its own grant is the answer.
       notifiedElsewhere: notifiedElsewhere && !isElectron(),
       desktopOffered: nativeAppOffer() === "mac" && !usesDesktop,
@@ -106,7 +108,7 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
       team: teams[0] ?? null,
       ready,
     };
-  }, [user, devices, features, readiness, teams, usesDesktop, notifiedElsewhere, ready]);
+  }, [user, devices, features, readiness, phonePaired, teams, usesDesktop, notifiedElsewhere, ready]);
 }
 
 /** Close the sidebar meter for good. */
