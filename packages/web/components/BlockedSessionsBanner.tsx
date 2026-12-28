@@ -17,7 +17,7 @@ import { blockedLanes, loginMachine, restartBatches, type BlockedLane, type Lane
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
-import { machineWaitReason, machineWaitStatusLabel, machineWaitsShouldAutoOpen } from "../lib/machineWait";
+import { machineWaitCause, machineWaitReason, machineWaitsShouldAutoOpen } from "../lib/machineWait";
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
@@ -466,6 +466,7 @@ export function BlockedSessionsBanner({
   const singleWait = singleMachineOnly ? waits[0] : null;
   const singleWaitDevice = singleWait ? rosterDeviceOf(machineRoster, singleWait.deviceId) : undefined;
   const singleWaitReason = singleWait ? machineWaitReason(singleWaitDevice) : null;
+  const singleWaitCause = singleWait && singleWaitReason ? machineWaitCause(singleWait.rows, singleWaitReason) : null;
   const singleWaitIsLocal = !!singleWait && !!localDeviceId && singleWait.deviceId === localDeviceId;
   const singleWaitName = singleWaitDevice ? deviceDisplayName(singleWaitDevice) : t("Machine");
   const oldestWaitSince = hasWaits ? Math.min(...waits.map((w) => w.since)) : 0;
@@ -532,14 +533,16 @@ export function BlockedSessionsBanner({
             </div>
             <div className="mt-0.5 flex items-center gap-1 pl-5 text-mark tabular-nums">
               <span className={`font-medium ${singleWaitReason === "offline" || singleWaitReason === "unreachable" ? "text-sol-orange" : singleWaitReason === "overloaded" ? "text-sol-amber" : "text-sol-text-muted"}`}>
-                {machineWaitStatusLabel(singleWaitReason)}
+                {singleWaitCause!.label}
               </span>
               <span className="text-sol-text-dim">·</span>
               <span className="text-sol-text-dim">{compactAge(now - singleWait.since)}</span>
-              <span className="text-sol-text-dim">·</span>
-              <span className="text-sol-text-dim">
-                {t("{count, plural, one {# waiting} other {# waiting}}", { count: singleWait.rows.length })}
-              </span>
+              {singleWaitCause!.shared && <>
+                <span className="text-sol-text-dim">·</span>
+                <span className="text-sol-text-dim">
+                  {t("{count, plural, one {# waiting} other {# waiting}}", { count: singleWait.rows.length })}
+                </span>
+              </>}
             </div>
           </div>
         ) : (

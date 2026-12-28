@@ -20,6 +20,7 @@ import {
 } from '@codecast/shared/contracts';
 import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { lacksAgent } from '@codecast/web/lib/installedAgents';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { modelKeepKeys, useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
@@ -175,7 +176,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   );
   // One row, the agents the viewer runs most first, so the usual pick is in
   // view without scrolling.
-  const agentOptions = useAgentsByUse(pickerOptions, visible);
+  const byUse = useAgentsByUse(pickerOptions, visible);
   // An explicit folder pick only; null = untouched, so the field shows the
   // top recent folder from the store on the very first frame.
   const [pathPick, setProjectPath] = useState<string | null>(null);
@@ -391,6 +392,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // with no model UI (cursor, gemini), which hides the chip entirely.
   const modelCfg = hosted ? undefined : AGENT_MODEL_CONFIG[agentId];
   const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);
+  // An agent the machine lacks cannot start there; the one already chosen stays in view.
+  const agentOptions = byUse.filter((a) => a.id === agentId || a.hosted || !lacksAgent(selectedDevice, a.convexType));
   // The picked machine's own heartbeat-reported inventory is the only list that
   // reflects what will actually launch (a dynamic client's namespace is open).
   const inventoryIds = useMemo(() => modelInventoryIds(selectedDevice ? [selectedDevice] : [], agentId), [selectedDevice, agentId]);

@@ -457,3 +457,46 @@ test("a moved message goes first when it was queued for a device the session has
   });
   expect(await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop")).map(r => r._id))).toEqual([prompt]);
 });
+
+test("pending_hold_reason mirrors a held row, stands while a person's message goes ahead of it, and drops on a device move", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { session, held } = await t.run(async (ctx) => {
+    const session = await conversation(ctx, user, "bench");
+    const held = await queue(ctx, user, session, "start antigravity", "bench");
+    await ctx.db.patch(session, { has_pending_messages: true });
+    return { session, held };
+  });
+
+  // Daemon records a per-session hold reason on the head pending row -> mirrored onto conversation.
+  const reason = "antigravity is not installed on this machine; start the conversation again to send it";
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(held, { status: "pending", delivery_disposition_reason: reason }));
+  expect(await t.run((ctx) => ctx.db.get(session))).toMatchObject({ pending_hold_reason: reason });
+
+  // A person's message placed ahead of the held row leaves that one held.
+  const humanRow = await t.run(async (ctx: any) => {
+    const db = makeQueueWaitDb(ctx.db, ctx.db);
+    const id = await db.insert("pending_messages", {
+      conversation_id: session,
+      from_user_id: user,
+      owner_user_id: user,
+      target_device_id: "bench",
+      content: "human message",
+      status: "pending",
+      human: true,
+      created_at: Date.now(),
+      queue_at: 0,
+      retry_count: 0,
+    });
+    return id;
+  });
+  expect(await t.run((ctx) => ctx.db.get(session))).toMatchObject({ pending_hold_reason: reason });
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(humanRow, { status: "delivered", delivered_at: Date.now() }));
+  expect(await t.run((ctx) => ctx.db.get(session))).toMatchObject({ pending_hold_reason: reason });
+
+  // Moving the session to another device drops the old machine's hold on pending rows and on the conversation.
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(session, { owner_device_id: "mac" }));
+  expect((await t.run((ctx) => ctx.db.get(held)))?.delivery_disposition_reason).toBeUndefined();
+  expect((await t.run((ctx) => ctx.db.get(held)))?.target_device_id).toBe("mac");
+  expect((await t.run((ctx) => ctx.db.get(session)))?.pending_hold_reason).toBeUndefined();
+});

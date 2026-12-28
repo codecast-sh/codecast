@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
-import { HeldSendRow } from '@/components/HeldSendRow';
+import { HeldSendRow, machineOfflineLine, useMessageMachine } from '@/components/HeldSendRow';
 import { hostedConnectionWords } from '@codecast/web/components/conversation/HostedConnection';
 import type { ConnectionChipCopy } from '@codecast/web/hooks/useAppOffline';
 import { cancelPendingSend } from '@codecast/web/lib/cancelPendingSend';
@@ -40,6 +40,7 @@ export function PendingMessageStatusRow({
   showToast: (msg: string) => void;
 }) {
   const Theme = useTheme();
+  const offline = machineOfflineLine(useMessageMachine(conversationId));
   const isQueued = !!item._isQueued;
   const isPending = !!item._isOptimistic || isQueued;
   const key = item._clientId ?? item._id;
@@ -77,7 +78,7 @@ export function PendingMessageStatusRow({
     });
   };
 
-  if (kind === 'held' && holdReason) return <HeldSendRow reason={holdReason} />;
+  if (kind === 'held' && holdReason) return <HeldSendRow conversationId={conversationId} reason={holdReason} showToast={showToast} />;
 
   if (kind === 'unconfirmed') {
     return (
@@ -110,12 +111,13 @@ export function PendingMessageStatusRow({
     );
   }
 
-  // A message on its way draws no line, as on web. Only a lost link says so.
-  if (!hosted || !linkDown) return null;
+  // A message on its way draws no line, as on web. Only a lost link or a machine that is offline says so.
+  const line = hosted ? linkDown && hostedConnectionWords(linkDown, true) : offline;
+  if (!line) return null;
   return (
     <RNView style={styles.row}>
       <RNText style={[styles.text, { color: Theme.textDim }]}>
-        {hostedConnectionWords(linkDown, true)}
+        {line}
       </RNText>
     </RNView>
   );

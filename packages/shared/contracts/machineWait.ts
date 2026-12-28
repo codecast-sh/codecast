@@ -44,6 +44,8 @@ export type MachineWaitRow = {
   person_waiting_since?: number | null;
   /** Why a queued message is held on a screen only a person can clear (convex lib/queueWait.ts). Unset while none is. */
   send_held?: string | null;
+  /** Why one is held for any other cause its machine named. Never set beside send_held. */
+  pending_hold_reason?: string | null;
   thread_state_at?: number | null;
   thread_state_status?: string | null;
   last_turn_at?: number | null;
@@ -70,6 +72,12 @@ export function rowMachineWaitHeld(row: MachineWaitRow, pinStale: boolean, now: 
   if (pinStale || row.person_waiting_since != null) return false;
   const ends = machineWaitEnds(row);
   return ends != null && now < ends;
+}
+
+/** Why a session's queued message is held, and whether a screen waits for the person's answer. */
+export function heldMessageOf(row: Pick<MachineWaitRow, "send_held" | "pending_hold_reason">): { reason: string; onScreen: boolean } | null {
+  if (row.send_held) return { reason: row.send_held, onScreen: true };
+  return row.pending_hold_reason ? { reason: row.pending_hold_reason, onScreen: false } : null;
 }
 
 // ── The line per machine ────────────────────────────────────────────────────
@@ -126,8 +134,10 @@ export type MachineWait<Row> = {
  *  process can end before the last transcript line syncs, which leaves
  *  last_role_is_user true for good. Nor does one a person stashed: they put it
  *  away without an answer, and only a message queued since is owed. A session
- *  mid turn, at a prompt or parked on an account banner holds its own queue:
- *  that is no machine's delay. `agent_status` is the trusted status
+ *  mid turn, at a prompt or parked on an account banner holds its own queue,
+ *  and one with a session error says so itself: neither is a machine's delay,
+ *  unless its daemon holds the message (pending_hold_reason), a cause the
+ *  reader names. `agent_status` is the trusted status
  *  (deriveLiveAt). */
 export function machineWaitSince(row: MachineWaitRow & QueueWaitRow & {
   status?: string | null;
@@ -136,13 +146,14 @@ export function machineWaitSince(row: MachineWaitRow & QueueWaitRow & {
   is_unresponsive?: boolean | null;
   awaiting_input?: boolean | null;
   pending_api_error?: boolean | null;
+  session_error?: string | null;
   last_heartbeat?: number | null;
   inbox_killed_at?: number | null;
   inbox_dismissed_at?: number | null;
   inbox_stashed_at?: number | null;
 }): number | null {
   if (row.inbox_killed_at || row.inbox_dismissed_at || row.start_queue_key != null || isHostedAgentType(row.agent_type)) return null;
-  if (row.awaiting_input || row.pending_api_error || row.agent_status === "permission_blocked") return null;
+  if (row.awaiting_input || row.pending_api_error || (row.session_error && !row.pending_hold_reason) || row.agent_status === "permission_blocked") return null;
   if (row.agent_status && ACTIVE_AGENT_STATUSES.has(row.agent_status)) return null;
   if (row.has_pending_messages) return queueWaitSince(row);
   if (row.inbox_stashed_at || !row.is_unresponsive || closedItsTurn(row)) return null;
