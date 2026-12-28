@@ -40,7 +40,7 @@ export type CacheOwnershipDeps = {
 };
 
 export function createCacheOwnership(deps: CacheOwnershipDeps) {
-  let ownership: Promise<string | null> | null = null;
+  let ownership: { account: string | null; check: Promise<string | null> } | null = null;
   let boundOwner: string | null = null;
 
   // The owner rows, read in one transaction. `stamp` is undefined when there is
@@ -139,10 +139,15 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
   }
 
   /** The principal the disk cache may be served to, or null when it must not be
-   *  read. Resolved per read (two cheap lookups); concurrent reads share one. */
+   *  read. Resolved per read (two cheap lookups); concurrent reads
+   *  for one account share one. After an account change the check still running
+   *  is the last account's: joining it would leave this window bound to them. */
   function ensureCacheOwnership(): Promise<string | null> {
-    if (!ownership) ownership = resolveCacheOwnership().finally(() => { ownership = null; });
-    return ownership;
+    const account = authPrincipal.current();
+    if (ownership?.account === account) return ownership.check;
+    const mine = { account, check: resolveCacheOwnership().finally(() => { if (ownership === mine) ownership = null; }) };
+    ownership = mine;
+    return mine.check;
   }
 
   /** Writes land only for the account the stored JWT names, and, once hydration

@@ -171,6 +171,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/idbCache.ts:_msgWriteTimer": IDB,
   "store/idbCache.ts:_lastPruneAt": IDB,
   "store/idbCache.ts:purging": IDB,
+  "store/idbCache.ts:purgesAsked": IDB,
   "store/idbCache.ts:lastPersisted": IDB,
   "store/idbCache.ts:_pendingMsgWrites": IDB,
   "store/idbCache.ts:_inFlightMsgWrites": IDB,

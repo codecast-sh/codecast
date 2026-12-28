@@ -74,7 +74,7 @@ import { currentDraft } from "./currentDraft";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
-import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, savedValuesUnread, PERSISTENCE_AVAILABLE } from "./idbCache";
+import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, savedDraftsUnread, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
   DISPATCH_TABLE_MAP,
   HYDRATION_CRITICAL_READ_KEYS,
@@ -17476,7 +17476,7 @@ async function hydrateInboxCacheFromIDB(): Promise<boolean> {
 
   (useInboxStore.getState() as any)._setIDBWrite(withLiveShadow(writePatchesToIDB));
   (useInboxStore.getState() as any)._setOutbox(enqueueDispatch, removeDispatch, loadOutbox, updateDispatch);
-  const recovered = () => (savedValuesUnread() ? "unread" : false);
+  const recovered = () => (savedDraftsUnread() ? "unread" : false);
   const setStorageDegraded = (next: InboxStoreState["storageDegraded"]) => {
     if (useInboxStore.getState().storageDegraded === next) return;
     useInboxStore.setState({ storageDegraded: next });

@@ -1,8 +1,8 @@
-import "./fixtures/signedInPrincipal";
+import { installSignedInPrincipal } from "./fixtures/signedInPrincipal";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import Dexie from "dexie";
-import { enqueueDispatch, flushLivenessWrites, loadCache, loadOutbox, purgeLocalCache, removeDispatch, savedValuesUnread, writePatchesToIDB, _reopenForTests } from "../idbCache";
+import { enqueueDispatch, ensureCacheOwnership, flushLivenessWrites, loadCache, loadOutbox, purgeLocalCache, removeDispatch, savedDraftsUnread, writePatchesToIDB, _reopenForTests } from "../idbCache";
 import { action, mutativeMiddleware } from "../mutativeMiddleware";
 
 // ct-121152: what a save may do once Dexie has given up on an open that failed
@@ -11,6 +11,8 @@ import { action, mutativeMiddleware } from "../mutativeMiddleware";
 // back rows a purge was meant to destroy or serves another account's.
 
 let failing = false;
+let openDelayMs = 0;
+let onOpened: (() => void) | null = null;
 let opens = 0;
 let deletes = 0;
 const failure = () => {
@@ -18,9 +20,17 @@ const failure = () => {
   setTimeout(() => request.onerror?.({ target: request, preventDefault() {}, stopPropagation() {} }), 0);
   return request;
 };
+/** A working open whose success arrives late, as on a loaded machine. */
+const slowOpen = (...args: Parameters<typeof indexedDB.open>) => {
+  const request: any = {};
+  const real = indexedDB.open(...args);
+  real.onupgradeneeded = (ev) => { request.result = real.result; request.transaction = real.transaction; request.onupgradeneeded?.(ev); };
+  real.onsuccess = (ev) => setTimeout(() => { request.result = real.result; request.onsuccess?.(ev); onOpened?.(); }, openDelayMs);
+  return request;
+};
 const flakyIndexedDB = new Proxy(indexedDB, {
   get(target, key) {
-    if (key === "open") return (...args: Parameters<typeof indexedDB.open>) => { opens++; return failing ? failure() : target.open(...args); };
+    if (key === "open") return (...args: Parameters<typeof indexedDB.open>) => { opens++; return failing ? failure() : openDelayMs ? slowOpen(...args) : target.open(...args); };
     if (key === "deleteDatabase") return (name: string) => { deletes++; return failing ? failure() : target.deleteDatabase(name); };
     const value = (target as any)[key];
     return typeof value === "function" ? value.bind(target) : value;
@@ -54,7 +64,11 @@ afterEach(async () => {
   globalThis.setTimeout = realSetTimeout;
   console.error = realError;
   failing = false;
+  openDelayMs = 0;
+  onOpened = null;
+  installSignedInPrincipal();
   await _reopenForTests({ indexedDB, IDBKeyRange });
+  await ensureCacheOwnership(); // binds the window back to the first account
   for (const row of await loadOutbox()) await removeDispatch(row.id);
 });
 
@@ -201,6 +215,71 @@ it("destroys another account's rows before it saves or reads the outbox", async 
   expect((await loadOutbox()).map((row) => row.id)).toEqual(["mine"]);
 });
 
+it("a save waiting for the reopen is not written once a purge has begun, whenever it began", async () => {
+  for (const delay of [null, 0, 1, 2, 3, 5, 10, 20]) {
+    await bootWithoutStorage();
+    failing = false;
+    openDelayMs = 6;
+    const saving = enqueueDispatch(entry("old"));
+    if (delay !== null) await sleep(delay);
+    await purgeLocalCache();
+    await saving; // settled, not refused: a refusal would make the engine save it again
+    expect(await savedArgs(), `purged ${delay}ms after the save`).toEqual([]);
+    await enqueueDispatch(entry("new", 2));
+    expect(await savedArgs()).toEqual(["new"]);
+    openDelayMs = 0;
+    await purgeLocalCache();
+  }
+});
+
+it("a save waiting for the reopen never lands in the next account's cache", async () => {
+  for (const turns of [0, 1, 2, 4, 8, 16, 32, 64]) {
+    installSignedInPrincipal("userA");
+    await ensureCacheOwnership(); // the last round left the window bound to userB
+    await bootWithoutStorage();
+    failing = false;
+    openDelayMs = 5;
+    // The account changes just after the reopen succeeds, a few promise turns
+    // later each time: the save is then waiting for the ownership check.
+    const switched = new Promise<void>((resolve, reject) => {
+      onOpened = () => {
+        onOpened = null;
+        void (async () => {
+          for (let i = 0; i < turns; i++) await null;
+          // The next account's boot and the purge start together (principalBoundary.ts).
+          installSignedInPrincipal("userB");
+          await Promise.all([loadCache(), purgeLocalCache()]);
+        })().then(resolve, reject);
+      };
+    });
+    await Promise.all([enqueueDispatch(entry("theirs")), switched]);
+    expect(await savedArgs(), `switched ${turns} turns after the open`).toEqual([]);
+    await enqueueDispatch(entry("mine", 2));
+    expect(await savedArgs()).toEqual(["mine"]);
+    openDelayMs = 0;
+    await purgeLocalCache();
+  }
+});
+
+it("a save whose reopen fails under a purge is dropped, so the engine never saves it again", async () => {
+  await bootWithoutStorage();
+  const saving = enqueueDispatch(entry("old"));
+  await purgeLocalCache().catch(() => {});
+  await saving; // a refusal here is what the engine retries
+  failing = false;
+  await purgeLocalCache();
+  expect(await savedArgs()).toEqual([]);
+});
+
+it("an account change alone drops the waiting save, before any purge", async () => {
+  await bootWithoutStorage();
+  failing = false;
+  const saving = enqueueDispatch(entry("theirs"));
+  installSignedInPrincipal("userB");
+  await saving;
+  expect(await savedArgs()).toEqual([]);
+});
+
 // What only this device holds: a typed draft, a review note, and the lock on an unsent change.
 const typed = (id: string) => ({
   drafts: { [id]: `draft ${id}` },
@@ -230,11 +309,11 @@ it("a window that could not read the disk at boot never writes over what it did 
   expect(await savedArgs()).toEqual(["now"]);
   expect(await typedOnDisk()).toEqual(pick(before));
   expect(await onDisk("meta", (t) => t.get("recentProjects"))).toBeUndefined();
-  expect(savedValuesUnread()).toBe(true);
+  expect(savedDraftsUnread()).toBe(true);
 
   // The next boot reads them, and that window writes as usual.
   expect(await loadCache()).toMatchObject(pick(before));
-  expect(savedValuesUnread()).toBe(false);
+  expect(savedDraftsUnread()).toBe(false);
   write(typed("today"));
   await waitFor(async () => !!(await typedOnDisk()).drafts?.today);
   expect(await typedOnDisk()).toEqual(pick(typed("today")));
@@ -250,7 +329,23 @@ it("a window that read the disk before the outage goes on saving drafts and note
   write(typed("today"));
   await waitFor(async () => !!(await typedOnDisk()).drafts?.today);
   expect(await typedOnDisk()).toEqual(pick(typed("today")));
-  expect(savedValuesUnread()).toBe(false);
+  expect(savedDraftsUnread()).toBe(false);
+});
+
+it("asks for the reload only when drafts or notes went unread", async () => {
+  write(typed("yesterday"));
+  await waitFor(async () => !!(await typedOnDisk()).drafts);
+  expect(await loadCache(["drafts", "reviewComments", "pending", "currentUser"])).toMatchObject(pick(typed("yesterday")));
+  // Storage fails between the boot's first read and its later ones.
+  await bootWithoutStorage();
+  expect(await loadCache(["favorites"])).toBeNull();
+  failing = false;
+  await enqueueDispatch(entry("now"));
+  write({ ...typed("today"), favorites: ["today"] });
+  await waitFor(async () => !!(await typedOnDisk()).drafts?.today);
+  expect(savedDraftsUnread()).toBe(false);
+  await sleep(300); // past the 250ms a meta write waits
+  expect(await onDisk("meta", (t) => t.get("favorites"))).toBeUndefined();
 });
 
 it("the real store keeps yesterday's draft through an outage at boot, asks for a reload, and gets it back", () => {

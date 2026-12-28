@@ -872,7 +872,7 @@ async function deleteOwnedKeys(keepPrefix: string | null): Promise<void> {
 export function setUpgradeBlockedListener(_fn: ((blocked: boolean) => void) | null) {}
 
 // Mobile's store has no open to fail and come back from. Same reason.
-export function savedValuesUnread(): boolean { return false; }
+export function savedDraftsUnread(): boolean { return false; }
 
 // Names the web's cross-window sync lock and channel (syncReplication.ts).
 // Mobile has one process and no other window to elect against, so any value

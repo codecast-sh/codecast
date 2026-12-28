@@ -304,7 +304,7 @@ const ownershipApi = createCacheOwnership({
   db,
   sessions: COLLECTION_TABLES.sessions,
   pendingInputPrefix: PENDING_INPUT_PREFIX,
-  purge: (opts) => purgeLocalCache(opts),
+  purge: (opts) => runPurge(opts),
   onServed: () => { cacheServed = true; },
 });
 const { persistenceOwned, writeOwnerStamp } = ownershipApi;
@@ -810,9 +810,9 @@ function noteFailedRead(keys: readonly string[] | undefined): void {
   for (const key of keys ?? META_KEYS) if (META_KEYS.has(key)) unreadKeys.add(key);
 }
 
-/** Whether this window runs beside saved values it could not read at boot. */
-export function savedValuesUnread(): boolean {
-  return unreadKeys.size > 0;
+/** Whether this window runs beside saved drafts or notes it could not read at boot. */
+export function savedDraftsUnread(): boolean {
+  return unreadKeys.has("drafts") || unreadKeys.has("reviewComments");
 }
 
 /** The reopen a save must wait for, or null when the last open did not fail. */
@@ -846,9 +846,18 @@ export function enqueueDispatch(entry: OutboxEntry, opts?: OutboxEnqueueOptions)
   // gap before that clear. Resolved, not rejected: it is not a storage fault.
   // Docs shots keep nothing, their outbox included.
   if (!persistenceOwned() || DOCS_SHOTS) return Promise.resolve();
+  const put = () => putStampedOutboxRow(db, entry, !!opts?.keepStamp);
   const reopened = reopenAfterFailedOpen();
-  if (reopened) return reopened.then(() => (persistenceOwned() ? putStampedOutboxRow(db, entry, !!opts?.keepStamp) : undefined));
-  return putStampedOutboxRow(db, entry, !!opts?.keepStamp);
+  if (!reopened) return put();
+  // A purge or an account change that came while this save waited covers it
+  // too: written now, the row would outlive the purge and could be sent as the
+  // next account. It is dropped, not refused, or the engine would save it again.
+  const account = authPrincipal.current();
+  const purges = purgesAsked;
+  const overtaken = () => purges !== purgesAsked || account !== authPrincipal.current();
+  return reopened
+    .then(() => (overtaken() ? undefined : put()))
+    .catch((error) => { if (!overtaken()) throw error; });
 }
 
 export function removeDispatch(id: string): Promise<void> {
@@ -888,13 +897,23 @@ export function deviceStorage(): Pick<Storage, "getItem" | "setItem" | "removeIt
 // Every window purges at an account boundary, and the signing-out window
 // purges once more, awaited; concurrent callers share one delete.
 let purging: Promise<void> | null = null;
+// Counts the purges asked for from outside this module. The ownership check's
+// own purge is left out: it clears the disk for the save that reopened it.
+let purgesAsked = 0;
 
-export function purgeLocalCache(opts?: {
+type PurgeOptions = {
   keepPendingInputFor?: string | null;
   /** Why, for the record (store/cacheEvents.ts). */
   reason?: string;
   detail?: Record<string, unknown>;
-}): Promise<void> {
+};
+
+export function purgeLocalCache(opts?: PurgeOptions): Promise<void> {
+  purgesAsked++;
+  return runPurge(opts);
+}
+
+function runPurge(opts?: PurgeOptions): Promise<void> {
   if (purging) return purging;
   const keep = opts?.keepPendingInputFor ?? null;
   recordCacheEvent("purge", { reason: opts?.reason ?? "unspecified", keepPendingInputFor: keep, ...opts?.detail });
