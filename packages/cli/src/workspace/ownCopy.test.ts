@@ -37,7 +37,7 @@ function setup(kind: "main" | "change" = "main") {
   const home = path.join(root, "home");
   fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
   for (const [k, v] of Object.entries({ ...env, HOME: home, CODECAST_DIR: "" })) { saved[k] = process.env[k]; process.env[k] = v; }
-  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n.env*\n*.log\nnotes/\n.codecast/\n*.tsbuildinfo\n");
+  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n.env*\n*.log\nnotes/\n.codecast/*\n*.tsbuildinfo\n");
   fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "one");
@@ -53,6 +53,8 @@ function setup(kind: "main" | "change" = "main") {
   write("node_modules/p/index.js");
   write("node_modules/p/README.md");
   write("dist/out.js");
+  write("dist/assets/out.js.map");
+  write("dist/package.json");
   write("tsconfig.tsbuildinfo");
   write(".codecast/logs/setup-1.log", "installed");
   const cast = path.join(repo, ".codecast/workspaces", name);
@@ -64,7 +66,7 @@ function setup(kind: "main" | "change" = "main") {
 }
 type Copy = ReturnType<typeof setup>;
 const remove = (c: Copy, run = "run-1", machine: string | null = LINUX_B, nothingOpen: (tree: string) => void = () => {}) =>
-  removeOwnCopy(c.record, run, { machine: () => machine, nothingOpen });
+  removeOwnCopy(c.record, run, { machine: () => machine, reservedFor: () => null, nothingOpen });
 const refs = (c: Copy) => git(c.repo, "for-each-ref", "--format=%(refname) %(objectname)");
 const kept = (c: Copy) => git(c.repo, "for-each-ref", "--format=%(objectname)", KEPT_COPY_REF_PREFIX).split("\n").filter(Boolean);
 const files = (dir: string): string[] => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
@@ -140,10 +142,23 @@ describe("a run's own copy stays", () => {
     const c = setup();
     expectStays(c, /ENOENT/, () => removeOwnCopy(c.record, "run-1", { machine: () => fs.readFileSync(path.join(root, "none"), "utf-8"), nothingOpen: () => {} }));
   });
+  test("a machine somebody has reserved since", () => {
+    const c = setup();
+    const as = (reservedFor: () => string | null) => () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B, reservedFor, nothingOpen: () => {} });
+    expectStays(c, "this machine is reserved: records, until lifted", as(() => "records, until lifted"));
+    expectStays(c, "no answer", as(() => { throw new Error("no answer"); }));
+  });
+  test.skipIf(process.getuid?.() === 0)("a folder that cannot be listed", () => {
+    const c = setup();
+    c.write("dist/shut/a.js");
+    fs.chmodSync(path.join(c.tree, "dist/shut"), 0o000);
+    try { expect(remove(c).removed).toBe(false); } finally { fs.chmodSync(path.join(c.tree, "dist/shut"), 0o755); }
+    expect(fs.existsSync(path.join(c.tree, "a.txt"))).toBe(true);
+  });
   test("another run's marker", () => { const c = setup(); expectStays(c, "another run made it", () => remove(c, "run-2")); });
   test("no marker, as a copy from before has none", () => {
     const c = setup();
-    expect(removeOwnCopy(`${c.record}.none`, "run-1", { machine: () => LINUX_B, nothingOpen: () => {} })).toEqual({ removed: false, why: "no run left a marker for it" });
+    expect(removeOwnCopy(`${c.record}.none`, "run-1", { machine: () => LINUX_B, reservedFor: () => null, nothingOpen: () => {} })).toEqual({ removed: false, why: "no run left a marker for it" });
     expect(fs.existsSync(c.tree)).toBe(true);
   });
   test("a marker that cannot be read", () => { const c = setup(); fs.writeFileSync(c.record, "{ half"); expectStays(c, /JSON|parse/i); });
@@ -158,18 +173,22 @@ describe("a run's own copy stays", () => {
     ["an edited file", (c: Copy) => c.write("a.txt", "edited"), "it holds files that are not committed"],
     ["an untracked file", (c: Copy) => c.write("note.txt"), "it holds files that are not committed"],
     ["an edit git is told to ignore", (c: Copy) => { git(c.tree, "update-index", "--assume-unchanged", "a.txt"); c.write("a.txt", "edited"); }, "git is told to ignore changes to some of its files"],
-    ["an env file", (c: Copy) => c.write(".env.local", "KEY=1"), "it holds .env.local, which git ignores"],
-    ["a log", (c: Copy) => c.write("run.log"), "it holds run.log, which git ignores"],
-    ["notes", (c: Copy) => c.write("notes/a"), "it holds notes, which git ignores"],
-    ["a log beside the setup log", (c: Copy) => c.write(".codecast/logs/mine.log"), "it holds .codecast/logs"],
-    ["a copy inside it", (c: Copy) => c.write(".codecast/worktrees/other/a"), "it holds .codecast/worktrees, which git ignores"],
-    ["a table in a build folder", (c: Copy) => c.write("dist/a/results.csv"), "dist/a/results.csv may be somebody's"],
-    ["an archive in a build folder", (c: Copy) => c.write("dist/backup.tar.gz"), "dist/backup.tar.gz may be somebody's"],
-    ["a file beside packages in a build folder", (c: Copy) => c.write("dist/node_modules/.env", "KEY=1"), "a file lies loose in dist/node_modules"],
-    ["a file without an ending in a build folder", (c: Copy) => c.write("dist/notes"), "dist/notes may be somebody's"],
+    ["an env file", (c: Copy) => c.write(".env.local", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is .env.local"],
+    ["a log", (c: Copy) => c.write("run.log"), "it holds 1 ignored file not known to be rebuildable, the first is run.log"],
+    ["notes", (c: Copy) => c.write("notes/a"), "it holds 1 ignored file not known to be rebuildable, the first is notes/a"],
+    ["a log beside the setup log", (c: Copy) => c.write(".codecast/logs/mine.log"), "it holds 1 ignored file not known to be rebuildable, the first is .codecast/logs/mine.log"],
+    ["a copy inside it", (c: Copy) => c.write(".codecast/worktrees/other/a"), "it holds 1 ignored file not known to be rebuildable, the first is .codecast/worktrees/other/a"],
+    ["a table in a build folder", (c: Copy) => c.write("dist/a/results.csv"), "it holds 1 ignored file not known to be rebuildable, the first is dist/a/results.csv"],
+    ["a dump in an ignored folder", (c: Copy) => c.write("notes/db.sql"), "it holds 1 ignored file not known to be rebuildable, the first is notes/db.sql"],
+    ["recordings", (c: Copy) => { c.write("dist/calls/a.webm"); c.write("dist/calls/b.webm"); }, "it holds 2 ignored files not known to be rebuildable, the first is dist/calls/a.webm"],
+    ["a result file in a build folder", (c: Copy) => c.write("dist/results.json"), "it holds 1 ignored file not known to be rebuildable, the first is dist/results.json"],
+    ["a link in a build folder", (c: Copy) => fs.symlinkSync("/etc", path.join(c.tree, "dist/etc")), "it holds 1 ignored file not known to be rebuildable, the first is dist/etc"],
+    ["an archive in a build folder", (c: Copy) => c.write("dist/backup.tar.gz"), "it holds 1 ignored file not known to be rebuildable, the first is dist/backup.tar.gz"],
+    ["a file beside packages in a build folder", (c: Copy) => c.write("dist/node_modules/.env", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is dist/node_modules/.env"],
+    ["a file without an ending in a build folder", (c: Copy) => c.write("dist/notes"), "it holds 1 ignored file not known to be rebuildable, the first is dist/notes"],
     ["a repository in a build folder", (c: Copy) => { c.write("dist/own/a"); git(path.join(c.tree, "dist/own"), "init", "-q"); }, "another repository lies in it"],
-    ["a file beside the packages", (c: Copy) => c.write("node_modules/note.txt"), "a file lies loose in node_modules"],
-    ["an env file in a build folder", (c: Copy) => c.write("dist/server/.env", "KEY=1"), "dist/server/.env may be somebody's"],
+    ["a file beside the packages", (c: Copy) => c.write("node_modules/note.txt"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/note.txt"],
+    ["an env file in a build folder", (c: Copy) => c.write("dist/server/.env", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is dist/server/.env"],
   ] as Array<[string, (c: Copy) => void, string]>) {
     test(what, () => { const c = setup(); change(c); expectStays(c, why); });
   }
@@ -239,7 +258,7 @@ describe("a run's own copy stays", () => {
   // git itself would refuse for the first, and say nothing about the others.
   for (const [what, change, why] of [
     ["an untracked file", (c: Copy) => c.write("late.txt"), "it holds files that are not committed"],
-    ["an ignored file", (c: Copy) => c.write(".env.local", "KEY=1"), "it holds .env.local, which git ignores"],
+    ["an ignored file", (c: Copy) => c.write(".env.local", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is .env.local"],
     ["a commit, made and left again", (c: Copy) => { git(c.tree, "commit", "-q", "--allow-empty", "-m", "own"); git(c.tree, "reset", "-q", "--hard", "HEAD~1"); }, "its commit changed meanwhile"],
     ["more in its setup log", (c: Copy) => fs.appendFileSync(path.join(c.tree, ".codecast/logs/setup-1.log"), " more"), "its setup log changed meanwhile"],
     ["another commit in its marker", (c: Copy) => noteOwnCommits(c.record, "run-1", ["a".repeat(40)]), "its marker changed meanwhile"],
@@ -322,7 +341,7 @@ describe("a run's own copy stays", () => {
 
 describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => {
   // Which services a machine runs differs, so all that cannot be read are passed over here, except in the last test.
-  const act = (c: Copy, passOver = (_: { name: string }) => true) => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B, passOver });
+  const act = (c: Copy, passOver = (_: { name: string }) => true) => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B, reservedFor: () => null, passOver });
   for (const how of ["its folder", "an open file", "a loaded file"]) {
     test(how, async () => {
       const c = setup();

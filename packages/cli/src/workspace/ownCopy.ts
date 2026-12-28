@@ -3,11 +3,13 @@
  * The hold refuses `cast ws destroy`; this is the one exception to it (ct-120026), and only while every condition here
  * is shown to be true. Whatever is not, or cannot be read, means the copy stays:
  *
- *   - this machine is on the list below; the machines reserved for records are not. No hold names the copy itself: this
+ *   - this machine is on the list below, by device id, and nobody has reserved it since; the machines reserved for
+ *     records are not on it. No hold names the copy itself: this
  *     is an exception to a hold on the whole machine only
  *   - the marker written when the copy was made names this run, this folder and this very checkout
- *   - git has no change and no untracked file there, and what it ignores is packages and build output. The setup log
- *     cast wrote there is moved beside the marker first
+ *   - git has no change and no untracked file there, and every file it ignores is known to be rebuildable: packages, and
+ *     what a build writes. Recordings, results, dumps and whatever kind of file comes next are not. The setup log cast
+ *     wrote there is copied beside the marker first
  *   - each commit the copy ever stood on is on GitHub, asked now, or is one the run may stand on besides: a commit of
  *     the run's own branch in this repository, or one the run made in the copy and wrote into the marker
  *   - its last commit has a name of its own, refs/codecast/kept/<run>-<copy>-<commit>, which nothing removes, and so has
@@ -46,8 +48,8 @@ const SHA = /^[0-9a-f]{40}$/;
 /** The folders and files a package install or a build leaves; git ignores them all. */
 const BUILT_DIRS = new Set(["node_modules", "dist", "dist-ssr", ".turbo"]);
 const BUILT_FILES = /\.(bun-build|tsbuildinfo)$/;
-/** What somebody could have written into a build folder. */
-const WRITTEN = /^\.env|\.(log|err|jsonl|md|txt|swp|csv|patch|diff|tar|t?gz|zip|sqlite|sqlite3|db|key|pem)$/i;
+/** What a build writes into its folder. Results and records are JSON more often than a build's output is, so that is not here. */
+const BUILT_IN_DIR = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|map|css|html|wasm|svg|ico|woff2?|ttf|tsbuildinfo)$|^(package|manifest)\.json$/;
 const SETUP_LOGS = ".codecast/logs/";
 
 export interface CopyMarker {
@@ -72,7 +74,7 @@ const stays = (why: string): never => { throw new Stays(why); };
 
 function run(cmd: string, args: string[], opts: { input?: string; ok?: number[]; timeout?: number } = {}): { status: number; stdout: string; stderr: string } {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE)$/.test(k)));
-  const r = spawnSync(cmd, args, { cwd: "/", encoding: "utf-8", input: opts.input, timeout: opts.timeout ?? 120_000, maxBuffer: 1 << 28, env: { ...env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
+  const r = spawnSync(cmd, args, { cwd: "/", encoding: "utf-8", input: opts.input, timeout: opts.timeout ?? 120_000, maxBuffer: 1 << 28, env: { ...env, LC_ALL: "C", CODECAST_NO_AUTO_UPDATE: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
   if (r.error || r.status === null) return stays(`${cmd} ${args.find((a) => /^[a-z]/.test(a)) ?? ""} gave no answer`);
   if (!(opts.ok ?? [0]).includes(r.status)) return stays(`${cmd} failed: ${r.stderr.trim().split("\n").pop()}`);
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -118,6 +120,14 @@ function thisMachine(): string | null {
   if (process.platform !== "linux") return null;
   const binding = JSON.parse(fs.readFileSync(castFile(".device_binding.json"), "utf-8")) as { hw?: string; id?: string };
   return binding.hw && binding.hw === fs.readFileSync("/etc/machine-id", "utf-8").trim() ? binding.id ?? null : null;
+}
+
+/** The purpose somebody reserved this machine for, or null. Read from cast's list of machines, by device id. */
+function reservedFor(machine: string): string | null {
+  const list = JSON.parse(run("cast", ["devices", "ls", "--json"]).stdout) as { this_device?: string; devices?: Array<{ device_id?: string; reserved_for?: string | null }> };
+  const row = list.devices?.find((d) => d.device_id === machine);
+  if (list.this_device !== machine || !row) return stays("cast's list of machines does not name this one");
+  return row.reserved_for || null;
 }
 
 function requireOwn(marker: CopyMarker, runId: string): string {
@@ -167,14 +177,17 @@ function requireNothingWritten(tree: string): string[] {
   // git says no more than the folder's name for a repository that somebody made in an ignored one.
   if (run("find", [tree, "-mindepth", "2", "-name", ".git", "-print", "-quit"]).stdout) stays("another repository lies in it");
   const logs: string[] = [];
+  const unknown: string[] = [];
+  const list = (rel: string) => fs.readdirSync(path.join(tree, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+  /** Every file below, and every link itself, never what a link leads to. */
+  const all = (rel: string): string[] => list(rel).flatMap((e) => (e.isDirectory() ? all(`${rel}/${e.name}`) : [`${rel}/${e.name}`]));
   // Packages are folders and links. A file beside them is no package's.
-  const packages = (rel: string): void => {
-    if (fs.readdirSync(path.join(tree, rel), { withFileTypes: true }).some((e) => e.isFile() && !/^\.(package-lock\.json|modules\.yaml|yarn-integrity)$/.test(e.name))) stays(`a file lies loose in ${rel}`);
-  };
-  const walk = (rel: string): void => {
-    for (const e of fs.readdirSync(path.join(tree, rel), { withFileTypes: true })) {
-      if (WRITTEN.test(e.name) || (e.isFile() && !e.name.includes("."))) stays(`${rel}/${e.name} may be somebody's`);
-      if (e.isDirectory()) (e.name === "node_modules" ? packages : walk)(`${rel}/${e.name}`);
+  const packages = (rel: string) => unknown.push(...list(rel).filter((e) => e.isFile() && !/^\.(package-lock\.json|modules\.yaml|yarn-integrity)$/.test(e.name)).map((e) => `${rel}/${e.name}`));
+  const built = (rel: string): void => {
+    for (const e of list(rel)) {
+      const at = `${rel}/${e.name}`;
+      if (e.isDirectory()) (e.name === "node_modules" ? packages : built)(at);
+      else if (!e.isFile() || !BUILT_IN_DIR.test(e.name)) unknown.push(at);
     }
   };
   for (const entry of git(tree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching").split("\0").filter(Boolean)) {
@@ -183,12 +196,13 @@ function requireNothingWritten(tree: string): string[] {
     const name = path.basename(rel);
     const isDir = fs.lstatSync(path.join(tree, rel)).isDirectory();
     if (`${rel}/` === SETUP_LOGS || rel.startsWith(SETUP_LOGS)) {
-      const found = isDir ? fs.readdirSync(path.join(tree, rel)).map((f) => `${rel}/${f}`) : [rel];
-      if (found.some((f) => !/^setup-[^/]*\.log$/.test(f.slice(SETUP_LOGS.length)))) stays(`it holds ${rel}`);
-      logs.push(...found);
-    } else if (isDir ? !BUILT_DIRS.has(name) : !BUILT_FILES.test(name)) stays(`it holds ${rel}, which git ignores`);
-    else if (isDir) (name === "node_modules" ? packages : walk)(rel);
+      for (const log of isDir ? all(rel) : [rel]) (/^setup-[^/]*\.log$/.test(log.slice(SETUP_LOGS.length)) ? logs : unknown).push(log);
+    } else if (isDir && name === "node_modules") packages(rel);
+    else if (isDir && BUILT_DIRS.has(name)) built(rel);
+    else if (isDir) unknown.push(...all(rel));
+    else if (!BUILT_FILES.test(name)) unknown.push(rel);
   }
+  if (unknown.length) stays(`it holds ${unknown.length} ignored ${unknown.length === 1 ? "file" : "files"} not known to be rebuildable, the first is ${unknown[0]}`);
   return logs;
 }
 
@@ -280,10 +294,12 @@ function keepCommit(marker: CopyMarker, head: string): string {
 export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string; partly?: true };
 
 /** Removes the copy `record` marks, for the run that made it. See the top of this file for when it stays. */
-export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; nothingOpen?: (tree: string) => void; passOver?: (p: HiddenProcess) => boolean } = {}): OwnCopyResult {
+export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; reservedFor?: (machine: string) => string | null; nothingOpen?: (tree: string) => void; passOver?: (p: HiddenProcess) => boolean } = {}): OwnCopyResult {
   try {
     const machine = (deps.machine ?? thisMachine)();
-    if (!machine || !MACHINES.includes(machine)) stays("a run removes no copy on this machine");
+    if (!machine || !MACHINES.includes(machine)) return { removed: false, why: "a run removes no copy on this machine" };
+    const reserved = (deps.reservedFor ?? reservedFor)(machine);
+    if (reserved) stays(`this machine is reserved: ${reserved}`);
     if (!fs.existsSync(record)) stays("no run left a marker for it");
     const marker = readMarker(record);
     const { tree, repo, branch } = marker;

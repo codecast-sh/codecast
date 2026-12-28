@@ -70,6 +70,7 @@ const fakeCast = (bin: string, change: string) => {
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, "cast"), `#!/usr/bin/env bash
 set -u
+[ "$1" = devices ] && { echo "\${FAKE_DEVICES:-}"; exit 0; }
 [ "$1" = ws ] || exit 9
 verb=$2; name=\${3:-}; dir="${change}/.codecast/worktrees/$name"
 case "$verb" in
@@ -385,6 +386,7 @@ describe("Local CI station: the change on top of the newest main", () => {
 
   // The run's own rule for a held machine (workspace/ownCopy.ts), read from main and run by the station's script.
   const held = (name: string, extra: Record<string, string> = {}) => ({ FAKE_HELD: "1", HELD_AS: `${name} is kept: on this host's never-touch list: records`, ...extra });
+  const devices = (reserved_for: string | null) => JSON.stringify({ this_device: "39fb0c61ff273cac", devices: [{ device_id: "39fb0c61ff273cac", reserved_for }] });
   const withRule = () => {
     const s = setup({ "feature.txt": "new\n" });
     const root = path.dirname(s.repo);
@@ -405,7 +407,7 @@ describe("Local CI station: the change on top of the newest main", () => {
     fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
     fs.writeFileSync(path.join(home, ".codecast/host-trees.json"), '{"hold":{"host":"records","paths":[]}}');
     const isMachine = (id: string) => fs.writeFileSync(path.join(home, ".codecast/.device_binding.json"), JSON.stringify({ hw: fs.readFileSync("/etc/machine-id", "utf-8").trim(), id }));
-    return { s, onMain, isMachine, env: { ...github.env, HOME: home, CODECAST_DIR: "" } };
+    return { s, onMain, isMachine, env: { ...github.env, HOME: home, CODECAST_DIR: "", FAKE_DEVICES: devices(null) } };
   };
   const keptNames = (repo: string) => git(repo, "for-each-ref", "--format=%(refname)", "refs/codecast/kept/").split("\n").filter(Boolean);
 
@@ -463,6 +465,14 @@ describe("Local CI station: the change on top of the newest main", () => {
     const next = runStation(s, {}, held("local-ci-change-2", env));
     expect(next.out).toContain("Local CI left its scratch workspace local-ci-change alone: Local CI has no record of it.");
     expect(inTree(next)).toBe("local-ci-change-2");
+    expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
+  }, 60_000);
+
+  test.skipIf(!onLinux)("on that machine the copy stays once somebody reserved it, or while cast cannot say", () => {
+    const { s, env, isMachine } = withRule();
+    isMachine("39fb0c61ff273cac");
+    expect(runStation(s, {}, held("local-ci-change", { ...env, FAKE_DEVICES: devices("records") })).out).toContain("may not remove it itself: this machine is reserved: records");
+    expect(runStation(s, {}, held("local-ci-change", { ...env, FAKE_DEVICES: "{}" })).out).toContain("may not remove it itself: cast's list of machines does not name this one");
     expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
   }, 60_000);
 
