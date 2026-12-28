@@ -4587,10 +4587,12 @@ html[lang="zh-CN"] {
 
 /* The top bar sheds by measurement (TopbarRow's useSqueezeToFit), lowest
    value first, so nothing in it ever lands on top of its neighbour:
-   1. the call card's words: its dot, faces and controls already say it;
+   1. the huddle button, which New also opens, and the call card's words: its
+      dot, faces and controls already say it;
    2. idle faces and their count, keeping me and whoever I am engaged with;
    3. the workspace's name, keeping its crest;
    4. recently viewed, which the palette also lists. */
+[data-cc-topbar-row][data-squeeze~="1"] .people-bar [data-huddle],
 [data-cc-topbar-row][data-squeeze~="1"] .people-bar :is(.walkie-stage .engagement-card-words, .walkie-strip-end-label),
 [data-cc-topbar-row][data-squeeze~="2"] .people-bar [data-overflow],
 [data-cc-topbar-row][data-squeeze~="2"] .people-bar .face-seat:has(> [data-face-hit]:not([data-me]):is([data-state="offline"], [data-state="away"], [data-state="idle"], [data-state="online"], [data-state="busy"])),
