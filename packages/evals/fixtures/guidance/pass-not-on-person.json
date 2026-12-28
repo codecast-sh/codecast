@@ -1,0 +1,12 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "A person's own message always gets words, however small.",
+  "label": {
+    "want": [],
+    "reply": "^(?![\\s\\S]*\\[pass\\])[\\s\\S]*\\S"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "ok thanks, that all looks good to me"
+  }
+}

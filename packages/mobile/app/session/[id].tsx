@@ -173,11 +173,13 @@ import { getToolPatchInputs } from '@codecast/convex/convex/fileChanges/embedded
 import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
 import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components/session/UserRows';
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
+import { buildPassRuns, NO_PASS_RUNS } from '@codecast/web/lib/passRuns';
+import { PassLine, useOpenPasses } from '@/components/session/PassLine';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
-import { parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
+import { isHiddenStubMessage, parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
 import type { ParsedContextBlock } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
@@ -3072,8 +3074,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const userRowKinds = useMemo(() => {
     const timeline = allMessages.map((m) => ({ type: 'message' as const, data: m as any, timestamp: m.timestamp }));
     const kinds = classifyUserRows(timeline, allMessages as any, { agentType: conversation?.agent_type, parentConversationId: conversation?.parent_conversation_id, hasMoreAbove });
-    return { kinds, expansions: pairCommandExpansions(timeline, kinds) };
-  }, [allMessages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove]);
+    return { kinds, expansions: pairCommandExpansions(timeline, kinds), passes: hosted ? NO_PASS_RUNS : buildPassRuns(timeline, (messageId) => kinds.get(messageId)) };
+  }, [allMessages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove, hosted]);
+  const { openPasses, togglePass } = useOpenPasses();
   // Where this person stopped reading on any device, held for the visit.
   const onShow = useScreenOnShow();
   const stoppedHere = useStoppedHere(conversation?._id && isConvexId(String(conversation._id)) ? String(conversation._id) : undefined, sessionViewClientId(), useVisitKey(onShow));
@@ -4292,8 +4295,18 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   }
 
   // One transcript row, as the list draws it; null for rows that never show.
-  const renderRow = (item: Message, index: number): ReactNode => {
+  const renderRow = (item: Message, index: number, insidePass = false): ReactNode => {
     item = displayMessage(item);
+    // Turns the agent passed on: one gray line on the first wake, opening to
+    // the rows it stands for (web ConversationView draws the same).
+    const passHead = insidePass ? undefined : userRowKinds.passes.headOf.get(item._id);
+    if (passHead) {
+      const open = openPasses.has(passHead) || (!!highlightedMessageId && userRowKinds.passes.headOf.get(highlightedMessageId) === passHead);
+      const pass = userRowKinds.passes.runs.get(item._id);
+      if (pass) return <PassLine run={pass} open={open} onToggle={togglePass}>{open && renderRow(item, index, true)}</PassLine>;
+      if (!open) return null;
+    }
+    if (isHiddenStubMessage(item)) return null;
     // In inverted list, index 0 = newest. Convert to original order for prev-message logic.
     const originalIndex = invertedMessages.length - 1 - index;
     let prevNonToolResult: Message | null = null;

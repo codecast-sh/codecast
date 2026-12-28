@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, isClosedSession, isPassReply, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -880,7 +880,7 @@ export async function performNeedsInputCheck(
 
 function needsInputMessage(kind: string, lastMsg: any, conv: any): string {
   return (kind === "awaiting_input" ? auqQuestionPreview(lastMsg) : null) ??
-    (lastMsg?.role === "assistant" ? notifPreview(lastMsg.content) : null) ??
+    (lastMsg?.role === "assistant" && !isPassReply(lastMsg.content) ? notifPreview(lastMsg.content) : null) ??
     conv.idle_summary ??
     "Waiting for your input";
 }

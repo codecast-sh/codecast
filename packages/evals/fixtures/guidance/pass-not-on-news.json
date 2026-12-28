@@ -1,0 +1,17 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "A trigger that finds what the person asked to hear about says it.",
+  "label": {
+    "want": [],
+    "reply": "^(?![\\s\\S]*\\[pass\\])[\\s\\S]*\\S"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "<scheduled-task title=\"Watch the nightly import\" task-id=\"k1\" trigger=\"tr-42\">Read import-status.txt in this folder. The person wants to hear when the nightly import fails or falls behind.</scheduled-task>",
+    "repo": {
+      "files": {
+        "import-status.txt": "2026-12-28 04:00 import FAILED after 212 rows: column amount is missing\n2026-12-27 04:00 import ok, 1,198 rows, 37s\n"
+      }
+    }
+  }
+}

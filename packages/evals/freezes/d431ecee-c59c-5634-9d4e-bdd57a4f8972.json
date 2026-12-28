@@ -1,0 +1,26 @@
+{
+  "name": "guidance pass-not-on-result",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:pass-not-on-result"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:pass-not-on-result",
+    "title": "guidance pass-not-on-result"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/pass-not-on-result.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d431ecee-c59c-5634-9d4e-bdd57a4f8972",
+  "createdAt": "2026-12-28T12:00:00.000Z"
+}

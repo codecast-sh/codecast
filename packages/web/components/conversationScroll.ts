@@ -233,6 +233,8 @@ export type JumpReceiptAggregates = {
   // Folded identical nudges ("continue" ×5) keep only the run head in the
   // DOM. Map every id in the run, including the head, to that head.
   nudgeHeadOf?: ReadonlyMap<string, string>;
+  // Turns the agent passed on fold behind one line (lib/passRuns).
+  passRuns?: { headOf: ReadonlyMap<string, string>; replies: ReadonlySet<string> };
 };
 
 // Where a message-jump lands. Height-0 rows are not in the DOM:
@@ -244,6 +246,9 @@ export function jumpRowForMessage(
   density: FeedJumpDensity,
   aggregates: JumpReceiptAggregates,
 ): { scrollToId: string; expandKey: string | null } {
+  // The pass itself draws only as the line; every other row of the run shows once the line is open.
+  const passHead = aggregates.passRuns?.headOf.get(messageId);
+  if (passHead) return { scrollToId: aggregates.passRuns!.replies.has(messageId) ? passHead : messageId, expandKey: passHead };
   const id = aggregates.nudgeHeadOf?.get(messageId) ?? messageId;
   if (density === "full") return { scrollToId: id, expandKey: null };
   if (density === "compact") {

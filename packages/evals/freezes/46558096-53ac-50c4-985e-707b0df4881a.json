@@ -1,0 +1,26 @@
+{
+  "name": "guidance pass-fyi",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:pass-fyi"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:pass-fyi",
+    "title": "guidance pass-fyi"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/pass-fyi.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "46558096-53ac-50c4-985e-707b0df4881a",
+  "createdAt": "2026-12-28T12:00:00.000Z"
+}

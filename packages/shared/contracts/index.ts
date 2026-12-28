@@ -167,3 +167,5 @@ export * from "./resourceOffloadPolicy";
 export * from "./testArtifacts";
 // Codecast for outside agents (MCP): the address, the read tools, what a connection can do.
 export * from "./speakerTurns";
+// The reply that says a machine's wake needed nothing said.
+export * from "./passReply";

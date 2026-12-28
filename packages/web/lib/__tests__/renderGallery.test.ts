@@ -3,6 +3,7 @@
 // gallery does not show: a new user-row kind, fence, tool family, `cast`
 // command card, system subtype or failure banner. Fix it by adding the row to
 // the gallery, not by loosening the test.
+import { buildPassRuns } from "../passRuns";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -100,6 +101,12 @@ describe("render gallery", () => {
     expect(missing, "add a gallery row of each kind").toEqual([]);
     const unreachable = Object.entries(USER_ROW_KINDS).filter(([k, v]) => v !== true && seen.has(k as UserMessageKind["kind"])).map(([k]) => k);
     expect(unreachable, "these became reachable: mark them true").toEqual([]);
+  });
+
+  test("shows passed turns folded, and a pass on its own", () => {
+    const timeline = rows.map((r) => ({ type: "message" as const, data: r as any, timestamp: r.timestamp }));
+    const counts = [...buildPassRuns(timeline, (id) => kinds.get(id)).runs.values()].map((r) => r.count);
+    expect(counts.some((c) => c > 1) && counts.includes(0)).toBe(true);
   });
 
   test("shows every fence renderFence draws", () => {
