@@ -54,6 +54,7 @@ import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMess
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
+import { HeldDeliveryNote } from "../../HeldDeliveryNote";
 import { useIsHostedConversation } from "../../../hooks/useConversationAgentType";
 import { ghostRestartContextFor, deriveRestartStage } from "../../../hooks/useSessionRestart";
 import { useConversationCommands } from "../../../hooks/useSessionCommands";
@@ -206,7 +207,7 @@ function CancelPendingButton({ onClick, disabled, quiet = false }: { onClick: ()
 }
 
 
-function UserPromptImpl({ content, timestamp, messageId, conversationId, collapsed, userName, avatarUrl, onOpenComments, isHighlighted, shareSelectionMode, isSelectedForShare, onToggleShareSelection, onStartShareSelection, onForkFromMessage, forkChildren, messageUuid, images, onBranchSwitch, activeBranchId, loadingBranchId, isPending, isQueued, agentStatus, mainLine, decision, bubble, screenRecording }: { content: string; decision?: DecisionAnswerMessage; /** A screen recording sent with these words: its player under them. */ screenRecording?: ParsedScreenRecording; /** Clean mode's chat bubble: right-aligned, no name row. */ bubble?: boolean; timestamp: number; messageId: string; conversationId?: Id<"conversations">; collapsed?: boolean; userName?: string; avatarUrl?: string | null; onOpenComments?: (messageId: string) => void; isHighlighted?: boolean; shareSelectionMode?: boolean; isSelectedForShare?: boolean; onToggleShareSelection?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void; onForkFromMessage?: (messageUuid: string) => void; forkChildren?: ForkChild[]; messageUuid?: string; images?: ImageData[]; onBranchSwitch?: (messageUuid: string, convId: string | null) => void; activeBranchId?: string | null; loadingBranchId?: string | null; isPending?: boolean; isQueued?: boolean; agentStatus?: LiveAgentStatus; mainLine?: MainLine }) {
+function UserPromptImpl({ content, timestamp, messageId, conversationId, collapsed, userName, avatarUrl, onOpenComments, isHighlighted, shareSelectionMode, isSelectedForShare, onToggleShareSelection, onStartShareSelection, onForkFromMessage, onRewindFork, forkChildren, messageUuid, images, onBranchSwitch, activeBranchId, loadingBranchId, isPending, isQueued, agentStatus, mainLine, decision, bubble, screenRecording }: { content: string; decision?: DecisionAnswerMessage; /** A screen recording sent with these words: its player under them. */ screenRecording?: ParsedScreenRecording; /** Clean mode's chat bubble: right-aligned, no name row. */ bubble?: boolean; timestamp: number; messageId: string; conversationId?: Id<"conversations">; collapsed?: boolean; userName?: string; avatarUrl?: string | null; onOpenComments?: (messageId: string) => void; isHighlighted?: boolean; shareSelectionMode?: boolean; isSelectedForShare?: boolean; onToggleShareSelection?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void; onForkFromMessage?: (messageUuid: string) => void; /** Immediate fork after a staged file rewind (skips the fork composer dialog). */ onRewindFork?: (messageUuid: string) => void; forkChildren?: ForkChild[]; messageUuid?: string; images?: ImageData[]; onBranchSwitch?: (messageUuid: string, convId: string | null) => void; activeBranchId?: string | null; loadingBranchId?: string | null; isPending?: boolean; isQueued?: boolean; agentStatus?: LiveAgentStatus; mainLine?: MainLine }) {
   const relativeTime = useRelativeTime();
   // A hosted conversation has no machine or process: its pending notes speak
   // of the assistant picking the message up, not of delivery to an agent.
@@ -489,9 +490,12 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   // A bubble carries no name row, so nothing under it is indented past one.
   const indent = bubble ? "" : "pl-8";
   const gutter = bubble ? "" : "ml-8";
+  // A send during a turn is already in the transcript. The hatch reads as a
+  // message that never went out, for as long as the turn lasts.
+  const pendingChrome = isPending && bannerState !== "in_turn";
 
   return (
-    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${isPending ? "opacity-80 pending-stripes" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
+    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${pendingChrome ? "opacity-80 pending-stripes" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
       {rewinding && conversationId && messageUuid && (
         <RewindReview
           planId={rewinding}
@@ -499,7 +503,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           messageTs={timestamp}
           subject={(displayContent || content).replace(/\s+/g, " ").trim().slice(0, 80) || "This message"}
           onClose={() => setRewinding(null)}
-          onStaged={() => { setRewinding(null); onForkFromMessage?.(messageUuid); }}
+          onStaged={() => { setRewinding(null); (onRewindFork ?? onForkFromMessage)?.(messageUuid); }}
         />
       )}
       <ContextMenu state={ctxMenu}>
@@ -727,24 +731,19 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
         />
       )}
 
-      {/* Session still coming up (cold boot / resume): the daemon injects the message
-          and flips to "working" once the pane is ready, so reassure rather than alarm.
-          While the agent is mid-turn ("in_turn") the bubble adds no line: the stripes mark
-          the message until the agent takes it. Cancel is in the right-click menu. */}
       {/* The daemon said why it is holding the message: say that, not "stuck".
           Restarting cannot fix it; the message goes out once the cause clears. */}
       {isPending && holdReason && (
-        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-held">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 flex-shrink-0" />
-          {holdScreen ? (
-            <button type="button" onClick={(e) => { e.stopPropagation(); setHoldScreenOpen(!holdScreenOpen); }} aria-expanded={holdScreenOpen} className="underline underline-offset-2 decoration-dotted hover:decoration-solid" data-testid="pending-message-held-screen-toggle">
-              Held: {holdReason}
-            </button>
-          ) : (
-            <span>Held: {holdReason}</span>
-          )}
+        <HeldDeliveryNote
+          conversationId={conversationId}
+          reason={holdReason}
+          screenOpen={holdScreenOpen}
+          onToggleScreen={holdScreen ? () => setHoldScreenOpen(!holdScreenOpen) : undefined}
+          onCancel={handleCancelPending}
+          cancelling={cancelState !== "idle"}
+        >
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
-        </div>
+        </HeldDeliveryNote>
       )}
       {isPending && holdReason && holdScreen && holdScreenOpen && (
         <HeldTerminalScreen className="mt-2 ml-8" screen={holdScreen} onSendAnyway={() => { void handleSendAnyway(); }} sending={sendingAnyway} />
