@@ -37,7 +37,8 @@ import * as path from "node:path";
 import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
-import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, type RunLive, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
+import type { RunLive } from "./liveRuns.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
@@ -184,7 +185,7 @@ export async function previewSessionChange(root: string, session: string, only?:
     .map((p) => ({ path: p, why: `its last commit came after this session's edits, which are still uncommitted, and they cannot be cut apart from another session's lines (${lines.tangled(p)}), so it stays out until those lines are committed` }));
   // A fix the session wrote after the brief to a file another run holds is said, so the brief names where it went.
   const elsewhere = ownPaths.filter((p) => claimed.has(p) && !named(mine, p) && fixedBy(mine, p))
-    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there; name it with --only to move it into this change` }));
+    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there` }));
   const held = [...wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! })), ...tangled, ...elsewhere];
   const kept = wrote.filter((p) => !heldWhy(p)).sort();
   // A file another session also changed goes in with only this session's lines when they can be told apart; one the

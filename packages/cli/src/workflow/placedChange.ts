@@ -10,7 +10,8 @@ import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { readPlacedChange, runLiveVia, writePlacedChange, type FrozenChange, type RunLive } from "./flowChangeFile.js";
+import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import { runLiveVia, type RunLive } from "./liveRuns.js";
 import type { RunHands } from "../lineTrialBranch.js";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
