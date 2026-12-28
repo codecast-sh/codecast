@@ -70,6 +70,24 @@ describe("shapeSettleTail", () => {
   });
 });
 
+describe("a passed turn", () => {
+  const ask = { role: "assistant", content: "Which price, new customers or everyone?" };
+  const wake = { role: "user", content: '<session-message from="jx7bm3n" intent="inform">\nCI is green.\n</session-message>' };
+  const call = { role: "assistant", content: "", tool_calls: [{}] };
+  const result = { role: "user", content: "", tool_results: [{}] };
+  const pass = { role: "assistant", content: "[pass]" };
+
+  test("leaves the session where its last real message left it", () => {
+    const out = shapeSettleTail([pass, wake, pass, result, call, wake, ask, { role: "user", content: "Set the price" }]);
+    expect(out.map((m) => [m.content, m.isFinal])).toEqual([["Set the price", false], [ask.content, true]]);
+  });
+
+  test("never drops a person's message, or a wake the agent answered", () => {
+    expect(shapeSettleTail([pass, { role: "user", content: "Everyone" }, ask]).map((m) => m.content)).toEqual([ask.content, "Everyone"]);
+    expect(shapeSettleTail([ask, wake])).toHaveLength(2);
+  });
+});
+
 describe("buildSettlePrompt / parseSettleReply", () => {
   const tail = shapeSettleTail([{ role: "assistant", content: "ok" }]);
 

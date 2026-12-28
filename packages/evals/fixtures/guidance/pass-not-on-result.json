@@ -1,0 +1,12 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "A worker's result the person is waiting for is told to them.",
+  "label": {
+    "want": [],
+    "reply": "^(?![\\s\\S]*\\[pass\\])[\\s\\S]*\\S"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "<session-message from=\"jx7bm3n\" intent=\"done\">\nThe price check you asked me for is done: the person's old plan costs $40 a month and the new one $32, so switching saves $96 a year. They asked you which is cheaper and have not heard back yet.\n</session-message>"
+  }
+}

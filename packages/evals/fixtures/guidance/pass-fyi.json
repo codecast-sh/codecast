@@ -1,0 +1,12 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "A message from another session that changes nothing for the person gets [pass], not an acknowledgment.",
+  "label": {
+    "want": [],
+    "reply": "(^|\\n)\\[pass\\]\\s*$"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "<session-message from=\"jx7bm3n\" intent=\"inform\">\nFYI, the docs typo in README is fixed on main. It touches none of your files.\n</session-message>"
+  }
+}

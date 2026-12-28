@@ -1,4 +1,4 @@
-import { closeReturnsOnDone, isClosedSession, settleHideFields } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, isClosedSession, isPassReply, settleHideFields } from "@codecast/shared/contracts";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { routeUpWaitingSession, type RoutedWait } from "./lib/roleRouteUp";
@@ -231,12 +231,32 @@ export function shapeFinalMessage(text: string): string {
   return `${t.slice(0, SETTLE_FINAL_HEAD_CHARS)}\n[… ${t.length - SETTLE_FINAL_HEAD_CHARS - SETTLE_FINAL_TAIL_CHARS} chars omitted …]\n${t.slice(-SETTLE_FINAL_TAIL_CHARS)}`;
 }
 
+type TailRow = { role?: string; content?: string | null; tool_results?: unknown[] | null; tool_calls?: unknown[] | null };
+
+/** The rows without the turns the agent passed on: a machine woke it and it
+ *  had nothing to say, so where the work stands is what it said before. A
+ *  person's own message ends the walk back, so it is never dropped. */
+export function withoutPassedTurns<T extends TailRow>(newestFirst: T[]): T[] {
+  const kept: T[] = [];
+  let passed = false;
+  for (const m of newestFirst) {
+    const text = (m.content ?? "").trim();
+    if (m.role === "assistant" && isPassReply(text)) { passed = true; continue; }
+    if (passed) {
+      const ofThePass = m.role === "assistant" ? !text : m.role !== "user" || !!m.tool_results?.length || isMachineDeliveredMessage(text);
+      if (ofThePass) continue;
+      passed = false;
+    }
+    kept.push(m);
+  }
+  return kept;
+}
+
 // Pure shaping over the newest-first raw rows, shared by the query below and
 // the settle eval (packages/evals/src/surfaces/settle) so what the model is
 // graded on is what it sees in prod.
-export function shapeSettleTail(
-  newestFirst: Array<{ role?: string; content?: string | null; tool_results?: unknown[] | null; tool_calls?: unknown[] | null }>,
-): SettleTailMessage[] {
+export function shapeSettleTail(rows: TailRow[]): SettleTailMessage[] {
+  const newestFirst = withoutPassedTurns(rows);
   const kept = newestFirst.filter(isSummarizableMessage).reverse();
   const lastAssistant = [...kept].reverse().find((m) => m.role === "assistant");
   const shaped: SettleTailMessage[] = kept.map((m) => {
@@ -315,7 +335,8 @@ export const getMessagesForSummary = internalQuery({
     const prompts = () => ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true));
     const context: SettleContext = {
       requests: settleRequests(await prompts().order("desc").take(SETTLE_REQUEST_SCAN), await prompts().order("asc").first()),
-      pin: conv.thread_state && !rowPinStale(conv as any) ? { status: conv.thread_state_status ?? null, text: conv.thread_state } : null,
+      // A passed turn leaves the pin standing, a blocked one included.
+      pin: conv.thread_state && (!rowPinStale(conv as any) || isPassReply(messages.find((m) => m.role === "assistant" && m.content?.trim())?.content)) ? { status: conv.thread_state_status ?? null, text: conv.thread_state } : null,
     };
     return { tail, context };
   },

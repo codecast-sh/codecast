@@ -1,7 +1,7 @@
 import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
-import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
+import { classifyApiErrorBanner, isNoResponseStub, isPassReply, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
 import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
 import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
@@ -39,11 +39,12 @@ export function stripSystemTags(content: string): string {
   return out;
 }
 
-// Assistant stub the timeline renders as nothing (see renderTimelineItem).
+// Assistant stub the timeline renders as nothing (see renderTimelineItem). A
+// pass draws as the gray line on its turn (lib/passRuns), never as its own text.
 // Fork-point selection and branch-chip anchoring must treat it as invisible:
 // a fork recorded against it would have no message to render its chips under.
 export function isHiddenStubMessage(msg: { role?: string; content?: string }): boolean {
-  return msg.role === "assistant" && isNoResponseStub(stripSystemTags(msg.content || ""));
+  return msg.role === "assistant" && [isNoResponseStub, isPassReply].some((is) => is(stripSystemTags(msg.content || "")));
 }
 
 // Can this message host branch chips? Only user/assistant blocks render a

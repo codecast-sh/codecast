@@ -35,6 +35,7 @@ import {
   CLOUD_AGENT_ACTION_SUBTYPE,
   MID_WORK_REVIVE_MESSAGE,
   MOVE_INTERRUPT_MESSAGE,
+  PASS_REPLY,
   wrapMentionContext,
 } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
@@ -452,6 +453,14 @@ export function renderGalleryMessages(now: number): Row[] {
   user(formatSessionMessage("jx7bm3n", "Main is red from 9f8e7d, not your change.", { intent: "inform" }));
   user(formatSessionMessage("jx7bm3n", "Auth half merged in 1a2b3c. Nothing left for you.", { intent: "done" }));
   user(`<agent-message from="critic-K-L">\nSweep done: no blocking findings.\n</agent-message>`);
+  // Turns the agent passed on fold to one gray line (lib/passRuns), and a pass
+  // that answers no machine's wake is a line of its own.
+  user(formatSessionMessage("jx7bm3n", "The parser branch merged.", { name: "iOS perf", intent: "inform" }));
+  asst(PASS_REPLY);
+  user(formatScheduledTask({ title: "Watch CI on main", trigger: "tr-42", body: "Check whether main is green." }));
+  asst(PASS_REPLY);
+  user("Plain words before a pass of its own.");
+  asst(PASS_REPLY);
   user(formatHuddleSummaryTag("t123", {
     title: "Auth rollout",
     startedAt: now - 15 * 60_000,

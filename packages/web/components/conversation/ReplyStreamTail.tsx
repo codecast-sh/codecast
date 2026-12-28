@@ -2,7 +2,7 @@
 
 import { memo } from "react";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
-import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { isPassReplyStart, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
 import { useSyncReplyStream } from "../../hooks/useSyncReplyStream";
 import type { StoredReplyStream } from "../../lib/replyStreamHandoff";
@@ -43,7 +43,7 @@ export const ReplyStreamTail = memo(function ReplyStreamTail({
   agentNameToChildMap?: Record<string, string>;
 }) {
   const row = useInboxStore((s) => s.replyStreams[conversationId] as StoredReplyStream | undefined);
-  if (!row) return null;
+  if (!row || isPassReplyStart(row.text)) return null;
   return (
     <AssistantBlock
       content={row.text}
