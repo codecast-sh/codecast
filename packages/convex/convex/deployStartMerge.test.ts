@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { report } from "./deploys";
 import { recordDeployMarker } from "./deploys";
 import { recordCommitCi } from "./deployTargetsCi";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // A target that starts at merge (deploy.toml `start = "merge"`, ct-112573): codecast's cli release is cut the moment
 // its commit lands, while CI runs, one send at a time. Synthetic data only.
