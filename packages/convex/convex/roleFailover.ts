@@ -35,8 +35,8 @@ import { templateMoveRefusals } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
 import { findPullableConversation } from "./devices";
 import { allRolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
-import { moveStandingSession, performMoveRole, standingConversationOf } from "./orgRoles";
-import { explainLastMove } from "./lib/roleMoves";
+import { moveStandingSession, performMoveRole, setRoleSwitch, standingConversationOf, type RoleSwitchArgs } from "./orgRoles";
+import { explainLastMove } from "./lib/seatPlace";
 import { selfUpdateBlocked } from "./lib/deviceUpdate";
 import { emitNotification } from "./notificationRouter";
 
@@ -382,6 +382,22 @@ export async function performMoveRoleNow(ctx: any, userId: Id<"users">, args: { 
   await explainLastMove(ctx, role._id, f.reason, { byPerson: true });
   return moved;
 }
+
+// Stays on its machine (org schema `stays_put`): on, the sweep never moves the
+// role's standing session. Off by default.
+export async function performSetStaysPut(ctx: any, userId: Id<"users">, args: RoleSwitchArgs): Promise<any> {
+  return setRoleSwitch(ctx, userId, args, "stays_put", "Staying on its machine");
+}
+
+export const setStaysPut = mutation({
+  // Written out: orgRoles.ts is on an import cycle with this file, so a constant of its is not there yet at load.
+  args: { api_token: v.optional(v.string()), role_id: v.string(), on: v.boolean(), from_session: v.optional(v.string()) },
+  handler: async (ctx, { api_token, ...args }) => {
+    const userId = await getAuthenticatedUserId(ctx, api_token);
+    if (!userId) throw new Error("Authentication failed: invalid token or session");
+    return performSetStaysPut(ctx, userId, { ...args, api_token });
+  },
+});
 
 export const moveNow = mutation({
   args: { api_token: v.optional(v.string()), role_id: v.string(), device_id: v.string() },

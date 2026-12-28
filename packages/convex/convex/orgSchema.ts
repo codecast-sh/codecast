@@ -265,7 +265,7 @@ export const orgTables = {
     // On, the failover sweep never moves this role's standing session, for
     // any reason; a person still can. Off (absent) unless a person turns it on.
     stays_put: v.optional(v.boolean()),
-    // The standing session's last moves, newest first (lib/roleMoves.ts): when,
+    // The standing session's last moves, newest first (lib/seatPlace.ts): when,
     // from where to where, and why. The newest one also times the sweep's
     // pause, beside failover_moved_at, so a person's move starts its own hour.
     moves: v.optional(v.array(v.object({

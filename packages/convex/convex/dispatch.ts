@@ -57,6 +57,7 @@ import { api, internal } from "./_generated/api";
 import { SETTINGS_SIDE_EFFECTS } from "./dispatchSettings";
 import { VAULT_SIDE_EFFECTS } from "./dispatchVault";
 import { REPO_LINK_SIDE_EFFECTS, placeByLinkOnCreate } from "./dispatchRepoLinks";
+import { ROLE_FAILOVER_SIDE_EFFECTS } from "./dispatchRoleFailover";
 import { sentryStatusFor } from "./sources/sentry";
 import { fromConvexAgentType, type ConvexAgentType,
   isHostedAgentType,
@@ -834,7 +835,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (fields.hires_freely !== undefined) await ctx.runMutation!((api as any).orgRoles.setHiresFreely, { role_id: roleId, on: !!fields.hires_freely });
     // Containment: off by default, human only, through its own mutation.
     if (fields.keeps_reports_inside !== undefined) await ctx.runMutation!((api as any).orgRoles.setKeepsReportsInside, { role_id: roleId, on: !!fields.keeps_reports_inside });
-    if (fields.stays_put !== undefined) await ctx.runMutation!((api as any).orgRoles.setStaysPut, { role_id: roleId, on: !!fields.stays_put });
+    if (fields.stays_put !== undefined) await ctx.runMutation!((api as any).roleFailover.setStaysPut, { role_id: roleId, on: !!fields.stays_put });
     const rest: Record<string, any> = { ...fields };
     delete rest.stays_put; delete rest.trust; delete rest.starts_on_its_own; delete rest.caps; delete rest.reports_user_ids; delete rest.hires_freely; delete rest.keeps_reports_inside;
     if (rest.status === "paused" || rest.status === "active") delete rest.status;
@@ -965,15 +966,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   provisionOrgRole: async (ctx, _userId, [roleId]: [string]) => {
     return await ctx.runMutation!((api as any).orgRoles.provision, { role_id: roleId });
   },
-  moveOrgRoleBack: async (ctx, _userId, [roleId]: [string]) => {
-    return await ctx.runMutation!((api as any).roleFailover.moveBack, { role_id: roleId });
-  },
-  moveOrgRoleNow: async (ctx, _userId, [roleId, deviceId]: [string, string]) => {
-    return await ctx.runMutation!((api as any).roleFailover.moveNow, { role_id: roleId, device_id: deviceId });
-  },
-  keepOrgRoleHere: async (ctx, _userId, [roleId]: [string]) => {
-    return await ctx.runMutation!((api as any).roleFailover.keepHere, { role_id: roleId });
-  },
+  ...ROLE_FAILOVER_SIDE_EFFECTS,
   markOrgTemplateSetup: async (ctx, _userId, [instanceKey, id, status]: [string, string, "done" | "open" | "skipped"]) => {
     return await ctx.runMutation!((api as any).orgTemplates.setup, { instance_key: instanceKey, id, status });
   },

@@ -289,7 +289,7 @@ export type OrgUpdateRoleInput = {
   hires_freely?: boolean;
   // Containment; dispatch routes it to orgRoles.setKeepsReportsInside.
   keeps_reports_inside?: boolean;
-  // Whether the failover leaves it where it is; dispatch routes it to orgRoles.setStaysPut.
+  // Whether the failover leaves it where it is; dispatch routes it to roleFailover.setStaysPut.
   stays_put?: boolean;
 };
 

@@ -473,7 +473,7 @@ for (const [way, host, settle] of settled) {
 // A role that stays on its machine (org_roles.stays_put): the sweep never
 // moves it, whatever is wrong, and its owner still hears about it once.
 type World = Awaited<ReturnType<typeof world>>;
-const stay = (w: World, on = true) => w.asAshot.mutation(anyApi.orgRoles.setStaysPut, { role_id: String(w.role._id), on });
+const stay = (w: World, on = true) => w.asAshot.mutation(anyApi.roleFailover.setStaysPut, { role_id: String(w.role._id), on });
 const setFloor = (w: World, value: string) => w.t.run((ctx: any) => ctx.db.insert("system_config", { key: "min_cli_version", value, updated_at: w.now }));
 /** A sweep later on, with the cloud host still beating. */
 const sweepAt = async (w: World, now: number) => {
@@ -622,7 +622,7 @@ test("a move back starts an hour of its own, however long ago the sweep moved th
 test("only someone who runs the role sets whether it stays", async () => {
   const w = await world({ macQuietMs: MIN });
   const asJason = w.t.withIdentity({ subject: `${w.seed.jason}|test` });
-  await expect(asJason.mutation(anyApi.orgRoles.setStaysPut, { role_id: String(w.role._id), on: true })).rejects.toThrow(/Only an admin/);
+  await expect(asJason.mutation(anyApi.roleFailover.setStaysPut, { role_id: String(w.role._id), on: true })).rejects.toThrow(/Only an admin/);
   expect((await roleAndConv(w)).role.stays_put).toBeUndefined();
 });
 

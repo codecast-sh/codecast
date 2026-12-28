@@ -49,7 +49,7 @@ import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { ownDevice } from "./lib/startQueue";
-import { noteRoleMove } from "./lib/roleMoves";
+import { noteRoleMove } from "./lib/seatPlace";
 
 export { sanitizeSshHost };
 

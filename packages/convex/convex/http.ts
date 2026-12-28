@@ -31,6 +31,7 @@ import { cliAuthRequest } from "./cliAuthHttp";
 import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
 import { redactionReply } from "./lib/redactionPages";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
+import { registerRoleSettingRoutes } from "./lib/roleSettingRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerAgentTaskRoutes } from "./lib/agentTaskRoutes";
 import { registerCiRoutes } from "./lib/ciRoutes";
@@ -2945,16 +2946,7 @@ cliRoute("/cli/role/restart", async (ctx, body) => ctx.runMutation(api.orgRoles.
 cliRoute("/cli/role/adopt", async (ctx, body) => ctx.runMutation((api as any).orgRoles.adopt, body));
 // device_id is the destination, as for /cli/sessions/reparent.
 cliRoute("/cli/role/move", async (ctx, body) => ctx.runMutation(api.orgRoles.move, body), { forwardDeviceId: true });
-// Whether the failover may move it (roleFailover.ts).
-cliRoute("/cli/role/failover", async (ctx, body) => ctx.runMutation((api as any).orgRoles.setStaysPut, body));
-// The switch (org-staffing.md S23.1) and the limits. /trust and /caps stay one
-// release for older CLIs; both pairs run the same mutation.
-cliRoute("/cli/role/autonomy", async (ctx, body) => ctx.runMutation(api.orgRoles.setTrust, body));
-cliRoute("/cli/role/trust", async (ctx, body) => ctx.runMutation(api.orgRoles.setTrust, body));
-cliRoute("/cli/role/limits", async (ctx, body) => ctx.runMutation(api.orgRoles.setCaps, body));
-cliRoute("/cli/role/caps", async (ctx, body) => ctx.runMutation(api.orgRoles.setCaps, body));
-cliRoute("/cli/role/authority", async (ctx, body) => ctx.runMutation((api as any).orgRoles.setAuthority, body));
-cliRoute("/cli/role/reports", async (ctx, body) => ctx.runMutation(api.orgRoles.setReports, body));
+registerRoleSettingRoutes(http);
 cliRoute("/cli/role/self", async (ctx, body) => ctx.runQuery(api.orgRoles.selfForSession, body));
 // The role's drawn icon (org-staffing.md S13): read it with the brief a hand
 // drawer works from, set a hand-drawn one, or have the generator draw it.
