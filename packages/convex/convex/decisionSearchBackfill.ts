@@ -1,4 +1,4 @@
-// Fills decision_search (lib/decisionSearch.ts) for the decisions answered
+// Fills decision_search (lib/decisionParkWake.ts) for the decisions answered
 // before makeDecisionSearchDb kept it in step; every later write keeps it
 // current by itself. Reads every answered decision once through
 // by_status_created. Dry by default: a dry run counts what it would write, and
@@ -12,7 +12,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
-import { syncDecisionSearch } from "./lib/decisionSearch";
+import { syncDecisionSearch } from "./lib/decisionParkWake";
 
 export type SearchBackfillPage = { dryRun: boolean; scanned: number; inserted: number; replaced: number; deleted: number; noTeam: number; byTeam: Record<string, number>; done: boolean; cursor: string };
 

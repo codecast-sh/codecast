@@ -7934,7 +7934,7 @@ export default defineSchema({
   }).index("by_artifact", ["artifact_id", "query_id"]),
 
   // One row per answered decision: its question, answer, options and context in one searchable field, kept in step
-  // with the decision by lib/decisionSearch.ts. An index, never access: a hit is read back as its decision and
+  // with the decision by lib/decisionParkWake.ts. An index, never access: a hit is read back as its decision and
   // answers to userMayRead (decisionTeamList.searchAnswered).
   decision_search: defineTable({
     decision_id: v.id("session_decisions"),

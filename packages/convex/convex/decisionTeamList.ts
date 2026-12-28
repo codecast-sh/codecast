@@ -22,7 +22,7 @@ import { userMayRead } from "./lib/decisionAccess";
 import { currentDecisions } from "./lib/superseded";
 import { decisionRowsForViewer, inViewerQueue, withLiveSession } from "./sessionDecisions";
 import { lineFeedHoldsTask } from "./lib/lineFeed";
-import { searchWords } from "./lib/decisionSearch";
+import { searchWords } from "./lib/decisionParkWake";
 import { ANSWERED_WINDOW_MS } from "@codecast/shared/contracts/answeredWindow";
 
 export { ANSWERED_WINDOW_MS };
@@ -145,7 +145,7 @@ export const listAnsweredPage = query({
 
 /**
  * The workspace's answered decisions whose words (question, answer, options, context) match `query`, best match
- * first, a page at a time, through decision_search (lib/decisionSearch.ts). Every hit is read back as its decision and
+ * first, a page at a time, through decision_search (lib/decisionParkWake.ts). Every hit is read back as its decision and
  * answers to userMayRead, exactly as the feed's rows do.
  */
 export const searchAnswered = query({
