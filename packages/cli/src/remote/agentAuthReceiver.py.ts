@@ -54,8 +54,9 @@
  * On a held path a push may renew what this device pushed and add what is not
  * there, and takes nothing away. Besides the deletes of step 3: an AWS pair
  * another laptop pushed, or one under another profile setting, stays; no env
- * key is removed, and one with another value keeps it (`kept:<KEY>:env-held`),
- * because the manifest does not say which device set it.
+ * key is removed, and one with another value is renewed only when the manifest
+ * lists it (renewOnly.py.ts's rule), else it stays (`kept:<KEY>:env-held`). A
+ * manifest that cannot be read lists nothing.
  * Last line: `applied files=<n> kept=<a,b> deleted=<n> env=<k1,k2> trust=<n>`;
  * a failure that escapes a step still prints every `error:` line collected
  * plus `error:receiver:<why>` before exiting 1, so the laptop can say why.
@@ -564,7 +565,7 @@ def main():
                     had_env = isinstance(env, dict)
                     env = dict(env) if had_env else {}
                     changed = False
-                    stay = [k for k in env if (env[k] != wanted[k] if k in wanted else k in prior)] if env_held else []
+                    stay = [k for k in env if (env[k] != wanted[k] and not (k in prior and wanted[k]) if k in wanted else k in prior)] if env_held else []
                     kept.extend("%s:env-held" % k for k in stay)
                     for k in prior:
                         if k not in wanted and k in env and k not in stay:
