@@ -443,6 +443,37 @@ describe("adoptPrioritySession", () => {
   });
 });
 
+describe("an owner without the priority_sessions experiment whose orchestrator still runs", () => {
+  // The experiment gates no orchestrator: one left running from when its owner had it is woken like any other.
+  // Closing it is what stops the wakes (sessionDead).
+  test("a note with wake, a settle and a due check each reach it", async () => {
+    const w = await world();
+    const session = await w.seatSession();
+    expect((await w.t.run((ctx: any) => ctx.db.get(w.ada))).experiments).toBeUndefined();
+    const jobs = (name: string): Promise<any[]> => w.t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes(name)));
+    const received = async () => (await w.pendingTo(session)).map((m) => m.content);
+
+    expect(await w.tell(ADA, { wake: true })).toMatchObject({ delivered: true, session: { state: "running", conversation_id: session } });
+    expect(await received()).toEqual([expect.stringContaining("ten people is the bar")]);
+
+    // Its last work finishing moves the priority to evaluating, for the orchestrator to judge, rather than to done.
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-5", title: "ct-5", task_type: "task", priority: "high", source: "human", status: "done", closed_at: NOW, created_at: 1, updated_at: NOW } as any);
+      await ctx.db.patch(w.p1, { refs: [{ kind: "task", id: "ct-5", by: "person" }], critical_done: 0, critical_total: 1 });
+      await settleStatus(ctx, w.p1);
+    });
+    expect((await w.row()).status).toBe("evaluating");
+    const [settle] = await jobs("tellFromServer");
+    await w.t.mutation((internal as any).prioritySessions.tellFromServer, settle.args[0]);
+    expect((await received())[1]).toContain("Its work has stopped");
+
+    await w.t.mutation(pri.cliCheck, { api_token: ADA, short_id: "pri-1", at: NOW + DAY, conversation_id: "uuid-jx7pri1" });
+    const [due] = await jobs("wakeForCheck");
+    expect(await w.t.mutation((internal as any).prioritySessions.wakeForCheck, due.args[0])).toEqual({ woke: true });
+    expect((await received())[2]).toContain("It is time to check whether its done condition is met");
+  });
+});
+
 describe("evaluating: the check and the done", () => {
   /** pri-1 run by its session, evaluating; a worker jx7wrk1 nested under the session. */
   async function evalWorld() {
