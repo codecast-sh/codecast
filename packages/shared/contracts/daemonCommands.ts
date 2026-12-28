@@ -330,6 +330,14 @@ export const DAEMON_COMMANDS = [
   // { requester_device_id, argv, conversation_id?, session_key? }.
   // Old daemons: "Unknown command".
   "peer_browser_exec",
+  // The new-session picker listing the folders of THIS machine from another of
+  // the person's machines (contracts/browseFolders.ts). Read-only: directory
+  // names under a path, or folders whose name holds a text. args: { op:
+  // "dirs", path, hidden? } | { op: "find", q }. Result JSON: what the
+  // loopback /fs/dirs and /fs/find answer. The row's args, result and error
+  // are blanked a minute after it was asked. Old daemons: "Unknown command"
+  // (the picker says it cannot list folders there).
+  "browse_folders",
 ] as const;
 
 /** Commands that start or continue agent work. Sent with no target, they are
