@@ -91,15 +91,41 @@ describe("values that share their beginning", () => {
     expect(hidden).toBeGreaterThan(2_000);
   }, 60_000);
 
+  /**
+   * How often `run` compares strings: every look at a character, every startsWith, indexOf and the like, and every
+   * question a sort asks. The same on every machine, however busy it is.
+   */
+  const comparisons = (run: () => void): number => {
+    let count = 0;
+    const undo: Array<() => void> = [];
+    const swap = (on: any, key: string, make: (was: any) => any) => {
+      const was = on[key];
+      on[key] = make(was);
+      undo.push(() => { on[key] = was; });
+    };
+    try {
+      for (const key of ["charCodeAt", "startsWith", "endsWith", "includes", "indexOf", "localeCompare"]) {
+        swap(String.prototype, key, (was) => function (this: string, a: any, b: any) { count++; return was.call(this, a, b); });
+      }
+      swap(Array.prototype, "sort", (was) => function (this: unknown[], by?: (a: any, b: any) => number) {
+        return was.call(this, by && ((a: any, b: any) => { count++; return by(a, b); }));
+      });
+      run();
+    } finally { for (const back of undo) back(); }
+    return count;
+  };
+
   test("loading and searching do not grow with the number that share it, in values and names alike", () => {
-    const list = (n: number) => Array.from({ length: n }, (_, i) => vault(`made up line ${(i * 7919) % n} of ${n}`, `made_up_${i % 800}`));
+    const list = (n: number) => Array.from({ length: n }, (_, i) => vault(`made up line ${(i * 7919) % n} of ${n}`, `made_up_${i % (n / 5)}`));
     const text = Array.from({ length: 2_000 }, (_, i) => `made up line x${i}`).join("\n");
-    const fastest = (run: () => void) => Math.min(...Array.from({ length: 4 }, () => { const t0 = performance.now(); run(); return performance.now() - t0; }));
     const [few, many] = [list(4_000), list(32_000)];
     const [fewM, manyM] = [buildMatcher(few), buildMatcher(many)];
-    // Eight times the values: about 8 times the loading and hardly more searching; tried one by one it is 64 and 8.
-    expect(fastest(() => buildMatcher(many)) / fastest(() => buildMatcher(few))).toBeLessThan(24);
-    expect(fastest(() => redactWithMatcher(text, manyM)) / fastest(() => redactWithMatcher(text, fewM))).toBeLessThan(4);
+    const loading = comparisons(() => buildMatcher(many)) / comparisons(() => buildMatcher(few));
+    const searching = comparisons(() => redactWithMatcher(text, manyM)) / comparisons(() => redactWithMatcher(text, fewM));
+    // Eight times the values and names: about 8 times the loading and hardly more searching; tried one by one it is 64 and 8.
+    expect(loading).toBeGreaterThan(4);
+    expect(loading).toBeLessThan(12);
+    expect(searching).toBeLessThan(2);
   }, 60_000);
 });
 
