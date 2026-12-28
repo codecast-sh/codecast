@@ -1,13 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useClosedPictures } from "../hooks/useClosedPicture";
 import { useEventListener } from "../hooks/useEventListener";
 import { liveTokens, useFrameTheme } from "../hooks/useFrameTheme";
 import { useOnScreen } from "../hooks/useOnScreen";
-import { useWatchEffect } from "../hooks/useWatchEffect";
-import { closedPicturesDrawn, fillClosedPictures } from "../lib/canvasClosedPictures";
+import { coverClosedPictures } from "../lib/canvasClosedPictures";
 import { canvasHrefToRoute } from "../lib/canvasLinks";
-import type { ClosedPicture } from "../lib/closedPictures";
 import type { PageHeight } from "../lib/pageFramePool";
 import { getTrustedImageOrigins } from "../lib/trustedImageOrigins";
 import { buildLiveCanvas, CANVAS_FOCUS_MESSAGE, CANVAS_LINK_MESSAGE } from "../../shared/render/liveCanvas";
@@ -21,35 +18,11 @@ const MAX_HEIGHT = 6000;
 // virtualized transcript mounts at its real size and nothing under it jumps.
 const heights = new Map<string, number>();
 
-/** A frame of ours cannot open a blob the app made, so a closed picture goes in as its bytes. Null while any is still loading. */
-function usePictureBytes(code: string, wanted: boolean): string | null {
-  const tokens = useMemo(() => (wanted ? closedPicturesDrawn(code) : []), [code, wanted]);
-  const pictures = useClosedPictures(tokens);
-  const [bytes, setBytes] = useState<Record<string, string>>({});
-  const urls = pictures.map((p) => (p.state === "ready" ? p.url : "")).join(" ");
-  useWatchEffect(() => {
-    let current = true;
-    for (const url of urls.split(" ").filter(Boolean)) {
-      void fetch(url).then((r) => r.blob()).then((blob) => {
-        const reader = new FileReader();
-        reader.onload = () => { if (current) setBytes((b) => ({ ...b, [url]: String(reader.result) })); };
-        reader.readAsDataURL(blob);
-      }).catch(() => { if (current) setBytes((b) => ({ ...b, [url]: "data:," })); });
-    }
-    return () => { current = false; };
-  }, [urls]);
-  if (!tokens.length) return code;
-  if (pictures.some((p) => p.state === "loading" || (p.state === "ready" && !bytes[p.url]))) return null;
-  const drawn = pictures.map((p): ClosedPicture => (p.state === "ready" ? { ...p, url: bytes[p.url]! } : p));
-  return fillClosedPictures(code, tokens, drawn, { surface: "#8882", text: "#888" });
-}
-
 /** A canvas that runs its own script, in a sandboxed frame (shared/render/liveCanvas.ts). It starts when it comes near
  *  the screen and is kept running for a while after it scrolls away, so coming back finds it as it was left. `fill`
  *  gives it at least the height of the window. Keyed by `code` by its parent. */
 export default function LiveCanvas({ code, title, fill = false, onEscape }: { code: string; title: string | null; fill?: boolean; onEscape?: () => void }) {
   const [near, watch] = useOnScreen();
-  const drawn = usePictureBytes(code, near);
   const router = useRouter();
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const { theme, onLoad } = useFrameTheme(frameRef, { blend: true });
@@ -57,8 +30,8 @@ export default function LiveCanvas({ code, title, fill = false, onEscape }: { co
   themeRef.current = theme;
   // Built once: a later theme arrives as a message, since a new document would start the canvas over.
   const doc = useMemo(
-    () => (drawn === null || !near ? null : buildLiveCanvas(drawn, { tokens: liveTokens(), theme: themeRef.current, imageOrigins: [...getTrustedImageOrigins()] })),
-    [drawn, near],
+    () => (near ? buildLiveCanvas(coverClosedPictures(code, { surface: "#8882", text: "#888" }), { tokens: liveTokens(), theme: themeRef.current, imageOrigins: [...getTrustedImageOrigins()] }) : null),
+    [code, near],
   );
 
   const [height, setHeight] = useState(() => heights.get(code) ?? FIRST_HEIGHT);

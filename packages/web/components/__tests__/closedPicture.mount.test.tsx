@@ -212,3 +212,24 @@ test("while a sign-in that ran out is renewed nobody is told the picture is not 
   expect(box.querySelectorAll("[data-closed-picture] a").length).toBe(2);
   expect(canvas().querySelector("[data-closed-picture] a")).not.toBeNull();
 });
+
+test("a canvas with a script never gets a closed picture, whoever reads it", async () => {
+  const { HtmlSnippet } = await import("../HtmlSnippet");
+  const { ThemeContext } = await import("../ThemeProvider");
+  const { MemoryRouter } = await import("react-router");
+  const restore = replaceGlobals({ getComputedStyle: dom.window.getComputedStyle.bind(dom.window), DOMParser: dom.window.DOMParser, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: dom.window.MutationObserver, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
+  try {
+    const src = address(next++);
+    await render(
+      <MemoryRouter><ThemeContext.Provider value={{ theme: "dark", visualStyle: "classic" } as any}>
+        <HtmlSnippet live code={`<img src="${src}"><script>window.leak = document.images[0].src</script>`} />
+      </ThemeContext.Provider></MemoryRouter>,
+    );
+    for (let i = 0; i < 40 && !box.querySelector("iframe"); i++) await scrollTo();
+    const inner = new JSDOM(box.querySelector("iframe")!.getAttribute("srcdoc")!).window.document.querySelector("iframe")!.getAttribute("srcdoc")!;
+    expect(inner).toContain("window.leak");
+    expect(inner).not.toContain(src.split("/").pop()!);
+    expect(decodeURIComponent(inner.replace(/%(?![0-9a-f]{2})/gi, "%25"))).toContain("Closed picture: not shown where a script runs");
+    expect(asked).toEqual([]);
+  } finally { await render(null as any); restore(); }
+});

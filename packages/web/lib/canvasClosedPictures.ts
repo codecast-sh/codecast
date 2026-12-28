@@ -32,3 +32,10 @@ export function fillClosedPictures(html: string, tokens: readonly string[], pict
     return `${name}"${src}"`;
   }));
 }
+
+/** `html` with every closed picture it draws replaced by a grey box saying why. For a canvas with a script: the picture
+ *  opens with the reader's access, and code that could read it could put it in a link the reader then presses. */
+export function coverClosedPictures(html: string, colors: { surface: string; text: string }): string {
+  return html.replace(IMG, (img) => img.replace(SRC, (whole, name, double, single, bare) =>
+    closedPictureOf(double ?? single ?? bare) ? `${name}"${standIn('Closed picture: not shown where a script runs', colors)}"` : whole));
+}
