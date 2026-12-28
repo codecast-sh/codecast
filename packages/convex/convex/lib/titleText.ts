@@ -2,6 +2,10 @@
 // modules that parse or filter titles do not load the title pipeline.
 import { parseWorkflowHarnessFrame } from "@codecast/shared/contracts";
 
+/** Titles are read alone, in lists and headers, where an id says nothing.
+ *  Shared by the prompts that name work agents discuss by id. */
+export const NAME_WORK_NOT_IDS = "People read it on its own, with nothing beside it to look an id up in. Say what the work is about in words, never by an id: no task, plan, decision, session, pull request or commit id (such as ct-123, sd-45, #678). Where the text refers to the work only by an id, name what that work changes, from whatever else the text says about it.";
+
 // User rows that are real prompts but carry no topic signal — interruption
 // markers, bare image sends, background-task callbacks, import notices, fork
 // scaffolding, and a workflow subagent's relay of the request that started
