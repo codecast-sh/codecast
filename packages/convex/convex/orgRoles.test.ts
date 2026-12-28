@@ -584,7 +584,7 @@ describe("org.roles", () => {
       { _id: "role_infra", short_id: "or-2", scope_type: "team", team_id: TEAM, host_user_id: ME, name: "Infra", handle: "infra", scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "role", role_id: "role_growth" }, status: "active", anchor_id: "anchors_infra", created_by: ME, created_at: 1, updated_at: 1 },
       { _id: "role_old", short_id: "or-3", scope_type: "team", team_id: TEAM, host_user_id: ME, name: "Old", handle: "old", scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "user", user_id: ME }, status: "retired", created_by: ME, created_at: 1, updated_at: 1 },
     ],
-    projects: [{ _id: "projects_a", title: "Alpha", short_id: "pj-1" }],
+    projects: [{ _id: "projects_a", user_id: ME, team_id: TEAM, workspace: `team:${TEAM}`, title: "Alpha", short_id: "pj-1" }],
     anchors: [
       { _id: "anchors_growth", scope_type: "team", team_id: TEAM, host_user_id: ME, bot_user_id: "b".repeat(32), conversation_id: "a".repeat(32), org_role_id: "role_growth", name: "Growth lead", status: "active", created_at: 1 },
       { _id: "anchors_infra", scope_type: "team", team_id: TEAM, host_user_id: ME, bot_user_id: "c".repeat(32), conversation_id: "q".repeat(32), name: "Infra lead", status: "active", created_at: 1 },

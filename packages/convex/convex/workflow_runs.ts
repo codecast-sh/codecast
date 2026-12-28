@@ -21,7 +21,7 @@ import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
-import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { approveHeld } from "./lib/unlandedChange";
 import { closeApprovedLanded } from "./lib/taskLanded";
@@ -1035,7 +1035,8 @@ export const get = query({
     const run = await ctx.db.get(args.id);
     // the-line.md L8: a teammate who can read the run's workspace reads the run.
     if (!run || !(await canReadRun(ctx, userId, run))) return null;
-    return await enrichRun(ctx, await withAgentSessions(ctx, run));
+    const links = linkReaderFor(ctx, userId);
+    return await enrichRun(ctx, await withAgentSessions(ctx, run), links);
   },
 });
 
@@ -1054,6 +1055,7 @@ export const byIds = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const reads = newRunReads();
+    const links = linkReaderFor(ctx, userId);
     const budget = { reads: 300 };
     const out = [];
     for (const raw of args.ids.slice(0, RUNS_BY_IDS_MAX)) {
@@ -1061,7 +1063,7 @@ export const byIds = query({
       if (!id) continue;
       const run = await ctx.db.get(id);
       if (!run || !(await canReadRun(ctx, userId, run))) continue;
-      out.push(await enrichRun(ctx, await withAgentSessions(ctx, run, budget), reads));
+      out.push(await enrichRun(ctx, await withAgentSessions(ctx, run, budget), links, reads));
     }
     return out;
   },
@@ -1742,7 +1744,7 @@ export async function runsAtStations(ctx: Ctx, workspace: string, args: { workfl
       runs.push({
         _id: r._id,
         task_id: r.task_id ?? null,
-        ...(args.tasks ? { task_short_id: (task as any)?.short_id ?? null } : {}),
+        ...(args.tasks ? { task_short_id: task && (await resolveWorkspaceKey(ctx, task)) === workspace ? (task as any).short_id ?? null : null } : {}),
         current_node_id: station,
         runner_device: r.runner_device ?? null,
         created_at: r.created_at,
@@ -2030,13 +2032,14 @@ export async function listRunsCore(ctx: Ctx, userId: Id<"users">, args: ListRuns
   out.sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
 
   const reads = newRunReads();
+  const links = linkReaderFor(ctx, userId);
   // Node sessions ride every feed (see listForWorkflow); the budget keeps a
   // 200 run page bounded, newest runs claiming lookups first.
   const budget = { reads: 300 };
   const shaped = [];
   // `slim` (the CLI's list) leaves the station sessions out: each carries its
   // report and handoff, and 200 runs of them outgrew the call's time limit.
-  for (const run of out.slice(0, limit)) shaped.push(await enrichRun(ctx, args.slim ? run : await withAgentSessions(ctx, run, budget), reads));
+  for (const run of out.slice(0, limit)) shaped.push(await enrichRun(ctx, args.slim ? run : await withAgentSessions(ctx, run, budget), links, reads));
   return shaped;
 }
 
@@ -2066,19 +2069,21 @@ export async function feedWorkflowOf(ctx: Ctx, run: any, reads: RunReads): Promi
   return workflows.get(at);
 }
 
-export async function enrichRun(ctx: Ctx, run: any, reads: RunReads = newRunReads()) {
+/** `links`: whoever the row is read for. The task and plan are named only when they may read them. */
+export async function enrichRun(ctx: Ctx, run: any, links: LinkReader, reads: RunReads = newRunReads()) {
   const workflow = await feedWorkflowOf(ctx, run, reads);
   const node = workflow?.nodes?.find((n: any) => n.id === run.current_node_id);
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
-  const plan = run.plan_id ? await ctx.db.get(run.plan_id) : null;
+  const named = (await links.may("tasks", task)) ? (task as any) : null;
+  const plan = await links.row("plans", run.plan_id);
   const decision = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
   return {
     ...run,
-    task_short_id: task?.short_id,
-    task_title: task?.title,
+    task_short_id: named?.short_id,
+    task_title: named?.title,
     // Where the task started (the session it was filed from), so every view of the run can step back to it. Only the
     // id: whoever reads the run may not read that session, so its title comes from the viewer's own store.
-    task_origin_conversation_id: (task as any)?.created_from_conversation ?? undefined,
+    task_origin_conversation_id: named?.created_from_conversation ?? undefined,
     plan_short_id: plan?.short_id,
     workflow_name: run.workflow_name ?? workflow?.name,
     workflow_slug: workflow?.slug,
@@ -2182,9 +2187,10 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
     if (!latest) kept.push(r);
   }
 
+  const links = linkReaderFor(ctx, userId);
   const runs: ShippingRun[] = [];
   for (const run of kept) {
-    const e = await enrichRun(ctx, run, reads);
+    const e = await enrichRun(ctx, run, links, reads);
     // A later run on the task was judged above among change runs only; the other ways a run goes stale stand.
     if (e.superseded && e.superseded.why !== "newer_run") continue;
     const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
@@ -2202,7 +2208,7 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       node_statuses: run.node_statuses.map((n) => ({ node_id: n.node_id, status: n.status, ...(n.started_at != null ? { started_at: n.started_at } : {}), ...(n.completed_at != null ? { completed_at: n.completed_at } : {}), ...(n.label ? { label: n.label } : {}), ...(n.session_id ? { driven: true } : {}) })),
       pr: run.pr ?? null,
       fail_reason: run.fail_reason ?? null,
-      ...(await waitFactsOf(ctx, userId, run, task)),
+      ...(await waitFactsOf(ctx, userId, run, task, links)),
       // The stations' own verdicts, which the stepper reads before the station statuses.
       ci_verdict: run.ci_verdict ? { green: run.ci_verdict.green, head_sha: run.ci_verdict.head_sha, at: run.ci_verdict.at } : null,
       review_verdict: run.review_verdict ? { verdict: run.review_verdict.verdict, at: run.review_verdict.at, head_sha: run.review_verdict.head_sha } : null,
@@ -2238,7 +2244,6 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
     .take(SHIPPERS_MERGED_READ);
   const recent: Doc<"workflow_runs">[] = [...candidates];
   for (const r of merged) if (await takesChange(r)) recent.push(r);
-  const taskShort = new Map<string, Promise<string | null>>();
   // Who owns the session that pressed Ship, for a viewer who may read it. The run's own user is the account it runs as,
   // which for a run placed on a shared machine is that machine's owner, not the caller. Session docs are small; the
   // pull request rows this query no longer reads were the cost.
@@ -2254,15 +2259,9 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
   };
   for (const run of recent) {
     if (!sourceTakesSessionChange((await feedWorkflowOf(ctx, run, reads))?.source)) continue;
-    let task_short_id: string | null = null;
-    if (run.task_id) {
-      const k = String(run.task_id);
-      if (!taskShort.has(k)) taskShort.set(k, ctx.db.get(run.task_id).then((t: any) => t?.short_id ?? null));
-      task_short_id = await taskShort.get(k)!;
-    }
     shippers.push({
       run_id: run._id,
-      task_short_id,
+      task_short_id: (await links.row("tasks", run.task_id))?.short_id ?? null,
       merged_sha: run.merge?.sha ?? null,
       spawner_conversation_id: run.spawner_conversation_id ?? null,
       // A stand-in spawner is the project lead's standing session: the run is its runner's.

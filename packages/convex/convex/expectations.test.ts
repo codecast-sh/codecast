@@ -532,7 +532,7 @@ describe("the Expectations page (usage, sources, history, edits)", () => {
       { op: "add", part: "Calls", text: "A call card's facts are true.", citations: [QUOTED] },
       { op: "add", part: "Callbacks", text: "Callbacks happen only when the contact asked for one.", citations: [{ kind: "chat", ref: "#team/chat_messages_person", quote: "Callbacks only when the contact asked for one.", when: "2026-10-01" }] },
     ] });
-    await ctx.db.insert("tasks", { _id: "tasks_cause", short_id: "ct-9", title: "Card shows a wrong fact", status: "open" });
+    await ctx.db.insert("tasks", { _id: "tasks_cause", user_id: OWNER, team_id: TEAM, workspace: `team:${TEAM}`, short_id: "ct-9", title: "Card shows a wrong fact", status: "open" });
     for (const [i, sg] of [signal(1, "ex-callers-call-1", 2), signal(2, "ex-callers-call-1", 10), signal(3, "ex-callers-call-1", 40), signal(4, "comms", 1)].entries()) await ctx.db.insert("signals", { ...sg, _id: `signals_${i + 1}` });
     return ctx;
   }

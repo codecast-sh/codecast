@@ -18,7 +18,7 @@ import { isTeamMember } from "./privacy";
 import { nextShortId } from "./counters";
 import { eventFilterValidator, type EventFilter, type PendingEvent } from "./lib/eventFilterValidator";
 import { PENDING_EVENTS_CAP, sourceFilterAdmits } from "@codecast/shared/contracts/ingest";
-import { canAccessConversation, canAccessProject, workspaceGrantsAccess } from "./lib/access";
+import { canAccessConversation, canAccessProject, linkReaderFor, workspaceGrantsAccess } from "./lib/access";
 import { canAccessChannel } from "./chatAccess";
 import { mailFilterAdmits } from "./lib/whiskEvents";
 import { triggerRunPrivateTo } from "./lib/personalTriggerRun";
@@ -1588,10 +1588,12 @@ async function withResolvedRunConversations(
     if (!t.last_run_conversation_id) lookUp(pendingUuids, t.last_run_session_uuid);
     if (!t.created_by_conversation_id) lookUp(pendingUuids, t.created_by_session_uuid);
   }
+  // A trigger a teammate shares can name a session they keep private: its title is left out.
+  const links = linkReaderFor(ctx, userId);
   const titles = new Map<string, string>();
   await Promise.all(
     [...convIds].map(async (id) => {
-      const conv = await ctx.db.get(id);
+      const conv = await links.row("conversations", id);
       if (conv) titles.set(id, conv.title || "Untitled");
     })
   );

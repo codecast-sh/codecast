@@ -294,8 +294,8 @@ async function compactRow(ctx: any, row: PR, session?: any) {
   };
 }
 
-/** Everything `show` prints, in one shape. */
-async function fullRow(ctx: any, row: PR) {
+/** Everything `show` prints, in one shape. The shepherd session's title only to a caller who may read it. */
+async function fullRow(ctx: any, userId: Id<"users">, row: PR) {
   const pr = await withPrParts(ctx, row, ["merge", "checks"]);
   const shepherdSession = await shepherdSessionFor(ctx, pr);
   const compact = await compactRow(ctx, pr, shepherdSession);
@@ -316,7 +316,7 @@ async function fullRow(ctx: any, row: PR) {
     shepherd: {
       session_id: pr.shepherd_conversation_id ? String(pr.shepherd_conversation_id) : null,
       session_short_id: shepherdSession?.short_id ?? null,
-      session_title: shepherdSession?.title ?? null,
+      session_title: shepherdSession && (await canAccessConversation(ctx, userId, shepherdSession)) ? shepherdSession.title ?? null : null,
       enabled: pr.shepherd_enabled ?? false,
       state: compact.shepherd_state,
       state_at: pr.shepherd_state_at ?? null,
@@ -454,7 +454,7 @@ export const show = query({
     }
 
     return {
-      pull_request: await fullRow(ctx, pr),
+      pull_request: await fullRow(ctx, userId, pr),
       unresolved_comments: unresolved,
       sessions,
       tasks,
@@ -524,7 +524,7 @@ export const shepherd = mutation({
     if (!pr) return { pull_request: null };
 
     if (args.action === "status") {
-      return { pull_request: await fullRow(ctx, pr), changed: false };
+      return { pull_request: await fullRow(ctx, userId, pr), changed: false };
     }
 
     let conversationId: Id<"conversations"> | undefined;
@@ -545,7 +545,7 @@ export const shepherd = mutation({
       await ctx.db.patch(previous, { pr_status: undefined });
     }
 
-    return { pull_request: await fullRow(ctx, (await ctx.db.get(pr._id)) as PR), changed: true };
+    return { pull_request: await fullRow(ctx, userId, (await ctx.db.get(pr._id)) as PR), changed: true };
   },
 });
 

@@ -649,6 +649,39 @@ export function conversationAccessMemo(ctx: AccessCtx, viewerId: Id<"users">, te
   };
 }
 
+/** One reader's view of the rows other rows link to. A row someone may read can name a task, plan, project or session
+ *  they may not: each link is judged on its own access, and what does not pass is null, as if it were not there. */
+export type LinkReader = {
+  may: (table: LinkTable, doc: any) => Promise<boolean>;
+  /** The linked row, or null when it is gone or not this reader's to read. Read once per reader. */
+  row: (table: LinkTable, id: unknown) => Promise<any | null>;
+  /** The rows among `docs` this reader may read, in their order. */
+  only: <T>(table: LinkTable, docs: T[]) => Promise<T[]>;
+};
+type LinkTable = "tasks" | "plans" | "projects" | "conversations";
+
+/** `viewer`'s LinkReader: their memberships are read once, on the first link, so one reader serves a whole list. */
+export function linkReaderFor(ctx: { db: any }, viewer: Id<"users">): LinkReader {
+  let judge: ReturnType<typeof accessJudgeFor> | undefined;
+  const reads = conversationAccessMemo(ctx, viewer);
+  const rows = new Map<string, Promise<any | null>>();
+  const may: LinkReader["may"] = async (table, doc) =>
+    !!doc && (table === "conversations" ? await reads(doc) : await (await (judge ??= accessJudgeFor(ctx, viewer)))(table, doc));
+  return {
+    may,
+    row: (table, id) => {
+      if (!id) return Promise.resolve(null);
+      const key = `${table}:${String(id)}`;
+      if (!rows.has(key)) rows.set(key, ctx.db.get(id).then(async (doc: any) => ((await may(table, doc)) ? doc : null)));
+      return rows.get(key)!;
+    },
+    only: async (table, docs) => {
+      const ok = await Promise.all(docs.map((d) => may(table, d)));
+      return docs.filter((_, i) => ok[i]);
+    },
+  };
+}
+
 // A CLI call names "this session" by its agent session uuid. The row's stored
 // session_id can lag the live uuid — the daemon's rebind at link/resume time
 // can lose (stranded task-run stub, cross-machine handover) — while the

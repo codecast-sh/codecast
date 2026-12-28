@@ -1081,7 +1081,7 @@ export const runTarget = query({
     const { userId } = await scopeOf(ctx, args);
     const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", args.task.trim())).first();
     const project = await trialProjectOf(ctx, task);
-    if (!task || !project || !(await canAccessProject(ctx, userId, project))) throw new Error(`${args.task} is not a problem in a trial project`);
+    if (!task || !project || !(await canAccessProject(ctx, userId, project)) || !(await (await accessJudgeFor(ctx, userId))("tasks", task))) throw new Error(`${args.task} is not a problem in a trial project`);
     const current = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
     const live = current && (current.status === "running" || current.status === "paused") ? current._id : null;
     const running = await runningIn(ctx, project);
@@ -1633,8 +1633,10 @@ export const runsForCli = query({
     const project = await resolveWorkspaceProject(ctx, workspaceKey, args.project);
     if (!project || !(await canAccessProject(ctx, userId, project)) || !project.line_trial) throw new Error(`No trial project "${args.project}" in this workspace`);
     const tasks: Doc<"tasks">[] = await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", project._id)).collect();
+    const mayRead = await accessJudgeFor(ctx, userId);
     const out = [];
     for (const task of tasks) {
+      if (!(await mayRead("tasks", task))) continue;
       const run: Doc<"workflow_runs"> | null = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
       if (!run) continue;
       out.push({ task: task.short_id, title: task.title, run_id: run._id, status: run.status, node: run.current_node_id ?? null, fail_reason: run.status === "failed" ? run.fail_reason ?? null : null, lost_at_gate: isTerminalTaskStatus(task.status) ? null : await gateLossOf(ctx, run), runner_device: run.runner_device ?? null, updated_at: run.updated_at ?? run.created_at });

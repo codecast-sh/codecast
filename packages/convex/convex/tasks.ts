@@ -98,7 +98,7 @@ import {
   workspacesMatch,
   visibleInTeamList,
   activeTeamMembershipFor,
-  accessJudgeFor,
+  accessJudgeFor, linkReaderFor,
   makePermanent,
 } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
@@ -2031,16 +2031,16 @@ export const get = query({
 
     // Nesting context, so `cast task show` answers both "what larger work is
     // this part of" and "what did I break this into". Children come off the
-    // by_parent_id index; both sides are already same-workspace by
-    // construction (resolveParentTask), so no extra access check is needed.
-    const parent = task.parent_id ? await ctx.db.get(task.parent_id) : null;
+    // by_parent_id index. Each is named only to a reader of its own.
+    const links = linkReaderFor(ctx, auth.userId);
+    const parent = await links.row("tasks", task.parent_id);
     const allChildren = await ctx.db
       .query("tasks")
       .withIndex("by_parent_id", (q) => q.eq("parent_id", task!._id))
       .collect();
     // Same active predicate as every other surface (chip, context, close-guard)
     // so the count `cast task show` prints matches them all.
-    const children = allChildren.filter((c: any) => isActiveTask(c));
+    const children = await links.only("tasks", allChildren.filter((c: any) => isActiveTask(c)));
 
     // The audit trail: who made the task and every recorded change since. The
     // web page shows the same rows in its Activity timeline.
@@ -2383,7 +2383,7 @@ export const update = mutation({
       // session the task's one owner and moves its own focus here, so a
       // session bound to another task rebinds rather than silently staying.
       if (explicitStart) {
-        releasedOwners = (await claimTaskOwnership(ctx, conv, task, { take: args.take === true, now })).released;
+        releasedOwners = (await claimTaskOwnership(ctx, conv, task, { take: args.take === true, now, viewer: auth.userId })).released;
         // The binding may file the session under the lead that owns the work (S35).
         await ctx.scheduler.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conv._id });
         if (task.plan_id && !conv.active_plan_id) {
@@ -2922,8 +2922,9 @@ export const context = query({
     // matching the depth cap. Assignee names included so a second agent can
     // tell which open subtasks are already claimed.
     let parent: { short_id: string; title: string; status: string } | null = null;
+    const links = linkReaderFor(ctx, auth.userId);
     if (task.parent_id) {
-      const p: any = await ctx.db.get(task.parent_id);
+      const p: any = await links.row("tasks", task.parent_id);
       if (p && isSameWorkspace(p, workspaceForResource(task))) {
         parent = { short_id: p.short_id, title: p.title, status: p.status };
       }
@@ -2939,8 +2940,7 @@ export const context = query({
         .withIndex("by_parent_id", (q: any) => q.eq("parent_id", parentId))
         .collect();
       const out: any[] = [];
-      for (const c of children) {
-        if (!isActiveTask(c)) continue;
+      for (const c of await links.only("tasks", children.filter(isActiveTask))) {
         out.push({
           short_id: c.short_id,
           title: c.title,
@@ -2954,10 +2954,10 @@ export const context = query({
     };
     const subtasks = await describeChildren(task._id, 1);
     const subtaskProgress = subtasks.length > 0
-      ? subtaskProgressOf(await ctx.db
+      ? subtaskProgressOf(await links.only("tasks", await ctx.db
           .query("tasks")
           .withIndex("by_parent_id", (q: any) => q.eq("parent_id", task._id))
-          .collect())
+          .collect()))
       : null;
 
     return {
@@ -4108,7 +4108,7 @@ export async function spawnSessionForTask(
   await addConversationToWorkItem(ctx, userId, "task", task, conversationId);
   // The launcher chose this session to do the work: it becomes the task's one
   // owner, and any earlier bound session lets go.
-  await claimTaskOwnership(ctx, await ctx.db.get(conversationId), task, { take: true, now });
+  await claimTaskOwnership(ctx, await ctx.db.get(conversationId), task, { take: true, now, viewer: userId });
   await ctx.scheduler.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conversationId });
 
   // NB: intentionally do NOT reassign the task to "agent" — the launcher stays

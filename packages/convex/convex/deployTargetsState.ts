@@ -12,7 +12,7 @@ import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { ownDevice } from "./lib/ownDevice";
-import { canAccessConversation } from "./lib/access";
+import { linkReaderFor, type LinkReader } from "./lib/access";
 import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
 import { deployNoteHeadline, type DeployTargetBehind } from "@codecast/shared/contracts/lineDeploy";
 
@@ -86,19 +86,13 @@ export async function mainCommitsAfter(ctx: any, repository: string, fromSha: st
   return { commits: rows.slice(0, QUEUE_SCAN).reverse(), known: true, truncated: rows.length > QUEUE_SCAN };
 }
 
-/** What a viewer may see of a queue commit's session: its title, owner, priority and branch only when they may read it. */
-export type QueueReader = { canRead: (conv: Doc<"conversations"> | null) => Promise<boolean>; priorityOf: (conv: Doc<"conversations"> | null) => Promise<SessionPriority | null> };
+/** What a viewer may see of a queue commit's session (its title, owner, priority and branch) and of its tasks: only what they may read. */
+export type QueueReader = { may: LinkReader["may"]; priorityOf: (conv: Doc<"conversations"> | null) => Promise<SessionPriority | null> };
 
-/** A viewer's QueueReader: each session's access read once (canAccessConversation). */
+/** A viewer's QueueReader: each session and task judged on its own access (linkReaderFor). */
 export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null): Promise<QueueReader> {
-  const seen = new Map<string, Promise<boolean>>();
   return {
-    canRead: (conv) => {
-      if (!conv) return Promise.resolve(false);
-      const k = String(conv._id);
-      if (!seen.has(k)) seen.set(k, canAccessConversation(ctx, viewer, conv));
-      return seen.get(k)!;
-    },
+    may: linkReaderFor(ctx, viewer).may,
     priorityOf: await sessionPriorityReader(ctx, viewer, teamId),
   };
 }
@@ -116,7 +110,7 @@ export async function queueCommitOf(ctx: any, workspace: string, c: Doc<"commits
     const key = String(owner.conversation_id);
     if (!convCache.has(key)) convCache.set(key, await ctx.db.get(owner.conversation_id));
     const conv = convCache.get(key);
-    readable = !reader || (await reader.canRead(conv)) ? conv : null;
+    readable = !reader || (await reader.may("conversations", conv)) ? conv : null;
     const priority = readable && reader ? await reader.priorityOf(readable) : null;
     session = {
       conversation_id: key, short_id: key.slice(0, 7), title: readable?.title ?? null,
@@ -130,7 +124,7 @@ export async function queueCommitOf(ctx: any, workspace: string, c: Doc<"commits
   for (const id of c.task_ids ?? []) {
     const key = String(id);
     if (!taskCache.has(key)) taskCache.set(key, await ctx.db.get(id));
-    const t = taskCache.get(key);
+    const t = !reader || (await reader.may("tasks", taskCache.get(key))) ? taskCache.get(key) : null;
     tasks.push({ task_id: key, short_id: t?.short_id ?? null, title: t?.title ?? null });
   }
   const ci = await ciOf(ctx, workspace, c.repository!, c.sha, ciWorkflow);
@@ -239,14 +233,14 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     if (!caches.conv.has(id)) caches.conv.set(id, await ctx.db.get(id as Id<"conversations">));
     const conv = caches.conv.get(id) ?? null;
     // With a viewer, a session they may not read is named by id alone, as in the queue.
-    const title = !reader || (await reader.canRead(conv)) ? conv?.title ?? null : null;
+    const title = !reader || (await reader.may("conversations", conv)) ? conv?.title ?? null : null;
     sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title });
   }
   const tasks = [];
   for (const id of new Set([...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)), ...d.carries.map((c) => String(c.task_id))])) {
     if (!caches.task.has(id)) caches.task.set(id, await ctx.db.get(id as Id<"tasks">));
     const t = caches.task.get(id);
-    if (t) tasks.push({ task_id: id, short_id: t.short_id ?? null, title: t.title ?? null });
+    if (t && (!reader || (await reader.may("tasks", t)))) tasks.push({ task_id: id, short_id: t.short_id ?? null, title: t.title ?? null });
   }
   return {
     _id: String(d._id),

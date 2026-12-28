@@ -1,3 +1,4 @@
+import { linkReaderFor } from "./lib/access";
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { setup } from "./deployRecord.testkit";
@@ -68,7 +69,7 @@ describe("the output tail", () => {
     expect(after.output_tail!.endsWith("\nthe cause\n")).toBe(true);
     const got = await s.t.query(api.deploys.get, { api_token: s.tokens.ana, ref: "dp-904" });
     expect(got!.output_tail).toBe(after.output_tail);
-    const listed = await s.t.run(async (ctx) => shapeView(ctx, (await ctx.db.get(id))!));
+    const listed = await s.t.run(async (ctx) => shapeView(ctx, (await ctx.db.get(id))!, linkReaderFor(ctx, s.ids.ana)));
     expect("output_tail" in listed).toBe(false);
   });
 });

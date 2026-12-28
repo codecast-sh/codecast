@@ -11,6 +11,7 @@ import type { Id } from "../_generated/dataModel";
 import { HEARTBEAT_ALIVE_MS } from "../inboxFilters";
 import { isHandoffComment } from "./runAgentSessions";
 import { linkFromTask } from "./priorityLinks";
+import { canAccessConversation } from "./access";
 
 // A session that touched the conversation this recently is treated as working
 // even without a daemon heartbeat (a cloud agent, a session between turns).
@@ -72,11 +73,12 @@ export async function isSessionWorking(ctx: { db: any }, conv: any, now: number)
   return now - (conv.updated_at ?? 0) < RECENT_ACTIVITY_MS;
 }
 
-async function ownerRef(ctx: { db: any }, conv: any, now: number): Promise<TaskOwnerRef> {
+/** Named to `viewer`: by its short id, and by its title only when they may read the session. */
+async function ownerRef(ctx: { db: any }, conv: any, now: number, viewer: Id<"users">): Promise<TaskOwnerRef> {
   return {
     conversation_id: conv._id,
     short_id: conv.short_id ?? String(conv._id).slice(0, 7),
-    title: conv.title ?? null,
+    title: (await canAccessConversation(ctx, viewer, conv)) ? conv.title ?? null : null,
     live: await isSessionWorking(ctx, conv, now),
     updated_at: conv.updated_at ?? 0,
   };
@@ -103,17 +105,18 @@ export function ownedElsewhereMessage(task: any, owner: TaskOwnerRef, now: numbe
  * released. A released session that is still working is refused unless
  * `take` is set, so a session never loses its task without the taker
  * deciding to. Callers acting for a person (the board, a spawn, a handoff)
- * pass take: the person chose the new session.
+ * pass take: the person chose the new session. `viewer` is who hears the
+ * other sessions named, the new session's own person unless the caller says.
  */
 export async function claimTaskOwnership(
   ctx: { db: any },
   conv: any,
   task: any,
-  opts: { take: boolean; now?: number },
+  opts: { take: boolean; now?: number; viewer?: Id<"users"> },
 ): Promise<{ released: TaskOwnerRef[] }> {
   const now = opts.now ?? Date.now();
   const others = (await boundSessionsOf(ctx, task)).filter((c) => String(c._id) !== String(conv._id));
-  const refs = await Promise.all(others.map((c) => ownerRef(ctx, c, now)));
+  const refs = await Promise.all(others.map((c) => ownerRef(ctx, c, now, opts.viewer ?? conv.user_id)));
   const liveOwner = refs.find((r) => r.live);
   if (liveOwner && !opts.take) throw new Error(ownedElsewhereMessage(task, liveOwner, now));
   for (const other of others) await ctx.db.patch(other._id, { active_task_id: undefined });

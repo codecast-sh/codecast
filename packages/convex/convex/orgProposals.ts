@@ -10,7 +10,7 @@ import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, tellRole } from "./pendingMessages";
 import { nextShortId } from "./counters";
-import { resolveSessionConversation, workspaceKey } from "./lib/access";
+import { linkReaderFor, resolveSessionConversation, workspaceKey } from "./lib/access";
 import { resolveActor } from "./lib/actor";
 import { computeOrgHealth } from "./orgHealth";
 import { userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
@@ -160,14 +160,16 @@ async function checkedRecordChange<T extends OrgChange>(ctx: Ctx, change: T, sea
   if (!row) return change;
   // Where the record sits (its plan, its project), so the proposal groups by
   // it (orgRecordGroups) and a drop its plan's close covers is caught here.
+  // Only a plan or project of this same workspace is named: the proposal is read by everyone in it.
   const under: Record<string, string> = {};
+  const here = async (id: unknown) => { const r = id ? await ctx.db.get(id as Id<"plans">) : null; return r?.workspace === wsKey ? (r as any) : null; };
   if (change.kind === "task_status" || change.kind === "plan_status") {
-    const project = row.project_id ? await ctx.db.get(row.project_id) : null;
+    const project = await here(row.project_id);
     if (project?.short_id && !change.project?.trim()) under.project = project.short_id;
     if (change.kind === "task_status" && row.plan_id && !change.plan?.trim()) {
-      const plan = await ctx.db.get(row.plan_id);
+      const plan = await here(row.plan_id);
       if (plan?.short_id) under.plan = plan.short_id;
-      if (!under.project && plan?.project_id) { const p = await ctx.db.get(plan.project_id); if (p?.short_id) under.project = p.short_id; }
+      if (!under.project && plan?.project_id) { const p = await here(plan.project_id); if (p?.short_id) under.project = p.short_id; }
     }
   }
   const title = change.title?.trim() || typeof row.title !== "string" || !row.title.trim() ? {} : { title: row.title.trim() };
@@ -335,7 +337,9 @@ async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: I
   try {
     if (author.kind === "session") {
       const conv: any = await ctx.db.get(author.id as Id<"conversations">);
-      return conv ? { ...author, title: conv.title ?? undefined, name: conv.title ?? undefined, short_id: conv.short_id ?? undefined } : author;
+      if (!conv) return author;
+      const title = (await linkReaderFor(ctx, readerId).may("conversations", conv)) ? conv.title ?? undefined : undefined;
+      return { ...author, title, name: title, short_id: conv.short_id ?? undefined };
     }
     if (author.kind === "role") {
       const role: any = await ctx.db.get(author.id as Id<"org_roles">);
@@ -354,7 +358,7 @@ export async function readProposal(ctx: Ctx, userId: Id<"users">, ref: string): 
   const rows = await changesOf(ctx, proposal._id);
   const depends = orgChangeDependencies(rows.filter((c) => c.status !== "removed").map((c) => ({ seq: c.seq, change: c.change })));
   const changes = rows.map((c) => ({ ...c, line: describeOrgChange(c.change), depends: depends[c.seq] }));
-  return { ...proposal, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal)), author: await enrichAuthor(ctx, proposal.author, userId), changes, asks: resolveOrgAsks(proposal.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
+  return { ...proposal, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal, userId)), author: await enrichAuthor(ctx, proposal.author, userId), changes, asks: resolveOrgAsks(proposal.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
 }
 
 /** The conversation bound to a proposal (S18): the stored pointer, else,
@@ -373,10 +377,11 @@ export async function threadOf(ctx: Ctx, proposal: ProposalRow): Promise<any | n
   return null;
 }
 
-async function enrichThread(ctx: Ctx, proposal: ProposalRow): Promise<{ thread: { conversation_id: string; short_id?: string; title?: string } | null; thread_conversation_id?: string }> {
+async function enrichThread(ctx: Ctx, proposal: ProposalRow, readerId: Id<"users">): Promise<{ thread: { conversation_id: string; short_id?: string; title?: string } | null; thread_conversation_id?: string }> {
   const conv = await threadOf(ctx, proposal);
   if (!conv) return { thread: null, thread_conversation_id: undefined };
-  return { thread: { conversation_id: String(conv._id), short_id: conv.short_id ?? undefined, title: conv.title ?? undefined }, thread_conversation_id: String(conv._id) };
+  const title = (await linkReaderFor(ctx, readerId).may("conversations", conv)) ? conv.title ?? undefined : undefined;
+  return { thread: { conversation_id: String(conv._id), short_id: conv.short_id ?? undefined, title }, thread_conversation_id: String(conv._id) };
 }
 
 // A removed change (S18) is neither to decide nor decided: the page shows
@@ -408,7 +413,7 @@ export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_
   const out = [];
   for (const p of kept) {
     const rows = await changesOf(ctx, p._id);
-    out.push({ ...p, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(p.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows) });
+    out.push({ ...p, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p, userId)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(p.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows) });
   }
   return out;
 }

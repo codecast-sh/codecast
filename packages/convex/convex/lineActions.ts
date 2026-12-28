@@ -18,7 +18,7 @@ import { canReadRun, ownsRun } from "./workflow_runs";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { enqueueConfigCommand } from "./users";
 import { ownDevice } from "./lib/startQueue";
-import { canAccessProject, resolveWorkspaceKey } from "./lib/access";
+import { canAccessProject, linkReaderFor, resolveWorkspaceKey } from "./lib/access";
 import { BRIEF_MAX_CHARS, causeHistoryForTask, stationBrief } from "./lineWorkspace";
 import { NO_CAUSE_HISTORY, historyBrief } from "@codecast/shared/contracts/causeHistory";
 import { fileLineCauseCore, startLineCauseCore, type LineCauseInput } from "./lineCause";
@@ -169,7 +169,7 @@ export async function tryLineStepCore(ctx: any, userId: Id<"users">, tryId: stri
     let history: string | undefined;
     if (readsHistory && task) {
       const key = String(task._id);
-      if (!histories.has(key)) histories.set(key, (await causeHistoryForTask(ctx, task)).history);
+      if (!histories.has(key)) histories.set(key, (await causeHistoryForTask(ctx, linkReaderFor(ctx, userId), task)).history);
       // Every attempt on the cause but this one: what a new attempt is handed now.
       history = historyBrief(histories.get(key)!, String(run._id), BRIEF_MAX_CHARS) || NO_CAUSE_HISTORY;
     }

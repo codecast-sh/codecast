@@ -21,7 +21,7 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireUserOrToken } from "./lib/auth";
-import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { linkReaderFor, resolveWorkspaceKey, workspaceGrantsAccess, type LinkReader } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
@@ -402,8 +402,9 @@ export const stage = query({
     const workspace = await resolveWorkspaceKey(ctx, project);
     const now = Date.now();
     const { waiting, open } = await waitingFor(ctx, project, workspace, now);
+    const links = linkReaderFor(ctx, userId);
     const tasks = new Map<string, any>();
-    for (const m of waiting) if (!tasks.has(m.task_id)) tasks.set(m.task_id, await ctx.db.get(m.task_id as Id<"tasks">));
+    for (const m of waiting) tasks.set(m.task_id, await links.row("tasks", m.task_id));
     const profile: any = project.line_profile ?? null;
     return {
       project: { _id: String(project._id), short_id: project.short_id ?? null, title: project.title ?? null },
@@ -411,7 +412,7 @@ export const stage = query({
       device_id: profile?.device_id ?? null,
       root: profile?.root ?? null,
       waiting: waiting.map((m) => ({ ...m, task_short_id: tasks.get(m.task_id)?.short_id ?? null, task_title: tasks.get(m.task_id)?.title ?? null })),
-      open: open ? await shapeView(ctx, open) : null,
+      open: open ? await shapeView(ctx, open, links) : null,
       auto: await deployAutoOf(ctx, project, now),
       production: await targetBehind(ctx, workspace, profile?.deploy?.target),
     };
@@ -744,7 +745,7 @@ export const get = query({
       ? liveDeploys(around, { repository: d.repository }).filter((x) => (x.live_at ?? x.created_at) > wentLive || ((x.live_at ?? x.created_at) === wentLive && x._creationTime > d._creationTime)).at(-1)
       : undefined;
     return {
-      ...(await shapeView(ctx, d)),
+      ...(await shapeView(ctx, d, linkReaderFor(ctx, userId))),
       ...(d.output_tail ? { output_tail: d.output_tail } : {}),
       after: after.get(String(d._id)) ?? null,
       replaced_by: replacer ? { short_id: replacer.short_id, sha: replacer.sha ?? null, at: replacer.live_at ?? replacer.created_at, rollback: replacer.action === "rollback" } : null,
@@ -775,7 +776,7 @@ export const forTask = query({
  * it carried and what happened after: the rows the Line page, a problem's
  * timeline and the charts read (store collection lineDeploys).
  */
-export async function projectDeployViews(ctx: any, project: Doc<"projects">, repositories: ReadonlyArray<string>, since: number) {
+export async function projectDeployViews(ctx: any, project: Doc<"projects">, repositories: ReadonlyArray<string>, since: number, links: LinkReader) {
   const workspace = await resolveWorkspaceKey(ctx, project);
   const repos = repositories.length ? new Set(repositories.map((r) => normalizeRepository(r))) : null;
   const all = (await workspaceDeploys(ctx, workspace)).filter((d) => (d.live_at ?? d.created_at) >= since || OPEN.has(d.status));
@@ -784,7 +785,7 @@ export async function projectDeployViews(ctx: any, project: Doc<"projects">, rep
   const out = [];
   for (const d of mine) {
     // A list row counts the names a push added and dropped; the deploy itself (deploys.get) lists them.
-    const { adds, drops, ...view } = await shapeView(ctx, d);
+    const { adds, drops, ...view } = await shapeView(ctx, d, links);
     // One row per deploy, whichever project's feed brought it: its own project when the line sent it, none when it
     // ships the whole workspace's code. The store scopes rows by `workspace` (lineDeploys workspaceScoped).
     out.push({ ...deployRowOf(d), ...view, adds_count: adds?.length ?? 0, drops_count: drops?.length ?? 0, workspace: d.workspace, after: after.get(String(d._id)) ?? null });

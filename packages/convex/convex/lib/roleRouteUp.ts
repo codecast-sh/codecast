@@ -7,6 +7,7 @@ import { type TaskCtx, patchTask } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { roleCharterOf } from "./roleCharter";
+import { linkReaderFor } from "./access";
 import { roleServedInitiatives, servedMetricLines } from "./roleInitiatives";
 import { roleReportsOf } from "../orgPeople";
 import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
@@ -33,7 +34,7 @@ export function claimRunSourceFields(task: { schedule_type?: string; requested_r
 // card when the trigger belongs to a role, the waiting session when one fired
 // it, and a note when the session is stashed out of the person's sight.
 
-/** `viewerId` is whose grants the people's waits are read with: the person
+/** `viewerId` is whose grants the scope and the people's waits are read with: the person
  *  behind the role for a wake, the caller for `cast org where`. */
 export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefined, viewerId?: Id<"users">): Promise<RoleCard | null> {
   const role: any = roleId ? await ctx.db.get(roleId) : null;
@@ -44,8 +45,9 @@ export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefin
     return to.kind === "role" ? (parent ? `@${parent.handle}` : "") : (parent?.name ?? "");
   }))).filter(Boolean).join(" and ");
   const charter = await roleCharterOf(ctx, role);
-  const projects: any[] = (await Promise.all((role.scope?.project_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
-  const plans: any[] = (await Promise.all((role.scope?.plan_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
+  const links = linkReaderFor(ctx, viewerId ?? role.host_user_id);
+  const projects: any[] = (await Promise.all((role.scope?.project_ids ?? []).map((id: any) => links.row("projects", id)))).filter(Boolean);
+  const plans: any[] = (await Promise.all((role.scope?.plan_ids ?? []).map((id: any) => links.row("plans", id)))).filter(Boolean);
   const served = await roleServedInitiatives(ctx, role);
   // The people who report to it and what of its area waits on each, read as
   // the person behind the role unless a reader is named: reporting grants nothing.

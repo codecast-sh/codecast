@@ -25,7 +25,7 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { createWorkContext } from "./data";
-import { canAccessProject, computeWorkspaceKey } from "./lib/access";
+import { canAccessProject, computeWorkspaceKey, linkReaderFor } from "./lib/access";
 import { notFound } from "./lib/auth";
 import { callNames } from "./lib/callSpeakers";
 import { resolveWorkspaceProject } from "./lib/projectRef";
@@ -191,13 +191,13 @@ const SOURCES_NAMED = 150;
  * How often findings cite each line (LM5): a finder that judges behavior files
  * the line's id as its signal's subject, so a line's breaks are the signals
  * with that subject. Counted over the last 7 and 30 days, with the newest
- * findings and the causes they opened.
+ * findings and the causes they opened that `viewer` may read.
  */
-async function lineUsage(ctx: Ctx, project: Doc<"projects">, items: any[], now: number, listFindings = true) {
+async function lineUsage(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, items: any[], now: number, listFindings = true) {
   const workspace = project.workspace ?? computeWorkspaceKey(project, null);
   const since = now - USAGE_DAYS * 86_400_000;
   const week = now - 7 * 86_400_000;
-  const tasks = new Map<string, any>();
+  const links = linkReaderFor(ctx, viewer);
   const lines: Record<string, { d7: number; d30: number; last_at?: number; findings: any[] }> = {};
   for (const e of items) {
     const signals: any[] = await ctx.db.query("signals")
@@ -206,9 +206,7 @@ async function lineUsage(ctx: Ctx, project: Doc<"projects">, items: any[], now: 
     if (!signals.length) continue;
     const findings = [];
     for (const sg of listFindings ? signals.slice(0, FINDINGS_LISTED) : []) {
-      const key = String(sg.task_id);
-      if (!tasks.has(key)) tasks.set(key, sg.task_id ? await ctx.db.get(sg.task_id) : null);
-      const t = tasks.get(key);
+      const t = await links.row("tasks", sg.task_id);
       findings.push({
         short_id: sg.short_id, title: sg.title, kind: sg.kind, source: sg.source, created_at: sg.created_at,
         ...(sg.detail_md ? { detail: firstWords(sg.detail_md) } : {}),
@@ -335,7 +333,7 @@ export const forProject = query({
       ...read,
       you_answer: String(person) === String(userId),
       person: await namerFor(ctx, userId).name(await ctx.db.get(person)),
-      usage: await lineUsage(ctx, project, items, Date.now()),
+      usage: await lineUsage(ctx, userId, project, items, Date.now()),
       sources: await sourceSpeakers(ctx, userId, project, citations),
       routine: await proposerRoutine(ctx, project),
     };
@@ -374,7 +372,7 @@ export const overview = query({
       const items: any[] = doc?.items ?? [];
       const active = items.filter((e) => e.status === "active");
       const open = await ctx.db.query("expectation_proposals").withIndex("by_project_created", (q: any) => q.eq("project_id", project._id)).order("desc").take(PROPOSALS_READ);
-      const usage = active.length ? await lineUsage(ctx, project, active, now, false) : { lines: {} as Record<string, { d7: number; d30: number }> };
+      const usage = active.length ? await lineUsage(ctx, userId, project, active, now, false) : { lines: {} as Record<string, { d7: number; d30: number }> };
       const counts = active.map((e) => ({ id: e.id, text: e.text, part: e.part, d7: usage.lines[e.id]?.d7 ?? 0, d30: usage.lines[e.id]?.d30 ?? 0 }));
       rows.push({
         _id: String(project._id),

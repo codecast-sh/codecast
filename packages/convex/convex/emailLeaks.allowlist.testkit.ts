@@ -268,7 +268,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/replayTallies.ts:tallyContribution", tracked(3)],
   ["lib/replayWrites.ts:namesSomeone", tracked(1)],
   ["lib/reportsTo.ts:reportsToFor", named(1)],
-  ["lib/roleRouteUp.ts:roleCardOf", row(2, "lists of project and plan rows")],
   ["lib/secretAccess.ts:nameFrom", named(1)],
   ["lib/secretAccess.ts:nameOf", named(1)],
   ["lib/sessionAccount.ts:accountOfSession", account(2)],

@@ -1,3 +1,4 @@
+import { linkReaderFor } from "./lib/access";
 import { expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { forConversation, forTeam } from "./sessionFlowRuns";
@@ -63,9 +64,9 @@ test("a run of a project's change flow that only extends the library's counts, l
 test("every run row says whether it carries a change, whichever feed brought it", async () => {
   const ctx = world();
   // The team's run lists feed the same collection as the session's: a segment run there reads as no change.
-  expect((await enrichRun(ctx, await ctx.db.get("run_seg"))).takes_change).toBe(false);
-  expect((await enrichRun(ctx, await ctx.db.get("run_own"))).takes_change).toBe(true);
-  expect((await enrichRun(ctx, await ctx.db.get("run_variant"))).takes_change).toBe(true);
+  expect((await enrichRun(ctx, await ctx.db.get("run_seg"), linkReaderFor(ctx, ME as any))).takes_change).toBe(false);
+  expect((await enrichRun(ctx, await ctx.db.get("run_own"), linkReaderFor(ctx, ME as any))).takes_change).toBe(true);
+  expect((await enrichRun(ctx, await ctx.db.get("run_variant"), linkReaderFor(ctx, ME as any))).takes_change).toBe(true);
 });
 
 test("the team feed reads no station's session or its task's comments: each message a station wrote would re-run it for the whole team", async () => {

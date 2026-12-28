@@ -11,7 +11,7 @@ import { canReadRun, isLiveRunStatus, withAgentSessions } from "./workflow_runs"
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { pageConversationMessages } from "./conversations";
 import { checkConversationAccess } from "./privacy";
-import { canAccessProject, canAccessTask, resolveWorkspaceKey } from "./lib/access";
+import { canAccessProject, canAccessTask, linkReaderFor, resolveWorkspaceKey, type LinkReader } from "./lib/access";
 import { normalizeRepository, parseOwnerRepo, parsePrRef } from "@codecast/shared/contracts";
 import { CARD_GATE_NODE_ID, isLineRun, passedUnansweredCard } from "@codecast/shared/contracts/changeCard";
 import { causeHistory, closedAtStep, earlierFixes, failedAtStation, historyBrief, reportArgument, reportFieldWords, runEnd, saidSlot, signalQuotes, type AttemptOutcome, type OccurrenceRow, type RunSaid } from "@codecast/shared/contracts/causeHistory";
@@ -256,15 +256,16 @@ export async function projectRepositories(ctx: any, project: any, named: Readonl
 export const deploys = query({
   args: { project_id: v.id("projects"), repositories: v.optional(v.array(v.string())) },
   handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
     const project = await readableProject(ctx, args.project_id);
-    if (!project) return [];
-    return await projectDeploys(ctx, project, args.repositories ?? []);
+    if (!userId || !project) return [];
+    return await projectDeploys(ctx, project, args.repositories ?? [], linkReaderFor(ctx, userId));
   },
 });
 
 /** A project's deploys over the history window, newest first: the deploys query and a cause's history read the same list. */
-async function projectDeploys(ctx: any, project: any, repositories: ReadonlyArray<string>) {
-  return await projectDeployViews(ctx, project, await projectRepositories(ctx, project, repositories), Date.now() - HISTORY_WINDOW_MS);
+async function projectDeploys(ctx: any, project: any, repositories: ReadonlyArray<string>, links: LinkReader) {
+  return await projectDeployViews(ctx, project, await projectRepositories(ctx, project, repositories), Date.now() - HISTORY_WINDOW_MS, links);
 }
 
 /** Causes and cards per cause one project's card read covers. */
@@ -448,10 +449,10 @@ async function causeOccurrences(ctx: any, task: any): Promise<OccurrenceRow & { 
  * runs on any graph, their cards, its signals, the project's deploys) and told
  * by the shared derivation the web's timeline uses: the history, the brief a
  * station is handed, and the earlier shipped fixes a new card shows. The
- * caller has checked the viewer may read the task. `exceptRunId` leaves out
+ * caller has checked the viewer (`links`) may read the task. `exceptRunId` leaves out
  * the run asking, so a run is never its own earlier attempt.
  */
-export async function causeHistoryForTask(ctx: any, task: any, exceptRunId?: string) {
+export async function causeHistoryForTask(ctx: any, links: LinkReader, task: any, exceptRunId?: string) {
   const rows = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(HISTORY_RUNS_CAP);
   const budget = { reads: HISTORY_SESSION_READS };
   const runs: any[] = [];
@@ -462,7 +463,7 @@ export async function causeHistoryForTask(ctx: any, task: any, exceptRunId?: str
   const project = task.project_id ? await ctx.db.get(task.project_id) : null;
   const named = runs.map((r) => parsePrRef(r.merge?.pr_url)?.repository).filter((x): x is string => !!x);
   // Only a deploy that went live carried anything.
-  const deploys = project ? (await projectDeploys(ctx, project, named)).filter((d) => d.status === "live") : [];
+  const deploys = project ? (await projectDeploys(ctx, project, named, links)).filter((d) => d.status === "live") : [];
   const saidById = new Map(runs.map((r) => [String(r._id), runSaid(r)]));
   const endedId = String(rows.find((r: any) => !isLiveRunStatus(r.status))?._id ?? "");
   const { quotes, ...occurrences } = await causeOccurrences(ctx, task);
@@ -496,7 +497,7 @@ export const cliCauseHistory = query({
     if (!auth) throw new Error("Unauthorized");
     const task = await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", args.short_id)).first();
     if (!task || !(await canAccessTask(ctx, auth.userId, task))) return null;
-    const { history, brief, earlier } = await causeHistoryForTask(ctx, task, args.except_run_id);
+    const { history, brief, earlier } = await causeHistoryForTask(ctx, linkReaderFor(ctx, auth.userId), task, args.except_run_id);
     return { task: task.short_id, title: task.title, brief, earlier, regressed: history.regressed, attempts: history.attempts.length, history };
   },
 });

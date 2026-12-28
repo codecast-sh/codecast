@@ -18,6 +18,7 @@ import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { requireRole, userCanAccessRole } from "./lib/orgAccess";
 import { canReadRun } from "./workflow_runs";
+import { canAccessTask } from "./lib/access";
 import { trialProjectOf } from "./lineTrial";
 import { countersFor } from "./lib/orgCaps";
 import { mergeReportLine } from "./lib/orgRoutine";
@@ -507,7 +508,8 @@ export async function checkMergeCore(ctx: any, userId: Id<"users">, runId: strin
   const trial = (await trialProjectOf(ctx, task)) ? { allowed: false, reason: "a trial project's run stops at the card: nothing merges" } : {};
   return {
     role: role ? { short_id: role.short_id, handle: role.handle, name: role.name } : null,
-    task: task ? { short_id: task.short_id, title: task.title, pr_url: prUrlFromEvidence(task.verification_evidence) } : null,
+    // Its title only to a runner who may read it; the merge goes by the id and the pull request.
+    task: task ? { short_id: task.short_id, title: (await canAccessTask(ctx, userId, task)) ? task.title : null, pr_url: prUrlFromEvidence(task.verification_evidence) } : null,
     ...(authorizedBy ? { authorized: authorizedBy } : {}),
     ...(role ? await roleMergeAllowance(ctx, role, Date.now()) : PERSON_ALLOWANCE),
     ...trial,

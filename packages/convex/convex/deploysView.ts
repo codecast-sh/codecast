@@ -3,6 +3,7 @@
 
 import type { Doc, Id } from "./_generated/dataModel";
 import { LINE_DEPLOY_STEP_LABELS } from "@codecast/shared/contracts/lineDeploy";
+import type { LinkReader } from "./lib/access";
 import { summarizeAfter, type DeployAfter, type DeployAfterError, type DeployAfterProblem, type DeployView } from "@codecast/shared/contracts/deploys";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -15,11 +16,11 @@ const GROUPS_SCAN = 600;
 
 const isLiveDeploy = (d: Doc<"deploys">) => d.status === "live";
 
-
-export async function shapeView(ctx: any, d: Doc<"deploys">): Promise<DeployView> {
+/** `links`: whoever the deploy is read for. A task it carries is named only when they may read it. */
+export async function shapeView(ctx: any, d: Doc<"deploys">, links: LinkReader): Promise<DeployView> {
   const carries = [];
   for (const c of d.carries) {
-    const task = await ctx.db.get(c.task_id);
+    const task = await links.row("tasks", c.task_id);
     const decision = c.decision_id ? await ctx.db.get(c.decision_id) : null;
     carries.push({
       task_id: String(c.task_id),
