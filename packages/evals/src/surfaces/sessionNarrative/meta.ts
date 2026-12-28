@@ -1,4 +1,4 @@
-import { NARRATIVE_MODEL } from '../../../../convex/convex/lib/sessionNarrative';
+import { NARRATIVE_MODEL } from '../../models';
 import { surfaceSources, type SurfaceMeta } from '../../surface';
 
 export const meta: SurfaceMeta = {
@@ -6,7 +6,7 @@ export const meta: SurfaceMeta = {
   title: 'The overview beside a conversation: what it is about, what happened and where it stands',
   route: 'call',
   model: NARRATIVE_MODEL,
-  sources: surfaceSources('session-narrative', 'packages/convex/convex/lib/sessionNarrative.ts', 'packages/convex/convex/lib/userSend.ts', 'packages/convex/convex/lib/anthropic.ts'),
+  sources: surfaceSources('session-narrative', 'packages/convex/convex/lib/sessionNarrative.ts', 'packages/convex/convex/lib/sessionNarrativeModel.ts', 'packages/convex/convex/lib/userSend.ts', 'packages/convex/convex/lib/anthropic.ts'),
   reps: { check: 5 },
   maxUsdPerRep: 0.6,
   // A rep reads a whole session on the strongest model.
