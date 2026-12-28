@@ -435,7 +435,7 @@ function renderBlock(node: Nodes, ctx: MdCtx, k: string, first: boolean): React.
       // ("cast-canvas") — importing the web module would drag DOM-only code
       // into the Hermes bundle. Binaries without the WebView native module
       // fall through to the plain code block.
-      if (language === 'cast-canvas' && canvasAvailable) return <CastCanvas key={k} code={node.value} />;
+      if (language === 'cast-canvas' && canvasAvailable) return <CastCanvas key={k} code={node.value} live />;
       if (language === FLOW_FENCE_LANG) {
         const read = readFlowFence(node.value);
         if (read.ok) {
