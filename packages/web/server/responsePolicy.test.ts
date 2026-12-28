@@ -98,6 +98,20 @@ test("a guest meeting link and a call's public page tell search engines not to l
   expect((await app.request("/")).headers.get("X-Robots-Tag")).toBeNull();
 });
 
+test("a shared conversation and a shared message tell search engines not to list them; the other shared kinds stay listable", async () => {
+  const app = new Hono()
+    .use("*", responsePolicy)
+    // A working conversation link answers with a redirect, which has no HTML body.
+    .get("/share/redirects123", c => c.redirect("/conversation/jx7abc?share=redirects123", 302))
+    .get("*", c => c.html("<p>page</p>"));
+  for (const path of ["/share/abcDEF123456", "/share/abcDEF123456/", "/share/redirects123", "/share/3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c", "/share/message/abcDEF123456"]) {
+    expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBe("noindex, nofollow");
+  }
+  for (const kind of ["doc", "plan", "task", "project", "initiative", "decision", "stack", "trigger", "run", "card"]) {
+    expect((await app.request(`/share/${kind}/abcDEF123456`)).headers.get("X-Robots-Tag"), kind).toBeNull();
+  }
+});
+
 test("the public repo browser tells search engines not to list it; marketing pages stay listable", async () => {
   const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<p>page</p>"));
   for (const path of [
@@ -132,14 +146,14 @@ test("app pages, sign-in screens, profiles and unknown paths tell search engines
   }
 });
 
-test("every sitemap page, shared object and published page stays listable", async () => {
+test("every sitemap page, shared doc or card and published page stays listable", async () => {
   const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<p>page</p>"));
   for (const { path } of SEO_ROUTES) {
     expect(isListablePage(path), path).toBe(true);
     expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBeNull();
     if (path !== "/") expect((await app.request(`${path}/`)).headers.get("X-Robots-Tag"), `${path}/`).toBeNull();
   }
-  for (const path of ["/share/abcDEF123456", "/share/doc/abcDEF123456", "/share/card/abcDEF123456", "/a/abcDEF123", "/?utm_source=x"]) {
+  for (const path of ["/share/doc/abcDEF123456", "/share/card/abcDEF123456", "/a/abcDEF123", "/?utm_source=x"]) {
     expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBeNull();
   }
 });
