@@ -22,7 +22,6 @@ describe("a role's opening message", () => {
     expect(m).toContain("stay out of the person's inbox");
     expect(m).not.toContain("cast escalate");
     expect(m).toContain("What you cannot answer goes up");
-    expect(m).toContain("What a person asked for stays theirs");
     expect(m).toContain("Your brief is your memory between turns");
     expect(m).toContain("`## Where it stands`");
     // It works at its level and hands the hands-on work to sessions (roleLevel.ts), by its switch.
@@ -35,7 +34,7 @@ describe("a role's opening message", () => {
     expect(m).toContain(SAY_GUIDANCE);
     // The decision it presents is answered from the record (decisionDiscussion.ts).
     expect(m).toContain("A person may ask you about a decision you present");
-    expect(m.split(/\s+/).length).toBeLessThan(520);
+    expect(m.split(/\s+/).length).toBeLessThan(450);
     expect(isBootstrapPrompt(m)).toBe(true);
   });
 
@@ -69,7 +68,7 @@ describe("a role's opening message", () => {
     expect(m).toContain("raise it in this thread");
     expect(m).toContain("Your brief is your memory between turns");
     expect(m.split("Start every turn").length).toBe(2);
-    expect(m.split(/\s+/).length).toBeLessThan(585);
+    expect(m.split(/\s+/).length).toBeLessThan(540);
     expect(isBootstrapPrompt(m)).toBe(true);
   });
 

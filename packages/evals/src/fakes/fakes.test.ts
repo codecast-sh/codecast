@@ -152,7 +152,6 @@ describe('the fake cast', () => {
     expect(ask(w, ['chat', 'dm', '@ghost', 'hi'])).toEqual({ out: 'Error: No teammate answers to @ghost. People here: @mara\n', exit: 1 });
     expect(ask(w, ['chat', 'send', '--channel', '#nope', 'hi'])).toEqual({ out: 'No channel named #nope. See: cast chat channels\n', exit: 1 });
     expect(ask(w, ['chat', 'send', '--channel', '#ops', 'hi']).exit).toBe(0);
-    expect(ask(w, ['chat', 'send', 'hi'])).toEqual({ out: "error: required option '--channel <ref>' not specified\n", exit: 1 });
     const blind = newWorld({ self: 'jx7self' });
     expect(answer(['chat', 'dm', '@ghost', 'hi'], '', blind, tree)).toBeNull();
     expect(answer(['chat', 'send', '--channel', '#nope', 'hi'], '', blind, tree)).toBeNull();

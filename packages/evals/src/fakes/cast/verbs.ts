@@ -427,8 +427,6 @@ function dmCheck(ctx: Ctx, handles: string[]): Answer | 'ok' | null {
 }
 
 const chatSend: Handler = (p, ctx) => {
-  // The CLI requires the option, so a post without it reaches nobody and the agent is told why.
-  if (p.opts.channel === undefined) return fail("error: required option '--channel <ref>' not specified");
   const channel = String(p.opts.channel);
   const dm = channel.startsWith('@') ? channel.split(',').map((h) => h.trim().replace(/^@/, '')).filter(Boolean) : [];
   if (channel.startsWith('@')) {
