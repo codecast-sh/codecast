@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
-import { collectDeliverableForOwner, pendingBacklogPage, pendingForDevice } from "./pendingMessages";
+import { collectDeliverableForOwner, countOldContinues, markOldContinuesCounted, pendingBacklogPage, pendingForDevice } from "./pendingMessages";
 import { UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { makeQueueWaitDb } from "./lib/queueWait";
 
@@ -499,4 +499,22 @@ test("pending_hold_reason mirrors a held row, stands while a person's message go
   expect((await t.run((ctx) => ctx.db.get(held)))?.delivery_disposition_reason).toBeUndefined();
   expect((await t.run((ctx) => ctx.db.get(held)))?.target_device_id).toBe("mac");
   expect((await t.run((ctx) => ctx.db.get(session)))?.pending_hold_reason).toBeUndefined();
+});
+
+test("the first pass counts old automatic continues and held messages, once, and changes none", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const now = Date.now();
+  const rows = await t.run(async (ctx: any) => {
+    const session = await conversation(ctx, user, "bench");
+    const old = await queue(ctx, user, session, "continue", "bench");
+    await ctx.db.patch(old, { client_id: "auto-switch-continue-c1-1", created_at: now - 25 * 60 * 60_000 });
+    const held = await queue(ctx, user, session, "hello", "bench");
+    await ctx.db.patch(held, { delivery_disposition_reason: "its folder is missing" });
+    return [old, held];
+  });
+  expect(await t.run((ctx) => (countOldContinues as any)._handler(ctx, { now }))).toEqual({ continues: 1, held: 1 });
+  await t.run((ctx) => (markOldContinuesCounted as any)._handler(ctx, {}));
+  expect(await t.run((ctx) => (countOldContinues as any)._handler(ctx, { now }))).toBeNull();
+  expect(await t.run(async (ctx) => Promise.all(rows.map(async (id: any) => ((await ctx.db.get(id)) as any)?.status)))).toEqual(["pending", "pending"]);
 });
