@@ -225,11 +225,17 @@ async function cannotRefile(ctx: Ctx, userId: Id<"users">, w: OrgWrite, current:
   return null;
 }
 
+/** Two moves of one session in one undo, the older first, as the one move from
+ *  where the older found it to where the newer left it. */
+const joined = (older: OrgWrite, newer: OrgWrite): OrgWrite => ({ ...older, before: { ...newer.before, ...older.before }, after: { ...older.after, ...newer.after } });
+const follows = (older: OrgWrite, newer: OrgWrite) => Object.keys(older.after).every((k) => !(k in newer.before) || same(older.after[k] ?? null, newer.before[k] ?? null));
+
 /** What undoing one row writes now: each record that still reads as the row left
  *  it goes back, the others are named in `leftAlone`. Null when nothing does.
  *  A session that cannot go back, filed under a role this undo retires, is put
- *  in `homeless` with that role: it still has to leave it. */
-async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id: string) => Promise<any>, leftAlone: OrgUndoPreview["left_alone"], homeless: Map<string, string>): Promise<Step | null> {
+ *  in `homeless` with that role: it still has to leave it. `onward` names the
+ *  sessions whose write in `row` reaches past it, to where a page left them. */
+async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id: string) => Promise<any>, leftAlone: OrgUndoPreview["left_alone"], homeless: Map<string, string>, onward: ReadonlySet<string> = new Set()): Promise<Step | null> {
   // A role as this row's undo leaves it.
   const roleThen = async (id: string) => {
     const role = await read(id);
@@ -276,7 +282,11 @@ async function stepFor(ctx: Ctx, userId: Id<"users">, row: StoredRow, read: (id:
   let parent: Step["parent"];
   if (row.subject.type === "session" && row.before.parent) {
     const c = await read(row.subject.id);
-    if (c && same(await sessionParent(ctx, c), row.after.parent)) parent = row.before.parent;
+    const now = c ? await sessionParent(ctx, c) : null;
+    // Taken back from where a page left it: that is where a redo returns it to.
+    const w = onward.has(row.subject.id) ? row.writes?.find((w) => w.id === row.subject.id) : undefined;
+    if (now && w && same([...now.owner_user_ids].sort(), [...(w.after.owner_user_ids ?? row.after.parent?.owner_user_ids ?? [])].sort())) row = { ...row, after: { ...row.after, parent: now } };
+    if (now && same(now, row.after.parent)) parent = row.before.parent;
     else leftAlone.push({ row: { ...publicRow(row), skipped: "its reporting line changed after this" } });
   }
   const subjectWrite = row.writes?.find((w) => w.id === row.subject.id);
@@ -302,7 +312,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   const original = await requireBatch(ctx, userId, ref);
   const target = original.undone_by ? await requireBatch(ctx, userId, original.undone_by.batch) : original;
   const preview: OrgUndoPreview = { batch: String(target._id), will_change: [], left_alone: [], depends: [], cannot_take_back: [] };
-  const work = { steps: [] as Step[], pages: [] as StoredRow[], homeless: new Map<string, string>() };
+  const work = { steps: [] as Step[], pages: [] as StoredRow[], homeless: new Map<string, string>(), placed: new Map<string, string[]>() };
   const targetRows = await rowsOf(ctx, target._id);
   const firstSeq = Math.min(target.seq, ...targetRows.map((row) => row.seq));
   const later = await ctx.db.query("org_change_batches").withIndex("by_workspace_seq", (q: any) => q.eq("workspace", target.workspace).gt("seq", firstSeq)).take(CAP + 1);
@@ -324,7 +334,10 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   const batches = [...preview.depends, { _id: target._id, seq: target.seq }].sort((a, b) => b.seq - a.seq);
   const virtual = new Map<string, any>();
   const read = undoReader(ctx, virtual);
-  const { steps, pages, homeless } = work;
+  const { steps, pages, homeless, placed } = work;
+  // A page runs after every other row, so an older row that moved one of its
+  // sessions takes it back over both moves at once, and the page leaves it out.
+  const paged = new Map<string, { write: OrgWrite; rows: string[] }>();
   // The pages of one entry are all about its role: who may change it is read once.
   const mayPage = new Map<string, boolean>();
   const mayChange = async (row: StoredRow) => {
@@ -337,6 +350,13 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   const sessions = new Set<string>();
   const orderedRows = (await Promise.all(batches.map((batch) => rowsOf(ctx, batch._id)))).flat().sort((a, b) => b.seq - a.seq);
   for (const row of orderedRows) {
+    // Pages an undone redo never reached count too: an older row had their session.
+    if (row.effects?.paged) {
+      for (const w of row.writes ?? []) {
+        const later = paged.get(w.id);
+        if (w.table === "conversations") paged.set(w.id, { write: later && follows(w, later.write) ? joined(w, later.write) : w, rows: [...(later?.rows ?? []), String(row._id)] });
+      }
+    }
     if (row.undone_by) continue;
     if (!(await mayChange(row))) { preview.refused = "You can only undo changes you could make yourself"; continue; }
     if (row.effects?.restarted_fresh || row.effects?.reseated) {
@@ -356,7 +376,20 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
       preview.will_change.push(inverseFor(row, row.writes));
       continue;
     }
-    const step = await stepFor(ctx, userId, row, read, preview.left_alone, homeless);
+    const onward = new Set<string>();
+    const reach: OrgWrite[] = [];
+    for (const w of row.writes ?? []) {
+      const later = w.table === "conversations" ? paged.get(w.id) : undefined;
+      const whole = later && follows(w, later.write) ? joined(w, later.write) : null;
+      if (whole && same((await read(w.id))?.org_role_id ?? null, whole.after.org_role_id ?? null)) onward.add(w.id);
+      reach.push(whole && onward.has(w.id) ? whole : w);
+    }
+    const step = await stepFor(ctx, userId, onward.size ? { ...row, writes: reach } : row, read, preview.left_alone, homeless, onward);
+    for (const id of onward) {
+      if (!homeless.has(id) && !step?.writes.some((w) => w.id === id)) continue;
+      for (const page of paged.get(id)!.rows) placed.set(page, [...(placed.get(page) ?? []), id]);
+      paged.delete(id);
+    }
     if (!step) continue;
     const { writes } = step;
     for (const w of writes) {
@@ -374,7 +407,7 @@ export async function planUndo(ctx: Ctx, userId: Id<"users">, ref: string, inclu
   let worked = 0;
   for (const id of sessions) if ((await ctx.db.get(id))?.message_count) worked++;
   if (worked) preview.cannot_take_back.push({ kind: "session_worked", count: worked });
-  return { original, target, preview, steps, pages, homeless };
+  return { original, target, preview, steps, pages, homeless, placed };
 }
 
 // A session's owners an undo puts back are one audited change (lib/ownersAudit),
@@ -447,15 +480,39 @@ async function applyStep(ctx: Ctx, userId: Id<"users">, step: Step, teamId: Id<"
   }));
 }
 
-/** A redo takes back an undo row: the row that undo had taken back stands again.
- *  A session the redo released instead of putting it where that row says
- *  (`released`) is recorded where it went, so the next undo finds it there. */
-async function standAgain(ctx: Ctx, undoRow: StoredRow, released: ReadonlyMap<string, OrgWrite>): Promise<void> {
+/** A redo takes back an undo row: the row that undo had taken back stands again. */
+async function standAgain(ctx: Ctx, undoRow: StoredRow): Promise<void> {
   const restored = undoRow.undoes ? await ctx.db.get(undoRow.undoes) : null;
   if (!restored) return;
-  const moved = restored.writes?.some((w: OrgWrite) => released.has(w.id));
-  await ctx.db.patch(restored._id, { undone_by: undefined, ...(moved ? { writes: restored.writes.map((w: OrgWrite) => released.get(w.id) ?? w) } : {}) });
+  await ctx.db.patch(restored._id, { undone_by: undefined });
   await ctx.db.patch(restored.batch, { undone_by: undefined });
+}
+
+/** A session a redo released, instead of putting it where the entry says, is
+ *  recorded where it went, so the next undo finds it there: the row that took it
+ *  off that role holds the release, and the entry's later moves of it are gone. */
+async function recordReleased(ctx: Ctx, undoBatches: Iterable<string>, released: ReadonlyMap<string, OrgWrite>): Promise<void> {
+  if (!released.size) return;
+  const entries = new Set<string>();
+  for (const undo of new Set(undoBatches)) {
+    for (const row of await rowsOf(ctx, undo)) {
+      const taken = row.undoes ? await ctx.db.get(row.undoes) : null;
+      if (taken) entries.add(String(taken.batch));
+    }
+  }
+  const rows = (await Promise.all([...entries].map((id) => rowsOf(ctx, id)))).flat().sort((a, b) => a.seq - b.seq);
+  const found = new Set<string>();
+  for (const row of rows) {
+    const writes: OrgWrite[] = [];
+    for (const w of row.writes ?? []) {
+      const release = released.get(w.id);
+      if (!release) writes.push(w);
+      else if (found.has(w.id)) continue;
+      else if (same(w.before.org_role_id ?? null, release.before.org_role_id ?? null)) { found.add(w.id); writes.push(release); }
+      else writes.push(w);
+    }
+    if (canonical(writes) !== canonical(row.writes ?? [])) await ctx.db.patch(row._id, { writes });
+  }
 }
 
 /** Is this page still the undo's to take back? Not once a later undo or redo of
@@ -467,16 +524,23 @@ async function pageStands(ctx: Ctx, batch: any, row: StoredRow, redo: boolean): 
   return !by || by.batch === row.batch;
 }
 
-async function undoPage(ctx: Ctx, userId: Id<"users">, batch: any, row: StoredRow, redo: boolean): Promise<number> {
+async function undoPage(ctx: Ctx, userId: Id<"users">, batch: any, page: StoredRow, redo: boolean, placed: string[]): Promise<number> {
+  const row = placed.length ? { ...page, writes: page.writes?.filter((w) => !placed.includes(w.id)) } : page;
   const step = await stepFor(ctx, userId, row, undoReader(ctx, new Map()), [], new Map());
   resumeOrgBatch(ctx, batch._id);
   if (step) await applyStep(ctx, userId, step, batch.team_id);
   const ids = (row.writes ?? []).filter((w) => w.table === "conversations").map((w) => w.id);
   const released = await releaseStranded(ctx, userId, row.subject.id, ids);
   const settled = new Set([...(step?.writes ?? []).map((w) => w.id), ...released.keys()]);
-  if (redo) await standAgain(ctx, row, released);
+  if (redo) {
+    await recordReleased(ctx, [row.batch], released);
+    await standAgain(ctx, row);
+  }
   // The preview could not judge these one by one, so the entry says how many stayed.
-  const kept = ids.filter((id) => !settled.has(id)).length;
+  // One this undo moved on another page is where it belongs.
+  const stayed = ids.filter((id) => !settled.has(id));
+  const moved = new Set(stayed.length ? (await rowsOf(ctx, batch._id)).flatMap((r) => (r.writes ?? []).map((w) => w.id)) : []);
+  const kept = stayed.filter((id) => !moved.has(id)).length;
   if (kept) {
     await withOrgChange(ctx, userId, { kind: row.kind, subject: row.subject }, () =>
       noteOrgChange(ctx, userId, { workspace: row.workspace, team_id: batch.team_id }, { kind: row.kind, subject: row.subject, labels: row.labels, effects: { sessions_kept: kept, paged: true } }));
@@ -493,7 +557,7 @@ export async function undoPagesCore(ctx: Ctx, batchId: Id<"org_change_batches">)
   if (!rest) return { changed: 0 };
   const [first, ...rows] = batch.undone_by ? [] : rest.rows;
   const row: StoredRow | null = first ? await ctx.db.get(first) : null;
-  const changed = row && await pageStands(ctx, batch, row, rest.redo) ? await undoPage(ctx, rest.by, batch, row, rest.redo) : 0;
+  const changed = row && await pageStands(ctx, batch, row, rest.redo) ? await undoPage(ctx, rest.by, batch, row, rest.redo, rest.placed?.find((p: any) => String(p.row) === String(first))?.ids ?? []) : 0;
   if (rows.length) await undoLater(ctx, batchId, { ...rest, rows });
   else await ctx.db.patch(batchId, { undoing: undefined });
   return { changed };
@@ -526,8 +590,11 @@ export async function performUndo(ctx: Ctx, userId: Id<"users">, args: { batch: 
   }
   const batch = openBatchId(ctx)!;
   for (const id of new Set([...plan.steps.map((s) => s.row.batch), ...plan.pages.map((p) => p.batch)])) await ctx.db.patch(id, { undone_by: { batch, user_id: userId, at: Date.now() } });
-  if (redo) for (const step of plan.steps) await standAgain(ctx, step.row, released);
-  if (plan.pages.length) await undoLater(ctx, batch, { by: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo });
+  if (redo) {
+    await recordReleased(ctx, plan.steps.map((s) => String(s.row.batch)), released);
+    for (const step of plan.steps) await standAgain(ctx, step.row);
+  }
+  if (plan.pages.length) await undoLater(ctx, batch, { by: userId, rows: plan.pages.map((p) => p._id as Id<"org_changes">), redo, placed: [...plan.placed].map(([row, ids]) => ({ row: row as Id<"org_changes">, ids })) });
   return { batch, changed: plan.steps.length, left_alone: plan.preview.left_alone.length };
 }
 

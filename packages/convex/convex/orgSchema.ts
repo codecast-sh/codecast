@@ -362,8 +362,9 @@ export const orgTables = {
     undoes: v.optional(v.id("org_change_batches")),
     undone_by: v.optional(v.object({ batch: v.id("org_change_batches"), user_id: v.id("users"), at: v.number() })),
     // On an undo or redo with pages still to take back (orgChanges.undoPages):
-    // who asked, the page rows left, and when the last one ran. Absent once done.
-    undoing: v.optional(v.object({ by: v.id("users"), rows: v.array(v.id("org_changes")), redo: v.boolean(), at: v.number() })),
+    // who asked, the page rows left, the sessions of a page an older row already
+    // put back, and when the last one ran. Absent once done.
+    undoing: v.optional(v.object({ by: v.id("users"), rows: v.array(v.id("org_changes")), redo: v.boolean(), placed: v.optional(v.array(v.object({ row: v.id("org_changes"), ids: v.array(v.string()) }))), at: v.number() })),
     created_at: v.number(),
     updated_at: v.number(),
   })

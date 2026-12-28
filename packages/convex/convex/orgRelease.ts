@@ -148,11 +148,11 @@ export async function releaseNext(ctx: Ctx, roleId: Id<"org_roles">): Promise<{ 
   return { released: page.sessions.length, more: page.more };
 }
 
-export type UndoRest = { by: Id<"users">; rows: Id<"org_changes">[]; redo: boolean };
+export type UndoRest = { by: Id<"users">; rows: Id<"org_changes">[]; redo: boolean; placed?: Array<{ row: Id<"org_changes">; ids: string[] }> };
 
 /** Leave the pages of an undo or a redo to the transactions that follow. */
 export async function undoLater(ctx: Ctx, batch: Id<"org_change_batches">, rest: UndoRest): Promise<void> {
-  await ctx.db.patch(batch, { undoing: { by: rest.by, rows: rest.rows, redo: rest.redo, at: Date.now() } });
+  await ctx.db.patch(batch, { undoing: { by: rest.by, rows: rest.rows, redo: rest.redo, ...(rest.placed?.length ? { placed: rest.placed } : {}), at: Date.now() } });
   await ctx.scheduler?.runAfter(0, internal.orgChanges.undoPages, { batch });
 }
 

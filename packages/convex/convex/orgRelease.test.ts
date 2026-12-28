@@ -14,6 +14,7 @@ import { performCreateRole, performProvisionRole, performResetOrg, performRetire
 import { applyRetire } from "./orgInit";
 import { HANDOFF_DEADLINE_MS } from "./orgHandoff";
 import { performUndo, planUndo } from "./orgChanges";
+import { performReparentSession } from "./sessionOwnership";
 import { RELEASE_PAGE, RELEASE_STALLED_MS } from "./orgRelease";
 
 setDefaultTimeout(120_000);
@@ -202,6 +203,76 @@ describe("an undo or redo that cannot put every session back", () => {
       await go("undo");
     });
   }
+
+  // One entry, as an accepted proposal writes it: the head of people retires and
+  // its sessions go to @release, which then retires too.
+  const both = async (first: number, ops = false) => {
+    const s = await seed(14);
+    const mine = await s.t.run(async (ctx) => {
+      const { _id, _creationTime, ...like } = (await ctx.db.query("conversations").collect()).find((c: any) => c.short_id === "jxw0001") as any;
+      const ids: any[] = [];
+      for (let i = 0; i < first; i++) ids.push(await ctx.db.insert("conversations", { ...like, title: `Head ${i}`, session_id: `head-${i}`, short_id: `jxh${String(i).padStart(4, "0")}`, org_role_id: s.head }));
+      return ids;
+    });
+    const last = ops ? await s.t.run(async (ctx) => {
+      // A role that covers the project, so it inherits what the narrower @release leaves.
+      await ctx.db.patch(s.role, { scope: { project_ids: [], plan_ids: [s.plan] } } as any);
+      return (await performCreateRole(ctx as any, s.me, { name: "Ops", handle: "ops", team_id: s.team, scope: { project_ids: [s.project], plan_ids: [] } } as any))._id;
+    }) : null;
+    const batch = await s.t.run(async (ctx) => {
+      for (const role of [s.head, s.role]) await performRetireRole(ctx as any, s.me, { role_id: String(role), handoff: "skip" });
+      const rows = (await ctx.db.query("org_changes").collect()).filter((r: any) => r.kind === "retire");
+      expect(new Set(rows.map((r: any) => String(r.batch))).size).toBe(1);
+      return String(rows[0].batch);
+    });
+    await s.settle();
+    const go = async (verb: "undo" | "redo") => {
+      const out: any = await s.t.mutation(api.orgChanges[verb], { batch, api_token: s.api_token });
+      await s.settle();
+      expect(await s.failures()).toEqual([]);
+      expect(out.left_alone).toBe(0);
+      expect(await s.keptIn(out.batch)).toBe(0);
+      expect(await s.filed(s.head)).toBe(verb === "undo" ? first : 0);
+      expect(await s.filed(s.role)).toBe(verb === "undo" ? 14 : 0);
+      if (verb === "undo") for (const id of mine) expect((await s.row(id)).org_role_id).toBe(s.head);
+    };
+    return { s, go, last };
+  };
+  for (const first of [4, 12]) {
+    test(`an entry that retired two roles, the first with ${first} sessions, puts each session back where it started`, async () => {
+      const { go } = await both(first);
+      for (const verb of ["undo", "redo", "undo", "redo", "undo"] as const) await go(verb);
+    });
+
+    test(`the same with ${first} sessions, when the role that took them all was retired before the redo`, async () => {
+      const { s, go, last } = await both(first, true);
+      expect(await s.filed(last)).toBeGreaterThan(0);
+      await go("undo");
+      await s.t.run((ctx) => performRetireRole(ctx as any, s.me, { role_id: String(last), handoff: "skip" }));
+      await s.settle();
+      for (const verb of ["redo", "undo", "redo", "undo"] as const) await go(verb);
+    });
+  }
+
+  test("sessions an entry moved to a role and back, when it then retired that role, stay where they are", async () => {
+    const s = await seed(14);
+    const moved = await s.work(13);
+    const batch = await s.t.run(async (ctx) => {
+      await ctx.db.patch(moved, { org_role_id: s.head } as any);
+      await performReparentSession(ctx as any, s.me, { session_id: String(moved), target: { kind: "role", role_id: String(s.role) } } as any);
+      await performRetireRole(ctx as any, s.me, { role_id: String(s.role), handoff: "skip" });
+      return String((await ctx.db.query("org_changes").collect()).find((r: any) => r.kind === "retire")!.batch);
+    });
+    await s.settle();
+    expect(await s.filed(s.head)).toBe(14);
+    for (const verb of ["undo", "redo", "undo"] as const) {
+      await s.t.mutation(api.orgChanges[verb], { batch, api_token: s.api_token });
+      await s.settle();
+      expect(await s.failures()).toEqual([]);
+      expect(await s.filed(s.role)).toBe(verb === "undo" ? 13 : 0);
+      expect((await s.row(moved)).org_role_id).toBe(s.head);
+    }
+  });
 
   test("an undo that lost its next page goes on, and a page that keeps failing holds back no other", async () => {
     const s = await seed(60);
