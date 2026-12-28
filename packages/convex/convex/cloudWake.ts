@@ -164,12 +164,16 @@ export async function performCloudWake(ctx: any, args: WakeRequest, start = star
 
 export const wake = internalAction({ args: requestArgs, handler: (ctx, args) => performCloudWake(ctx, args) });
 
-export async function recoverPendingCloudWake(ctx: WakeCtx, args: { ownerUserId: string; deviceId: string; cursor?: string }) {
-  if (!(await serverWakeHost(ctx, args.ownerUserId, args.deviceId))) return false;
+/** Wake an offline device a message waits for. `lifted` is the scan a reservation change asks for: it also covers a
+ *  device a laptop wakes, and plans again a wake that was asked for before and never answered. */
+export async function recoverPendingCloudWake(ctx: WakeCtx, args: { ownerUserId: string; deviceId: string; cursor?: string; lifted?: boolean }) {
+  if (!args.lifted && !(await serverWakeHost(ctx, args.ownerUserId, args.deviceId))) return false;
   const device = await getDevice(ctx, args.ownerUserId, args.deviceId);
   const now = Date.now();
   if (!wakesByItself(device) || now - device.last_seen < DEVICE_ONLINE_MS) return false;
-  if (typeof device.wake_requested_at === "number" && device.wake_requested_at > device.last_seen) return false;
+  if (typeof device.wake_requested_at === "number" && device.wake_requested_at > device.last_seen) {
+    return args.lifted ? await requestDeviceWake(ctx, device) : false;
+  }
   const page = await ctx.db.query("conversations").withIndex("by_owner_device", (q: any) =>
     q.eq("user_id", args.ownerUserId).eq("owner_device_id", args.deviceId))
     .paginate({ cursor: args.cursor ?? null, numItems: 50 });
@@ -193,7 +197,7 @@ export async function recoverPendingCloudWake(ctx: WakeCtx, args: { ownerUserId:
 }
 
 export const recoverPending = internalMutation({
-  args: { ownerUserId: v.string(), deviceId: v.string(), cursor: v.optional(v.string()) },
+  args: { ownerUserId: v.string(), deviceId: v.string(), cursor: v.optional(v.string()), lifted: v.optional(v.boolean()) },
   handler: recoverPendingCloudWake,
 });
 
