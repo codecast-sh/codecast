@@ -273,7 +273,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {
         await create(args);
-        toast.success(kind === "now" ? "Queued, runs within a minute" : "Trigger set");
+        toast.success(kind === "now" ? "Runs within a minute" : "Trigger set");
       }
       onClose();
     } catch (e) {

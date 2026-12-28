@@ -28,7 +28,7 @@ describe("a `cast spawn --subagent` worker waiting in the queue", () => {
     for (const minutes of [1, 11, 60]) {
       setSystemTime(new Date(w.now + minutes * 60_000));
       const row = await read();
-      expect(row).toMatchObject({ work_state: "dormant", start_queued: true, activity: { state: "sleeping", flavor: "queued", words: "Queued · 1st" } });
+      expect(row).toMatchObject({ work_state: "dormant", start_queued: true, activity: { state: "sleeping", flavor: "queued", words: "Waiting to start · 1st" } });
       const fed = await w.t.run(async (ctx) => cliSessionClassifier(ctx, Date.now()).classify(await ctx.db.get(worker)));
       expect(fed.work_state).toBe("dormant");
       // The team form (`cast sessions --team|-g|-m … --until`) reads the feed.

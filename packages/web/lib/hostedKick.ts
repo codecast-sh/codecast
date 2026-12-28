@@ -14,7 +14,6 @@ import { makeDispatchBinding, type DispatchAckState, type DispatchCallArgs } fro
 const INPUT_ACTIONS: Record<string, (args: any, result: unknown) => unknown> = {
   createSession: (args, result) => (isHostedAgentType(args?.[0]?.agent_type) ? result : undefined),
   sendMessage: (args) => args?.[0],
-  releaseQueued: (args) => args?.[0],
   retryPendingMessage: (args) => args?.[0],
 };
 

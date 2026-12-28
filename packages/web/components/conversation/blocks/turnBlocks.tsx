@@ -332,7 +332,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     try {
       const status = await useInboxStore.getState().retryPendingMessage(conversationId, { ...pendingCancelRef(messageId, conversationPending), force: true });
       if (status === "pending") setHoldScreenOpen(false);
-      else toast.info(status === "delivered" || status === "injected" ? "This message has already reached the session" : "This message is no longer queued");
+      else toast.info(status === "delivered" || status === "injected" ? "This message has already reached the session" : "This message is no longer waiting");
     } catch (err) {
       captureException(err);
       toast.error(err instanceof Error ? err.message : "Failed to send message");
@@ -420,7 +420,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
         if (!status) throw new Error("The retry service is unavailable. Your message is still saved.");
         if (status !== "pending") {
           setRetryState("idle");
-          toast.info(status === "not_found" || status === "cancelled" ? "This message is no longer queued" : "This message has already reached the session");
+          toast.info(status === "not_found" || status === "cancelled" ? "This message is no longer waiting" : "This message has already reached the session");
           return;
         }
       }
@@ -756,7 +756,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       {bannerState === "waiting_to_start" && (
         <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
           <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
-          <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
+          <span><Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
           {conversationId && canStartNow && (
             <button
               type="button"

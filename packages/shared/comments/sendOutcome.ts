@@ -64,7 +64,7 @@ export function describeSendOutcome(outcome: SendOutcome, opts: { noun?: string;
   const what = outcome.sent_ids.length ? count(outcome.sent_ids.length, noun) : "Review";
   const where = opts.to ? ` to ${opts.to}` : " to the session";
   const waiting = "waiting" in outcome ? outcome.waiting : undefined;
-  const wait = waiting === "busy" ? ", queued until its turn ends" : waiting === "offline" ? ", queued until it is back online" : "";
+  const wait = waiting === "busy" ? ", goes in when its turn ends" : waiting === "offline" ? ", goes in when it is back online" : "";
   switch (outcome.kind) {
     case "sent":
     case "queued":
