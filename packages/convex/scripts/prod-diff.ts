@@ -18,8 +18,9 @@
 //   bun packages/convex/scripts/prod-diff.ts [--json] [--out <file>]
 //     Summary on stderr; with --json, {adds, drops, read_at, tree_ms, prod_ms} on
 //     stdout; --out writes the same JSON to a file. Exit 0 when the diff ran,
-//     drops or not; exit 3 when the tree or prod could not be read (callers
-//     fail open), the reason on stderr.
+//     drops or not; exit 3 when the tree or prod could not be read, the
+//     reason on stderr. Callers go ahead either way, except where
+//     held-list.ts refuses.
 //     Each drop names the recorded push that put it there (`cast ship
 //     added-by`), when cast can say.
 //   bun packages/convex/scripts/prod-diff.ts --tree-only
