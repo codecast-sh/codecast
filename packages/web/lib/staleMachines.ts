@@ -16,12 +16,14 @@ export type RemovableMachine = {
   is_remote?: boolean;
   platform?: string;
   cloud_host?: CloudHostReport | null;
+  reserved_for?: string | null;
 };
 
 /** An online machine lists itself again on its next heartbeat, so removing it
- *  would read as a removal that did not stick. */
+ *  would read as a removal that did not stick. A reservation exists only on the
+ *  machine's row, so a reserved one stays until its reservation is lifted. */
 export function canRemoveMachine(d: RemovableMachine): boolean {
-  return !d.online;
+  return !d.online && !d.reserved_for?.trim();
 }
 
 /**

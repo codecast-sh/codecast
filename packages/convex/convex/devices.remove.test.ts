@@ -52,6 +52,17 @@ describe("performRemoveDevices", () => {
     expect(scheduled).toHaveLength(1);
   });
 
+  test("keeps a reserved machine and everything on its row, and removes the others as before", async () => {
+    const db = fixtures();
+    const row = db._tables.devices.find((d: any) => d._id === "d3");
+    Object.assign(row, { reserved_for: "Union line", display_name: "Union Line 9", shared_team_ids: ["t1"] });
+    const before = structuredClone(row);
+    const { ctx } = ctxFor(db);
+    const res = await performRemoveDevices(ctx, ME as any, ["old2", "old1"]);
+    expect(res).toEqual({ removed: ["old1"], skipped: [{ device_id: "old2", reason: "reserved" }] });
+    expect(db._tables.devices.find((d: any) => d._id === "d3")).toEqual(before);
+  });
+
   test("another account's machine with the same device id is untouched", async () => {
     const db = fixtures();
     const { ctx } = ctxFor(db);
