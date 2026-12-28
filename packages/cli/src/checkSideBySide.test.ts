@@ -182,6 +182,44 @@ describe("the verdicts of programs run side by side", () => {
     expect(events).toMatch(new RegExp(` answer convex ${repoRoot()} busy own \\ds, queued [1-9]\\d*s, pass 0s`));
   });
 
+  test("with one program in line for a slot, the others keep a place behind it instead of waiting it out one by one (ct-120092)", async () => {
+    const asked: Array<[string, boolean | undefined]> = [];
+    const place = "cli is first in line for a typecheck slot, waiting since 02:25 UTC";
+    const ask = (line?: string): StandIn["ask"] => async (t, _root, opts) => {
+      asked.push([t.name, opts.patient]);
+      throw new CheckFailure("still queued", "busy", line ? { line } : {});
+    };
+    const none: StandIn["hosts"] = (_root, note) => ({ refusal: () => null, hosts: async () => [], adopt: async () => ({ why: "none", noOther: true }), run: async () => ({ code: 0 }), retire: async () => {}, note });
+    const waiting = await run(["cli", "web", "convex"], { elsewhere: true }, { ask: ask(place), hosts: none });
+    expect(asked).toEqual([["cli", true]]);
+    expect(waiting.code).toBe(75);
+    expect(waiting.out).toContain("cast: unjudged: cli web convex");
+    expect(waiting.out).toContain(`cast: in line: ${place}`);
+    for (const p of ["web", "convex"]) expect(Number(fs.readFileSync(path.join(watchDir(repoRoot(), p), "queued_at"), "utf-8"))).toBeGreaterThan(0);
+    // One that waits for memory holds nobody else back, and an ordinary ask asks for each as before.
+    asked.length = 0;
+    expect((await run(["cli", "web"], { elsewhere: true }, { ask: ask(), hosts: none })).out).not.toContain("cast: in line:");
+    expect((await run(["cli", "web"], {}, { ask: ask(place) })).out).not.toContain("cast: in line:");
+    expect(asked).toEqual([["cli", true], ["web", true], ["cli", false], ["web", false]]);
+  });
+
+  test("a check's programs take one place in line when it starts, and one with a verdict gives its place up (ct-120092)", async () => {
+    const placeOf = (p: string) => { try { return Number(fs.readFileSync(path.join(watchDir(repoRoot(), p), "queued_at"), "utf-8")); } catch { return null; } };
+    let atStart: Array<number | null> = [];
+    const none: StandIn["hosts"] = (_root, note) => ({ refusal: () => null, hosts: async () => [], adopt: async () => ({ why: "none", noOther: true }), run: async () => ({ code: 0 }), retire: async () => {}, note });
+    const { out } = await run(["cli", "web"], { elsewhere: true }, { hosts: none, ask: async (t) => {
+      if (t.name === "cli") {
+        atStart = [placeOf("cli"), placeOf("web")];
+        return answer(t.name, 0);
+      }
+      throw new CheckFailure("still queued", "busy", { line: "web is first in line for a typecheck slot, waiting since 02:25 UTC" });
+    } });
+    expect(atStart[0]).toBeGreaterThan(0);
+    expect(atStart[1]).toBe(atStart[0]);
+    expect([placeOf("cli"), placeOf("web")]).toEqual([null, atStart[1]]);
+    expect(out).toContain("cast: unjudged: web");
+  });
+
   test("a start beside another that breaks is that program's own failure, and the others keep their verdicts", async () => {
     const { code, out } = await run(["cli", "web"], {}, {
       spare: async () => { throw new Error("ENOSPC: no space left on device"); },

@@ -313,7 +313,7 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
 // The ask
 // ---------------------------------------------------------------------------
 
-type AskOpts = { budgetMs?: number; fresh?: boolean; protect?: ReadonlySet<string>; note?: (line: string) => void; onUp?: () => void };
+type AskOpts = { budgetMs?: number; fresh?: boolean; protect?: ReadonlySet<string>; note?: (line: string) => void; onUp?: () => void; patient?: boolean };
 
 /** One project's answer from whichever checker the tree's config names. */
 export function askCheck(target: CheckProject, root: string, opts: AskOpts): Promise<CheckResult> {

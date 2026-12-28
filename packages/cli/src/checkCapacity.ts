@@ -409,6 +409,10 @@ const CAPACITY_TRY_MS = 15_000;
 /** The longest an ask waits in the queue before it exits 75 (ask again; it keeps its place for QUEUE_PLACE_MS). */
 export const QUEUE_WAIT_MS = 3 * 60_000;
 
+/** Where an ask stood when it stopped waiting for a first pass to end. */
+export const lineWords = (project: string, ahead: number, since: number): string =>
+  `${project} is ${ahead > 0 ? `behind ${ahead} other${ahead === 1 ? "" : "s"}` : "first"} in line for a typecheck slot, waiting since ${new Date(since).toISOString().slice(11, 16)} UTC`;
+
 /** A capacity that also sets aside room for the ask first in line: its memory and its watcher slot. */
 function withHeadNeed(cap: Capacity, headNeed: number): Capacity {
   return { maxWatchers: cap.maxWatchers - 1, budgetBytes: cap.budgetBytes, needBytes: (cap.needBytes ?? 0) + headNeed, holdOf: cap.holdOf, pressure: cap.pressure, strict: true, floor: cap.floor };
@@ -502,6 +506,18 @@ function queuePlace(dir: string, now = Date.now()): number {
   fs.writeFileSync(queuedAtPath(dir), String(now));
   return now;
 }
+
+/**
+ * One check's programs take their places in line together, when it starts: each used to join only once its turn within
+ * the check came, behind every check that had started since, so with the slots always taken all checks finished late
+ * together instead of one after the other (ct-120092).
+ */
+export function takePlaces(dirs: string[], now = Date.now()): void {
+  for (const dir of dirs) { fs.mkdirSync(dir, { recursive: true }); queuePlace(dir, now); }
+}
+
+/** Give up the place of a program that has its verdict, from here or from a host. */
+export const leavePlace = (dir: string): void => fs.rmSync(queuedAtPath(dir), { force: true });
 
 /**
  * Who holds the watchers a full queue waits on, for the run record: a pass someone is asking for, a pass nobody waits
@@ -617,6 +633,13 @@ export async function startWhenSlotFrees(
     bunRun?: boolean;
     /** The asking session, whose rank orders its ticket; by default CODECAST_CONVERSATION_ID. */
     conversation?: string;
+    /**
+     * The caller can wait (the change flow's Check): once this program has waited out one ask, so the hosts were tried,
+     * it stays in line until `deadline` while first passes are what it waits for. A place in line counts only while an
+     * ask stands in it, and a program that needs both slots never got them within QUEUE_WAIT_MS of passes that take 3 to
+     * 6 minutes: small ones took each slot that freed between its asks (ct-120092, web on Linux B, 35 min in 4 asks).
+     */
+    patient?: boolean;
   },
 ): Promise<boolean> {
   const project = target.name;
@@ -634,6 +657,7 @@ export async function startWhenSlotFrees(
   fs.mkdirSync(queueDir(), { recursive: true });
   fs.mkdirSync(dir, { recursive: true });
   const at = queuePlace(dir);
+  const staying = !!opts.patient && Date.now() - at >= (opts.queueWaitMs ?? QUEUE_WAIT_MS);
   const file = path.join(queueDir(), `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
   const conversation = opts.conversation ?? (process.env.CODECAST_CONVERSATION_ID || undefined);
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}) }));
@@ -665,20 +689,22 @@ export async function startWhenSlotFrees(
       return null;
     }
   };
+  /** When this ask stops waiting. First passes end, so a caller that can wait outstays them; memory may never free. */
+  const waitsUntil = () => (staying && coldRunning && !short ? opts.deadline : queueDeadline);
   const endPastDeadline = () => {
-    if (Date.now() <= queueDeadline) return;
+    if (Date.now() <= waitsUntil()) return;
     const waited = Math.round((Date.now() - queuedSince) / 1000);
     if (short) throw new CheckFailure(`this machine could not check ${project}: after ${waited}s in the queue, ${floorWords(project, short)}`, "no-room");
     const why = lockedOut ? `other asks kept the lock it needs to start (${lockedOut})`
       : coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)`
       : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight"
       : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`;
-    throw new CheckFailure(`the ${project} typecheck is still queued after ${waited}s: ${why}`, "busy", { live: liveWords(listWatchers()) });
+    throw new CheckFailure(`the ${project} typecheck is still queued after ${waited}s: ${why}`, "busy", { live: liveWords(listWatchers()), ...(coldRunning && !lockedOut ? { line: lineWords(project, listQueue().findIndex((t) => t.file === file), at) } : {}) });
   };
   try {
     for (;;) {
       // Every wait inside the queue is bounded by the queue's own deadline, so it answers on time.
-      const left = () => Math.max(1_000, queueDeadline - Date.now());
+      const left = () => Math.max(1_000, waitsUntil() - Date.now());
       short = null;
       lockedOut = null;
       const release = await lockInQueue(path.join(dir, "start.lock"), `cast check ${project}`, left());

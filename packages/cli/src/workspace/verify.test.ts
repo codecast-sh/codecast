@@ -261,6 +261,19 @@ describe("codecast's change-flow Check", () => {
     expect(verify([75, 0], { elsewhere: true, stderr: tried }).posted).toEqual([]);
   });
 
+  test("a check waiting its turn says its place on the station and asks again within seconds; other waits keep the pause", () => {
+    const bin = fs.mkdtempSync(path.join(fakeDir, "sleep-"));
+    const slept = path.join(bin, "slept");
+    fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\n[ "$1" = 1 ] && exec /bin/sleep 1\necho "$1" >> "${slept}"\n`, { mode: 0o755 });
+    const place = "web is behind 1 other in line for a typecheck slot, waiting since 02:25 UTC";
+    const r = verify([75, 75, 0], { elsewhere: true, stderr: tried, said: [{ err: `cast: in line: ${place}` }], env: {
+      FLOW_CHECK_STATION: "--run run_1", FLOW_CHECK_WAIT_S: "10700", FLOW_CHECK_PAUSE_S: "60", PATH: `${bin}:${fakeDir}:${process.env.PATH}`,
+    } });
+    expect([r.exit, r.asks.length, fs.readFileSync(slept, "utf-8")]).toEqual([0, 3, "5\n60\n"]);
+    expect(r.posted[0]).toBe(`flow waiting --run run_1 Waiting its turn to typecheck: ${place} (0 min so far, up to 178 min)`);
+    expect(r.posted[1]).toContain("Waiting for a machine with room to typecheck");
+  });
+
   // The flow stops a check that only waits by taking its mark (ct-116989, workflow/queuedStop.ts).
   test("between asks it keeps the mark of a queued check and takes it away before it asks again; one whose mark was taken asks no more", () => {
     const mark = path.join(fakeDir, "queued-mark");

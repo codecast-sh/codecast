@@ -70,7 +70,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const elsewhere = await import("./checkElsewhere.js");
   const { checkRefusedElsewhere, sendUnfit, waitHere } = elsewhere;
   const realDeps = standIn.hosts ?? elsewhere.realDeps;
-  const { learnedP95, repoOf, shortHere } = await import("./checkCapacity.js");
+  const { learnedP95, leavePlace, repoOf, shortHere, takePlaces } = await import("./checkCapacity.js");
   const { readChecker } = await import("./checkConfig.js");
   const needOf = (project: string) => learnedP95(repoOf(root), project);
   const { readWatchState } = await import("./check.js");
@@ -99,6 +99,8 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const besides = new Set<string>();
   const finishedHere = (project: string) => { const s = readWatchState(watchDir(root, project)); return !!s?.finishedAt && !s.inProgress; };
   let asking = 0;
+  /** With hosts to turn to, a program of this ask that waited its time in line: the others would only wait it out again. */
+  let inLine: string | null = null;
   const runOne = async (target: (typeof wanted)[number], up: () => void): Promise<void> => {
     const project = target.name;
     const own = Date.now() - began;
@@ -123,8 +125,9 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
         const wait = waitHere(Date.now() - began, !o.fresh && finishedHere(project));
         if (wait === null) throw new CheckFailure(`${project} was not asked here: the projects before it took ${Math.round((Date.now() - began) / 60_000)} min`, "wait-elapsed", { unasked: true });
         budgetMs = wait;
+        if (inLine && !runs(project)) throw new CheckFailure(`${project} was not asked here: ${inLine}`, "busy", { unasked: true });
       }
-      const r = await orEnd(() => askCheck(target, root, { fresh: o.fresh, protect, note, budgetMs, onUp }));
+      const r = await orEnd(() => askCheck(target, root, { fresh: o.fresh, protect, note, budgetMs, onUp, patient: !!o.elsewhere && !o.json }));
       const started = r.started || besides.has(project);
       const time = timed(started ? "scratch" : "warm");
       results.push(r);
@@ -152,6 +155,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     } catch (err) {
       const failure = err instanceof CheckFailure ? err : new CheckFailure((err as Error).message, "infra");
       outcomes.push({ project, failure });
+      if (o.elsewhere && !o.json) inLine ??= failure.detail.line ?? null;
       note(`${project} got no answer here: ${timed(failure.kind)}`);
       if (o.json) results.push({ project, error: failure.message, kind: failure.kind });
       else { beat?.said(`${project}: ${failure.message}`); console.error(`${fmt.error("✗")} ${project}: ${failure.message}`); }
@@ -168,6 +172,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const runs = (project: string) => { const s = standIn.ask ? null : readWatchState(watchDir(root, project)); return !!s && isPidAlive(s.pid); };
   // --fresh stops each program first, and bun runs take seconds: both keep to their turn.
   const inTurn = o.fresh || readChecker(root) === "bun";
+  if (o.elsewhere && !o.json) takePlaces(wanted.filter((t) => !runs(t.name) && !unfit.some((x) => x.project === t.name)).map((t) => watchDir(root, t.name)));
   await sideBySide(wanted.filter((t) => !unfit.some((x) => x.project === t.name)), {
     run: runOne,
     spare: async (target) => {
@@ -203,6 +208,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     if (outcomes.some(hasRealErrors)) nowhere = null;
   }
   beat?.stop();
+  for (const x of outcomes) if ("errors" in x) leavePlace(watchDir(root, x.project));
   const { exit, hint } = summarize(outcomes, phantomExamples);
   if (o.json) console.log(JSON.stringify(results, null, 2));
   // No machine gave a verdict: its one hint names every machine tried, and its exit says whether asking again could help.
@@ -218,6 +224,8 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     const left = unjudged.filter((p) => on.includes(p));
     if (left.length && !o.json) console.error(`${line}${left.join(" ")}`);
   }
+  // Its turn comes by itself: flow-check.sh asks again at once, to stand in its place, and shows the line.
+  if (unjudged.length && inLine && !o.json) console.error(`cast: in line: ${inLine}`);
   // No machine could hold these even when empty: flow-check.sh stops rather than wait for room.
   if (nowhere?.unfit) console.error(`cast: no fit: ${unfit.map((x) => x.project).join(" ")}`);
   process.exit(code);

@@ -590,6 +590,50 @@ describe("cold builds: first passes run a few at a time", () => {
   }, 400_000);
 });
 
+describe("a check that can wait stays in line (ct-120092)", () => {
+  const seedCold = (project: string) =>
+    writeWatchState(watchDir("/other", project), { pid: process.pid, project, tsconfig: "x", root: "/other", startedAt: 1, inProgress: true, askedAt: Date.now() });
+  const start = (root: string, project: { name: string; tsconfig: string }) =>
+    writeWatchState(watchDir(root, project.name), { pid: process.pid, project: project.name, tsconfig: project.tsconfig, root, startedAt: Date.now(), inProgress: false, finishedAt: Date.now(), firstFinishedAt: Date.now(), errors: 0 });
+  const next = { name: "next", tsconfig: "x" };
+  const opts = { maxWatchers: 16, start, budgetMs: 20_000, queueWaitMs: 1_500, patient: true };
+
+  test("its first ask gives up as any does and says its place; the next one outstays the first pass and starts", async () => {
+    process.env[COLD_BUILDS_ENV] = "1";
+    seedCold("busy");
+    const first = await checkProject(next, "/tree", opts).catch((e) => e);
+    expect([first.kind, first.detail.line]).toEqual(["busy", expect.stringMatching(/^next is first in line for a typecheck slot, waiting since \d\d:\d\d UTC$/)]);
+    const asked = Date.now();
+    const again = checkProject(next, "/tree", opts);
+    await new Promise((r) => setTimeout(r, 4_000));
+    expect(listQueue().map((t) => t.project)).toEqual(["next"]);
+    fs.rmSync(watchDir("/other", "busy"), { recursive: true, force: true });
+    expect(await again).toMatchObject({ project: "next", started: true });
+    expect(Date.now() - asked).toBeGreaterThan(opts.queueWaitMs * 2);
+  }, 30_000);
+
+  test("it still ends at the caller's own deadline, and an ordinary ask never outstays the queue's wait", async () => {
+    process.env[COLD_BUILDS_ENV] = "1";
+    seedCold("busy");
+    await checkProject(next, "/tree", opts).catch(() => {});
+    const took = async (o: object) => { const at = Date.now(); const e = await checkProject(next, "/tree", { ...opts, ...o }).catch((x) => x); return [e.kind, Math.round((Date.now() - at) / 1000)] as const; };
+    const [kind, s] = await took({ budgetMs: 5_000 });
+    expect(kind).toBe("busy");
+    expect(s).toBeGreaterThanOrEqual(5);
+    const [plain, plainS] = await took({ patient: false });
+    expect(plain).toBe("busy");
+    expect(plainS).toBeLessThan(5);
+  }, 30_000);
+
+  test("one that waits for memory or a watcher slot gives up as before, and names no line", async () => {
+    seedCold("busy");
+    for (let i = 0; i < 2; i++) {
+      const e = await checkProject(next, "/tree", { ...opts, maxWatchers: 1 }).catch((x) => x);
+      expect([e.kind, e.detail.line]).toEqual(["busy", undefined]);
+    }
+  }, 30_000);
+});
+
 describe("eviction without thrash (ct-100924)", () => {
   const GB = 2 ** 30;
   const MIN = 60_000;

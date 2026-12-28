@@ -27,6 +27,8 @@
 # them again let cast check stop this tree's idle watchers that had passed, to
 # make room for the rest, and rebuild them on the next ask: every project passed
 # at some point and the hour still ran out (ct-112332).
+# A program that only waits for its turn at this machine's typecheck slots (cast check's `cast: in line:` line) is asked
+# for again after a few seconds: its place counts only while an ask stands in it, and that ask stays in line (ct-120092).
 # While it only waits, the file FLOW_CHECK_QUEUED names is there, kept here between asks and by cast check inside one
 # (stationQueue.ts): the flow takes it to stop a check whose answer it no longer needs (ct-116989). Each side takes the
 # file away before it goes on, and only one can, so a check that has started is never stopped for that. A pass that
@@ -180,8 +182,10 @@ waited() {
 # an older cast has no such command. In the foreground, so none lands after the station has ended.
 say_waiting() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
-  local machines="${tried#no machine could check }"
+  local machines="${tried#no machine could check }" in_line
+  in_line="$(sed -n 's/^cast: in line: //p' "$err" | tail -1)"
   local line="Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((wait_s / 60)) min${tried:+. ${machines%%. *}}"
+  [ -n "$in_line" ] && line="Waiting its turn to typecheck: $in_line ($(((SECONDS - began) / 60)) min so far, up to $((wait_s / 60)) min)"
   [ "$last_killed" -eq 1 ] && line="Something on this machine killed the typecheck ($(killed_times)); asking again, for up to $((wait_s / 60)) min"
   # shellcheck disable=SC2086
   cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
@@ -200,8 +204,10 @@ while :; do
     grep -q '^cast: no fit: ' "$err" && out_of_time
     [ "$(left)" -le "$pause_s" ] && out_of_time
     why="no room yet"
+    rest_s="$pause_s"
+    grep -q '^cast: in line: ' "$err" && [ "$pause_s" -gt 5 ] && rest_s=5
     [ "$last_killed" -eq 1 ] && why="it was killed"
-    echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
+    echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${rest_s}s, $(($(left) / 60)) min left to wait" >&2
     [ "$last_killed" -eq 1 ] || [ -n "$waiting_since" ] || waiting_since=$SECONDS
     say_waiting
     # The mark is renamed into place, so whoever takes it reads it whole. One that cannot be written only means the
@@ -210,7 +216,7 @@ while :; do
     if [ -n "${FLOW_CHECK_QUEUED:-}" ] && ! still_running; then
       if { printf 'typecheck\n%s\n' "$passed" > "$FLOW_CHECK_QUEUED.new" && mv -f "$FLOW_CHECK_QUEUED.new" "$FLOW_CHECK_QUEUED"; } 2>/dev/null; then marked=1; else rm -f "$FLOW_CHECK_QUEUED.new"; fi
     fi
-    sleep "$pause_s"
+    sleep "$rest_s"
     if [ -n "$marked" ] && ! rm "$FLOW_CHECK_QUEUED" 2>/dev/null && [ ! -e "$FLOW_CHECK_QUEUED" ]; then
       stop "stopped while it waited for a machine with room"
     fi
