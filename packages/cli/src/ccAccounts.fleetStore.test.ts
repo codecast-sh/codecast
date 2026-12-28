@@ -37,6 +37,7 @@ import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
 import { resumePinFor } from "../../convex/convex/ccAccountsShared";
+import { blockedLanes, sessionMachines, type LaneDevice } from "../../web/lib/blockedLanes";
 
 // The fleet store (see "Fleet store" in ccAccounts.ts) against a sandboxed
 // $HOME with the file-backed store, so nothing touches the real keychain.
@@ -314,20 +315,47 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(launchProfileName(now)).toBe("pool-mine-2");
     });
 
-    it("a Mac logged out of a login it once had starts on its owner's spent account, never on a colleague's with room", async () => {
+    /** A Mac logged out of "me", with its leftover activation stamp and its owner's pooled account spent for a day. */
+    const loggedOut = (me: { percent?: number; stamped?: boolean }) => {
       const dir = path.join(home, ".codecast");
+      const weekly = (percent: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + 86_400_000 } });
       fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "me@x.com", uuid: "u-me", saved_at: 1, login_expired_at: 1 } } }));
-      fs.writeFileSync(path.join(dir, "cc-active.json"), JSON.stringify({ key: "u-me", since: 1 }));
+      if (me.stamped !== false) fs.writeFileSync(path.join(dir, "cc-active.json"), JSON.stringify({ key: "u-me", since: 1 }));
       fs.writeFileSync(path.join(dir, "cc-usage.json"), JSON.stringify({
-        accounts: { "b@x.com": { fetched_at: now, weekly: { percent: 100, resets_at: now + 86_400_000 } } },
+        accounts: { "b@x.com": weekly(100), ...(me.percent !== undefined ? { "u-me": weekly(me.percent) } : {}) },
       }));
       invalidateAccountsCache();
-      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
-      await maintainFleetStore(now, { teamMachine: false });
-      expect(launchProfileName(now)).toBeUndefined();
       addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+    };
+    /** What the blocked banner says of a session stopped there, from the daemon's own heartbeat. */
+    const bannerLane = () => {
+      const device = { device_id: "mac", label: "Mac", is_remote: false, online: true, ...getAccountsHeartbeatPayload()! } as LaneDevice;
+      return blockedLanes({ sessions: [{ _id: "s", owner_device_id: "mac", pending_api_error_kind: "auth" }], ...sessionMachines([device]), pool: [], now })[0];
+    };
+
+    it("a logged-out Mac whose own account has room keeps its sign-in after the daemon's tick", async () => {
+      for (const me of [{ percent: 10 }, {}, { percent: 10, stamped: false }]) {
+        fs.rmSync(path.join(home, ".codecast", "cc-active.json"), { force: true });
+        loggedOut(me);
+        for (const tick of [0, 1, 2]) {
+          if (tick) await maintainFleetStore(now, { teamMachine: false });
+          expect([bannerLane().state, bannerLane().resumesOn, bannerLane().signIn?.sessionIds]).toEqual(["wait", "b@x.com", ["s"]]);
+        }
+        expect(launchProfileName(now)).toBeUndefined();
+      }
+      // Once the pooled account has room again the Mac starts on it by itself.
+      fs.rmSync(path.join(home, ".codecast", "cc-usage.json"));
+      invalidateAccountsCache();
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBe("pool-mine");
+    });
+
+    it("a Mac logged out of a spent login starts on its owner's spent account, never on a colleague's with room", async () => {
+      loggedOut({ percent: 100 });
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
       expect(await maintainFleetStore(now, { teamMachine: false })).toContain('"me" is signed out');
       expect(launchProfileName(now)).toBe("pool-mine");
+      expect(bannerLane().signIn).toBeUndefined();
     });
 
     it("a dead login hands over to the pool's copy of the same account", async () => {

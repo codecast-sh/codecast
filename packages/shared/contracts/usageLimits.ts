@@ -302,6 +302,20 @@ export function canCarrySessions(
   return !p.reserved_for && !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 }
 
+/** One of `logins`, the accounts signed in on a machine, is dead with no live
+ *  token behind it, and no profile the machine holds (`held`) says its account
+ *  is spent or refused: signing in again is what brings its sessions back. The
+ *  daemon then keeps off spent accounts and the blocked banner offers the
+ *  sign-in, so both ask this. */
+export function deadLoginWithRoom<
+  P extends { email?: string; usage?: CcUsage | null; login_expired_at?: number | null; access_refused_at?: number | null; setup_token?: { expires_at: number } | null },
+>(logins: readonly P[], held: readonly P[], now: number, models?: readonly string[]): boolean {
+  const barred = (p: P) => !!p.access_refused_at || isUsageExhausted(p.usage, now, models);
+  const sameAccount = (a: P, b: P) => !!a.email && a.email.trim().toLowerCase() === b.email?.trim().toLowerCase();
+  return logins.some((p) =>
+    !!p.login_expired_at && !(p.setup_token && p.setup_token.expires_at > now) && !barred(p) && !held.some((q) => sameAccount(p, q) && barred(q)));
+}
+
 // ---------------------------------------------------------------------------
 // Explaining a recovery decision
 // ---------------------------------------------------------------------------

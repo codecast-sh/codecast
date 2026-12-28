@@ -7,7 +7,7 @@
 // each lane says what will happen there: continue, switch, or wait for a reset
 // (with the account that would end the wait, when one is kept off them).
 import { claudeSignedOut, fleetAccount, isFleetProfile, isUsageExhausted, profileHasSetupToken, profileNeedsSignIn, runsOwnFleet, runsPushedLogin, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { exhaustedLabel, fallbackProfiles, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
+import { deadLoginWithRoom, exhaustedLabel, fallbackProfiles, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
 
 export type LaneProfile = {
   name: string;
@@ -215,12 +215,8 @@ export function blockedLanes<S extends LaneSession>(input: {
     // The logins a sign-in could bring back: the account the machine runs or,
     // logged out and so naming none, the ones saved on it.
     const loginsOf = (d: LaneDevice) => (claudeSignedOut(d, now) ? d.profiles.filter((p) => !p.pool_share_id && !p.reserved_for) : fleetProfilesOf(d));
-    const barred = (p: LaneProfile) => !!p.access_refused_at || isUsageExhausted(p.usage, now, models);
-    // One is dead and its account is, on no profile here, known to be spent or refused.
-    const deadWithRoom = (d: LaneDevice) => loginsOf(d).some((p) =>
-      profileNeedsSignIn(p, now) && !barred(p) && !d.profiles.some((q) => !!p.email && emailKey(q.email) === emailKey(p.email) && barred(q)));
     const signInHelps = (d: LaneDevice) =>
-      state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && deadWithRoom(d);
+      state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && deadLoginWithRoom(loginsOf(d), d.profiles, now, models);
     const signInDevice = g.sessions.map(loginOf).find((d) => !!d && signInHelps(d));
     const signIn = signInDevice && {
       device: signInDevice,

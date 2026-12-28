@@ -51,7 +51,7 @@ import {
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
-import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, isPoolProfileName, POOL_PROFILE_PREFIX, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
+import { canCarrySessions, chooseLaunchAccount, deadLoginWithRoom, fallbackProfiles, isPoolProfileName, POOL_PROFILE_PREFIX, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
 import { osUserName } from "./agentEnv.js";
 
@@ -1670,9 +1670,9 @@ export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?:
   }
 }
 
-/** Start a signed-out machine on one of its owner's own pooled accounts. A
- *  spent one still beats none: its sessions park on a limit that names a reset,
- *  where a machine on no account stops each of them on "Not logged in". */
+/** Start a signed-out machine on one of its owner's own pooled accounts, a
+ *  spent one too (moveFleetToFallback): sessions there park on a limit that
+ *  names a reset, where a machine on no account stops them on "Not logged in". */
 async function startOnOwnPool(now: number): Promise<string> {
   const failures: string[] = [];
   const state = await moveFleetToFallback(undefined, now, { orSpent: true, ownOnly: true, failures });
@@ -1727,7 +1727,9 @@ async function ownAccountsOnly(teamMachine = !!teamHostHeartbeat()): Promise<boo
 
 /** Fleet onto auto-switch's pick besides `leaving`, else null. With `orSpent`,
  *  accounts at their limit come after those with room, soonest reset first
- *  (an unknown reset last), as chooseLaunchAccount ranks them for a launch.
+ *  (an unknown reset last), as chooseLaunchAccount ranks them for a launch. Not
+ *  on a signed-out machine that a sign-in would bring back sooner: on a spent
+ *  account its sessions park on the limit, and nothing asks for that sign-in.
  *  `ownOnly` leaves out colleagues' pool copies (ownAccountsOnly unless given);
  *  `failures` collects why each account tried could not carry. */
 export async function moveFleetToFallback(
@@ -1737,15 +1739,16 @@ export async function moveFleetToFallback(
 ): Promise<FleetState | null> {
   const { accounts: usage } = readUsageCache();
   const ownOnly = opts.ownOnly ?? (await ownAccountsOnly());
-  const others = listProfiles()
-    // A host's fleet carries only its pool copies (fleetStoreEnabled).
-    .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id) && (!ownOnly || !p.pool_share_id || !!p.pool_own))
-    .map((p) => withLaunchFacts(p, usage));
+  const held = listProfiles().map((p) => withLaunchFacts(p, usage));
+  const signInFirst = ownOnly && deadLoginWithRoom(held.filter((p) => !p.pool_share_id && !p.reserved_for), held, now);
+  // A host's fleet carries only its pool copies (fleetStoreEnabled).
+  const others = held
+    .filter((p) => p.name !== leaving && (!isRemoteDevice() || !!p.pool_share_id) && (!ownOnly || !p.pool_share_id || !!p.pool_own));
   // Another copy of the same account can carry on where this one's login died, but not where the account is refused.
   const left = leaving ? readProfileIndex().profiles[leaving] : undefined;
   const leavingEmail = left?.access_refused_at ? left.email : undefined;
   const withRoom = fallbackProfiles(others, leavingEmail, now);
-  const spent = opts.orSpent
+  const spent = opts.orSpent && !signInFirst
     ? others
       .filter((p) => p.email && p.email !== leavingEmail && canCarrySessions(p, now) && !withRoom.includes(p))
       .sort((a, b) => (usableAgainAt(a.usage, now) ?? Number.MAX_VALUE) - (usableAgainAt(b.usage, now) ?? Number.MAX_VALUE))

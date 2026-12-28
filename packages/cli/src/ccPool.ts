@@ -156,7 +156,7 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
  * Move the fleet off a profile that is going away (a pool copy taken back),
  * before its credential is deleted: onto the best other account, else one at
  * its limit that can still sign in (its sessions park on the limit, which names
- * a reset, not on a sign-in error), else empty the store, so no session keeps
+ * a reset, not on a sign-in error; moveFleetToFallback says when that is skipped), else empty the store, so no session keeps
  * running on an account this machine may no longer use. Sessions on an emptied
  * store park on auth, which the server's recovery sees. Returns what it did, or
  * null when the fleet was elsewhere.
