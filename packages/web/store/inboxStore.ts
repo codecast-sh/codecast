@@ -34,7 +34,6 @@ import { runFilesOf } from "../lib/calls/callVideo";
 import { withAgentMuted } from "../lib/calls/agentMute";
 import { nextMembershipVisibility, type TeamVisibilityLevel, type VisibilityChangeMode } from "@codecast/convex/convex/teamVisibility";
 import { queuedMessagesFromPending } from "./pendingMessageJournal";
-import { carryReleasedQueueRows, mergeQueueRows, rehold, reorderQueueRows } from "../lib/sharedQueue";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/sessionRetirement";
 export { isSessionDismissed, isSessionKilled, isSessionStashed } from "../lib/sessionRetirement";
@@ -6920,13 +6919,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // force: "Send anyway" on a message held for a dialog (delivery_force).
   retryPendingMessage: (convId: string, ref: { messageId?: string; clientId?: string; force?: boolean }) => Promise<string>;
   cancelPendingMessage: (convId: string, ref: { messageId?: string; clientId?: string }) => Promise<string>;
-  /** `typed`: the words the person typed, passed only by the composer's own submit (server composerChannel). */
-  queueMessage: (convId: string, content: string, clientId: string, typed?: string) => void;
-  releaseQueued: (convId: string) => void;
-  /** A refused releaseQueued: the rows it let go back in the line (lib/dispatchBinding). */
-  rollbackRelease: (convId: string) => void;
-  reorderQueued: (convId: string, messageId: string, beforeId: string | null) => void;
-  mergeQueued: (convId: string, messageId: string, intoId: string) => void;
   /** `quoteIds`: the composer quotes this message carries, stamped sent by the server (quoteDrafts.ts). */
   /** `typed`: the words the person typed in the box, passed only by the composer's own submit, so the server marks that part of the send theirs (composerChannel). */
   sendMessage: (convId: string, content: string, imageIds?: string[], clientId?: string, quoteIds?: string[], typed?: string) => void;
@@ -8020,10 +8012,10 @@ function lastTimelineMessage(draft: Draft, convId: string): Message | undefined 
   return pending ?? draft.messages[convId]?.at(-1);
 }
 
-// A queue row in the conversation's pending status row, the one home of
-// queue rows: the line shows the new entry at once, and the server's push of
-// the real row replaces it.
-function draftQueuedRow(draft: Draft, convId: string, content: string, clientId: string): void {
+// Stop and send's message in the conversation's pending status row, held until
+// the turn has stopped: its bubble shows at once, and the server's push of the
+// real row replaces it.
+function draftHeldRow(draft: Draft, convId: string, content: string, clientId: string): void {
   const me = draft.currentUser as any;
   const status = ((draft as any).pendingMessageStatus[convId] ??= { _id: convId, conversation_id: convId });
   status.inflight = [...(status.inflight ?? []), {
@@ -8816,11 +8808,6 @@ const STORE_SYNC_OPTS: Record<string, SyncOpts> = {
   // Run feeds overlay with different session budgets: a bare node keeps the
   // session another feed attached (lib/workflowRun carryNodeSessions).
   workflowRuns: { ...REGISTRY_SYNC_OPTS.workflowRuns, normalize: (rows: any, state: any) => carryNodeSessions(rows, state?.workflowRuns) },
-  // "Send now" lets the queued rows go on the draft; a push computed before
-  // the release reached the server, still saying held, keeps them let go
-  // (lib/sharedQueue carryReleasedQueueRows). A refusal puts them back
-  // (rollbackRelease).
-  pendingMessageStatus: { ...REGISTRY_SYNC_OPTS.pendingMessageStatus, normalize: (rows: any, state: any) => carryReleasedQueueRows(rows, state?.pendingMessageStatus) },
 };
 
 const SYNC_REGISTRY: Record<string, SyncOpts> = Object.fromEntries(
@@ -12604,39 +12591,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
   }),
 
-  // A shared session's queue (pendingMessageStatus.inflight, every sender's
-  // waiting rows in queue order), steered by anyone who may send into it.
-  // The draft moves or folds the rows at once; the server's next push of
-  // getConversationPendingMessage is the same order (lib/sessionQueue).
-  // "Queue for later" (⌘↵): a row held on the server for the end of the
-  // agent's turn, in the session's shared queue for everyone in it. The
-  // server releases the row when the turn ends
-  // (managedSessions.applyAgentStatus), or now via releaseQueued.
-  queueMessage: action(function (this: Draft, convId: string, content: string, clientId: string, _typed?: string) {
-    draftQueuedRow(this, convId, content, clientId);
-  }),
-
-  releaseQueued: action(function (this: Draft, convId: string) {
-    const row = (this as any).pendingMessageStatus?.[convId];
-    for (const r of row?.inflight ?? []) if (r.status === "held" && r.queued) r.status = "pending";
-  }),
-
-  // pendingMessageStatus holds no lock to roll back, so a refused release
-  // from any caller (the button, an outbox replay) lands here.
-  rollbackRelease: sync(function (this: Draft, convId: string) {
-    rehold((this as any).pendingMessageStatus?.[convId]?.inflight);
-  }),
-
-  reorderQueued: action(function (this: Draft, convId: string, messageId: string, beforeId: string | null) {
-    const row = (this as any).pendingMessageStatus?.[convId];
-    if (row?.inflight) row.inflight = reorderQueueRows(row.inflight, messageId, beforeId);
-  }),
-
-  mergeQueued: action(function (this: Draft, convId: string, messageId: string, intoId: string) {
-    const row = (this as any).pendingMessageStatus?.[convId];
-    if (row?.inflight) row.inflight = mergeQueueRows(row.inflight, messageId, intoId);
-  }),
-
   sendMessage: action(function (this: Draft, _convId: string, _content: string, _imageIds?: string[], _clientId?: string, _quoteIds?: string[], _typed?: string) {
     clearSessionSnoozeInDraft(this, _convId);
     notePendingMessageSendRequested(_clientId);
@@ -12823,8 +12777,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   convCommand: asyncAction(function (this: Draft, convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) {
     if (command === "sendEscapeToSession" || command === "stopAndSendToSession") {
       if (extraArgs?.request_id) stampSessionCommand(this, { _id: extraArgs.request_id, conversation_id: convId, command: "escape", kind: "interrupt" });
-      // Stop and send: the message waits in the shared queue until the stop lands.
-      if (command === "stopAndSendToSession") draftQueuedRow(this, convId, extraArgs!.content, extraArgs!.client_id);
+      // Stop and send: the message is held until the stop lands.
+      if (command === "stopAndSendToSession") draftHeldRow(this, convId, extraArgs!.content, extraArgs!.client_id);
       // The interruption line paints off whichever row the view holds. The
       // sessions row is the inbox's windowed copy and is absent for a subagent
       // or stashed conversation the user is looking at; the conversations row
@@ -14368,11 +14322,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // =====================
   // QUEUED MESSAGES
   // =====================
-  // The texts a user queued (Ctrl+Enter) while the agent was busy, waiting to
-  // auto-send when it next reaches "needs input". Local-first like drafts:
-  // sync() writes the IDB-persisted record (no server dispatch), so they
-  // survive navigation and reload. The drain that actually sends them lives in
-  // MessageInput's idle watcher.
+  // Texts an earlier build held in this window (⌘↵) until the agent was free.
+  // Nothing adds to them now. They sit in the IDB-persisted record until
+  // MessageInput sends them, which it does as soon as the session is open.
 
   getQueuedMessages: (id: string) => {
     return get().queuedMessages[id] ?? [];

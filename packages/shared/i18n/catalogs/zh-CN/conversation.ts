@@ -15,7 +15,6 @@ export const conversationZhCN: Record<string, string> = {
   "Viewing": "正在查看",
   "'s session": "的会话",
   "-- reply to fork as your own": "-- 回复即可分叉为你的会话",
-  "Send when this turn ends": "当前轮次结束后发送",
   "Too long to send": "内容过长，无法发送",
   "Collapse editor": "收起编辑器",
   "Expand editor": "展开编辑器",

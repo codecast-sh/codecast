@@ -5,7 +5,7 @@ import { useInboxStore } from "../inboxStore";
 // its own: the drain starts a row, a new row joins ahead. A drag or Start now
 // writes places on the draft for an instant screen, and the server's next
 // answer must always win, never a place the draft wrote: a held place outlives
-// the row it names (a started session reading "Queued · 2nd" forever) or
+// the row it names (a started session reading "Waiting to start · 2nd" forever) or
 // shares its number with a row that joined (two rows both 1st).
 
 const places = () => useInboxStore.getState().workQueuePlaces;

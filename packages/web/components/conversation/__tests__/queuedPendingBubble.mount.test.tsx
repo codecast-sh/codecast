@@ -60,6 +60,7 @@ function seed(queued: boolean, ownerId = "u-me") {
     conversations: {},
     pending: {},
     pendingMessages: {},
+    pendingMessageStatus: {},
     workQueuePlaces: queued ? { [CONV]: 1 } : null,
   } as any);
 }
@@ -87,12 +88,12 @@ test("a queued session's pending message says it waits to start, at once and aft
   const { host, advance, unmount } = mount();
   const check = () => {
     const note = host.querySelector("[data-testid=pending-message-waiting-to-start]");
-    expect(note?.textContent).toContain("Waiting to start · Queued · 1st");
+    expect(note?.textContent).toContain("Waiting to start · 1st");
     expect(note!.querySelector("a")!.getAttribute("href")).toBe("/resources#queue");
     expect(host.querySelector("[data-testid=pending-message-retry]")).toBeNull();
     expect(host.textContent).not.toContain("Retry");
     expect(host.textContent).not.toContain("No confirmation from the agent");
-    expect(host.textContent).not.toContain("delivering your message");
+    expect(host.textContent).not.toMatch(/queued|sending/i);
   };
   check();
   advance(60_000);
