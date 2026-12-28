@@ -24,7 +24,7 @@ const marked = (at: string, rev: string) => git(at, "rev-list", "--objects", rev
 /** Held files HEAD tracks, as committed. */
 const TRACKED = ["app/.env.production", "certs/old.key", "conf/.npmrc", ".env.before"];
 /** Held files on disk that git neither tracks nor ignores. */
-const LOOSE = [".env.after", ".env.local", "app/deep/.ENV.Stage", "app/id_ed25519", "credentials-prod.json", "deploy.pem", "home/.aws/config", "plain.key"];
+const LOOSE = [".dev.vars", ".dev.vars.production", ".env.after", ".env.local", "app/deep/.ENV.Stage", "app/id_ed25519", "credentials-prod.json", "deploy.pem", "home/.aws/config", "plain.key", "app/.flaskenv", "app/env.production", "app/local.settings.json", "app/prod.env", "app/web.env.local", "app/.secrets/one", "app/secrets.json", "app/secrets.yaml", "service-account-prod.json"];
 
 beforeEach(() => {
   saved = { ...process.env };
@@ -131,8 +131,8 @@ describe("which files a snapshot carries", () => {
   });
 
   test("names", () => {
-    for (const p of [".env", "a/.envrc", "a/.env.d/x", "k.PEM", "a/.ssh/config", "x/credentials.json", "auth.json", "c.der"]) expect(isHeldPath(p)).toBe(true);
-    for (const p of ["env.ts", "src/keys.ts", "a.env.ts", "authjson", "monkey", "key.txt", "docs/pem.md"]) expect(isHeldPath(p)).toBe(false);
+    for (const p of [".env", "a/.envrc", "a/.env.d/x", "k.PEM", "a/.ssh/config", "x/credentials.json", "auth.json", "c.der", "PROD.ENV", "secrets.yml", "env.local", "a/service-account.json"]) expect(isHeldPath(p)).toBe(true);
+    for (const p of ["env.ts", "src/keys.ts", "a.env.ts", "authjson", "monkey", "key.txt", "docs/pem.md", "vite.env.d.ts", "env.production.ts", "src/secrets.ts", "settings.json", "environment"]) expect(isHeldPath(p)).toBe(false);
   });
 });
 
