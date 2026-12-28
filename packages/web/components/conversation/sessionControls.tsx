@@ -798,7 +798,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
             </span>
           )}
           {pickList.length === 0 ? (
-            !folderListUnreachable && <span className="text-xs text-sol-text-dim px-2.5 py-1">
+            !folderListUnreachable && !folderListAsking && <span className="text-xs text-sol-text-dim px-2.5 py-1">
               {filterIsCurrent ? "already in this folder" : <>no match for &ldquo;{filter}&rdquo;</>}
             </span>
           ) : (

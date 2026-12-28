@@ -71,10 +71,11 @@ test("the folders of the routed machine are listed in the picker, with a sign wh
   mode = "silent";
   requested = [];
   const { container, root, type } = await openPicker();
-  await type("/home/me/code/", 100);
+  await type("~/code/", 100);
   // The picker's first render of a listing is slow under jsdom, so the sign is waited for rather than timed.
   for (let waited = 0; waited < 4_000 && !container.querySelector("[data-cc-folders-asking]"); waited += 100) await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
   const asking = container.querySelector("[data-cc-folders-asking]")?.textContent ?? "";
+  const whileAsking = container.textContent ?? "";
   mode = "answer";
   await type("/home/me/code/r", 100);
   for (let waited = 0; waited < 4_000 && !(container.textContent ?? "").includes("remote-proj"); waited += 100) await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
@@ -82,7 +83,8 @@ test("the folders of the routed machine are listed in the picker, with a sign wh
   await act(async () => { root.unmount(); });
   container.remove();
   expect(asking).toBe("Listing folders on Studio Mac");
-  expect(requested[0]).toEqual({ device_id: "dev-studio", op: "dirs", folder: "/home/me/code" });
+  expect(whileAsking).not.toContain("no match");
+  expect(requested[0]).toEqual({ device_id: "dev-studio", op: "dirs", folder: "~/code" });
   expect(text).toContain("remote-proj");
   expect(text).not.toContain("Can't list folders");
   expect(container.querySelector("[data-cc-folders-asking]")).toBeNull();
