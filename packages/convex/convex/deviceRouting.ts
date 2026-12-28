@@ -31,6 +31,11 @@ export function isOffReservation(d: { reserved_for?: string | null } | null | un
   return /^off(:|$)/i.test(d?.reserved_for?.trim() ?? "");
 }
 
+/** A machine kept for its records: its reservation starts with "records" (dataSync.ts holds the shared folders while one is). This copy goes once packages/shared has the same function. */
+export function isRecordsReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^records/i.test(d?.reserved_for?.trim() ?? "");
+}
+
 /** Minimal device shape the routing decision needs (a subset of the `devices` row). */
 export type RoutableDevice = {
   device_id: string;
