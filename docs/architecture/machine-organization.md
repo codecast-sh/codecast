@@ -10,9 +10,9 @@ New machines name themselves. `cast hosts create --like`, the clone button and a
 
 ## Where machines show
 
-Settings > Machines lists the computers a person sits at, then one row per pool with its machines behind it (`machinePools` in `packages/shared/contracts/deviceName.ts`). A short-lived CI machine joins the pool of its repository. Machines with sessions waiting are repeated at the top. The page groups by name; nothing else reads a name.
+Settings > Machines lists the computers a person sits at, then one row per pool with its machines behind it (`machinePools` in `packages/shared/contracts/deviceName.ts`). Local computers with numbered names, such as "MacBook Pro 14" and "MacBook Pro 16", stay computers unless a remote machine shares the pool or one Mac has several logins there. A short-lived CI machine joins the pool of its repository. Machines with sessions waiting are repeated at the top. The page groups by name; nothing else reads a name.
 
-The shared `isInfrastructureMachine` rule recognizes a CI reservation, or a remote machine with line slots. Everyday pickers leave those out, along with machines out of service, and keep the session's current machine, an explicit pick and a move target. A machine reserved for any other job stays in the pickers with its reservation shown, because naming it is how it takes work. The exception is a machine kept for records (a reservation that begins with "records"): it takes no new work, even by name. This changes no ownership, sharing, reservation or routing.
+The shared `isInfrastructureMachine` rule recognizes a CI reservation, or a remote machine with line slots. Everyday pickers leave those out, along with machines out of service, and keep the session's current machine, an explicit pick and a move target. A machine reserved for any other job stays in the pickers with its reservation shown, because naming it is how it takes work. That includes a machine kept for records (a reservation that begins with "records"): automatic placement skips it, but no code refuses work that names it, so giving it none is a rule people keep. This changes no ownership, sharing, reservation or routing.
 
 ## Scaling
 
