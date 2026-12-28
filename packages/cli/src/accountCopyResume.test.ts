@@ -208,7 +208,7 @@ describe("following the copy", () => {
     return Bun.spawn(["sh", "-c", 'sleep "$1" && printf %s "$2" > "$3.tmp" && mv "$3.tmp" "$3"', "sh", String(seconds), body, file]).exited;
   }
 
-  async function pass(copy: { file: string; sessionId: string; dir: string }, originalId: string) {
+  async function pass(copy: { file: string; sessionId: string }, originalId: string) {
     const created: unknown[] = [];
     const titles: string[] = [];
     const sentTo = new Set<string>();
@@ -228,7 +228,7 @@ describe("following the copy", () => {
       }) as unknown as SyncService["addMessages"],
     });
     const queue = strictStub<RetryQueue>("RetryQueue", { getPendingOperations: () => [], hasPendingConversation: () => false, add: (() => "op") as RetryQueue["add"] });
-    const run = () => processSessionFile(copy.file, copy.sessionId, copy.dir, sync, "user123", undefined, cache, queue, {}, titleCache, () => {});
+    const run = () => processSessionFile(copy.file, copy.sessionId, "/nowhere/demo", sync, "user123", undefined, cache, queue, {}, titleCache, () => {});
     await run();
     fs.appendFileSync(copy.file, JSON.stringify({ ...turn(copy.sessionId, "u2"), message: { role: "user", content: "next" } }) + "\n");
     await run();

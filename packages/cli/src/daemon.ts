@@ -11285,11 +11285,12 @@ async function refuseTranscript(result: {messages: RawMessage[]}, pending: Pendi
 }
 // Asked inside each pass so the watcher, the watchdog and a retry all agree. A
 // refused pass commits nothing, so the transcript syncs in full once in scope.
-function transcriptOutOfScope(label: string, sessionId: string, workspacePath: string | null | undefined): boolean {
-  const refusal = transcriptScopeRefusal(workspacePath ?? null, activeConfig ?? {});
+function transcriptOutOfScope(label: string, sessionId: string, workspacePath: string | null | undefined, launched = false): boolean {
+  const refusal = transcriptScopeRefusal(workspacePath ?? null, activeConfig ?? {}, launched);
   if (refusal) log(`Skipping ${label} session ${sessionId}: ${refusal}`);
   return refusal !== null;
 }
+const cursorOutOfScope = async (sessionId: string, folder?: string): Promise<boolean> => transcriptOutOfScope("Cursor", sessionId, folder ?? await findWorkspacePathForCursorConversation(sessionId), launchedTranscript(sessionId));
 /**
  * The folder a Gemini transcript belongs to, or null. gemini-cli keeps a
  * project's sessions in ~/.gemini/tmp/<project>/chats: it writes the folder to
@@ -12709,6 +12710,7 @@ async function processSessionFilePass(
   overrideAgentType?: "claude_code",
   continuationDepth: number = 0,
 ): Promise<void> {
+  if (transcriptOutOfScope("Claude", sessionId, projectPath, launchedTranscript(sessionId, filePath))) return;
   const isSubagent = filePath.split(path.sep).includes("subagents");
   const passStartedAt = Date.now();
   const createSteps = stepTimes();
@@ -13527,6 +13529,7 @@ async function processCursorSessionPass(
   pendingMessages: PendingMessages,
   updateStateCallback: () => void
 ): Promise<void> {
+  if (await cursorOutOfScope(sessionId, workspacePath)) return;
   let syncedCount = getPosition(dbPath);
 
   let result: { messages: ParsedMessage[]; maxRowId: number; totalCount: number };
@@ -13687,7 +13690,7 @@ async function processCursorTranscriptFilePass(
   continuationDepth: number = 0,
 ): Promise<void> {
   const stats = await ingestStat(filePath, getPosition(filePath), "cursor", sessionId);
-  if (!stats || stats.size <= stats.lastPosition) return;
+  if (!stats || stats.size <= stats.lastPosition || await cursorOutOfScope(sessionId)) return;
   const lastPosition = stats.lastPosition;
 
   try {
@@ -14908,9 +14911,9 @@ async function processTranscriptDeltaSessionPass(
       const proc = await findSessionProcess(sessionId, "antigravity").catch(() => null);
       if (proc) projectPath = (await processCwdCache.cwds([proc.pid]).catch(() => new Map<number, string | null>())).get(proc.pid) ?? undefined;
     }
-    // Cursor's transcripts and cloud mirrors are judged at their watcher's
-    // event, which can find a Cursor folder the transcript does not record.
-    if (!mirror && client !== "cursor" && transcriptOutOfScope(client, sessionId, projectPath)) return;
+    // A cloud mirror is judged at its watcher's event, and Cursor by its own
+    // workspace database, which can name a folder the transcript does not record.
+    if (!mirror && (client === "cursor" ? await cursorOutOfScope(sessionId) : transcriptOutOfScope(client, sessionId, projectPath))) return;
     const restored = piSyncedSigs.get(filePath) ? undefined : await restoreSyncedSignatures(ingest, sessionId, conversationCache);
     const syncedSigs = piSyncedSigs.get(filePath) ?? (mirror ? withMirrorSynced(restored ?? null, filePath, conversationCache[sessionId]) : restored) ?? new Map<string, string>();
     const { newMessages, orphanUuids, nextSynced } = await computeIngestSyncDelta(allMessages, ingest.signatures!, syncedSigs);

@@ -48,7 +48,7 @@ describe("processSessionFile feeds the subagent finish tracker", () => {
       get: (target: any, key) => key in target ? target[key] : () => false,
     }) as unknown as RetryQueue;
     const cache = { [agentSessionId]: "convChild" };
-    const run = () => processSessionFile(filePath, agentSessionId, projDir, syncService, "user123", undefined, cache, retryQueue, {}, {}, () => {});
+    const run = () => processSessionFile(filePath, agentSessionId, "/nowhere/demo", syncService, "user123", undefined, cache, retryQueue, {}, {}, () => {});
 
     try {
       // First pass this daemon sees: an earlier run may have completed it.
