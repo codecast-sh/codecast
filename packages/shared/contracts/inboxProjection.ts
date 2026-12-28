@@ -6,7 +6,7 @@
 // PURE isomorphic code: no Node or DOM APIs, no BigInt, so the Convex runtime,
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
-import { rowToolCallOpenAt, toolCallIsWork } from "./subagentProducing";
+import { rowToolCallOpenAt } from "./subagentProducing";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
 import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
@@ -235,6 +235,8 @@ export interface WorkStateInput {
   startQueued?: boolean;
   /** The pin is dormant or done, answers the latest turn, and only machines wait on the session, within the bound (rowMachineWaitHeld). Its machine not serving it is then the machine's problem (machineWaits), and the row files as declared (keepsPinUnserved). Computed by rowWakeInputs. */
   machineWaitHeld?: boolean;
+  /** A queued message is held on a terminal screen nobody has answered (a sign-in, a dialog) and no turn is running: the machine cannot type it in, so the session waits on the person, its first message included. Computed by rowWakeInputs. */
+  sendHeld?: boolean;
 }
 
 // A single, coarse "who acts next on this session" label for CLI discovery,
@@ -393,6 +395,11 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // is just startup noise, so gate on having real content.
   if (awaitingInput && hasMsgs) return "needs_input";
   if (agentStatus === "permission_blocked" && hasMsgs) return "needs_input";
+  // Before the active set: a session stuck at its agent's sign-in still reports
+  // "starting", and its queued message would read as work in flight below. An
+  // empty session counts, since the held message is its content (jx72p2qh sat
+  // a day at Antigravity's sign-in reading as working).
+  if (input.sendHeld) return "needs_input";
 
   // Actively producing, or carrying deliverable queued work on a live daemon.
   if (agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus)) return "working";
@@ -418,8 +425,14 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // files that under NEEDS YOU, so the CLI matches.
   if (isIdle) return hasMsgs ? restState() : "idle";
 
-  // Not idle but no active status either: mid-grace right after a turn, or the
-  // user just sent a message the agent hasn't picked up — work in flight.
+  // A pinned block holds with no daemon status (declaredBlockHolds). A live
+  // process that has not reported a status is not idle (isSessionIdle), so
+  // without this the block would fall through to working.
+  if (declaredBlockHolds(input) && hasMsgs) return "needs_input";
+
+  // Not idle but no active status either: mid-grace right after a turn, a
+  // message the agent has not picked up, or a live process that has not
+  // stamped a status yet — work in flight.
   return hasMsgs ? "working" : "idle";
 }
 
@@ -508,9 +521,9 @@ export function keepsPinUnserved(input: Pick<WorkStateInput, "agentStatus" | "de
 // agent's own declared block. The one condition that surfaces an anchor row out
 // of `hidden`, and what keeps a standing trigger's home from collapsing under
 // its schedule row.
-export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
+export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "sendHeld" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
   const hasMsgs = input.messageCount > 0;
-  if (input.awaitingInput) return true;
+  if (input.awaitingInput || input.sendHeld) return true;
   if (input.pendingApiError && hasMsgs) return true;
   if (input.agentStatus === "permission_blocked") return true;
   if (keepsPinUnserved(input)) return false;
@@ -547,7 +560,7 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   // the ask surfaces again.
   else if (input.asking && !input.killed && !input.userRest) bucket = "questions";
   else if (input.pinned) bucket = "pinned";
-  else if (input.messageCount === 0 && !input.startQueued) bucket = "new"; // a queued row files as dormant, its card in every window
+  else if (input.messageCount === 0 && !input.startQueued && !input.sendHeld) bucket = "new"; // a queued row files as dormant, its card in every window
   // A wait an agent owner answers is the agent's: it files under dormant (nothing
   // produces), "With <owner>", keeping its work state. The person's filing wins.
   else if (input.agentAnswers && work_state === "needs_input" && !input.userRest) bucket = "dormant";
@@ -1147,6 +1160,8 @@ export interface WorkingSetRow extends InboxVisibilityRow, RollupRow {
   /** Under the owners model: when a person released it from its parent (the nested seat). */
   parent_released_at?: number | null;
   implicit_owner?: string | null;
+  /** The agent's pin. A released subagent that declared `done` is history. */
+  thread_state_status?: string | null;
   wait_up_at?: number | null;
   wait_up_count?: number | null;
   wait_up_person?: string | null;
@@ -1294,12 +1309,19 @@ export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: numb
 }
 
 /** The nested window's seat: a subagent the viewer runs, released from its
- *  parent (parent_released_at, which only a person's release writes), that
- *  they own as its implicit starter. The server's by_user_subagent_released
- *  range reads exactly these. A child whose parent died has no seat: its
- *  wait escalates to its person instead. */
+ *  parent (parent_released_at: a person released it, or its parent ended),
+ *  that they own as its implicit starter. The server's
+ *  by_user_subagent_released range reads exactly these. A child whose parent
+ *  died with no release has no seat: its wait escalates to its person
+ *  instead. One that declared the turn over (`done`) is history and holds
+ *  no seat here: a dead parent used to seat it whenever its process still
+ *  had a heartbeat, and finished reviewers filled the inbox. A wait that
+ *  reached the viewer still holds the escalated seat. */
 export function nestedSeat(row: WorkingSetRow, viewer: ViewerRef): boolean {
   if (!viewer || !underOwnersModel(row) || row.is_subagent !== true || row.parent_released_at == null) return false;
+  // A done pin holds no nested seat. A wait that reached the viewer keeps
+  // the escalated seat, which is the one that lists it.
+  if (row.thread_state_status === "done") return false;
   const me = viewer.toString();
   return String(row.user_id ?? "") === me && String(row.implicit_owner ?? "") === me;
 }
@@ -1514,14 +1536,14 @@ export function isSessionIdle(input: SessionIdleInput): boolean {
     return !lastRoleIsUser && !recentlyUpdated;
   }
 
-  // No daemon status: fall back to liveness + recency heuristics. A tool call
-  // with no result yet is work, however quiet: a foreground check syncs nothing
-  // until it returns, and a session whose status row was never registered read
-  // idle 45s into one, so its run closed it mid-check (ct-116837).
-  if (daemonAlive && toolCallIsWork(input.toolCallOpenAt, now)) return false;
-  return daemonAlive
-    ? !hasPending && !lastRoleIsUser && !recentlyUpdated
-    : !recentlyUpdated;
+  // No daemon status. A live process has not said it finished: glyphless
+  // clients stamp a status only when a transcript line syncs, so a quiet
+  // stretch in the middle of a turn is still the agent's turn. Reading that
+  // quiet as idle filed the session under Needs You while it was working.
+  // A dead daemon keeps the recency check. An open tool call on a live
+  // process is covered here, since the process itself is not idle (ct-116837).
+  if (daemonAlive) return false;
+  return !recentlyUpdated;
 }
 
 export interface LiveFactsRow extends MachineWaitRow, RunsInParentFacts {

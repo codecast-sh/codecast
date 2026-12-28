@@ -345,7 +345,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
         </Pressable>
       )}
       {compact ? null : undelivered ? (
-        <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={1}>{withLead}{undelivered}</RNText>
+        <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={2}>{withLead}{undelivered}</RNText>
       ) : stateView ? (
         // The agent's pinned "where this stands" line (cast state) replaces the
         // generated summary, same rule as the web card. It dims once the
@@ -556,8 +556,8 @@ export const SwipeableSessionItem = memo(function SwipeableSessionItem({ session
   return (
     <RNView style={styles.swipeContainer}>
       <RNAnimated.View style={[styles.swipeBehind, { opacity: swipeBehindOpacity }]}>
-        <FontAwesome name="times" size={16} color="#fff" />
-        <RNText style={styles.swipeBehindText}>Close</RNText>
+        <FontAwesome name="archive" size={16} color="#fff" />
+        <RNText style={styles.swipeBehindText}>Hide</RNText>
       </RNAnimated.View>
       {panGesture ? (
         <gestureHandler.GestureDetector gesture={panGesture}>{card}</gestureHandler.GestureDetector>

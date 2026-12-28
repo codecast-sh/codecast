@@ -17,7 +17,7 @@ import { blockedLanes, restartBatches, type BlockedLane, type LaneAccount } from
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
-import { machineWaitReason, machineWaitStatusLabel, machineWaitsShouldAutoOpen } from "../lib/machineWait";
+import { machineWaitCause, machineWaitReason, machineWaitsShouldAutoOpen } from "../lib/machineWait";
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
@@ -528,7 +528,7 @@ export function BlockedSessionsBanner({
             </div>
             <div className="mt-0.5 flex items-center gap-1 pl-5 text-mark tabular-nums">
               <span className={`font-medium ${singleWaitReason === "offline" || singleWaitReason === "unreachable" ? "text-sol-orange" : singleWaitReason === "overloaded" ? "text-sol-amber" : "text-sol-text-muted"}`}>
-                {machineWaitStatusLabel(singleWaitReason)}
+                {machineWaitCause(singleWait.rows, singleWaitReason).label}
               </span>
               <span className="text-sol-text-dim">·</span>
               <span className="text-sol-text-dim">{compactAge(now - singleWait.since)}</span>
