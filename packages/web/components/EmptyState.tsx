@@ -12,6 +12,7 @@ import { Cloud, MessageSquare, TerminalSquare } from "lucide-react";
 import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useInboxStore } from "../store/inboxStore";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
+import { ConnectAccount } from "./ConnectAccount";
 import { Button } from "./ui/button";
 import { EmptyState as ModernEmptyState } from "./ui/empty-state";
 
@@ -377,6 +378,7 @@ function OnboardingEmptyState({ hasOtherSessions }: { hasOtherSessions?: boolean
                   </section>
                   <StartOnCastMachine />
                   <StartTeamLink />
+                  <ConnectAccount />
                 </div>
               </>
             )}

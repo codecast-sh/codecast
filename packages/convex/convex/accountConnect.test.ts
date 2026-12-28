@@ -30,7 +30,7 @@ async function setup(appleEmail = RELAY) {
 type S = Awaited<ReturnType<typeof setup>>;
 
 /** The test cannot read the mailed code, so it sets one it knows. */
-const knownCode = (s: S, code = "123456") => s.t.run(async (ctx) => {
+const knownCode = (s: S, code = "ABCDE23456") => s.t.run(async (ctx) => {
   const row = await ctx.db.query("work_email_codes").withIndex("by_user", (q) => q.eq("user_id", s.fresh)).first();
   await ctx.db.patch(row!._id, { code_hash: await sha256Hex(code) });
 });
@@ -47,7 +47,7 @@ describe("connecting an existing account", () => {
     expect(await ownerOf(s)).toBe(s.fresh);
 
     await knownCode(s);
-    expect(await s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "123456" })).toEqual({ connected: true });
+    expect(await s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).toEqual({ connected: true });
     expect(await ownerOf(s)).toBe(s.original);
     // The empty account keeps no address, so a later sign-in cannot land on it.
     const left = (await s.t.run((ctx) => ctx.db.get(s.fresh)))!;
@@ -59,7 +59,7 @@ describe("connecting an existing account", () => {
     const s = await setup();
     await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
     await knownCode(s);
-    expect(await s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "999999" })).toMatchObject({ connected: false });
+    expect(await s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ZZZZZ99999" })).toMatchObject({ connected: false });
     expect(await ownerOf(s)).toBe(s.fresh);
     const row = await s.t.run((ctx) => ctx.db.query("work_email_codes").withIndex("by_user", (q) => q.eq("user_id", s.fresh)).first());
     expect(row!.attempts).toBe(1);
@@ -69,7 +69,7 @@ describe("connecting an existing account", () => {
     const s = await setup();
     await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: "me@else.example" });
     await knownCode(s);
-    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "123456" })).rejects.toThrow();
+    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).rejects.toThrow();
     expect(await ownerOf(s)).toBe(s.fresh);
   });
 
@@ -79,7 +79,7 @@ describe("connecting an existing account", () => {
     await knownCode(s);
     await s.t.run((ctx) => ctx.db.insert("team_memberships", { user_id: s.fresh, team_id: s.team, role: "member", joined_at: 2 } as any));
     expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
-    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "123456" })).rejects.toThrow();
+    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).rejects.toThrow();
     expect(await ownerOf(s)).toBe(s.fresh);
   });
 
@@ -91,7 +91,68 @@ describe("connecting an existing account", () => {
     });
     await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
     await knownCode(s);
-    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "123456" })).rejects.toThrow();
+    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).rejects.toThrow();
     expect(await ownerOf(s)).toBe(s.fresh);
+  });
+
+  test("the code is too long to guess, and an address is mailed only so many an hour, whoever asks", async () => {
+    const s = await setup();
+    await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
+    const jobs = await s.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()));
+    expect((jobs[0].args[0] as any).code).toMatch(/^[A-HJ-NP-Z2-9]{10}$/);
+    let sent = 1;
+    for (let i = 0; i < 4; i++) {
+      const other = await s.t.run(async (ctx) => {
+        const id = await ctx.db.insert("users", { email: `r${i}@privaterelay.appleid.com` } as any);
+        await ctx.db.insert("authAccounts", { userId: id, provider: "github", providerAccountId: `g${i}` } as any);
+        return id;
+      });
+      for (let n = 0; n < 5; n++) {
+        await s.t.withIdentity({ subject: other }).mutation(api.accountEmail.requestAccountConnect, { email: MINE }).then(() => { sent++; }, () => {});
+      }
+    }
+    expect(sent).toBe(10);
+  });
+
+  test("a code mailed to prove the account's own address opens nothing", async () => {
+    const s = await setup(MINE);
+    await s.t.run(async (ctx) => {
+      await ctx.db.insert("work_email_codes", { user_id: s.fresh, email: MINE, code_hash: await sha256Hex("ABCDE23456"), expires_at: Date.now() + 60_000, attempts: 0 });
+    });
+    await expect(s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" })).rejects.toThrow();
+    expect(await ownerOf(s)).toBe(s.fresh);
+  });
+
+  test("the account opened is proven from then on, and its owner is told", async () => {
+    const s = await setup();
+    await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
+    await knownCode(s);
+    await s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "abcde-23456" });
+    expect((await s.t.run((ctx) => ctx.db.get(s.original)))!.emailVerificationTime).toBeGreaterThan(0);
+    const mail = await s.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect())
+      .find((job) => job.name === getFunctionName(internal.emails.send.sendSignInAdded)));
+    expect(mail!.args[0]).toMatchObject({ email: MINE, provider: "Apple" });
+  });
+
+  test("an account with a password opens only once its address is proven, and until then nothing changes", async () => {
+    const s = await setup();
+    await s.t.run((ctx) => ctx.db.insert("authAccounts", { userId: s.original, provider: "password", providerAccountId: MINE, secret: "hash" } as any));
+    await s.authed.mutation(api.accountEmail.requestAccountConnect, { email: MINE });
+    await knownCode(s);
+    const open = () => s.authed.mutation(api.accountEmail.confirmAccountConnect, { email: MINE, code: "ABCDE23456" });
+    await expect(open()).rejects.toThrow("Reset the password");
+    expect(await ownerOf(s)).toBe(s.fresh);
+    expect((await s.t.run((ctx) => ctx.db.get(s.original)))!.emailVerificationTime).toBeUndefined();
+    await s.t.run((ctx) => ctx.db.patch(s.original, { emailVerificationTime: 1 }));
+    expect(await open()).toEqual({ connected: true });
+    expect(await ownerOf(s)).toBe(s.original);
+  });
+
+  test("a pending request to join a team is something held, a setup token is not", async () => {
+    const s = await setup();
+    await s.t.run((ctx) => ctx.db.insert("api_tokens", { user_id: s.fresh, token_hash: "t", name: "setup", created_at: 1, last_used_at: 1 } as any));
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(true);
+    await s.t.run((ctx) => ctx.db.insert("team_join_requests", { team_id: s.team, user_id: s.fresh, status: "pending", created_at: 1 }));
+    expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
   });
 });

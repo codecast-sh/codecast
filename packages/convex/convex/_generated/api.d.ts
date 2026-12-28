@@ -837,6 +837,7 @@ import type * as lib_triggerInsert from "../lib/triggerInsert.js";
 import type * as lib_triggerMatch from "../lib/triggerMatch.js";
 import type * as lib_triggerMatchArgs from "../lib/triggerMatchArgs.js";
 import type * as lib_usageDaily from "../lib/usageDaily.js";
+import type * as lib_userRefs from "../lib/userRefs.js";
 import type * as lib_userSend from "../lib/userSend.js";
 import type * as lib_username from "../lib/username.js";
 import type * as lib_vendorGuard from "../lib/vendorGuard.js";
@@ -2100,6 +2101,7 @@ declare const fullApi: ApiFromModules<{
   "lib/triggerMatch": typeof lib_triggerMatch;
   "lib/triggerMatchArgs": typeof lib_triggerMatchArgs;
   "lib/usageDaily": typeof lib_usageDaily;
+  "lib/userRefs": typeof lib_userRefs;
   "lib/userSend": typeof lib_userSend;
   "lib/username": typeof lib_username;
   "lib/vendorGuard": typeof lib_vendorGuard;

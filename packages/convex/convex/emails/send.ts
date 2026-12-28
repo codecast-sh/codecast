@@ -15,6 +15,7 @@ import {
   emailChanged,
   passkeyAdded,
   passwordChanged,
+  signInAdded,
   teamInvite,
   welcome,
 } from "./templates";
@@ -94,6 +95,17 @@ export const sendPasskeyAdded = internalAction({
       args.email,
       passkeyAdded({ email: args.email, passkeyName: args.passkey_name, addedAt: args.added_at, settingsUrl: args.settings_url }),
       "passkey-added",
+    );
+  },
+});
+
+export const sendSignInAdded = internalAction({
+  args: { email: v.string(), provider: v.string(), added_at: v.number(), settings_url: v.string() },
+  handler: async (_ctx, args) => {
+    await deliver(
+      args.email,
+      signInAdded({ email: args.email, provider: args.provider, addedAt: args.added_at, settingsUrl: args.settings_url }),
+      "sign-in-added",
     );
   },
 });

@@ -266,6 +266,30 @@ export function connectAccount(args: { code: string; email: string; expiryMinute
   });
 }
 
+/** A sign-in was connected to an account that already existed (accountEmail.ts), mailed to that account. */
+export function signInAdded(args: { email: string; provider: string; addedAt: number; settingsUrl: string }): RenderedEmail {
+  return renderEmail({
+    subject: "A new sign-in was added to your Codecast account",
+    preheader: "If this was you, no action is needed.",
+    eyebrow: "security",
+    heading: "New sign-in added",
+    blocks: [
+      { kind: "text", value: `Your Codecast account can now be opened with ${args.provider}. A code sent to this address confirmed it.` },
+      {
+        kind: "meta",
+        rows: [
+          { label: "account", value: args.email },
+          { label: "sign-in", value: args.provider },
+          { label: "when", value: formatWhen(args.addedAt) },
+        ],
+      },
+      { kind: "text", value: "If this was you, no action is needed. If it **wasn't** you, someone else can read your email: secure that mailbox first, then review your account." },
+      { kind: "button", label: "Review your account", url: args.settingsUrl },
+    ],
+    reason: `You received this security notice because a sign-in was added to ${args.email} at codecast.sh.`,
+  });
+}
+
 /** An account moved to a new sign-in address (accountEmail.ts), mailed to the address it left: the one mailbox a person who did not do this still reads. */
 export function emailChanged(args: { oldEmail: string; newEmail: string; changedAt: number; settingsUrl: string }): RenderedEmail {
   return renderEmail({

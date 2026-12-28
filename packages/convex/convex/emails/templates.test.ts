@@ -8,6 +8,7 @@ import {
   passkeyAdded,
   passwordChanged,
   passwordReset,
+  signInAdded,
   teamInvite,
   verifyEmail,
   welcome,
@@ -41,7 +42,8 @@ const ALL: Array<{ name: string; email: RenderedEmail }> = [
     }),
   },
   { name: "confirmNewEmail", email: confirmNewEmail({ code: "481516", email: "dev@example.com", expiryMinutes: 15 }) },
-  { name: "connectAccount", email: connectAccount({ code: "271828", email: "dev@example.com", expiryMinutes: 15 }) },
+  { name: "signInAdded", email: signInAdded({ email: "dev@example.com", provider: "Apple", addedAt: 1755172800000, settingsUrl: "https://codecast.sh/settings/accounts" }) },
+  { name: "connectAccount", email: connectAccount({ code: "K7QM2XWR9T", email: "dev@example.com", expiryMinutes: 15 }) },
   {
     name: "emailChanged",
     email: emailChanged({
