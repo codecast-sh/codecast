@@ -115,7 +115,7 @@ const db = new CacheDB();
 let upgradeBlockedListener: ((blocked: boolean) => void) | null = null;
 // Event bookkeeping for the hooks below: a close this window caused, whether
 // it has read a populated cache, and whether its own purge is running.
-let closeExpected: "purge" | "versionchange" | null = null;
+let closeExpected: "purge" | "versionchange" | "reopen" | null = null;
 let cacheServed = false;
 let purgeInProgress = false;
 export function setUpgradeBlockedListener(fn: ((blocked: boolean) => void) | null) {
@@ -137,8 +137,8 @@ if (PERSISTENCE_AVAILABLE) {
   // What happens to the database underneath this window, recorded so a lost
   // or purged cache leaves a trace (store/cacheEvents.ts). Dexie fires
   // `close` for every close, its own included, so the closes this window
-  // expects (a purge, a versionchange) are named and the rest are the
-  // browser force-closing the store.
+  // expects (a purge, a versionchange, a reopen that failed) are named and
+  // the rest are the browser force-closing the store.
   db.on("versionchange", (ev: any) => {
     closeExpected = "versionchange";
     recordCacheEvent("db-versionchange", { oldVersion: ev?.oldVersion ?? null, newVersion: ev?.newVersion ?? null });
@@ -208,6 +208,8 @@ export function _resetPersistedShadow() {
 // instance fake-indexeddb and reopen it.
 export function _reopenForTests(deps: { indexedDB: unknown; IDBKeyRange: unknown }): Promise<unknown> {
   Object.assign((db as any)._deps, deps);
+  rowsMissedDisk = false;
+  purgeOwed = false;
   db.close();
   return db.open();
 }
@@ -400,7 +402,7 @@ export function writePatchesToIDB(patches: Patch[], state: any) {
       // over its own parked write. (A big write plants a few hundred locks, never one per field it touches.)
       db.meta.put({ key, value: pendingForStructuredClone(state[key]) }).catch(() => {});
     } else if (key === "syncMeta") {
-      holdLivenessSyncMeta(state);
+      if (!rowsMissedDisk) holdLivenessSyncMeta(state);
     } else if (META_KEYS.has(key)) {
       if (holdLiveMeta(key, state)) continue;
       // Any other meta blob: its latest value once per quiet spell, never once per action. Page hide flushes it.
@@ -771,6 +773,42 @@ export function writeConversationMessages(convId: string, messages: any[], pagin
   if (!_inFlightMsgWrites.has(convId)) _scheduleMessageWrites();
 }
 
+// -- Recovery from a failed open --
+//
+// Dexie tries a failing open four times, remembers the failure and rejects
+// every later access without calling indexedDB.open again, so a window whose
+// storage failed for a moment stayed without a disk copy until its reload
+// (ct-121152). The next save opens the database again: once per attempt,
+// shared by saves made together, with no timer of its own.
+let reopening: Promise<void> | null = null;
+// Set from the first reopen until the window reloads. Row writes made while
+// the database was down are gone, so this window's sync cursors stay off disk:
+// the next boot replays the log from the older ones and loses nothing.
+let rowsMissedDisk = false;
+// A purge that has not deleted the database yet, or failed to. Reopening then
+// would bring back the rows it was meant to destroy.
+let purgeOwed = false;
+
+/** The reopen a save must wait for, or null when the last open did not fail. */
+function reopenAfterFailedOpen(): Promise<void> | null {
+  if (reopening) return reopening;
+  if (!db.hasFailed() || purgeOwed) return null;
+  rowsMissedDisk = true;
+  resetLivenessLane();
+  closeExpected = "reopen";
+  reopening = (async () => {
+    try {
+      await db.open();
+    } finally {
+      if (closeExpected === "reopen") closeExpected = null;
+    }
+    // Boot could not read whose rows these are, so it is settled before
+    // anything is saved beside them or read from the outbox.
+    await ensureCacheOwnership();
+  })().finally(() => { reopening = null; });
+  return reopening;
+}
+
 // -- Dispatch outbox: persist server-bound mutations until acknowledged --
 
 // Return the real promises: the middleware's storage watchdog and outbox
@@ -782,6 +820,8 @@ export function enqueueDispatch(entry: OutboxEntry, opts?: OutboxEnqueueOptions)
   // gap before that clear. Resolved, not rejected: it is not a storage fault.
   // Docs shots keep nothing, their outbox included.
   if (!persistenceOwned() || DOCS_SHOTS) return Promise.resolve();
+  const reopened = reopenAfterFailedOpen();
+  if (reopened) return reopened.then(() => (persistenceOwned() ? putStampedOutboxRow(db, entry, !!opts?.keepStamp) : undefined));
   return putStampedOutboxRow(db, entry, !!opts?.keepStamp);
 }
 
@@ -796,6 +836,7 @@ export function updateDispatch(id: string, edit: (entry: OutboxEntry) => OutboxE
 
 export async function loadOutbox(): Promise<OutboxEntry[]> {
   try {
+    if (reopening) await reopening;
     return (await db.dispatchOutbox.toArray()).sort((a, b) => a.ts - b.ts);
   } catch {
     return [];
@@ -861,8 +902,10 @@ async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise
     try { kept = await db.meta.where("key").startsWith(`${PENDING_INPUT_PREFIX}${keepPendingInputFor}:`).toArray(); } catch { kept = []; }
   }
   closeExpected = "purge";
+  purgeOwed = true;
   try {
     await db.delete();
+    purgeOwed = false;
   } finally {
     closeExpected = null;
     // Dexie 4 does NOT reopen on its own after delete(): every later access
