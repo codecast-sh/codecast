@@ -9881,8 +9881,11 @@ program
       await stopRelay(realStopDeps(), DEFAULT_INTERVALS.replaceWait);
     }
 
-    // 2. Remove auto-start
-    switch (process.platform) {
+    // 2. Remove auto-start, unless it runs another state folder's daemon
+    if (process.platform !== "win32" && !ownsDaemonService()) {
+      const foreign = foreignService();
+      if (foreign) console.log(`${foreign} Its auto-start stays.`);
+    } else switch (process.platform) {
       case "darwin": {
         const launchAgentsDir = path.join(home, "Library", "LaunchAgents");
         const plistPath = path.join(launchAgentsDir, "sh.codecast.daemon.plist");
@@ -13040,7 +13043,9 @@ program
       if (bounceDaemonIfBuildChanged(previous, installedAt)) {
         console.log(`Updated to v${installed} and restarted daemon`);
       } else if (previous.size > 0 && isDaemonRunning()) {
-        console.log(`Updated to v${installed}; daemon code unchanged, left it running`);
+        let ours = false;
+        try { ours = ownsDaemonInstallation(); } catch { /* no launcher to read */ }
+        console.log(`Updated to v${installed}; ${ours ? "daemon code unchanged" : "the running daemon belongs to another installation"}, left it running`);
       } else {
         console.log(`Updated to v${installed}`);
       }
