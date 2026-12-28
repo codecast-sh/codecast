@@ -9,6 +9,10 @@
  * of one it tracks, never the copy on disk. A route that hands work to another
  * place names what it held back (heldBack).
  *
+ * A sync between a laptop and a cloud host reads the same names
+ * (cloud/syncSide.ts) but keeps the files out of its trees altogether, since
+ * its two sides can sit on different commits.
+ *
  * The rule reads names alone. A secret under an ordinary name, a held file
  * renamed to one included, is knownValuesInPush's to find. Templates such as
  * .env.example are held too: people do paste a real value into one, and in
@@ -24,12 +28,14 @@ import { execFileSync } from "./proc.js";
 
 const STAGES = ["local", "production", "prod", "development", "dev", "staging", "test", "preview", "bak"];
 // Endings by name rather than `*.env.*`, which would hold a source file such as vite.env.d.ts.
-const HELD_NAMES: readonly string[] = [
+/** Also what a cloud start leaves behind when git does not track it, unless the project names it. */
+export const HELD_NAMES: readonly string[] = [
   ...CREDENTIAL_NAME_PATTERNS, "*.der", "google_accounts.json",
   "*.env", ...STAGES.flatMap((s) => [`*.env.${s}`, `env.${s}`]), ".dev.vars*", ".flaskenv", "local.settings.json",
   "service-account*.json", "secrets.json", "secrets.yaml", "secrets.yml", "secrets.toml", ".secrets",
 ];
-const HELD_RE = new RegExp(`(?:^|/)(?:${HELD_NAMES.map((n) => n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|")})(?:/|$)`, "i");
+/** Exported for a program that runs on another machine and can import nothing. */
+export const HELD_RE = new RegExp(`(?:^|/)(?:${HELD_NAMES.map((n) => n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|")})(?:/|$)`, "i");
 
 /** Is `rel`, or a folder on its way, named like a file a snapshot never takes from the disk? */
 export const isHeldPath = (rel: string): boolean => HELD_RE.test(rel);

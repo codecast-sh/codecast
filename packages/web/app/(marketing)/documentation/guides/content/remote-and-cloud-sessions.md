@@ -52,7 +52,7 @@ For a session on a cloud machine, the machine menu offers **Sync with** your lap
 ![The sync chip in a cloud session's header, reading in step, with its menu open](/documentation/remote-and-cloud-sessions/sync-chip.webp "The sync chip says whether the laptop copy is in step.")
 
 - A chip in the header shows the sync's state: *in step*, *syncing…*, or *sync paused* while the session is idle (so the cloud machine can sleep). Its menu opens the copy in VS Code or Cursor, switches between **Both ways** and **Cloud to laptop only**, and has **Stop syncing**.
-- Dependency and build folders, very large files and media stay on their own machine; each side builds its own. The chip lists what stayed behind under **Stayed on its own machine**.
+- Dependency and build folders, very large files and media stay on their own machine; each side builds its own. So do `.env` files and keys, also ones git tracks: a commit in the cloud that changes one reaches your laptop only if you have not edited that file there. The chip lists what stayed behind under **Stayed on its own machine**.
 - When both sides change the same file, only that file holds. The chip offers **Keep the laptop's** or **Keep the cloud's** for each, and everything else keeps flowing.
 - **Cloud to laptop only** makes the laptop copy a mirror you read and don't edit.
 

@@ -23,7 +23,7 @@ import { createWipSnapshot } from "../wipSnapshot.js";
 import { execFile } from "../proc.js";
 import { promisify } from "node:util";
 import type { RemoteHost } from "../remote/session-move.js";
-import { ensureSyncWorktree, resolveConflicts, sshHostSide, syncTick, type HostSide, type SyncState, type TickResult } from "./liveSync.js";
+import { ensureSyncWorktree, fillSyncCopy, resolveConflicts, sshHostSide, syncTick, type HostSide, type SyncState, type TickResult } from "./liveSync.js";
 import { runSide, type Skipped, type SnapshotResult, type SyncScope } from "./syncSide.js";
 import type { LocalMirrorMode, LocalMirrorStatus, MirrorResolve, SyncSkipped } from "@codecast/shared/contracts";
 
@@ -94,6 +94,8 @@ interface Job {
   hostSkipped: Skipped[];
   laptopSkipped: Skipped[];
   skippedKey?: string;
+  /** Side and path of each file left out by name -> its stamp when the log last named it. */
+  heldNamed: Map<string, string>;
   lastLandedAt?: number;
 }
 
@@ -131,7 +133,7 @@ export class LiveSyncJobs {
 
   async start(spec: MirrorJobSpec, state?: SyncState): Promise<Job> {
     const existing = this.jobs.get(spec.conversation_id);
-    const job: Job = existing ?? { spec, state: state ?? {}, status: "starting", activeAt: this.now(), hostOnline: true, laptopCheckAt: 0, nextTickAt: 0, hostSkipped: [], laptopSkipped: [] };
+    const job: Job = existing ?? { spec, state: state ?? {}, status: "starting", activeAt: this.now(), hostOnline: true, laptopCheckAt: 0, nextTickAt: 0, hostSkipped: [], laptopSkipped: [], heldNamed: new Map() };
     const modeChanged = !!existing && existing.spec.mode !== spec.mode;
     job.spec = spec;
     job.activeAt = this.now();
@@ -161,7 +163,7 @@ export class LiveSyncJobs {
     if (!job.dir) return;
     const snap = await createWipSnapshot(job.dir, { everything: true });
     if (snap) await execFileAsync("git", ["-C", job.dir, "update-ref", `refs/codecast/backup/mirror-${this.now()}`, snap.sha]);
-    job.state.base = (await runSide<SnapshotResult>({ op: "snapshot", cwd: job.dir, scope: this.scope(job) })).tree;
+    job.state.base = (await runSide<SnapshotResult>({ op: "snapshot", cwd: job.dir, scope: this.scope(job), held: true })).tree;
     job.status = "starting";
     this.save();
   }
@@ -295,7 +297,7 @@ export class LiveSyncJobs {
     if ((job.spec.mode ?? "two_way") !== "two_way" || !job.hostOnline || !job.state.base || now < job.laptopCheckAt) return false;
     job.laptopCheckAt = now + MIRROR_LAPTOP_CHECK_MS;
     try {
-      const tree = (await runSide<SnapshotResult>({ op: "snapshot", cwd: job.dir!, scope: this.scope(job) })).tree;
+      const tree = (await runSide<SnapshotResult>({ op: "snapshot", cwd: job.dir!, scope: this.scope(job), held: true })).tree;
       return tree !== job.state.base;
     } catch { return false; }
   }
@@ -319,16 +321,38 @@ export class LiveSyncJobs {
     return { dir: job.dir, mode: job.spec.mode ?? "two_way", status: job.status, conflicts: job.state.conflicts ?? [], hostSkipped: job.hostSkipped, laptopSkipped: job.laptopSkipped, lastLandedAt: job.lastLandedAt, spec: job.spec };
   }
 
+  /** Names each file the sync left out by name: once, and again when the file changes. */
+  private nameHeld(job: Job, side: "cloud" | "laptop", snap: SnapshotResult): void {
+    for (const f of snap.held ?? []) {
+      const key = `${side}:${f.path}`;
+      if (job.heldNamed.get(key) === f.stamp) continue;
+      job.heldNamed.set(key, f.stamp);
+      this.deps.log(`[MIRROR] ${job.spec.conversation_id.slice(0, 7)}: ${f.path} stays on the ${side} side, named like a credential; to let it travel, name the file in sync_always or in [sync] always`);
+    }
+  }
+
+  private fill(job: Job): void {
+    const id = job.spec.conversation_id.slice(0, 7);
+    try {
+      const filled = fillSyncCopy(job.spec.local_root, job.dir!);
+      if (filled.length) this.deps.log(`[MIRROR] ${id}: the laptop copy got ${filled.join(", ")} from the checkout beside it`);
+    } catch (err) {
+      this.deps.log(`[MIRROR] ${id}: setup files not copied from the checkout beside the laptop copy: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private async tick(job: Job, now: number, redialed = false): Promise<TickResult | null> {
     const host = this.hostSide(job);
     if (!host) { await this.setStatus(job, "error", { error: "this laptop does not manage that cloud host (cast hosts ls)" }); job.nextTickAt = now + MIRROR_ERROR_BACKOFF_MS; return null; }
     try {
       const r = await syncTick(job.dir!, job.state, host, {
         mode: job.spec.mode, scope: this.scope(job), name: job.spec.conversation_id,
-        onHost: (s) => { job.hostSkipped = s.skipped; },
-        onLaptop: (s) => { job.laptopSkipped = s.skipped; },
+        onHost: (s) => { job.hostSkipped = s.skipped; this.nameHeld(job, "cloud", s); },
+        onLaptop: (s) => { job.laptopSkipped = s.skipped; this.nameHeld(job, "laptop", s); },
       });
       job.nextTickAt = now + (r.kind === "retry" ? MIRROR_RETRY_MS : MIRROR_TICK_MS);
+      // After the first landing, so a file a pattern lets travel comes from the cloud folder.
+      if (r.kind === "synced" && r.first) this.fill(job);
       if (r.kind === "synced" || r.kind === "conflict") {
         job.activeAt = now;
         job.lastLandedAt = now;
@@ -340,7 +364,7 @@ export class LiveSyncJobs {
         await this.setStatus(job, "local_edit", { files: r.files });
       } else if (r.kind === "idle") {
         const want = job.state.conflicts?.length ? "conflict" : "live";
-        if (job.status !== want) await this.setStatus(job, want, want === "conflict" ? { conflicts: job.state.conflicts } : {});
+        if (job.status !== want) await this.setStatus(job, want, want === "conflict" ? { conflicts: job.state.conflicts } : job.status === "conflict" ? { conflicts: [] } : {});
         else await this.setStatus(job, want, {}); // carries a skipped list that changed, and nothing otherwise
       }
       return r;
