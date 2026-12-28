@@ -55,15 +55,25 @@ function disabledTagForCode(code: EligibilityReasonCode | undefined, targetUsabl
   }
 }
 
-/** Why none of these machines can take the sessions, or null when one can or there is none. A reason an online machine
- *  gave comes before "offline": the person can see that machine is up, and wants to know what stops it. */
+/** A machine that can take a session now: online, or a cloud host that wakes when used. */
+const canServe = (device: Device): boolean => device.online || (device.is_remote && wakesOnUse(device));
+
+/** The planner's reason as a sentence of its own. One that opens with a machine's name keeps the name as typed. */
+function refusalSentence(skip: { code: EligibilityReasonCode; reason: string } | undefined): string | null {
+  if (!skip) return null;
+  if (skip.code === "source_offline" || skip.code === "target_offline") return skip.reason;
+  return skip.reason.charAt(0).toUpperCase() + skip.reason.slice(1);
+}
+
+/** Why none of these machines can take the sessions, or null when one can or there is none. Only machines that could
+ *  serve give a reason: "offline" said of the others would read as being about the stuck machine. */
 export function moveRefusal(options: readonly Pick<MoveTargetOption, "device" | "movableCount" | "disabledDetail">[]): string | null {
   if (options.length === 0 || options.some((o) => o.movableCount > 0)) return null;
-  const online = options.filter((o) => o.device.online);
+  const serving = options.filter((o) => canServe(o.device));
+  if (serving.length === 0) return tActive("No online machine to move to");
   const counts = new Map<string, number>();
-  for (const { disabledDetail } of online.length ? online : options) if (disabledDetail) counts.set(disabledDetail, (counts.get(disabledDetail) ?? 0) + 1);
-  const [said] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [];
-  return said ? said.charAt(0).toUpperCase() + said.slice(1) : null;
+  for (const { disabledDetail } of serving) if (disabledDetail) counts.set(disabledDetail, (counts.get(disabledDetail) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
 export function moveTargetsForWait(
@@ -87,9 +97,9 @@ export function moveTargetsForWait(
     const plan = planBulkMove([...sessions], device, [...allDevices], { isTeam });
     const movableCount = plan.batch.length + plan.reassign.length;
     const skippedCount = plan.skipped.length;
-    const usable = device.online || (device.is_remote && wakesOnUse(device));
+    const usable = canServe(device);
     const firstSkip = plan.skipped[0];
-    const rawDetail = movableCount > 0 ? null : !usable ? tActive("Machine is offline") : firstSkip?.reason ?? null;
+    const rawDetail = movableCount > 0 ? null : !usable ? tActive("Machine is offline") : refusalSentence(firstSkip);
     const disabledReason = movableCount > 0 ? null : disabledTagForCode(firstSkip?.code, usable);
     const checkoutMatches = sessions.reduce((n, s) => n + (sessionMatchesDevice(s, device) ? 1 : 0), 0);
     const reserved = isReservedDevice(device) || !!device.line_host;
