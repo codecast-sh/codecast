@@ -191,3 +191,13 @@ test('a grok session with real writes after last ingest is stuck under its uuid,
   expect(stuck[0].unsyncedBytes).toBe(0);
   expect(stuck[0].sessionId).not.toBe('updates');
 });
+
+test('a transcript caught up during the scan is omitted while a real backlog remains', async () => {
+  const now = Date.now();
+  const first = transcript(now, STUCK_SYNC_THRESHOLD_MS + 1000);
+  const second = transcript(now, STUCK_SYNC_THRESHOLD_MS + 1000);
+  const records = { [first.file]: first.record, [second.file]: second.record };
+  const scan = getStuckSyncs({ records, now });
+  records[first.file] = { ...first.record, lastSyncedAt: now, lastSyncedPosition: Buffer.byteLength(first.content) };
+  expect((await scan).map(item => item.filePath)).toEqual([second.file]);
+});

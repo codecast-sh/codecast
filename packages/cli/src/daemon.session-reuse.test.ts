@@ -152,7 +152,7 @@ describe("double-start fix invariants", () => {
   test("a declared agent whose CLI is missing holds instead of starting a bare shell", () => {
     const start = daemonSource.indexOf("async function startFreshSessionForDelivery");
     const body = daemonSource.slice(start, start + 6000);
-    const check = body.indexOf("!whichBin(launchBinary(agentType");
+    const check = body.indexOf("await refuseMissingAgent(agentType");
     expect(check).toBeGreaterThan(-1);
     expect(body.slice(check, check + 400)).toContain("throw new BlankStartHoldError(agentType");
     expect(check).toBeLessThan(body.indexOf("launchBlankAgentPane("));

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { mapLimit } from '@codecast/shared/async';
 import path from 'node:path';
 import { getAllSyncRecords, readOldestUnsyncedTimestamp, type SyncRecord } from './syncLedger.js';
 import { getPosition } from './positionTracker.js';
@@ -186,15 +187,16 @@ export async function getStuckSyncs(options: {
 } = {}): Promise<StuckSync[]> {
   const now = options.now ?? Date.now();
   const out: StuckSync[] = [];
-  for (const [filePath, record] of Object.entries(options.records ?? getAllSyncRecords())) {
-    if (record.lastSyncedAt <= 0 || now - record.lastSyncedAt < STUCK_SYNC_THRESHOLD_MS) continue;
-    if (isTestArtifactPath(filePath) || isClaudeTranscriptOutOfWatchScope(filePath)) continue;
+  const entries = Object.entries(options.records ?? getAllSyncRecords());
+  await mapLimit(entries, 8, async ([filePath, record]) => {
+    if (record.lastSyncedAt <= 0 || now - record.lastSyncedAt < STUCK_SYNC_THRESHOLD_MS) return;
+    if (isTestArtifactPath(filePath) || isClaudeTranscriptOutOfWatchScope(filePath)) return;
     const stats = await fs.promises.stat(filePath).catch(() => null);
-    if (!stats) continue;
-    if (stats.mtimeMs <= record.lastSyncedAt) continue;
+    if (!stats) return;
+    if (stats.mtimeMs <= record.lastSyncedAt) return;
     if (filePath.includes("/.codex/sessions/")) {
-      if (stats.size <= getPosition(filePath)) continue;
-      if (await isAppServerManagedRollout(filePath).catch(() => false)) continue;
+      if (stats.size <= getPosition(filePath)) return;
+      if (await isAppServerManagedRollout(filePath).catch(() => false)) return;
     }
 
     const identity = sessionIdentity(filePath, record);
@@ -206,37 +208,43 @@ export async function getStuckSyncs(options: {
     // attributed to the recorded session. A 1.5GB opencode.db once reported
     // its whole file as one fully-synced idle session's backlog. There is no
     // honest stuck signal here, so skip these records entirely.
-    if (unit === "count" && (client === "opencode" || client === "cursorDb")) continue;
+    if (unit === "count" && (client === "opencode" || client === "cursorDb")) return;
     // Any other non-byte unit (signatures, or a per-session count-unit file
     // like gemini's) reports stale writes without byte claims — `size -
     // position` would mix bytes with counts or signatures.
     const unexamined = isSignatureUnit(filePath, record) || unit === "count";
 
     if (unexamined) {
-      if (isGrokUpdatesPath(filePath) && grokGrowthIsHousekeeping(filePath, record.lastSyncedAt)) continue;
-      if (isMuseSessionPath(filePath) && museGrowthIsHousekeeping(filePath, record.lastSyncedAt)) continue;
+      if (isGrokUpdatesPath(filePath) && grokGrowthIsHousekeeping(filePath, record.lastSyncedAt)) return;
+      if (isMuseSessionPath(filePath) && museGrowthIsHousekeeping(filePath, record.lastSyncedAt)) return;
       const pendingSince = record.lastSyncedAt;
-      if (now - pendingSince < STUCK_SYNC_THRESHOLD_MS) continue;
+      if (now - pendingSince < STUCK_SYNC_THRESHOLD_MS) return;
       out.push({
         filePath, ...identity, unsyncedBytes: 0, fileSize: stats.size, fileMtimeMs: stats.mtimeMs,
         lastSyncedAt: record.lastSyncedAt, pendingSince, conversationId: record.conversationId,
         reason: "unexamined_writes",
       });
-      continue;
+      return;
     }
 
     const unsyncedBytes = stats.size - record.lastSyncedPosition;
-    if (unsyncedBytes < STUCK_SYNC_MIN_BYTES) continue;
+    if (unsyncedBytes < STUCK_SYNC_MIN_BYTES) return;
     const bornAt = readOldestUnsyncedTimestamp(filePath, record.lastSyncedPosition);
     const pendingSince = Math.max(record.lastSyncedAt, bornAt ?? 0);
-    if (now - pendingSince < STUCK_SYNC_THRESHOLD_MS) continue;
+    if (now - pendingSince < STUCK_SYNC_THRESHOLD_MS) return;
     out.push({
       filePath, ...identity, unsyncedBytes, fileSize: stats.size, fileMtimeMs: stats.mtimeMs,
       lastSyncedAt: record.lastSyncedAt, pendingSince, conversationId: record.conversationId,
       reason: "byte_backlog",
     });
-  }
-  return out.sort((a, b) => (b.unsyncedBytes - a.unsyncedBytes) || (b.fileSize - a.fileSize));
+  });
+  if (!out.length) return out;
+
+  // A busy Mac can take minutes to stat its ledger. Recheck the candidates
+  // against the daemon's latest progress before recommending a restart.
+  const current = options.records ?? getAllSyncRecords({ refresh: true });
+  const pending = out.filter(item => current[item.filePath]?.lastSyncedAt === item.lastSyncedAt);
+  return pending.sort((a, b) => (b.unsyncedBytes - a.unsyncedBytes) || (b.fileSize - a.fileSize));
 }
 
 // The heartbeat reads this, and the heartbeat is the machine's presence, so it

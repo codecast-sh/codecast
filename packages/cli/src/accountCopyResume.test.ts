@@ -132,7 +132,7 @@ describe("the resume loop", () => {
   async function poll(enabled: boolean, over: Record<string, unknown> = {}) {
     const asked: boolean[] = [];
     const deps: Record<string, unknown> = {
-      tmuxSession: "target", agentType: "claude", shortId: "sid", sessionId: "sid", content: "hello", fatalErrors: [], promptPattern: /[❯›]/,
+      opts: undefined, tmuxSession: "target", agentType: "claude", shortId: "sid", sessionId: "sid", content: "hello", fatalErrors: [], promptPattern: /[❯›]/,
       jsonlPath: "/t.jsonl", resumeAccount: "second", resumeAccountPrefix: "", forkFromSessionId: undefined,
       readConfig: () => ({ claude_account_copy_auto: enabled }),
       tmuxExec: async () => ({ stdout: REFUSED }), selectHighlightedOption: async () => true,

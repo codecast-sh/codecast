@@ -20,10 +20,17 @@
  * directory is a bash-edit-diff shadow when:
  *   gone:     the shadow directory no longer exists;
  *   orphaned: no Claude Code process is among its ancestors;
- *   old:      it has run longer than MAX_AGE_MS.
- * An old daemon of a live session is safe to stop: Claude's next Bash diff
- * still comes out right without it, and it starts a fresh, small one in a new
- * shadow directory shortly after (measured on the same Mac).
+ *   old:      it has run longer than MAX_AGE_MS;
+ *   crowded:  more than MAX_LIVE_DAEMONS young live daemons remain, and this
+ *             one is among the oldest of them.
+ * An old or crowded daemon of a live session is safe to stop: Claude's next
+ * Bash diff still comes out right without it, and it starts a fresh, small one
+ * in a new shadow directory shortly after (measured on the same Mac). A few
+ * hundred young ones, each small, still starved the machine: on 2026-12-27
+ * about 225 of them drove the load average near 500 and the daemon could not
+ * finish typing into Grok, so messages sat on "Queued" until the extras were
+ * stopped. The cap keeps the newest watchers, which are the ones a Bash
+ * command just started.
  * A daemon for any other repository is never touched, and one whose git
  * directory cannot be read is left alone.
  */
@@ -35,6 +42,11 @@ import { isClaudeCommand, killProcessTree, snapshotProcessTableAsync, type ProcR
 /** Three hours. A session's shadow daemon starts small and grows with time;
  *  the ones that starved the Macs were 20 to 35 hours old. */
 export const MAX_AGE_MS = 3 * 60 * 60_000;
+
+/** How many young live shadow daemons may stay. Past this, the oldest stop.
+ *  A fleet of sessions each keeping one for hours is what filled the event
+ *  stream on 2026-12-27. The newest are the ones a Bash command is using. */
+export const MAX_LIVE_DAEMONS = 32;
 
 /** The shadow directories live under a folder of exactly this name. */
 const SHADOW_SEGMENT = "/bash-edit-diff/";
@@ -63,7 +75,7 @@ export function isShadowGitDir(gitDir: string): boolean {
   return gitDir.includes(SHADOW_SEGMENT);
 }
 
-export type ShadowReapReason = "gone" | "orphaned" | "old";
+export type ShadowReapReason = "gone" | "orphaned" | "old" | "crowded";
 
 export interface ShadowDaemon {
   row: ProcRow;
@@ -88,13 +100,16 @@ export function claudeAncestorAlive(procs: ProcRow[], row: ProcRow): boolean {
  * The pure decision: for each of this user's fsmonitor daemons on a shadow
  * repository, why it should stop now, or null to keep it. `gitDirs` maps a pid
  * to the git directory read for it; a daemon without one is not judged.
+ * `maxLive` caps how many of the survivors stay; the oldest beyond it are
+ * crowded. The default is MAX_LIVE_DAEMONS.
  */
 export function planShadowReap(
   procs: ProcRow[],
   gitDirs: Map<number, string>,
-  facts: { now: number; uid?: number; dirExists: (dir: string) => boolean; maxAgeMs?: number },
+  facts: { now: number; uid?: number; dirExists: (dir: string) => boolean; maxAgeMs?: number; maxLive?: number },
 ): ShadowDaemon[] {
   const maxAge = facts.maxAgeMs ?? MAX_AGE_MS;
+  const maxLive = facts.maxLive ?? MAX_LIVE_DAEMONS;
   const out: ShadowDaemon[] = [];
   for (const row of procs) {
     if (!isFsmonitorDaemonCommand(row.command)) continue;
@@ -110,6 +125,15 @@ export function planShadowReap(
           ? "old"
           : null;
     out.push({ row, gitDir, reason });
+  }
+  const kept = out.filter((d) => d.reason === null);
+  if (kept.length > maxLive) {
+    const startedMs = (d: ShadowDaemon) => {
+      const t = d.row.startedAt ? Date.parse(d.row.startedAt) : NaN;
+      return Number.isFinite(t) ? t : 0;
+    };
+    const oldest = [...kept].sort((a, b) => startedMs(a) - startedMs(b));
+    for (const d of oldest.slice(0, kept.length - maxLive)) d.reason = "crowded";
   }
   return out;
 }
