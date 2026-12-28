@@ -123,6 +123,28 @@ test("pressing Continue sends each machine's sessions to the account chosen for 
   });
 }, 60_000);
 
+test("a session signed out on another Mac continues on an account that Mac holds, not by signing in on this one", async () => {
+  const now = Date.now();
+  const laptop = { ...machine("Laptop", "ashley"), active_email: "laptop@example.com" };
+  const token = { stored_at: now, expires_at: now + 86_400_000 };
+  const rented = {
+    label: "Rented", device_id: "Rented", online: true, is_remote: false,
+    profiles: [{ name: "pool-bea", email: "bea@example.com", setup_token: token, usage: { fetched_at: now, weekly: { percent: 33, resets_at: now + 3600000 } } }],
+  };
+  await withBanner([laptop, rented], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], async (host) => {
+    expect(host.textContent).not.toContain("Sign in as");
+    const sent: any[] = [];
+    useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+    await act(async () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Continue 1")!.click());
+    expect(sent.map((a) => [a.email, a.conversation_ids])).toEqual([["bea@example.com", ["s1"]]]);
+  });
+  // With no account to use there, the sign-in is for that Mac and never names the laptop's login.
+  await withBanner([laptop, { ...rented, profiles: [] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as");
+    expect(host.textContent).not.toContain("laptop@example.com");
+  });
+}, 60_000);
+
 test("sessions still queued when their continue stamp expires read as working everywhere, not blocked", async () => {
   const now = Date.now();
   const ids = ["one", "two"].map((tag) => tag.padEnd(32, "0"));

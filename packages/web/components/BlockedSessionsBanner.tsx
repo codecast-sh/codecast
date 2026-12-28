@@ -238,11 +238,9 @@ export function BlockedSessionsBanner({
   // Rows show their cause only when the causes differ; otherwise the headline says it.
   const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
 
-  // The sign-in CTA's executor: the online primary (non-remote) machine — the
-  // one whose keychain holds the login and whose browser the OAuth flow opens
-  // in. Remotes run a pushed credential copy and can never sign in themselves.
+  // The online primary (non-remote) machine, whose keychain holds the login a
+  // remote runs a pushed copy of: such a remote can never sign in itself.
   const loginDevice = (accountData?.devices ?? []).find((d) => d.online && !d.is_remote);
-  const actedAuthIds = acted.filter((sess) => sess.pending_api_error_kind === "auth").map((sess) => sess._id);
   const devices = accountData?.devices ?? [];
   const deviceById = new Map(devices.map((d) => [d.device_id, d]));
   // A remote on a pushed copy of the primary's login is revived through the
@@ -257,6 +255,10 @@ export function BlockedSessionsBanner({
   // line hosts wait for their own pool to reset.
   const lanes = blockedLanes({ sessions: revivable, executorFor: (sess) => executorFor(sess as InboxSession), pool: accountPool, now });
   const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
+  // The sign-in goes to the machine the stopped sessions run on, and only when no account it holds can take them.
+  const signInLane = lanes.find((lane) => lane.signInOn);
+  const signInDevice = signInLane?.signInOn && deviceById.get(signInLane.signInOn.device_id);
+  const signInIds = acted.filter((sess) => sess.pending_api_error_kind === "auth" && laneOf.get(sess._id) === signInLane).map((sess) => sess._id);
   // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
   const recoveryDevice = devices.find((d) => !d.is_remote);
   // The proposal belongs to the lane whose machines hold the account it names.
@@ -606,9 +608,9 @@ export function BlockedSessionsBanner({
           fleet (limits + a few signed out) the remedy the banner leads with is
           continue/switch; a loud sign-in button under "usage limits" reads as
           the wrong fix. */}
-      {hasBlocked && authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && loginDevice && (
+      {hasBlocked && authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && signInDevice && signInIds.length > 0 && (
         <div className="border-t border-sol-border/35 px-2.5 py-2">
-          <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy} />
+          <SignInCta device={signInDevice} authSessionIds={signInIds} disabled={busy} />
         </div>
       )}
 

@@ -211,10 +211,10 @@ describe("fleet store (sandboxed $HOME)", () => {
 
   describe("a cloud host drawing on the pool", () => {
     const POOL = "sk-ant-oat01-" + "p".repeat(90);
-    const addCopy = (name: string, email: string, shareId: string) => {
+    const addCopy = (name: string, email: string, shareId: string, own?: boolean) => {
       writeAccountToken(name, POOL);
       const index = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-accounts.json"), "utf-8"));
-      index.profiles[name] = { email, saved_at: 1, pool_share_id: shareId };
+      index.profiles[name] = { email, saved_at: 1, pool_share_id: shareId, ...(own !== undefined ? { pool_own: own } : {}) };
       fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify(index));
       invalidateAccountsCache();
     };
@@ -265,6 +265,27 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
       expect(readFleetState()).toBeNull();
       expect(launchProfileName(now)).toBeUndefined();
+    });
+
+    it("a signed-out Mac starts on its owner's own pooled account, never on a colleague's", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain("from its owner's pool");
+      expect(launchProfileName(now)).toBe("pool-mine");
+      expect(getAccountsHeartbeatPayload()).toMatchObject({ fleet_store: true, launch_profile: "pool-mine" });
+    });
+
+    it("a Mac signed into its own login stays on it whatever copies it holds", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify(login("access-own", now + 6 * 3_600_000)));
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      expect(readFleetState()).toBeNull();
     });
 
     it("never keeps one of its own profiles as the launch account", () => {

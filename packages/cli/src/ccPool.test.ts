@@ -119,6 +119,19 @@ describe("the shared account pool on two machines", () => {
     expect(await runPoolPass(s.drawer, cfg(drawerHome), NOW)).toEqual([]);
   });
 
+  it("a copy installed before the server said whose it is learns it on the next pass", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].pool_own).toBeUndefined();
+    const state = (await s.drawer.state())!;
+    const told: PoolBackend = { ...s.drawer, state: async () => ({ ...state, copies: state.copies.map((c) => ({ ...c, own: true })) }) };
+    await runPoolPass(told, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].pool_own).toBe(true);
+  });
+
   it("a pool copy carries sessions only through the fleet store, and never reaches this machine's hosts", async () => {
     const s = server();
     use(holderHome);
