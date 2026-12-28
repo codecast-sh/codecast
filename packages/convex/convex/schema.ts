@@ -9746,6 +9746,23 @@ export default defineSchema({
     .index("by_kind_root", ["kind", "root_key"])
     .index("by_channel", ["channel_id"]),
 
+  // How far a person has read each chat thread they opened, follower or not:
+  // the stamp of the newest reply that was on their screen. Apart from
+  // thread_reads because a row there IS a follow (it files the thread in the
+  // Threads inbox), and reading a thread must not subscribe anyone to it.
+  chat_thread_views: defineTable({
+    user_id: v.id("users"),
+    root_id: v.id("chat_messages"),
+    channel_id: v.id("chat_channels"),
+    team_id: v.id("teams"),
+    last_read_at: v.number(),
+    updated_at: v.number(),
+  })
+    .index("by_user_root", ["user_id", "root_id"])
+    // Leaving a team or a room, and a channel purge. Never a read receipt.
+    .index("by_user_channel", ["user_id", "channel_id"])
+    .index("by_channel", ["channel_id"]),
+
   // Who is typing where, right now. ONE row per (channel, user) — a person
   // types in one box at a time, so the row's thread_key just moves with them,
   // and the table stays bounded at members × channels rather than growing a

@@ -126,7 +126,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { MILESTONE_VERBS, answerChosen, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
+import { CHAT_THREAD_SIDE_EFFECTS, MILESTONE_VERBS, answerChosen, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, refuseOnError, startWorkspace, threadKeyForwardable, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
@@ -3363,17 +3363,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       notify_level: level,
     });
   },
-  setChatThreadMuted: async (
-    ctx,
-    _userId,
-    [, rootId, muted]: [string, string, boolean],
-  ) => {
-    if (!isServerId(rootId)) return;
-    return await ctx.runMutation!(api.chat.setThreadMuted, {
-      root_id: rootId as Id<"chat_messages">,
-      muted: !!muted,
-    });
-  },
+  ...CHAT_THREAD_SIDE_EFFECTS,
   updateChatChannel: async (
     ctx,
     _userId,

@@ -108,7 +108,7 @@ export const ChatThreadPanel = memo(function ChatThreadPanel({
   /** The reader is actually looking: a hidden tab must not clear the header count. */
   canReportRead?: boolean;
   /** The newest reply is on screen. */
-  onReachedBottom?: () => void;
+  onReachedBottom?: (shown: ChatMessageView[]) => void;
 }) {
   const { width, onResizeDown } = useEdgeResize({ storageKey: WIDTH_KEY, min: MIN_W, fallback: DEFAULT_W, max: maxWidth });
 

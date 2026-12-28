@@ -57,7 +57,8 @@ import { channelBuzzOf } from "@codecast/shared/contracts";
 import { NewMessageModal } from "../../components/chat/NewMessageModal";
 import { ChatSearch } from "../../components/chat/ChatSearch";
 import { useShortcutAction } from "../../shortcuts";
-import { channelDisplayName } from "../../lib/chatViews";
+import { channelDisplayName, threadViewMarker } from "../../lib/chatViews";
+import type { ChatMessageView } from "../../components/chat/chatTypes";
 import { useSwitchWorkspace } from "../../hooks/useSwitchWorkspace";
 import { useInboxStore, selectChannelReadMarker, selectNavHidden, type ChatNotifyLevel, type ChatRailScope } from "../../store/inboxStore";
 import { windowOrgTree } from "../../store/orgSlice";
@@ -388,11 +389,14 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   }, [activeChannelId, present, isGuest]);
 
   // The thread panel is the channel's side rail: its replies are on screen
-  // when its list is at the bottom, and that is what clears their header count.
-  const markThreadSeen = useCallback(() => {
+  // when its list is at the bottom, and that is what clears their header count
+  // and moves the reader's mark in the thread.
+  const markThreadSeen = useCallback((shown: ChatMessageView[]) => {
     if (!activeChannelId || !threadRootId || !present) return;
     noteFaceContextRead(activeChannelId, threadRootId);
-  }, [activeChannelId, threadRootId, present]);
+    const marker = isGuest ? undefined : threadViewMarker(threadRootId, shown);
+    if (marker) useInboxStore.getState().markChatThreadViewed(threadRootId, marker);
+  }, [activeChannelId, threadRootId, present, isGuest]);
 
   const react = useCallback((messageId: string, emoji: string) => {
     useInboxStore.getState().toggleChatReaction(messageId, emoji);

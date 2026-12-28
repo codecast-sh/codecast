@@ -200,6 +200,7 @@ function plans() {
     under("chat_channel_members", "by_channel", "channel_id"),
     under("chat_typing", "by_channel_updated", "channel_id"),
     under("thread_reads", "by_channel", "channel_id"),
+    under("chat_thread_views", "by_channel", "channel_id"),
     under("chat_session_rooms", "by_channel", "channel_id"),
   ];
   const modRows = [

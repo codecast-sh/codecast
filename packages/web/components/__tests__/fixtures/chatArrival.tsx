@@ -109,3 +109,45 @@ test("edits and older pages preserve history, while equal-timestamp arrivals pin
     expect(feed.scrollHeight - feed.scrollTop - feed.clientHeight).toBeGreaterThan(500);
   } finally { await act(async () => root.unmount()); host.remove(); }
 }, 15000);
+
+test("the newest message is reported only once it has been on screen", async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  let messages = Array.from({ length: 40 }, (_, i) => message(i));
+  let channelId = "thread:tail";
+  let targetMessageId: string | undefined;
+  let canReportRead = false;
+  const reports: string[] = [];
+  const render = () => act(async () => root.render(<ChatMessageList messages={messages} viewerId="me" channelId={channelId} targetMessageId={targetMessageId} canReportRead={canReportRead} onReachedBottom={(shown) => reports.push(shown[shown.length - 1].id)} now={now} inThread/>));
+  const feed = () => host.querySelector<HTMLElement>(".ch-list")!;
+  const scrollTo = (top: number) => act(async () => { feed().scrollTop = top; feed().dispatchEvent(new Event("scroll")); });
+  try {
+    // Open in a tab nobody is looking at, then looked at.
+    await render();
+    await pause(700);
+    expect(reports).toEqual([]);
+    canReportRead = true;
+    await render();
+    expect(reports).toEqual(["message-39"]);
+    // An answer that finishes in place is reported again.
+    messages = [...messages, message(40, { agentStatus: "thinking" })];
+    await render();
+    await pause(700);
+    messages = messages.map((m) => m.id === "message-40" ? { ...m, agentStatus: "done" as const } : m);
+    await render();
+    expect(reports).toEqual(["message-39", "message-40", "message-40"]);
+    // A link to an old reply opens away from the newest one.
+    reports.length = 0;
+    await act(async () => root.render(null));
+    channelId = "thread:linked";
+    targetMessageId = "message-10";
+    messages = Array.from({ length: 40 }, (_, i) => message(i));
+    await render();
+    await pause(700);
+    expect(feed().scrollHeight - feed().scrollTop - feed().clientHeight).toBeGreaterThan(500);
+    expect(reports).toEqual([]);
+    await scrollTo(feed().scrollHeight);
+    await pause(50);
+    expect(reports).toEqual(["message-39"]);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+}, 15000);

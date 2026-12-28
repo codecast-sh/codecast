@@ -6,6 +6,7 @@ import { lineGroupKey, buildChatTimeline, type TimelineRow } from "../../lib/cha
 import { isModernStyle } from "../../lib/visualStyle";
 import { ChatMessage, ChatDayDivider, ChatNewDivider } from "./ChatMessage";
 import type { ChatMessageView } from "./chatTypes";
+import { isWritingAnswer } from "../../lib/chatViews";
 import { shouldHoldChatLanding } from "./chatLanding";
 import { useChatSelection } from "../../hooks/useChatSelection";
 import "./chat.css";
@@ -90,8 +91,8 @@ export type ChatMessageListProps = {
   isLoadingOlder?: boolean;
   onLoadOlder?: () => void;
   /** Fires when the newest message is on screen, so the caller can advance the
-   *  read mark. */
-  onReachedBottom?: () => void;
+   *  read mark. Hands over the messages that were showing. */
+  onReachedBottom?: (shown: ChatMessageView[]) => void;
   /** Is the reader actually looking at this list — tab visible, window focused?
    *  The report is WITHHELD rather than consumed while this is false, so it
    *  fires the moment they come back. Latching it under an unfocused window is
@@ -204,7 +205,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     onLoadOlder,
   });
 
-  const { atBottom, nearBottom, userScrolled, lastVisibleIndex } = list;
+  const { atBottom, isAtBottom, nearBottom, userScrolled, lastVisibleIndex } = list;
 
   // Report "the newest message is on screen" once per arrival at the bottom,
   // never on every scroll tick — the caller turns this into a read mark write.
@@ -212,9 +213,15 @@ export const ChatMessageList = memo(function ChatMessageList({
   // In an effect, not in the render body. The callback dispatches a store write,
   // and doing that during render makes React flush inside its own lifecycle.
   const reportedRef = useRef<string | null>(null);
-  const newestKey = rows.length ? rows[rows.length - 1].key : "";
+  // An answer that finishes in place is new text under the same row, so the
+  // number still being written is part of what was reported.
+  const newestKey = rows.length
+    ? `${rows[rows.length - 1].key}|${messages.filter(isWritingAnswer).length}`
+    : "";
   useWatchEffect(() => {
-    if (!atBottom) {
+    // isAtBottom as well: a permalink into history is measured in the layout
+    // pass, after this render took its `atBottom`.
+    if (!atBottom || !isAtBottom()) {
       if (reportedRef.current !== null) reportedRef.current = null;
       return;
     }
@@ -224,8 +231,8 @@ export const ChatMessageList = memo(function ChatMessageList({
     if (!canReportRead) return;
     if (!newestKey || reportedRef.current === newestKey) return;
     reportedRef.current = newestKey;
-    onReachedBottom?.();
-  }, [atBottom, canReportRead, newestKey, onReachedBottom]);
+    onReachedBottom?.(messages);
+  }, [atBottom, isAtBottom, canReportRead, newestKey, onReachedBottom]);
 
   // How many messages sit below the fold. This is the number on the pill, and it
   // is what makes "jump to latest" a decision rather than a leap of faith.

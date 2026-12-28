@@ -14,7 +14,7 @@ import { useThreadMessages, useThreadSync } from '@codecast/web/hooks/useChatSyn
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { lineGroupKey, buildChatTimeline, memberHandle, dmOtherIds } from '@codecast/shared/chat';
-import { channelDisplayName } from '@codecast/web/lib/chatViews';
+import { channelDisplayName, threadViewMarker } from '@codecast/web/lib/chatViews';
 import { MessageRow, fromChatView, type MobileChatMessage } from '@/components/chat/MessageRow';
 import { type MentionCandidate } from '@/components/chat/MentionStrip';
 import { useSessionIdentityLookup } from '@/components/identity';
@@ -34,6 +34,9 @@ import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 //
 // Reads are honest here too: the CHANNEL's mark advances to the newest reply,
 // but only while this screen is focused and the app is foregrounded.
+
+/** This close to the newest reply counts as at it (the web list's band). */
+const TAIL_PX = 100;
 
 export default function ChatThreadScreen() {
   const Theme = useTheme();
@@ -194,6 +197,10 @@ export default function ChatThreadScreen() {
   // it. The thread page is the whole thread, so no paging hunt is needed.
   const listRef = useRef<FlatList>(null);
   const doneTargetRef = useRef<string | null>(null);
+  // Inverted list: offset 0 is the newest reply.
+  const offsetRef = useRef(0);
+  const leavingTailRef = useRef(false);
+  const markViewedRef = useRef(() => {});
   useEffect(() => {
     const target = typeof targetParam === 'string' ? targetParam : undefined;
     if (!target || doneTargetRef.current === target || !root) return;
@@ -204,11 +211,38 @@ export default function ChatThreadScreen() {
     if (index >= 0) {
       setHighlightId(target);
       if (index > 2) {
+        leavingTailRef.current = true;
         setTimeout(() => listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }), 250);
+        // A thread that fits the screen never scrolls: once the jump has had
+        // its time, where the list sits decides.
+        setTimeout(() => { leavingTailRef.current = false; markViewedRef.current(); }, 1200);
       }
       setTimeout(() => setHighlightId(null), 3200);
     }
   }, [targetParam, root, inverted, thread.loading]);
+
+  // How far this person read the THREAD: the newest reply on screen, while the
+  // list sits at its tail. A link to an older reply reads nothing until the
+  // reader scrolls down from it.
+  const viewMarker = root ? threadViewMarker(rootId, replies) : undefined;
+  const markViewed = useCallback(() => {
+    if (!focusedRef.current || !appActiveRef.current || leavingTailRef.current || offsetRef.current >= TAIL_PX || !viewerId || !viewMarker) return;
+    if (typeof targetParam === 'string' && doneTargetRef.current !== targetParam) return;
+    useInboxStore.getState().markChatThreadViewed(rootId, viewMarker);
+  }, [rootId, viewMarker, viewerId, targetParam]);
+  useEffect(() => { markViewedRef.current = markViewed; }, [markViewed]);
+  // After the target effect above, which says whether the list is leaving its
+  // tail; `thread.loading` because a target can settle without a new reply.
+  useFocusEffect(useCallback(() => { markViewed(); }, [markViewed, thread.loading]));
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') markViewed(); });
+    return () => sub.remove();
+  }, [markViewed]);
+  const onListScroll = useCallback((e: { nativeEvent: { contentOffset: { y: number } } }) => {
+    const wasAway = offsetRef.current >= TAIL_PX;
+    offsetRef.current = e.nativeEvent.contentOffset.y;
+    if (wasAway && offsetRef.current < TAIL_PX) markViewed();
+  }, [markViewed]);
 
   // ── Long-press sheet ──────────────────────────────────────────────────────
   const onLongPress = useCallback((message: MobileChatMessage) => {
@@ -305,6 +339,8 @@ export default function ChatThreadScreen() {
           data={inverted}
           keyExtractor={(item) => item.key}
           onScrollToIndexFailed={() => {}}
+          onScroll={onListScroll}
+          scrollEventThrottle={100}
           // As the channel: a tap on the transcript puts the keyboard away, a
           // tap on a link, reaction or image acts first time.
           keyboardShouldPersistTaps="handled"
