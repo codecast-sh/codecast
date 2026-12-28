@@ -552,13 +552,14 @@ const PROVIDER_KEY = /_API_KEY$/;
 /**
  * The environment of a step as a runner gives it: CI=true, no session variables or provider API keys, PATH without agent clients,
  * and TMUX_TMPDIR in the run's own directory, so a bare `tmux` (ci.yml's `tmux kill-server`) finds the run's
- * server and never the person's.
+ * server and never the person's. CODECAST_NO_AUTO_UPDATE is set here, after the filter: a test that starts the installed
+ * cast with a HOME of its own has no config that turns updates off, and cast would update the machine's own (ct-120052).
  */
 export function runnerEnv(env: Record<string, string | undefined>, runDir: string): Record<string, string | undefined> {
   const out = Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.test(key) && !PROVIDER_KEY.test(key)));
   const tmux = join(runDir, "tmux");
   mkdirSync(tmux, { recursive: true, mode: 0o700 });
-  return { ...out, CI: "true", PATH: withoutAgentClients(env.PATH ?? "", join(runDir, "path")), TMUX_TMPDIR: tmux };
+  return { ...out, CI: "true", PATH: withoutAgentClients(env.PATH ?? "", join(runDir, "path")), TMUX_TMPDIR: tmux, CODECAST_NO_AUTO_UPDATE: "1" };
 }
 
 /** Every process under these, children first found. */
