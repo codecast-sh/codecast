@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseAnswered, leaseRouteMissing } from "./repoLease";
 import { apiError } from "../castApi";
+import { pollUntil } from "../test-helpers/pollUntil";
 
 // The client side of the repository's lease: a holder that lost it (the server
 // says another holds it, or it has not renewed for half the lease) knows, and
@@ -129,14 +130,83 @@ describe("holdRepoLease", () => {
     await lease.release();
   });
 
-  test("a holder that has not renewed for half the lease (a sleeping laptop) counts it lost without asking", async () => {
-    let clock = 0;
-    const s = server([{ held: true }]);
-    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 1e9, staleMs: 1000, now: () => clock });
-    clock = 1001;
-    expect(await lease.assertHeld()).toBe(false);
-    expect(s.ops).toEqual(["take"]);
+  // ct-119876: approved and green, its Land stood still for nine minutes and was sent back on the age of the last answer
+  // alone, before its late timer could run, while the server still held the lease for it.
+  test("a holder that stood still past half the lease asks the server, whose word decides", async () => {
+    const MIN = 60_000;
+    const cases: Array<{ answer: Record<string, unknown> | Error; held: boolean; why: RegExp | null }> = [
+      { answer: { held: true }, held: true, why: null },
+      { answer: { held: false, holder: "landing B" }, held: false, why: /^landing B holds it; the server last answered a renewal 9m ago, at 00:00:00 UTC, and this machine ran none of its renewals for 9m \(asleep or frozen\)/ },
+      { answer: new Error("fetch failed"), held: false, why: /^no renewal has been answered: the server last answered a renewal 9m ago, at 00:00:00 UTC, and this machine ran none of its renewals for 9m \(asleep or frozen\) \(last fault: fetch failed, at 00:09:00 UTC\)$/ },
+    ];
+    for (const c of cases) {
+      let clock = 0;
+      const lines: string[] = [];
+      const told: string[] = [];
+      const s = server([{ held: true }, c.answer]);
+      // The real timer never fires in this test: the check runs first, as it did there.
+      const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: MIN, now: () => clock, onLost: (why) => told.push(why), sleep: async () => {} });
+      clock = 9 * MIN;
+      expect(await lease.assertHeld()).toBe(c.held);
+      expect(s.ops).toEqual(["take", "renew"]);
+      expect(lines.filter((l) => l.startsWith("this machine ran no renewal of the lease on o/r for 9m until 00:09:00 UTC"))).toHaveLength(1);
+      expect(told).toHaveLength(c.why ? 1 : 0);
+      if (c.why) expect(told[0]).toMatch(c.why);
+      await lease.release();
+    }
+  });
+
+  test("a yes read long after it was asked for is not believed: the holder asks again and hears that another has the lease", async () => {
+    for (const first of [{ held: true }, new Error("The operation timed out")]) {
+      let clock = 0;
+      const ops: string[] = [];
+      const told: string[] = [];
+      // The process stands still for twelve minutes with its renewal on the way; the lease goes to the next in line.
+      const post = async (_p: string, body: Record<string, unknown>) => {
+        ops.push(String(body.op));
+        if (body.op !== "renew") return { held: true };
+        if (ops.filter((o) => o === "renew").length > 1) return { held: false, holder: "landing B" };
+        clock += 12 * 60_000;
+        if (first instanceof Error) throw first;
+        return first;
+      };
+      const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 1e9, now: () => clock, onLost: (why) => told.push(why), sleep: async () => {} });
+      expect(await lease.assertHeld()).toBe(false);
+      expect(ops).toEqual(["take", "renew", "renew"]);
+      expect(told).toHaveLength(1);
+      expect(told[0]).toMatch(/^landing B holds it; .*ran none of its renewals for 12m/);
+      await lease.release();
+    }
+  });
+
+  test("a renewal that hangs is a fault once its limit passes, said with its time, and the next one runs", async () => {
+    const lines: string[] = [];
+    let renews = 0;
+    let hangs = 1;
+    const post = (_p: string, body: Record<string, unknown>): Promise<any> => {
+      if (body.op !== "renew") return Promise.resolve({ held: true });
+      return ++renews <= hangs ? new Promise(() => {}) : Promise.resolve({ held: true });
+    };
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: 30, renewLimitMs: 10, sleep: async () => {} });
+    await pollUntil(() => lines.includes("renewed the lease on o/r again"), "the renewal after the hung one");
+    expect(lines.filter((l) => /^could not renew the lease on o\/r \(no answer within 0s\) at \d\d:\d\d:\d\d UTC; the server last answered a renewal/.test(l))).toHaveLength(1);
+    // A check that meets a hung renewal asks again too.
+    hangs = renews + 1;
+    expect(await lease.assertHeld()).toBe(true);
     await lease.release();
+  });
+
+  test("a look at the step's progress that hangs or fails never holds the renewal up", async () => {
+    for (const sample of [() => new Promise<void>(() => {}), () => Promise.reject(new Error("ps failed"))]) {
+      const lines: string[] = [];
+      const s = server([{ held: true }]);
+      const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: 30, sampleLimitMs: 10, progress: { sample, idle: () => ({ idleMs: 5, doing: "convex" }) } });
+      await pollUntil(() => s.ops.filter((o) => o === "renew").length >= 2, "two renewals past the look");
+      // Said once, however many looks fail the same way.
+      expect(lines.filter((l) => l.startsWith("could not see whether the running step is moving ("))).toHaveLength(1);
+      expect(await lease.assertHeld()).toBe(true);
+      await lease.release();
+    }
   });
 
   test("a post that fails on the way while another holds it keeps waiting; a missing route or a refusal ends the wait", async () => {
