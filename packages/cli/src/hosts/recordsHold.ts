@@ -74,7 +74,12 @@ days = s.get("cleanupPeriodDays")
 if not isinstance(days, (int, float)) or days < ${HELD_CLEANUP_DAYS}:
     s["cleanupPeriodDays"] = ${HELD_CLEANUP_DAYS}
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p + ".new", "w") as f: json.dump(s, f, indent=2)
+    # The file can hold provider keys: a new one is the owner's alone, an old one keeps its mode.
+    mode = os.stat(p).st_mode & 0o777 if os.path.exists(p) else 0o600
+    fd = os.open(p + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        os.fchmod(fd, mode)
+        json.dump(s, f, indent=2)
     os.replace(p + ".new", p)
 PY
 echo RECORDS-HOLD-SET`;
