@@ -1,8 +1,9 @@
 // A conversation's settle verdict from its row alone. A leaf, so idleSummary
 // reads it without loading notifications.ts.
 import { type WorkState, deriveSessionActivity, HEARTBEAT_ALIVE_MS, trustedAgentStatus, childProducingNow, classifyWorkState, userRestOf, isSettleVerdictCurrent } from "../inboxFilters";
-import { openTasksVouchForWaiting } from "@codecast/shared/contracts";
-import { rowArmedHomes, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { openTasksVouchForWaiting, ownerHandedOf, ownerToldThisEpisode, underOwnersModel } from "@codecast/shared/contracts";
+import { pinPredatesUserMessage, rowArmedHomes, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { inboxOwnersOf } from "./inboxOwners";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 
 // ── The single-row verdict ───────────────────────────────────────────────────
@@ -47,6 +48,12 @@ export async function deriveConversationVerdict(
     .order("desc")
     .first();
 
+  // The told lead ends only a statusless grok's quiet hold. A Claude or Codex
+  // that is still asking stays needs_input, so this read is skipped for them.
+  const holdOwner = conv.agent_type === "grok" && !agentStatus;
+  const told = holdOwner && ownerToldThisEpisode(conv);
+  const owners = told && !underOwnersModel(conv) ? await inboxOwnersOf(ctx, conv) : null;
+  const ownerHanded = holdOwner ? ownerHandedOf({ ...conv, ...(owners ?? {}), owner_told: told }) : false;
   const activity = deriveSessionActivity({
     agentStatus,
     agentStatusUpdatedAt: session?.agent_status_updated_at,
@@ -55,11 +62,14 @@ export async function deriveConversationVerdict(
     hasPending,
     status: conv.status,
     updatedAt: conv.updated_at,
-    daemonAlive,
+    daemonAlive, ownHeartbeatAlive: heartbeatFresh,
     activity: conv.activity,
     agentType: conv.agent_type,
     runsInParent: runsInParentProcess(conv),
     now,
+    declaredStatus: conv.thread_state_status, threadStateAt: conv.thread_state_at, lastTurnAt: conv.last_turn_at,
+    pinPredatesUserMessage: pinPredatesUserMessage(conv), settleVerdict: conv.settle_verdict, settleVerdictAt: conv.settle_verdict_at,
+    ownerHanded,
   });
   let isIdle = activity.isIdle;
 

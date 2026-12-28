@@ -28,7 +28,6 @@ import {
   Tag,
   Trash2,
   User,
-  CheckCircle2,
   CircleDot,
   ArrowUp,
   RefreshCw,
@@ -774,9 +773,9 @@ export function SessionMenuItems({
           >
             Sleeping — a machine wakes it
           </CtxItem>
-          <CtxItem icon={CheckCircle2} onSelect={() => animatedSetSessionRest(id, "done")}>
-            Mark done
-          </CtxItem>
+          {session.user_rest !== "done" && (
+            <CtxItem icon={Check} onSelect={() => animatedSetSessionRest(id, "done")}>File under Done</CtxItem>
+          )}
           <CtxItem icon={CircleDot} onSelect={() => animatedSetSessionRest(id, "needs_input")}>
             Mark needs you
           </CtxItem>

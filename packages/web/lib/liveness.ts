@@ -1,4 +1,4 @@
-import { deriveLiveAt, isHibernated, rowHeartbeatAliveAt, trustedStatusAt, type LiveFactsRow } from "@codecast/shared/contracts";
+import { deriveLiveAt, isHibernated, rowHeartbeatAliveAt, trustedStatusAt, type LiveFactsRow, type PinVerdictFacts } from "@codecast/shared/contracts";
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 
 // A session row as the shared live derivation reads it (deriveLiveAt): the
@@ -30,8 +30,16 @@ export function liveFactsOf(s: {
   pending_since?: number | null;
   person_waiting_since?: number | null;
   thread_state_at?: number | null;
+  thread_state_status?: string | null;
   last_turn_at?: number | null;
-} & RunsInParentFacts): LiveFactsRow {
+  pin_predates_user_message?: boolean | null;
+  settle_verdict?: string | null;
+  owner_told?: boolean | null;
+  owners_model?: boolean | null;
+  org_role_id?: unknown;
+  owner_session_id?: unknown;
+  wait_up_count?: number | null;
+} & RunsInParentFacts): LiveFactsRow & PinVerdictFacts {
   return {
     status: s.status ?? "active",
     agent_type: s.agent_type ?? null,
@@ -58,7 +66,17 @@ export function liveFactsOf(s: {
     pending_since: s.pending_since ?? null,
     person_waiting_since: s.person_waiting_since ?? null,
     thread_state_at: s.thread_state_at ?? null,
+    thread_state_status: s.thread_state_status ?? null,
     last_turn_at: s.last_turn_at ?? null,
+    pin_predates_user_message: s.pin_predates_user_message ?? null,
+    // The client keeps a settle verdict only while it is current, and stamps it so.
+    settle_verdict: s.settle_verdict ?? null,
+    settle_verdict_at: s.settle_verdict ? (s.updated_at || 1) : null,
+    owner_told: s.owner_told ?? null,
+    owners_model: s.owners_model ?? null,
+    org_role_id: s.org_role_id,
+    owner_session_id: s.owner_session_id,
+    wait_up_count: s.wait_up_count ?? null,
   };
 }
 

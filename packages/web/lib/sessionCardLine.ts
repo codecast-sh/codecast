@@ -1,6 +1,6 @@
 // The Modern session card's second line, decided once (components/inbox/
 // ModernSessionCard): the state's word, the reason behind it when the state
-// has one worth naming ("Usage limit", "Waiting for your OK", "Until Fri
+// has one worth naming ("Usage limit", "Message not delivered", "Until Fri
 // 9:00"), then one line about the work. The Classic card stacked a pinned-state
 // line, a summary, a prompt, a draft, a snooze line and a rest line; this picks
 // the one that says the most and leaves the rest to the line's tooltip.
@@ -11,7 +11,7 @@ import { isConvexId } from "@codecast/shared/entities";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { undeliveredLine } from "./machineWait";
-import { sessionNeedWord } from "./threadState";
+import { NEEDS_YOU_KIND_LABEL, needsYouKind } from "./needsYouKind";
 import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
 
@@ -104,14 +104,16 @@ function reasonOf(input: CardLineInput): Reason {
       return failure ? { reason: failure.label, reasonTitle: failure.title } : { reason: null };
     }
     case "needs_you": {
-      if (live.asksOk) return { reason: "Waiting for your OK", reasonTitle: "Your assistant is waiting for your OK. Open it to answer." };
-      if (row.agent_status === "permission_blocked") return { reason: "Permission" };
-      if (row.awaiting_input) return { reason: "Question" };
-      if (live.asking) return { reason: "Decision" };
+      // The undelivered sentence names how long the message has waited. Every
+      // other word is the group heading for the same kind.
       const undelivered = undeliveredLine(row, now);
       if (undelivered) return { reason: undelivered };
-      if (row.user_rest === "needs_input") return { reason: "Filed by you", reasonTitle: "Filed under Needs You until the next wake" };
-      return { reason: sessionNeedWord(row) };
+      const kind = needsYouKind(row, { asksOk: !!live.asksOk, asking: !!live.asking, undelivered: !!undelivered });
+      const reason = NEEDS_YOU_KIND_LABEL[kind];
+      if (live.asksOk) return { reason, reasonTitle: "Your assistant is waiting for your OK. Open it to answer." };
+      if (row.user_rest === "needs_input") return { reason, reasonTitle: "Filed under Needs You until the next wake" };
+      if (kind === "replied") return { reason, reasonTitle: "The turn ended and nothing was asked. File it under Done. The agent keeps going." };
+      return { reason };
     }
     case "working":
     case "shipping":

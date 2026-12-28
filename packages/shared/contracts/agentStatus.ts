@@ -1,3 +1,5 @@
+import { SUBAGENT_TOOL_CALL_CAP_MS } from "./subagentProducing";
+
 // Single source of truth for the daemon-reported agent status of a managed
 // session. Defined ONCE here and consumed by all three runtimes:
 //   - the Convex backend (managedSessions.ts agentStatusValidator, schema.ts) —
@@ -207,12 +209,17 @@ export function isQuietSettled(
     has_pending?: boolean | null;
     message_count?: number;
     updated_at?: number;
+    agent_type?: string | null;
+    last_heartbeat?: number | null;
   },
   now: number,
 ): boolean {
   if (s.agent_status && ACTIVE_AGENT_STATUSES.has(s.agent_status)) return false;
   if (s.is_idle === true) return false; // already settled the normal way
   if (s.has_pending) return false; // server-queued work in flight
+  // The inbox holds a statusless grok on its own heartbeat for the same cap
+  // (sessionQuietHold). This mirror has to, or the fleet board says Needs You.
+  if (!s.agent_status && s.agent_type === "grok" && s.last_heartbeat != null && now - s.last_heartbeat < HEARTBEAT_ALIVE_MS && s.updated_at != null && now - s.updated_at < SUBAGENT_TOOL_CALL_CAP_MS) return false;
   return (s.message_count ?? 0) > 0 && now - (s.updated_at || 0) >= AGENT_IDLE_GRACE_MS;
 }
 
@@ -239,6 +246,8 @@ export function isLivenessStale(
     message_count?: number;
     updated_at?: number;
     inbox_killed_at?: number | null;
+    agent_type?: string | null;
+    last_heartbeat?: number | null;
   },
   now: number,
 ): boolean {

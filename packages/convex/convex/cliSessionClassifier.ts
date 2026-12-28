@@ -2,7 +2,7 @@ import { wakeFieldsOf, wakeCost } from "./wakeCost";
 import { childProducingNow, deriveSessionActivity, classifyWorkState, trustedAgentStatus, userRestOf, isSettleVerdictCurrent, HEARTBEAT_ALIVE_MS, type WorkState } from "./inboxFilters";
 import { agentAnswersRow, agentOwnerOfRow, openTasksVouchForWaiting, ownerToldThisEpisode } from "@codecast/shared/contracts";
 import { inboxOwnersOf } from "./lib/inboxOwners";
-import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { pinPredatesUserMessage, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { armedTriggerHomeLoader, isArmedTriggerHome, isArmedLoopHome } from "./dormancy";
 
@@ -76,6 +76,9 @@ export function cliSessionClassifier(ctx: any, now: number) {
     );
     const daemonAlive = agentStatus === "stopped" ? false : isLive;
     const hasPending = !!(conv as any).has_pending_messages;
+    // Its lead was handed this settle (placeProjectableRow's ownerHanded): the
+    // owners are read only for a row whose settle reached its lead.
+    const ownerHanded = ownerToldThisEpisode(conv) && agentAnswersRow({ ...conv, ...((await inboxOwnersOf(ctx, conv)) ?? {}) });
     const activity = deriveSessionActivity({
       agentStatus,
       agentStatusUpdatedAt: managed?.agent_status_updated_at,
@@ -84,11 +87,14 @@ export function cliSessionClassifier(ctx: any, now: number) {
       hasPending,
       status: conv.status,
       updatedAt: conv.updated_at,
-      daemonAlive,
+      daemonAlive, ownHeartbeatAlive: heartbeatFresh,
       activity: conv.activity,
       agentType: conv.agent_type,
       runsInParent: runsInParentProcess(conv),
       now,
+      declaredStatus: conv.thread_state_status, threadStateAt: conv.thread_state_at, lastTurnAt: conv.last_turn_at,
+      pinPredatesUserMessage: pinPredatesUserMessage(conv), settleVerdict: conv.settle_verdict, settleVerdictAt: conv.settle_verdict_at,
+      ownerHanded,
     });
     let awaitingInput = false;
     if (((!activity.isIdle && isLive) || agentStatus === "hibernated") && (conv.message_count || 0) > 0) {
@@ -104,9 +110,6 @@ export function cliSessionClassifier(ctx: any, now: number) {
     // A settled parent whose subagent child is still producing is working on
     // its behalf, as in the inbox (producing_until) and the needs-input push.
     const childProducing = activity.isIdle && !awaitingInput && (await childProducingNow(ctx, conv, now));
-    // Its lead was handed this settle (placeProjectableRow's ownerHanded): the
-    // owners are read only for a row whose settle reached its lead.
-    const ownerHanded = ownerToldThisEpisode(conv) && agentAnswersRow({ ...conv, ...((await inboxOwnersOf(ctx, conv)) ?? {}) });
     const ws = classifyWorkState({
       agentStatus,
       isIdle: activity.isIdle,

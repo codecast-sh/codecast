@@ -62,6 +62,8 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
     u + AGENT_IDLE_GRACE_MS,
     // An open tool call no longer counting as work on a row with no status (isSessionIdle).
     toolAt != null ? toolAt + SUBAGENT_TOOL_CALL_CAP_MS : null,
+    // A grok quiet hold ends (sessionQuietHold): updated_at plus the same cap.
+    u + SUBAGENT_TOOL_CALL_CAP_MS,
     u + HEARTBEAT_ALIVE_MS,
     u + STATUS_TRUST_TTL_MS,
     row.agent_status_updated_at != null ? row.agent_status_updated_at + AGENT_IDLE_GRACE_MS : null,

@@ -124,6 +124,7 @@ import {
   type QueueRow,
 } from "@codecast/shared/contracts/inboxPlacement";
 import { agentStatusAt, liveFactsOf } from "../lib/liveness";
+import { needsYouGroupsByKind, needsYouLiveOf, orderNeedsYouRows } from "../lib/needsYouKind";
 import { closeSetsAside } from "@codecast/shared/contracts/closeKind";
 import { closeFactsOf, holdFactsOfRow, nestedInFlightOf } from "../lib/sessionClose";
 // The shared inbox projection (docs/architecture/sync-convergence.md): the
@@ -5337,6 +5338,8 @@ export function visualOrderSessions(
     messagesOf?: (id: string) => readonly any[] | undefined;
     dormantSplit?: DormantSplitNav | null; // The rail's split of Dormant: those rows walk where they draw.
     decisionOrder?: readonly string[] | null; // The Decisions section's drawn order (orderDrawnQuestions).
+    now?: number; // The rail's clock, so a Needs You kind matches the group it draws under.
+    sessionDecisions?: Parameters<typeof needsYouLiveOf>[2];
   } = {},
 ): InboxSession[] {
   const collapsed = opts.collapsedSections;
@@ -5366,11 +5369,14 @@ export function visualOrderSessions(
     [needs.asks, "needs_input"], [needs.stopped, "hosted_stopped"], [f.done, "done"],
     [working, "working"], [shipping, "shipping"], [sleeping, "dormant"],
   ];
+  const needsLive = (row: InboxSession) => needsYouLiveOf(row, opts.now ?? 0, opts.sessionDecisions);
+  const groupNeedsYou = needsYouGroupsByKind(arrange?.sort);
   const result: InboxSession[] = [];
   for (const [all, key] of sections) {
     const rows = collapsed?.[key] ? peekRows(all, opts.peekId, placed.subsByParent) : all;
     const asDrawn = key === "pinned" || (key === "questions" && drawnQuestions);
-    result.push(...(arrange && !asDrawn ? arrangeRows(rows, arrange, { placeOf }) : rows));
+    const ordered = arrange && !asDrawn ? arrangeRows(rows, arrange, { placeOf }) : rows;
+    result.push(...(key === "needs_input" && groupNeedsYou ? orderNeedsYouRows(ordered, needsLive) : ordered));
   }
   if (!opts.walk) return result;
   const walked = result.filter(walkFilterOf(placed, opts.walk));
@@ -6339,6 +6345,8 @@ function visualOrderOf(state: {
     messagesOf: (id) => state.messages?.[id],
     dormantSplit: mode === "grouped" || mode === "priorities" ? state.dormantSplitNav : null, // the lenses regroup Dormant whole
     decisionOrder: mode === "grouped" || mode === "priorities" ? state.decisionNavOrder : null,
+    now: coarseNowOf(INBOX_CLOCK_MS),
+    sessionDecisions: state.sessionDecisions,
   });
   if (mode === "bucket") {
     const { labelGroups, projectGroups } = groupSessionsForLabelView(base, state.buckets, bucketByConv);

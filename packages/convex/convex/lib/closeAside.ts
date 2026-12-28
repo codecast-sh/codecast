@@ -3,7 +3,9 @@
 // server's own read of the row, so a close the client guessed wrong never cuts
 // a turn off or drops a wake. Both sides only gather facts and ask the shared
 // closeInFlightReason. Pure reads, no writes; stopReaders alone schedules.
-import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, rowHeartbeatAliveAt, type InFlightFacts } from "@codecast/shared/contracts";
+import { closeInFlightReason, deriveLiveAt, HEARTBEAT_ALIVE_MS, isLoopFresh, openTasksHoldingClose, openTasksVouchForWaiting, ownerHandedOf, ownerToldThisEpisode, rowHeartbeatAliveAt, underOwnersModel, type InFlightFacts } from "@codecast/shared/contracts";
+import { pinPredatesUserMessage } from "@codecast/shared/contracts/inboxPlacement";
+import { inboxOwnersOf } from "./inboxOwners";
 import { cascadeTakesDownRow, goesDownWithLead, NESTED_GROUP_SCAN, parkDeclaredByRow, type HoldFacts } from "@codecast/shared/contracts/closeCascade";
 import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
@@ -199,6 +201,9 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
   const managed = preloaded !== undefined ? preloaded : conv.message_count ? await managedOf(ctx, conv) : null;
   // No process behind it: nothing to cut off mid-turn.
   if (managed) {
+    const holdOwner = conv.agent_type === "grok" && !managed.agent_status;
+    const told = holdOwner && ownerToldThisEpisode(conv);
+    const owners = told && !underOwnersModel(conv) ? await inboxOwnersOf(ctx, conv) : null;
     const live = deriveLiveAt({
       status: conv.status,
       agent_type: conv.agent_type,
@@ -213,6 +218,9 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
       activity: conv.activity ?? null,
       open_tasks: managed.open_tasks ?? null,
       open_tasks_at: managed.open_tasks_at ?? null,
+      thread_state_status: conv.thread_state_status ?? null, thread_state_at: conv.thread_state_at ?? null, last_turn_at: conv.last_turn_at ?? null,
+      pin_predates_user_message: pinPredatesUserMessage(conv), settle_verdict: conv.settle_verdict ?? null, settle_verdict_at: conv.settle_verdict_at ?? null,
+      owner_handed: holdOwner ? ownerHandedOf({ ...conv, ...(owners ?? {}), owner_told: told }) : false,
     }, now);
     turnLive = !live.is_idle;
     openBackgroundWork = openTasksVouchForWaiting(managed.open_tasks_at, openTasksHoldingClose(managed.open_tasks, conv).length, rowHeartbeatAliveAt(managed, now));

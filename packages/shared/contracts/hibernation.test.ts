@@ -37,7 +37,7 @@ describe("intentional hibernation", () => {
   });
 
   test("liveness derives park without phantom heartbeat, but keeps open questions", () => {
-    const facts = { agent_status: "hibernated", updated_at: 1, message_count: 5, last_heartbeat: 1, last_role_is_user: true, auq_open: true };
+    const facts = { agent_status: "hibernated", updated_at: 1, message_count: 5, last_heartbeat: 1, last_role_is_user: true, auq_open: true, thread_state_status: null, thread_state_at: null, last_turn_at: null, pin_predates_user_message: null, settle_verdict: null, settle_verdict_at: null };
     const live = deriveLiveAt(facts, STATUS_TRUST_TTL_MS * 24);
     expect(live).toMatchObject({ agent_status: "hibernated", is_idle: true, is_unresponsive: false, awaiting_input: true, daemon_alive: false });
     expect(isHibernated({ agent_status: "working", hibernated_at: 10 } as any)).toBe(false);

@@ -60,6 +60,7 @@ import {
   HISTORY_IMPORT_INBOX_MS,
   BLOCKED_BANNER_KINDS,
   deriveLiveAt,
+
   isClosedSession,
   trustedStatusAt,
   childAskingAt,
@@ -72,6 +73,7 @@ import {
   underOwnersModel,
   isInboxMember,
   ownerToldThisEpisode,
+  ownerHandedOf,
   escalatedToViewer,
   escalatedAsks,
   type OwnersModelRow,
@@ -95,7 +97,7 @@ import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand } from "./daemonCommandUtils";
 import { normalizePaneUrl } from "@codecast/shared/contracts/browserPaneOffer";
 import { AGENT_MODEL_CONFIG, AGENT_CLIENTS, modelAgentKey, fromConvexAgentType, localAgentTypeOf, toConvexAgentType, normalizeThreadState, parseThreadStateStatus, clearedThreadStateFields, THREAD_STATE_RESULT_MAX_CHARS, formatAgentSwitchNotice, findModelOption, splitJoinedModelEffort, canSessionBecomeAgent, agentForksFromAnyMessage, agentForksNatively, isHostedAgentType, computeConversationTaskStats, isTodoStatTool } from "@codecast/shared/contracts";
-import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, isRunLog, isSessionIdle, deriveSessionActivity, lastRoleIsUserOf, classifyWorkState, normalizeWorkStateFilter, trustedAgentStatus, subagentIsProducing, openToolCallAt, userRestOf, userRestStampOf, isSettleVerdictCurrent, ACTIVE_AGENT_STATUSES, SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, type WorkState } from "./inboxFilters";
+import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, isRunLog, isSessionIdle, deriveSessionActivity, lastRoleIsUserOf, classifyWorkState, normalizeWorkStateFilter, trustedAgentStatus, subagentIsProducing, openToolCallAt, userRestOf, userRestStampOf, isSettleVerdictCurrent, ACTIVE_AGENT_STATUSES, SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS, type WorkState } from "./inboxFilters";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
@@ -8687,6 +8689,7 @@ async function enrichInboxSessionRow(
   // from the agent's status-change time, not conv.updated_at, so a syncing
   // message backlog can't hold a finished agent in "working". See
   // deriveSessionActivity / isSessionIdle.
+  const toldOwners = await toldOwnerFields(ctx, conv, maps.agentStatusMap.get(conv._id.toString()));
   const activity = deriveSessionActivity({
     agentStatus,
     agentStatusUpdatedAt: maps.agentStatusUpdatedAtMap.get(conv._id.toString()),
@@ -8695,11 +8698,14 @@ async function enrichInboxSessionRow(
     hasPending,
     status: conv.status,
     updatedAt: conv.updated_at,
-    daemonAlive,
+    daemonAlive, ownHeartbeatAlive: maps.liveConvIds.has(conv._id.toString()),
     activity: conv.activity,
     agentType: conv.agent_type,
     runsInParent: runsInParentProcess(conv),
     now,
+    declaredStatus: conv.thread_state_status, threadStateAt: conv.thread_state_at, lastTurnAt: conv.last_turn_at,
+    pinPredatesUserMessage: pinPredatesUserMessage(conv), settleVerdict: conv.settle_verdict, settleVerdictAt: conv.settle_verdict_at,
+    ownerHanded: ownerHandedOf({ ...conv, ...(toldOwners ?? {}), owner_told: ownerToldThisEpisode(conv) }),
   });
   let isIdle = activity.isIdle;
   const isUnresponsive = activity.isUnresponsive;
@@ -10698,6 +10704,13 @@ function placementStatusOf(conv: any, lv: Partial<Pick<LivenessFields, (typeof P
   }, now) ?? null;
 }
 
+/** Owners for a statusless grok whose lead was told. The quiet hold is the only reader. Any other agent, or a grok that already has a status on the doc or its managed row, skips the read. A doc that already says owners_model skips it too. */
+async function toldOwnerFields(ctx: any, conv: any, mappedStatus?: string | null): Promise<Record<string, unknown> | null> {
+  if (conv.agent_type !== "grok" || conv.agent_status || mappedStatus) return null;
+  if (!ownerToldThisEpisode(conv) || underOwnersModel(conv)) return null;
+  return await inboxOwnersOf(ctx, conv);
+}
+
 export function placeConversationRow(
   conv: any,
   lv: Partial<Pick<LivenessFields, (typeof PLACEMENT_LIVENESS_FIELDS)[number]>>,
@@ -10749,6 +10762,8 @@ type LivenessRowReads = {
   // epoch is idle at every later instant (isIdle is monotone in time), so the
   // gate never re-opens and the answer stays valid for the flip.
   auqOpen: boolean;
+  /** Owners of a told row the doc does not already carry. Absent on a row whose lead was not told. */
+  ownerFields?: Record<string, unknown> | null;
 };
 
 // The instant after which the daemon behind this row no longer counts as
@@ -10830,6 +10845,9 @@ export function deriveLivenessAt(
     open_tasks: openTasks?.tasks ?? null,
     open_tasks_at: openTasks?.at ?? null,
     activity: conv.activity ?? null,
+    thread_state_status: conv.thread_state_status ?? null, thread_state_at: conv.thread_state_at ?? null, last_turn_at: conv.last_turn_at ?? null,
+    pin_predates_user_message: pinPredatesUserMessage(conv), settle_verdict: conv.settle_verdict ?? null, settle_verdict_at: conv.settle_verdict_at ?? null,
+    owner_handed: ownerHandedOf({ ...conv, ...(reads.ownerFields ?? {}), owner_told: ownerToldThisEpisode(conv) }),
   };
   const live = deriveLiveAt(facts, now);
   return {
@@ -10882,6 +10900,7 @@ function placeLivenessRowAt(
   askingFor: (lv: LivenessFields, t: number) => boolean,
   t: number,
 ): { lv: LivenessFields; asking: boolean; placement: InboxPlacement } {
+  // Owner fields end the grok hold inside deriveLivenessAt (is_idle). They stay off the placement doc: a told lead is how a session asks, and laying the owners on the doc filed that ask as done.
   const lv = deriveLivenessAt(conv, maps, reads, producingUntil, t);
   const asking = askingFor(lv, t);
   return { lv, asking, placement: placeConversationRow(conv, lv, asking, reads.lastUserMessage, t) };
@@ -10972,7 +10991,7 @@ export async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSess
       if (facts.userText !== null) lastUserMessage = facts.userText;
     }
   }
-  const reads: LivenessRowReads = { lastMsgRole, lastUserMessage, auqOpen: false };
+  const reads: LivenessRowReads = { lastMsgRole, lastUserMessage, auqOpen: false, ownerFields: await toldOwnerFields(ctx, conv, maps.agentStatusMap.get(conv._id.toString())) };
   const base = deriveLivenessAt(conv, maps, reads, null, now);
   if ((!base.is_idle || base.agent_status === "hibernated") && conv.message_count > 0) {
     if (facts === undefined) facts = await newestMessageFacts(ctx, conv);
@@ -11165,6 +11184,13 @@ export async function computeSessionsLiveness(
   // (child id, message_count) cache, so a warm and a cold execution over the
   // same data emit the same row.
   const shownIds = new Set(shownConvs.map((c) => c._id.toString()));
+  const childOwnerOf = new Map<string, Record<string, unknown>>();
+  await Promise.all([...[...childrenByParent].filter(([pid]) => shownIds.has(pid)).flatMap(([, cs]) => cs), ...scan.recentSubagents].map(async (c) => {
+    const id = c._id.toString();
+    if (c.agent_type !== "grok" || maps.agentStatusMap.get(id) || (c.message_count ?? 0) === 0 || childOwnerOf.has(id)) return;
+    const fields = await toldOwnerFields(ctx, c, maps.agentStatusMap.get(id));
+    if (fields) childOwnerOf.set(id, fields);
+  }));
   for (const [pid, children] of childrenByParent) {
     if (!shownIds.has(pid)) continue;
     for (const c of children) {
@@ -11181,6 +11207,7 @@ export async function computeSessionsLiveness(
         lastMsgRole: c.last_message_role,
         lastUserMessage: c.last_message_preview || null,
         auqOpen,
+        ownerFields: childOwnerOf.get(cid) ?? null,
       };
       liveness[cid] = deriveLivenessAt(c, maps, childReads, null, now);
     }
@@ -11202,6 +11229,7 @@ export async function computeSessionsLiveness(
       lastMsgRole: c.last_message_role,
       lastUserMessage: c.last_message_preview || null,
       auqOpen: probedAuqOpen.get(cid) ?? childAuqProbeCache.get(`${cid}:${c.message_count ?? 0}`) ?? false,
+      ownerFields: childOwnerOf.get(cid) ?? null,
     };
     liveness[cid] = deriveLivenessAt(c, maps, childReads, null, now);
   }

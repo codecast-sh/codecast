@@ -82,6 +82,7 @@ import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { useMachineWaits } from "../hooks/useMachineWaits";
 import { useAppOffline } from "../hooks/useAppOffline";
 import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
+import { NEEDS_YOU_KIND_LABEL, needsYouGroupsByKind, needsYouKind, needsYouLiveOf, orderNeedsYouRows, type NeedsYouKind } from "../lib/needsYouKind";
 import type { Device } from "../lib/deviceRow";
 import { rosterDeviceOf } from "./DeviceBadge";
 export { BlockedSessionsBanner } from "./BlockedSessionsBanner";
@@ -1333,7 +1334,17 @@ function SessionListPanelImpl({
   // Sessions stuck on the same machine's setup (the Chrome extension, the Mac
   // grants) are one thing to do: one card each, its sessions inside it.
   const allNeedsInput = useMemo(() => arranged(filteredNeedsInput), [arranged, filteredNeedsInput]);
-  const { groups: sharedBlockers, rest: statusNeedsInput } = useMemo(() => groupSharedBlockers(allNeedsInput), [allNeedsInput]);
+  const needsYouDecisions = s.sessionDecisions;
+  const { groups: sharedBlockers, rest: statusNeedsInput, needsYouKindOf, needsYouKindCount, needsYouMixed } = useMemo(() => {
+    const split = groupSharedBlockers(allNeedsInput);
+    const liveOf = (row: (typeof split.rest)[number]) => needsYouLiveOf(row, coarseNow, needsYouDecisions);
+    const groupByKind = needsYouGroupsByKind(arrangeSort);
+    const rest = groupByKind ? orderNeedsYouRows(split.rest, liveOf) : split.rest;
+    const needsYouKindOf = new Map(split.rest.map((row) => [row._id, needsYouKind(row, liveOf(row))]));
+    const needsYouKindCount: Partial<Record<NeedsYouKind, number>> = {};
+    for (const kind of needsYouKindOf.values()) needsYouKindCount[kind] = (needsYouKindCount[kind] ?? 0) + 1;
+    return { groups: split.groups, rest, needsYouKindOf, needsYouKindCount, needsYouMixed: groupByKind && Object.keys(needsYouKindCount).length > 1 };
+  }, [allNeedsInput, arrangeSort, coarseNow, needsYouDecisions]);
   const statusStopped = useMemo(() => arranged(filteredStopped), [arranged, filteredStopped]);
   const statusDone = useMemo(() => arranged(filteredDone), [arranged, filteredDone]);
   const statusDormant = useMemo(() => arranged(filteredDormant), [arranged, filteredDormant]);
@@ -2362,7 +2373,14 @@ function SessionListPanelImpl({
           // there too; with the role's card absent it stays a full card.
           const flatNestParentOf = flat ? inboxNestParentOf(items, nestWorkers) : null;
           return (<>
-          {visibleItems.map((session) => {
+          {visibleItems.map((session, index) => {
+            const youKind = key === "needs_input" ? needsYouKindOf.get(session._id) : undefined;
+            const youHead = youKind && needsYouMixed && !collapsed && (index === 0 || needsYouKindOf.get(visibleItems[index - 1]!._id) !== youKind) ? (
+              <div data-needs-you-kind={youKind} className="flex items-baseline gap-2 px-3 pb-0.5 pt-2.5 text-meta text-sol-text-dim">
+                <span>{t(NEEDS_YOU_KIND_LABEL[youKind])}</span>
+                <span className="tabular-nums">{needsYouKindCount[youKind]}</span>
+              </div>
+            ) : null;
             // In flat view, subagents already appear as their own top-level
             // rows (they're in sortedSessions), so suppress the nested rendering
             // to avoid showing them twice.
@@ -2424,6 +2442,7 @@ function SessionListPanelImpl({
                   }
                 }}
               >
+                {youHead}
                 {reorderHere && (
                   <div className={`absolute left-0 right-0 h-0.5 bg-sol-cyan z-10 pointer-events-none ${reorderOver!.pos === "before" ? "top-0" : "bottom-0"}`} />
                 )}
