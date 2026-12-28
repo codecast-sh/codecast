@@ -357,7 +357,7 @@ export const adminsOnlyPreview = query({
     const loses = [];
     for (const id of await usersWithUse(ctx, { workspace })) {
       const user = keeps.has(id) ? null : await ctx.db.get(id as Id<"users">);
-      if (user && !user.is_bot) loses.push(namer.name(user));
+      if (user && !user.is_bot) loses.push(await namer.name(user));
     }
     return { open: open.length, restricted: rows.length - open.length, loses };
   },

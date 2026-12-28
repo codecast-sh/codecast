@@ -24,7 +24,15 @@ async function setup() {
   });
   return s;
 }
-const settle = (s: any) => s.t.finishAllScheduledFunctions(() => {});
+/** Runs what is scheduled for now, each next page included: a job due now starts on a real timer, so a wait for running ones alone returns before it. */
+const settle = async (s: any) => {
+  const due = () => s.t.run(async (ctx: any) =>
+    (await ctx.db.system.query("_scheduled_functions").collect()).some((j: any) => ["pending", "inProgress"].includes(j.state.kind) && j.scheduledTime <= Date.now()));
+  while (await due()) {
+    await new Promise((r) => setTimeout(r, 1));
+    await s.t.finishInProgressScheduledFunctions();
+  }
+};
 const add = (s: any, by: string, name: string, extra: Record<string, unknown> = {}) =>
   s.as(by).action(api.secrets.create, { name, kind: "key", payload: { value: VALUE }, team_id: s.acme, ...extra });
 const show = (s: any, by: string, ref: string) => s.as(by).query(api.secrets.show, { ref });
