@@ -270,6 +270,7 @@ export function completedTaskRunFields(
     // (cloud dispatch, role events) must not read it again.
     requested_run_focus: undefined,
     precheck_message: undefined,
+    parked_run_session_uuid: undefined, // the run ended: nothing is left to resume
   };
   if (!isLateSummary) {
     updates.run_count = task.run_count + 1;

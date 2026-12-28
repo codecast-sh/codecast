@@ -99,6 +99,8 @@ export const daemonHeartbeatArgs = {
   can_self_update: v.optional(v.boolean()),
   distribution: v.optional(distributionValidator),
   update_status: v.optional(updateStatusValidator),
+  // The daemon keeps a session on its trigger's pin (schema devices.run_pins).
+  run_pins: v.optional(v.boolean()),
   // Live model inventory for dynamic clients (opencode/pi) — the daemon sends
   // it only when its hash changes.
   model_inventory: v.optional(modelInventoryValidator),

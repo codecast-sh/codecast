@@ -30,7 +30,7 @@ async function formFor(viewer: string) {
     </ConvexProvider>,
   ));
   const q = (sel: string) => host.querySelector(sel) as HTMLInputElement | null;
-  const agentButtons = [...host.querySelectorAll("button")].filter((b) => ["claude", "codex"].includes(b.textContent?.trim() ?? ""));
+  const agentButtons = [...host.querySelectorAll("button")].filter((b) => ["claude", "codex", "grok"].includes(b.textContent?.trim() ?? ""));
   return {
     prompt: q("textarea"),
     title: q('input[placeholder^="Optional: named"]'),
@@ -45,13 +45,16 @@ test("a teammate's form locks what the trigger runs and leaves its title open", 
   const f = await formFor("users_mate");
   expect(f.prompt!.disabled).toBe(true);
   expect(f.project!.disabled).toBe(true);
-  expect(f.readOnly!.disabled).toBe(true);
-  expect(f.agentButtons.length).toBe(2);
+  // grok cannot be fenced read-only, so the box is not offered at all.
+  expect(f.readOnly).toBeNull();
+  // A stored client the toggle does not list (grok) is offered beside claude and codex, and pressed.
+  expect(f.agentButtons.length).toBe(3);
   // The shared toggle marks a locked option aria-disabled and ignores its press.
   for (const b of f.agentButtons) expect(b.getAttribute("aria-disabled")).toBe("true");
   const codex = f.agentButtons.find((b) => b.textContent?.trim() === "codex")!;
   await act(async () => (codex as HTMLButtonElement).click());
-  expect(f.agentButtons.find((b) => b.textContent?.trim() === "claude")!.getAttribute("aria-pressed")).toBe("true");
+  expect(f.agentButtons.find((b) => b.textContent?.trim() === "grok")!.getAttribute("aria-pressed")).toBe("true");
+  expect(codex.getAttribute("aria-pressed")).not.toBe("true");
   expect(f.prompt!.getAttribute("title")).toBe("Only its owner can change this");
   expect(f.title!.disabled).toBe(false);
   await f.unmount();
@@ -61,7 +64,7 @@ test("the owner's form is unlocked", async () => {
   const f = await formFor("users_samvit");
   expect(f.prompt!.disabled).toBe(false);
   expect(f.project!.disabled).toBe(false);
-  expect(f.readOnly!.disabled).toBe(false);
+  expect(f.readOnly).toBeNull();
   for (const b of f.agentButtons) expect(b.getAttribute("aria-disabled")).toBeNull();
   await f.unmount();
 });

@@ -1,8 +1,9 @@
 import { describe, it, expect, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { TRIGGER_STARVE_MS, buildRunLaunch, startableDue, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
+import { TRIGGER_STARVE_MS, startableDue, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
 import { buildRunScript } from "./triggerRunFiles.js";
+import { buildRunLaunch } from "./triggerRunLaunch.js";
 import { deviceId } from "./remote/device.js";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
 

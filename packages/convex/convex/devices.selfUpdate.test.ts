@@ -7,7 +7,7 @@ import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
 import { daemonHeartbeat } from "./users";
 import { performRequestDeviceUpdate, requestDeviceUpdate } from "./devices";
-import { selfUpdateBeatPatch, updateRequestFor } from "./lib/deviceUpdate";
+import { selfUpdateBeatPatch, updateRequestFor, updateStatusArg } from "./lib/deviceUpdate";
 
 const USER = "users_1" as any;
 const TOKEN = "laptop-token";
@@ -205,5 +205,29 @@ describe("selfUpdateBeatPatch", () => {
   test("no request: nothing to hand to the daemon", () => {
     expect(updateRequestFor({})).toBeUndefined();
     expect(updateRequestFor({ update_requested_at: 5, update_state: "installing" })).toBeUndefined();
+  });
+});
+
+describe("what a beat says of trigger pins (devices.run_pins)", () => {
+  test("is kept through the beats that do not carry it, and dropped by an older release that never sends it", async () => {
+    const db = await fixture();
+    await beat(db);
+    expect(row(db).run_pins).toBeUndefined();
+    await beat(db, { version: "1.2.0", run_pins: true });
+    expect(row(db).run_pins).toBe(true);
+    // The command poll beats too, without the field: on the same release, and first after an update.
+    await beat(db, { version: "1.2.0" });
+    await beat(db, { version: "1.3.0" });
+    expect(row(db).run_pins).toBe(true);
+    // Moved back to a release from before it.
+    await beat(db, { version: "1.1.0" });
+    expect(row(db).run_pins).toBeUndefined();
+  });
+
+  test("a run's status of an unknown shape is dropped, and a known one is cut to what the row takes", () => {
+    expect(updateStatusArg(undefined)).toBeUndefined();
+    expect(updateStatusArg({ state: "paused" })).toBeUndefined();
+    expect(updateStatusArg({ state: "failed", error: "x".repeat(600), at: "now" })).toEqual({ state: "failed", error: "x".repeat(500), at: undefined });
+    expect(updateStatusArg({ state: "installing", at: 5 })).toEqual({ state: "installing", error: undefined, at: 5 });
   });
 });

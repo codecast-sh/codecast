@@ -1,0 +1,167 @@
+import { describe, expect, it } from "bun:test";
+import { LOCAL_AGENT_CLIENTS } from "./agentClients";
+import {
+  TRIGGER_CLIENT_SUPPORT,
+  triggerAgentLabel,
+  triggerAgentNotes,
+  triggerPinLabel,
+  triggerAgentRefusal,
+  triggerRefusalOf,
+  triggerClientOf,
+  triggerNeedsNewDaemon,
+} from "./triggerAgent";
+
+describe("trigger client support", () => {
+  it("has a row for every local client and none for anything else", () => {
+    expect(Object.keys(TRIGGER_CLIENT_SUPPORT).sort()).toEqual(Object.keys(LOCAL_AGENT_CLIENTS).sort());
+  });
+
+  it("reads an unset agent as claude and the stored spellings as claude", () => {
+    expect(triggerClientOf(undefined)).toBe("claude");
+    expect(triggerClientOf("")).toBe("claude");
+    expect(triggerClientOf("claude_code")).toBe("claude");
+    expect(triggerClientOf("cowork")).toBe("claude");
+    expect(triggerClientOf("opencode")).toBe("opencode");
+    expect(triggerClientOf("codecast")).toBeNull();
+    expect(triggerClientOf("toString")).toBeNull();
+  });
+});
+
+describe("triggerAgentRefusal", () => {
+  it("lets every client run unpinned in apply mode", () => {
+    for (const agent of Object.keys(TRIGGER_CLIENT_SUPPORT)) expect(triggerAgentRefusal({ agent_type: agent, mode: "apply" })).toBeNull();
+  });
+
+  it("names the clients when the agent is unknown", () => {
+    expect(triggerAgentRefusal({ agent_type: "nope" })).toContain("opencode");
+  });
+
+  it("refuses an account or a profile on an agent that cannot take one", () => {
+    expect(triggerAgentRefusal({ agent_type: "codex", cc_account: "work" })).toContain("codex runs take no Claude account");
+    expect(triggerAgentRefusal({ agent_type: "opencode", claude_profile: "claude-go" })).toContain("take no Claude provider profile");
+    expect(triggerAgentRefusal({ agent_type: "claude", cc_account: "work" })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "claude", claude_profile: "claude-go" })).toBeNull();
+  });
+
+  it("refuses an account and a profile together, and a name that is neither", () => {
+    expect(triggerAgentRefusal({ agent_type: "claude", cc_account: "work", claude_profile: "claude-go" })).toContain("one of --account and --profile");
+    expect(triggerAgentRefusal({ agent_type: "claude", cc_account: "a b" })).toContain("not an account name");
+    expect(triggerAgentRefusal({ agent_type: "claude", claude_profile: "Claude Go" })).toContain("not a profile id");
+  });
+
+  it("refuses a read-only run on a client with no fence, but lets a codex trigger that exists keep running", () => {
+    expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose" })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose" })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: "codex", mode: "propose", existing: true })).toBeNull();
+    // The exception is the row's own: the agent a definition picks, or none stored, never takes it.
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: null, mode: "propose", existing: true })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "cursor", storedAgent: "cursor", mode: "propose", existing: true })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "claude", mode: "propose" })).toBeNull();
+  });
+});
+
+describe("triggerAgentNotes", () => {
+  it("says what a client without a session id up front gives up", () => {
+    expect(triggerAgentNotes({ agent_type: "gemini" }).join(" ")).toContain("starts over at its next firing");
+    expect(triggerAgentNotes({ agent_type: "claude" })).toEqual([]);
+  });
+
+  it("says what a definition loses on a client", () => {
+    const notes = triggerAgentNotes({ agent_type: "cursor", agent_definition: "reviewer" }).join(" ");
+    expect(notes).toContain("prompt");
+    expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reviewer" }).join(" ")).not.toContain("system prompt flag");
+  });
+});
+
+describe("a definition's limits", () => {
+  it("count as the run's own: a read-only definition needs a fence, a tool list needs a client that holds it", () => {
+    expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "auditor", mode: "propose" } })).toContain('the definition "auditor" is read-only');
+    // A Codex row stored before the check as read-only keeps running (its launch says it is not fenced). A new add or an
+    // update to codex does not get that, and neither does a read-only definition put over the row since.
+    const stored = { agent_type: "codex", storedAgent: "codex", mode: "propose", existing: true };
+    expect(triggerAgentRefusal(stored)).toBeNull();
+    expect(triggerAgentRefusal({ ...stored, definition: { name: "a", mode: "propose" } })).toContain('the definition "a" is read-only');
+    // A tool list, or a definition that is read-only on a trigger that was not, is no part of what ran before.
+    expect(triggerAgentRefusal({ ...stored, definition: { name: "a", tools: ["Read"] } })).toContain("no tool allowlist");
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "apply", existing: true, definition: { name: "a", mode: "propose" } })).toContain("is read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "a", mode: "propose" } })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "cursor", existing: true, definition: { name: "a", mode: "propose" } })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "claude", definition: { name: "a", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "cursor", definition: { tools: ["Read"] } })).toContain("no tool allowlist");
+    expect(triggerAgentRefusal({ agent_type: "pi", definition: { tools: ["read"] } })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "pi", definition: { disallowed_tools: ["bash"] } })).toContain("no tool denylist");
+  });
+
+  it("note what is only a preference", () => {
+    expect(triggerAgentNotes({ agent_type: "gemini", agent_definition: "d", definition: { subagents: [{}] } }).join(" ")).toContain("helpers");
+    expect(triggerAgentNotes({ agent_type: "claude", agent_definition: "d", definition: { subagents: [{}] } }).join(" ")).not.toContain("helpers");
+  });
+});
+
+describe("triggerAgentLabel", () => {
+  it("names the client, the model and the pin", () => {
+    expect(triggerAgentLabel({})).toBe("claude/default");
+    expect(triggerAgentLabel({ agent_type: "opencode", model: "anthropic/claude-sonnet-4" })).toBe("opencode/anthropic/claude-sonnet-4");
+    expect(triggerAgentLabel({ agent_type: "claude", cc_account: "work" })).toBe("claude/default (account work)");
+    expect(triggerAgentLabel({ agent_type: "claude", claude_profile: "claude-go" })).toBe("claude/default (profile claude-go)");
+    expect(triggerAgentLabel({ agent_definition: "scout" })).toBe("as scout/default");
+    expect(triggerAgentLabel({ agent_type: "codecast" })).toBe("codecast");
+    expect(triggerPinLabel({})).toBeUndefined();
+  });
+});
+
+describe("triggerNeedsNewDaemon", () => {
+  it("is false for what every daemon launches and true for pins and the newer clients", () => {
+    expect(triggerNeedsNewDaemon({})).toBe(false);
+    expect(triggerNeedsNewDaemon({ agent_type: "codex" })).toBe(false);
+    expect(triggerNeedsNewDaemon({ agent_type: "claude_code" })).toBe(false);
+    expect(triggerNeedsNewDaemon({ agent_type: "opencode" })).toBe(true);
+    expect(triggerNeedsNewDaemon({ cc_account: "work" })).toBe(true);
+    expect(triggerNeedsNewDaemon({ claude_profile: "claude-go" })).toBe(true);
+  });
+});
+
+describe("what a tool allowlist does on each client", () => {
+  it("says the allowlist is enforced only on pi, and that claude only pre-approves", () => {
+    const refusal = triggerAgentRefusal({ agent_type: "cursor", definition: { name: "reader", tools: ["Read"] } })!;
+    expect(refusal).toContain('"reader"');
+    expect(refusal).toContain("only pi enforces an allowlist");
+    expect(refusal).toContain("on claude the allowed tools only pre-approve");
+    expect(refusal).not.toContain("run it as claude");
+    expect(triggerAgentRefusal({ agent_type: "claude", definition: { tools: ["Read"] } })).toBeNull();
+    expect(triggerAgentNotes({ agent_type: "claude", agent_definition: "reader", definition: { tools: ["Read"] } }).join(" ")).toContain("pre-approved, not as a limit");
+    expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reader", definition: { tools: ["Read"] } }).join(" ")).not.toContain("pre-approved");
+  });
+});
+
+describe("triggerRefusalOf", () => {
+  const choices = [
+    { agent_type: "nope" },
+    { agent_type: "claude", cc_account: "work", claude_profile: "claude-go" },
+    { agent_type: "codex", cc_account: "work" },
+    { agent_type: "claude", cc_account: "a b" },
+    { agent_type: "opencode", claude_profile: "claude-go" },
+    { agent_type: "claude", claude_profile: "Claude Go" },
+    { agent_type: "codex", mode: "propose" },
+    { agent_type: "codex", mode: "apply", definition: { name: "scout", mode: "propose" } },
+    { agent_type: "cursor", mode: "apply", definition: { name: "scout", tools: ["Read"] } },
+    { agent_type: "cursor", mode: "apply", definition: { name: "scout", disallowed_tools: ["Bash"] } },
+  ];
+
+  it("says each refusal as a kind, with the command line's sentence unchanged and a plain one that names no flag or command", () => {
+    const kinds = choices.map((c) => triggerRefusalOf(c)!.kind);
+    expect(kinds).toEqual(["unknown_agent", "two_pins", "account_client", "account_name", "profile_client", "profile_name", "read_only_client", "definition_read_only", "tools_client", "denylist_client"]);
+    for (const c of choices) {
+      const r = triggerRefusalOf(c)!;
+      expect(r.cli).toBe(triggerAgentRefusal(c)!);
+      expect(r.plain).not.toMatch(/--|cast |\bsee cast\b/);
+      expect(r.plain.length).toBeGreaterThan(10);
+    }
+    expect(triggerRefusalOf({ agent_type: "codex", cc_account: "work" })!.plain).toBe("codex runs take no Claude account. Remove the account, or run it as claude");
+  });
+
+  it("is null for what runs", () => {
+    expect(triggerRefusalOf({ agent_type: "claude", cc_account: "work", mode: "propose" })).toBeNull();
+  });
+});
