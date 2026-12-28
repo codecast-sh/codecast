@@ -54,7 +54,12 @@ export async function restoreRunTree(cwd: string, context: Record<string, string
     // A change run's stations run no dev server of their own, so its tree takes no port (ct-101923).
     const { readFrozenChange } = await import("./flowChangeFile.js");
     const done = await restoreRunWorktree(cwd, worktree, branch, { noPorts: !!readFrozenChange(context["run_dir"]) });
-    if (done === "restored") console.log(`${c.dim}Made worktree ${worktree} on ${branch}${c.reset}`);
+    if (done === "restored") {
+      console.log(`${c.dim}Made worktree ${worktree} on ${branch}${c.reset}`);
+      const { markRunCopy } = await import("./runOwnCopy.js");
+      const { runWorktreePath } = await import("./subjectStation.js");
+      markRunCopy(cwd, context["run_id"], await runWorktreePath(cwd, worktree));
+    }
     if (done === "taken") {
       const { worktreeOf } = await import("../lineTrialBranch.js");
       const holder = worktreeOf(cwd, branch);
@@ -130,8 +135,10 @@ async function stopTreeWatchers(tree: string): Promise<void> {
  * the run's task. A run waiting at a gate never gets here: its runner waits
  * with it, and a runner that dies there is resumed, restoring the tree before
  * the next station that uses it (usesRunTree).
+ * On a machine whose hold keeps every worktree, only the one this run made goes, once it is `over` for good and
+ * nothing in it is lost (runOwnCopy.ts); `tell` gets the line that says what went, or why it stays.
  */
-export async function releaseEndedRunTree(cwd: string, context: Record<string, string>): Promise<void> {
+export async function releaseEndedRunTree(cwd: string, context: Record<string, string>, opts: { over?: boolean; tell?: (text: string) => Promise<void>; checks?: Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3] } = {}): Promise<void> {
   const name = context["worktree"];
   if (!name) return;
   try {
@@ -141,7 +148,18 @@ export async function releaseEndedRunTree(cwd: string, context: Record<string, s
     const { heldReason } = await import("../workspace/treePolicy.js");
     const held = heldReason(tree);
     if (held) {
-      console.log(`${c.dim}Kept worktree ${name}: ${held}${c.reset}`);
+      const { removeRunCopy, runCopyRecord } = await import("./runOwnCopy.js");
+      const runId = context["run_id"];
+      if (!opts.over || !runId || !fs.existsSync(tree) || !fs.existsSync(runCopyRecord(cwd, runId))) {
+        console.log(`${c.dim}Kept worktree ${name}: ${held}${c.reset}`);
+        return;
+      }
+      // The run's own typecheck watchers work in the tree, and would keep it.
+      await stopTreeWatchers(tree);
+      const done = removeRunCopy(cwd, runId, tree, opts.checks)!;
+      const text = done.removed ? done.line : done.partly ? done.why : `Kept the run's own copy ${tree}: ${done.why}. The machine: ${held}.`;
+      console.log(`${c.dim}${text}${c.reset}`);
+      await opts.tell?.(text);
       return;
     }
     // Nobody asks the tree's typecheck watchers again once its run is over, and each holds gigabytes of the

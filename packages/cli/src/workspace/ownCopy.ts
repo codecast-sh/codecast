@@ -19,6 +19,8 @@
  *
  * Then a plain `git worktree remove`, and the local branch the run made for the copy when it is still at that commit.
  *
+ * What a caller may set for its own kind of copy is CopyRules; a change run's are in workflow/runOwnCopy.ts.
+ *
  * Only node's own modules, so a flow's script can run this file by itself, as the default branch has it:
  *   ownCopy.ts mark   --record <file> --run <id> --tree <path> [--branch <name>] [--run-branch <name>]
  *   ownCopy.ts made   --record <file> --run <id> <commit>...
@@ -68,6 +70,18 @@ export interface CopyMarker {
 const home = () => process.env.HOME || os.homedir();
 /** cast's own folder, found as cast finds it (config/configDir.ts). */
 const castFile = (name: string) => path.join(process.env.CODECAST_DIR || path.join(home(), ".codecast"), name);
+
+/** What a caller sets for its own kind of copy. Whatever it leaves out is as the top of this file says. */
+export interface CopyRules {
+  /** The machines its runs may do this on, by device id. */
+  machines?: readonly string[];
+  /** Whether a machine reserved for this purpose keeps the copy. */
+  blocks?: (purpose: string) => boolean;
+  /** An ignored file may go when the repository's main checkout holds the same one, as those cast copied in at setup are. */
+  sameInMain?: boolean;
+  /** A stash made on a commit the copy stood on keeps it. The stash itself is the repository's and outlives the copy. */
+  stashes?: boolean;
+}
 
 class Stays extends Error {}
 const stays = (why: string): never => { throw new Stays(why); };
@@ -129,6 +143,8 @@ function reservedFor(machine: string): string | null {
   if (list.this_device !== machine || !row) return stays("cast's list of machines does not name this one");
   return row.reserved_for || null;
 }
+/** A reservation says what a machine is used for; one for keeping records is about what lies on it. */
+export const FOR_RECORDS = /\b(records?|evidence|legal)\b/i;
 
 function requireOwn(marker: CopyMarker, runId: string): string {
   if (!runId || marker.run !== runId) stays("another run made it");
@@ -170,8 +186,14 @@ function requireNoSession(tree: string): void {
   if (fs.existsSync(state) && (JSON.parse(fs.readFileSync(state, "utf-8")) as { sessions?: string[] }).sessions?.length) stays("a session worked in it");
 }
 
-/** Returns the setup logs, the one thing besides packages and build output that may be there. */
-function requireNothingWritten(tree: string): string[] {
+/** Whether both paths are plain files, no links, with the same bytes. */
+function sameFile(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((p) => fs.lstatSync(p, { throwIfNoEntry: false }));
+  return !!x?.isFile() && !!y?.isFile() && x.size === y.size && fs.readFileSync(a).equals(fs.readFileSync(b));
+}
+
+/** Returns the setup logs, the one thing besides packages and build output that may be there; `main` holds what may be there as a copy. */
+function requireNothingWritten(tree: string, main?: string): string[] {
   // Files git was told to look away from would not show as changed.
   if (lines(git(tree, "ls-files", "-v")).some((l) => /^(?:[a-z]|S) /.test(l))) stays("git is told to ignore changes to some of its files");
   // git says no more than the folder's name for a repository that somebody made in an ignored one.
@@ -202,15 +224,20 @@ function requireNothingWritten(tree: string): string[] {
     else if (isDir) unknown.push(...all(rel));
     else if (!BUILT_FILES.test(name)) unknown.push(rel);
   }
-  if (unknown.length) stays(`it holds ${unknown.length} ignored ${unknown.length === 1 ? "file" : "files"} not known to be rebuildable, the first is ${unknown[0]}`);
+  const only = main ? unknown.filter((rel) => !sameFile(path.join(tree, rel), path.join(main, rel))) : unknown;
+  if (only.length) stays(`it holds ${only.length} ignored ${only.length === 1 ? "file" : "files"} not known to be rebuildable, the first is ${only[0]}`);
   return logs;
 }
 
 /** Every commit the copy ever stood on is somewhere else, or is one the run made. Returns those only the copy has. */
-function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string): string[] {
+function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string, stashes = false): string[] {
   const reflog = (file: string) => lines(fs.readFileSync(file, "utf-8")).flatMap((l) => l.split(" ", 2));
   const stood = new Set([head, ...reflog(path.join(admin, "logs", "HEAD"))].filter((c) => !/^0+$/.test(c)));
   if ([...stood].some((c) => !SHA.test(c))) stays("git's record of its commits cannot be read");
+  // A stash's first parent is the commit it was made on.
+  if (stashes && run("git", ["-C", marker.repo, "rev-parse", "--verify", "-q", "refs/stash"], { ok: [0, 1] }).stdout.trim()) {
+    if (lines(git(marker.repo, "log", "-g", "--format=%P", "refs/stash", "--")).some((parents) => stood.has(parents.split(" ")[0]))) stays("a stash was made on a commit it stood on");
+  }
   // Both as configured and as git resolves it.
   if (![line(marker.repo, "config", "--get", "remote.origin.url"), line(marker.repo, "ls-remote", "--get-url", "origin")].every((u) => GITHUB.test(u))) stays("its origin is not GitHub");
   const tips = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t")[0]);
@@ -294,13 +321,13 @@ function keepCommit(marker: CopyMarker, head: string): string {
 export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string; partly?: true };
 
 /** Removes the copy `record` marks, for the run that made it. See the top of this file for when it stays. */
-export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; reservedFor?: (machine: string) => string | null; nothingOpen?: (tree: string) => void; passOver?: (p: HiddenProcess) => boolean } = {}): OwnCopyResult {
+export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; reservedFor?: (machine: string) => string | null; nothingOpen?: (tree: string) => void; passOver?: (p: HiddenProcess) => boolean } = {}, rules: CopyRules = {}): OwnCopyResult {
   try {
     const machine = (deps.machine ?? thisMachine)();
-    if (!machine || !MACHINES.includes(machine)) return { removed: false, why: "a run removes no copy on this machine" };
+    if (!machine || !(rules.machines ?? MACHINES).includes(machine)) return { removed: false, why: "a run removes no copy on this machine" };
     const requireNotReserved = () => {
       const purpose = (deps.reservedFor ?? reservedFor)(machine);
-      if (purpose) stays(`this machine is reserved: ${purpose}`);
+      if (purpose && (rules.blocks?.(purpose) ?? true)) stays(`this machine is reserved: ${purpose}`);
     };
     requireNotReserved();
     if (!fs.existsSync(record)) stays("no run left a marker for it");
@@ -311,14 +338,14 @@ export function removeOwnCopy(record: string, runId: string, deps: { machine?: (
       const admin = requireOwn(marker, runId);
       requireNoHoldOnIt(tree);
       requireNoSession(tree);
-      const logs = requireNothingWritten(tree);
+      const logs = requireNothingWritten(tree, rules.sameInMain ? path.dirname(repo) : undefined);
       const runBranchAt = marker.runBranch ? line(repo, "rev-parse", "--verify", `refs/heads/${marker.runBranch}`) : "";
       if (fs.readFileSync(record, "utf-8") !== JSON.stringify(marker)) stays("its marker changed meanwhile");
       return { admin, logs, runBranchAt, head: line(tree, "rev-parse", "--verify", "HEAD^{commit}"), stood: fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8") };
     };
     const first = look();
     const { head } = first;
-    const only = requireCommitsElsewhere(marker, first.admin, head);
+    const only = requireCommitsElsewhere(marker, first.admin, head, rules.stashes);
     const size = run("du", ["-sk", tree]).stdout.split("\t")[0];
     const kept = keepCommit(marker, head);
     // A rebase that was given up leaves commits its last one does not hold.
