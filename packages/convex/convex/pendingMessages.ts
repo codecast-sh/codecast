@@ -2041,6 +2041,11 @@ export const UNCONFIRMED_ROW_TTL_MS = 24 * 60 * 60_000;
 export const RECOVERY_CONTINUE_TTL_MS = 24 * 60 * 60_000;
 // How many of those one pass withdraws. The next pass, a minute on, takes the rest.
 export const EXPIRE_CONTINUES_PER_PASS = 20;
+// The first pass only counts them (countOldContinues) and leaves this marker; withdrawing starts an hour on.
+export const OLD_CONTINUES_COUNTED = "old-continues-counted";
+export const EXPIRE_CONTINUES_AFTER_COUNT_MS = 60 * 60_000;
+const oldContinuesMarker = (db: any): Promise<{ scheduled_at: number } | null> =>
+  db.query("drain_markers").withIndex("by_key", (q: any) => q.eq("key", OLD_CONTINUES_COUNTED)).first();
 // How long a submitted row waits for its echo when no daemon serves its session.
 export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
 
@@ -2354,6 +2359,11 @@ export async function notifyStuckSend(
 export const retryStuckMessages = internalAction({
   args: {},
   handler: async (ctx): Promise<void> => {
+    const old: { continues: number; held: number } | null = await ctx.runQuery(internal.pendingMessages.countOldContinues, { now: Date.now() });
+    if (old) {
+      console.log(`retryStuckMessages: ${old.continues} automatic continue(s) older than a day will be withdrawn from an hour on, ${old.held} message(s) are held with a reason`);
+      await ctx.runMutation(internal.pendingMessages.markOldContinuesCounted, {});
+    }
     const groups: Id<"pending_messages">[][] = await ctx.runQuery(internal.pendingMessages.planStuckMessages, { now: Date.now() });
     let failed = 0;
     let firstError: unknown;
@@ -2368,6 +2378,30 @@ export const retryStuckMessages = internalAction({
     if (failed) {
       console.warn(`retryStuckMessages: ${failed} of ${groups.length} conversation(s) left for the next pass: ${String(firstError).slice(0, 300)}`);
     }
+  },
+});
+
+/** How many rows the first withdrawals will take and how many a machine holds with a reason, or null once counted. */
+export const countOldContinues = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, args): Promise<{ continues: number; held: number } | null> => {
+    if (await oldContinuesMarker(ctx.db)) return null;
+    let continues = 0;
+    let held = 0;
+    for (const status of NON_TERMINAL_STATUSES) {
+      for (const row of await ctx.db.query("pending_messages").withIndex("by_status", (q) => q.eq("status", status)).collect()) {
+        if (!isFencedPendingMessage(row) && planStuckMessageHeal(row, args.now).kind === "expire_continue") continues++;
+        if ((status === "pending" || status === "injected") && row.delivery_disposition_reason && row.paste_verified_at === undefined) held++;
+      }
+    }
+    return { continues, held };
+  },
+});
+
+export const markOldContinuesCounted = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    if (!(await oldContinuesMarker(ctx.db))) await ctx.db.insert("drain_markers", { key: OLD_CONTINUES_COUNTED, scheduled: false, scheduled_at: Date.now() });
   },
 });
 
@@ -2478,6 +2512,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
     let failedUnconfirmed = 0;
     let expiredUnconfirmed = 0;
     let expiredContinues = 0;
+    let mayExpireContinues: boolean | undefined;
     let waiting = 0;
     let notified = 0;
     const reflag = new Set<Id<"conversations">>();
@@ -2516,7 +2551,8 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
       const expiry = planStuckMessageHeal(msg, now).kind;
       if (expiry === "expire_continue") {
-        if (expiredContinues >= EXPIRE_CONTINUES_PER_PASS) {
+        mayExpireContinues ??= now - ((await oldContinuesMarker(ctx.db))?.scheduled_at ?? now) >= EXPIRE_CONTINUES_AFTER_COUNT_MS;
+        if (!mayExpireContinues || expiredContinues >= EXPIRE_CONTINUES_PER_PASS) {
           waiting++;
           continue;
         }
