@@ -17,7 +17,7 @@ import { formatFullTimestamp, formatRelativeTime } from "../../../lib/conversati
 import { MD_COMPONENTS_NO_IMG } from "../../../lib/conversationMarkdown";
 import { ReactMarkdown } from "../markdown";
 import { QuietRow, QuietSummary } from "./quietRow";
-import { ownPress } from "../../../lib/quietRow";
+import { QUIET_FROM, ownPress } from "../../../lib/quietRow";
 import { useMessageGist } from "../../../hooks/useMessageGist";
 
 // Renders BOTH scheduled-run delivery formats: the `<scheduled-task>` wrapper an
@@ -38,20 +38,19 @@ function FoldToggle({ label, open, onToggle }: { label: string; open: boolean; o
 /** The session a trigger fired for (org-staffing.md S28), on the closed line: which one waits, why and since when. */
 function WaitingWords({ waiting: w, firedAt }: { waiting: WaitingSession; firedAt: number }) {
   return (
-    <span className="flex min-w-0 shrink items-center gap-1.5" data-waiting-session={w.short_id}>
-      <span className="shrink-0" {...ownPress}><EntityIdPill shortId={w.short_id} compact /></span>
-      {(w.role ?? w.silent_lead) && <span className="shrink-0 text-sol-text-dim">@{w.role ?? w.silent_lead}</span>}
-      <span className="truncate" title={w.since ? formatFullTimestamp(w.since) : undefined}>{waitingWords(w, firedAt)}</span>
+    <span className="[&>*+*]:ml-1.5" data-waiting-session={w.short_id}>
+      <span {...ownPress}><EntityIdPill shortId={w.short_id} compact /></span>
+      {(w.role ?? w.silent_lead) && <span className="text-sol-text-dim">@{w.role ?? w.silent_lead}</span>}
+      <span title={w.since ? formatFullTimestamp(w.since) : undefined}>{waitingWords(w, firedAt)}</span>
     </span>
   );
 }
 
 /** The trigger's title, opening the trigger, where the person edits, pauses or cancels it. */
 function TriggerName({ frame, title }: { frame: ScheduledTaskFrame | null; title: string }) {
-  const className = "min-w-0 max-w-[30%] shrink-0 truncate font-medium text-sol-text-muted";
   return frame?.trigger
-    ? <Link href={`/triggers/${frame.trigger}`} {...ownPress} data-cc-inline-link className={`${className} no-underline hover:underline`}>{title || frame.trigger}</Link>
-    : <span className={className}>{title}</span>;
+    ? <Link href={`/triggers/${frame.trigger}`} {...ownPress} data-cc-inline-link className={`${QUIET_FROM} no-underline hover:underline`}>{title || frame.trigger}</Link>
+    : <span className={QUIET_FROM}>{title}</span>;
 }
 
 /** A role's trigger run (org-staffing.md S25, S28): one line at rest (the
@@ -89,10 +88,10 @@ function RoleWakeBlock({ frame, timestamp, unanswered = false }: { frame: Schedu
       head={<>
         <TriggerName frame={frame} title={frame.title} />
         {/* What the person focused this run on (orgReview.ts), on the closed line. */}
-        {frame.focus && <span className="min-w-0 shrink truncate text-sol-text" data-run-focus={frame.focus}>{frame.focus}</span>}
+        {frame.focus && <span data-run-focus={frame.focus}>{frame.focus}</span>}
         {w && <WaitingWords waiting={w} firedAt={timestamp} />}
-        {unanswered && <span className="shrink-0 rounded border border-sol-yellow/40 px-1 text-meta text-sol-yellow" data-role-wake-unanswered>no reply</span>}
-        {c && <span className="min-w-0 shrink truncate text-sol-text" data-area-change={c.kind}>{changeWords(c)}</span>}
+        {unanswered && <span className="rounded border border-sol-yellow/40 px-1 text-meta text-sol-yellow" data-role-wake-unanswered>no reply</span>}
+        {c && <span data-area-change={c.kind}>{changeWords(c)}</span>}
       </>}
     >
       <div className="space-y-2 text-[12px]" data-role-wake-detail>
@@ -210,10 +209,10 @@ export function ScheduledTaskBlock({ content: rawContent, timestamp, hosted = fa
         {/* Apply is the norm and unmarked; read-only runs get the chip. */}
         {spawned && spawned.mode !== "apply" && (
           <ShortcutTooltip label="Read-only run — investigates and reports, changes nothing" hint="file-editing tools are disabled">
-            <span className="shrink-0 text-meta text-sol-cyan/90">read-only</span>
+            <span className="text-meta text-sol-cyan/90">read-only</span>
           </ShortcutTooltip>
         )}
-        {prevFailed && <span className="shrink-0 text-meta text-sol-red">last run failed</span>}
+        {prevFailed && <span className="text-meta text-sol-red">last run failed</span>}
         {waiting ? <WaitingWords waiting={waiting} firedAt={timestamp} /> : <QuietSummary text={gist} />}
       </>}
     >
