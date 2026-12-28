@@ -10,7 +10,7 @@
 // What that costs: the folder names in the answer, and the path or the text the
 // person typed, pass through the backend. The row is read-only by construction
 // (a listing of directory names, never a file, never a write) and is blanked a
-// minute after it was asked, answered or not (convex/lib/browseFoldersRow.ts).
+// minute after it was asked, answered or not (convex/daemonCommandUtils.ts, blankBrowseRow).
 // daemon_commands rows are never deleted, so the blanking is what keeps the
 // names from staying there.
 //
