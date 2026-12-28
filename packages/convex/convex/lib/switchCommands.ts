@@ -16,6 +16,7 @@ import {
   runsOwnFleet,
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
+import { RESUME_TEXT } from "../pendingMessageWrites";
 import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
 import { keptStopped, recordsMachines } from "./recordsHold";
 
@@ -63,6 +64,10 @@ export async function insertSwitchCommands(
     // bubble instead of doubling it. Absent for server-initiated revives (the
     // login-flow confirm, the auto-switch loop) — the daemon mints its own.
     continueClientIds?: Record<string, string>;
+    // The auto-switch loop's own ids for the plain continues it sends here. A
+    // restart does not get one: the daemon's id names the command, which is how
+    // the server knows that continue for codecast's own (pendingMessageWrites.ts isSwitchResumeSend).
+    loopContinueIds?: Record<string, string>;
   },
 ): Promise<{
   devices: number;
@@ -118,9 +123,12 @@ export async function insertSwitchCommands(
     // id per minute; that must not bypass this check or the same backlog
     // comes back through the limit path.
     if (await hasUndeliveredContinue(ctx, conv._id)) return;
+    const painted = opts.continueClientIds?.[conv._id];
     await enqueuePendingMessage(ctx, conv, userId, {
-      content: "continue",
-      client_id: opts.continueClientIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
+      content: RESUME_TEXT,
+      client_id: painted ?? opts.loopContinueIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
+      // A painted id is a person's press in the app: that continue is theirs.
+      codecast_resume: !painted,
     });
     sentIds.push(conv._id);
     messaged++;
