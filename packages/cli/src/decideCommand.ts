@@ -842,6 +842,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           }
           const d: DecisionRow & { checks?: Array<{ angle: string; verdict: string; findings: string }> } = result.decision;
           console.log(formatDecisionList([d]));
+          const asked = (result.asked_users ?? []).map((u: { name: string }) => u.name).join(", ");
+          if (asked) console.log(`  ${d.status === "pending" || d.status === "checking" ? "asks" : "asked"}: ${asked}`);
           if (d.read && d.status === "checking") for (const c of d.checks ?? []) {
             console.log(fmt.muted(`  ── ${c.angle} reader: ${c.verdict} ──`));
             for (const line of (c.findings || "(no findings)").split("\n")) console.log(fmt.muted(`  ${line}`));

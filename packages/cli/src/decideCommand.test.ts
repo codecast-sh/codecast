@@ -408,6 +408,27 @@ describe("cast decide show names its task's status now", () => {
     expect(out).toContain("  CI files it edits: .github/workflows/ci.yml");
     expect(out).toContain("  Should CI run it?");
   });
+
+  // Dec 28 2026: three sessions read a card to learn whom it asks, and no line said.
+  it.each([
+    ["pending", ["Sam"], "  asks: Sam"],
+    ["checking", ["Sam", "Jo"], "  asks: Sam, Jo"],
+    ["answered", ["Sam"], "  asked: Sam"],
+  ])("names the people a %s card asks", async (status, names, line) => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      decision: { short_id: "sd-1", kind: "single", options: [{ label: "A" }], status },
+      asked_users: names.map((name) => ({ _id: name, name })),
+    }), { status: 200 })) as unknown as typeof fetch;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    expect(out).toContain(line);
+  });
 });
 
 describe("cast decide ls --answered-since", () => {
