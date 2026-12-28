@@ -33915,7 +33915,7 @@ async function main(): Promise<void> {
         ?? { permission: approval.method, patterns: [], always: [], opaque: true });
       if (entry.approvalPolicy === "never") {
         // Nobody is asked here, but a configured deny still wins.
-        const settled = await settlePermission(syncService, entry.conversationId, ruleRequest, log);
+        const settled = await settlePermission(syncService, entry.conversationId, ruleRequest, log, true);
         if (settled && !settled.approved && settled.settled === "rule") return false;
         log(`[codex-app-server] auto-approving ${approval.method} for thread ${threadId.slice(0, 8)} (approvalPolicy=never)`);
         return true;

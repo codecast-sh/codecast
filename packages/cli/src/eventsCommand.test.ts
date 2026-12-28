@@ -132,6 +132,16 @@ describe("cast events on the wire", () => {
     expect(JSON.parse(h.logs[1])).toEqual([group]);
   });
 
+  test("groups keeps those last seen inside --since, and refuses a time it cannot read before posting", async () => {
+    const seen = (short_id: string, minutesAgo: number): GroupRow => ({ ...group, short_id, last_seen: Date.now() - minutesAgo * 60_000 });
+    h.answer = () => [seen("eg-1", 5), seen("eg-2", 90), seen("eg-3", 150)];
+    await h.run("groups", "--status", "open", "--since", "2h", "--json");
+    expect(h.calls[0]).toEqual({ path: "/cli/events/groups", body: { status: "open", ...SCOPE } });
+    expect(JSON.parse(h.out()).map((g: GroupRow) => g.short_id)).toEqual(["eg-1", "eg-2"]);
+    await expect(h.run("groups", "--since", "soon")).rejects.toThrow(/exit 1/);
+    expect(h.calls).toHaveLength(1);
+  });
+
   test("show reads Sentry's live detail only for a mirrored group", async () => {
     h.answer = (path) => (path === "/cli/events/group" ? { group, samples: [], source: null } : {});
     await h.run("show", "eg-4");

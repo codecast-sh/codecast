@@ -40,19 +40,24 @@ const TIMEOUT_MS = 60 * 60 * 1000;
 /** Settles a call against codecast's rules before anyone is asked (convex
  *  permissionRules.check): a saved approval allows it, a configured deny or a
  *  session nobody watches denies it with a message the agent reads. Null
- *  means ask a person, and so does a server that cannot answer. */
+ *  means ask a person, and so does a server that cannot answer. With
+ *  neverAsks, nobody watching is no reason to deny. */
 export async function settlePermission(
   syncService: SyncService,
   conversationId: string,
   request: PermissionRuleRequest,
   log: (msg: string) => void,
+  neverAsks = false,
 ): Promise<PermissionDecision | null> {
   const verdict = await syncService.checkPermission(conversationId, request).catch((err) => {
     log(`Permission check failed, asking instead: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });
   if (!verdict || verdict.action === "ask") return null;
-  log(`Permission ${verdict.action === "allow" ? "allowed" : "denied"} by codecast (${verdict.reason ?? "rule"}): ${request.permission} ${request.patterns.join(" ; ").slice(0, 200)}`);
+  const overruled = neverAsks && verdict.action === "deny" && verdict.reason === "unattended";
+  const allowed = verdict.action === "allow" || overruled;
+  log(`Permission ${allowed ? "allowed" : "denied"} by codecast (${overruled ? "never_asks" : verdict.reason ?? "rule"}): ${request.permission} ${request.patterns.join(" ; ").slice(0, 200)}`);
+  if (overruled) return { approved: true, settled: "never_asks" };
   return verdict.action === "allow"
     ? { approved: true, settled: "rule" }
     : { approved: false, message: verdict.message, settled: verdict.reason === "unattended" ? "unattended" : "rule" };
@@ -69,9 +74,8 @@ export async function settleOrNeverAsk(
   neverAsks: boolean,
   log: (msg: string) => void,
 ): Promise<PermissionDecision | null> {
-  const settled = await settlePermission(syncService, conversationId, request, log);
-  if (!neverAsks || (settled && settled.settled !== "unattended")) return settled;
-  return { approved: true, settled: "never_asks" };
+  const settled = await settlePermission(syncService, conversationId, request, log, neverAsks);
+  return settled ?? (neverAsks ? { approved: true, settled: "never_asks" } : null);
 }
 
 export async function handlePermissionRequest(

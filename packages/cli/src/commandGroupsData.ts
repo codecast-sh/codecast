@@ -34,7 +34,7 @@ host and token: cast integrations connect <provider>`,
     description: `Events: what a running product reported, grouped, with the transitions that wake triggers
 
   cast events ls [--source s] [--since 2h] [-w]     Transitions: new, regressed, spike, check failed...
-  cast events groups [--status open] [--kind error]
+  cast events groups [--status open] [--kind error] [--since 24h]
   cast events show eg-N
   cast events resolve eg-N [--in <release>]
   cast events ignore eg-N`,
