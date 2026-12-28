@@ -1,7 +1,7 @@
 # Convex answers rendered without the store: the files that still break this rule.
 #
 # THIS LIST MAY ONLY SHRINK. Adding a line to get a test green is never the
-# fix. Read the store and feed it from a hook in hooks/, or read the query through useStoredQuery (hooks/useStoredQuery.ts).
+# fix. An answer with no collection of its own: change the call to useStoredQuery(query, args) (hooks/useStoredQuery.ts), same arguments, and act on it only when `live`. Rows of a collection: feed them from a hook in hooks/ (useSyncCollection) and read the store. Only where a held answer would be wrong (presence, a preview of a consequential act, secrets, search) does the call stay, with a line here that says which. See Local-first in packages/web/store/AGENTS.md.
 #
 # Prune it (drops gone entries, lowers only the numbers that must come down, adds nothing):
 #   cd packages/web && RATCHET_WRITE=prune bun test lib/__tests__/directSubscription.ratchet.test.ts
