@@ -345,7 +345,7 @@ import { cursorDbOpenPath } from "./cursorDbPath.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { InvalidateSync, type InvalidateSyncOptions } from "./invalidateSync.js";
 import type { ApprovalRequest } from "./codexApprovals.js";
-import { addOwnMessages, ownLines, queuedForVault, useOwnMessageQueue } from "./ownMessages.js";
+import { addOwnMessages, ownLines, queuedForVault, useOwnMessageQueue, type OwnMessages } from "./ownMessages.js";
 import { hookPromptStillOpen, watchPromptSettled } from "./permissionPromptWatch.js";
 import { describeRemovals, type RemovalPreview } from "./removalPreview.js";
 import { isOutsideGitRepo } from "./gitRepoProbe.js";
@@ -377,7 +377,8 @@ import {
 } from "./reconciliation.js";
 import { SubagentFinishTracker } from "./subagentFinish.js";
 import { holdForInProcessSubagent } from "./subagentPromotionGate.js";
-import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
+import { TEST_SCRATCH_DIRNAME, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, takeExcludedPaths, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
+import { notePassScope, passScope, queuedScopeRefusal } from "./queuedScope.js";
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
@@ -6010,6 +6011,9 @@ async function sendHeartbeat(): Promise<void> {
     process.exit(0);
   }
 
+  // `cast config excluded_paths` and a managed policy write the same file.
+  if (activeConfig && takeExcludedPaths(activeConfig, config, log)) void pushUnsyncedFilesHandler?.("Excluded paths narrowed").catch(() => {});
+
   // Before publishing the account inventories, make sure the active logins are
   // in them — this is what makes a new `/login` (or `codex login`) show up in
   // Settings by itself.
@@ -11063,7 +11067,7 @@ const transcriptProjectPathCache = new Map<string, string>();
  * the conversation (e.g. "/Users/m1"). See pickProjectPath for the rule.
  * `dirName` is the project-dir slug (the folder name).
  */
-function resolveTranscriptProjectPath(filePath: string, dirName: string): string {
+export function resolveTranscriptProjectPath(filePath: string, dirName: string): string {
   const cached = transcriptProjectPathCache.get(filePath);
   if (cached !== undefined) return cached;
   const decodedSlugPath = decodeProjectDirName(dirName);
@@ -11071,10 +11075,10 @@ function resolveTranscriptProjectPath(filePath: string, dirName: string): string
   try { recordedCwd = extractCwd(readFileHeadLines(filePath)); } catch {}
   const result = pickProjectPath({ decodedSlugPath, recordedCwd, home: process.env.HOME });
   trackKnownValueCwd(recordedCwd ?? result);
-  // Only memoize a trustworthy answer: a found cwd, or a slug that resolved to a
-  // real non-$HOME project. A not-yet-populated transcript (no cwd line yet)
-  // stays re-checkable so a transient guess isn't cached for the session's life.
-  if (recordedCwd || (decodedSlugPath && decodedSlugPath !== process.env.HOME)) {
+  // Only memoize a found cwd, or a slug that resolved to a non-$HOME folder that
+  // exists (`my_app` is guessed as `my/app`). A transcript with no cwd line yet
+  // stays re-checkable, so a guess isn't cached for the session's life.
+  if (recordedCwd || (decodedSlugPath && decodedSlugPath !== process.env.HOME && fs.existsSync(decodedSlugPath))) {
     transcriptProjectPathCache.set(filePath, result);
   }
   return result;
@@ -11113,15 +11117,24 @@ export async function retryCreateTranscriptConversation(params: CreateConversati
   });
 }
 
-// The retry queue's executor: replays one queued operation, and answers
-// whether it is done (false leaves an unknown operation type queued).
+// Replays one queued operation, and answers whether it is done (false leaves an
+// unknown type queued). One whose folder left the sync scope is let go of: its
+// transcript still holds the lines, and syncs them if the folder is chosen again.
 export async function executeRetryOperation(op: RetryOperation, deps: Pick<TranscriptSyncDeps, "syncService" | "conversationCache" | "pendingMessages" | "retryQueue" | "updateState">): Promise<boolean> {
+  const { scope: _scope, ...queued } = op.params;
+  // A session id binding holds no lines and no transcript would send it again.
+  const refusal = op.type === "updateSessionId" ? null : queuedScopeRefusal(op, activeConfig ?? {});
+  if (refusal) {
+    log(`Retry: not sending queued ${op.type} for ${queued.sessionId ?? queued.conversationId}: ${refusal}`);
+    deps.updateState();
+    return true;
+  }
   if (op.type === "createConversation") {
-    return retryCreateTranscriptConversation(op.params as unknown as CreateConversationParams, deps.conversationCache, deps.pendingMessages, deps.syncService, deps.retryQueue, deps.updateState);
+    return retryCreateTranscriptConversation(queued as unknown as CreateConversationParams, deps.conversationCache, deps.pendingMessages, deps.syncService, deps.retryQueue, deps.updateState);
   }
 
   if (op.type === "updateSessionId") {
-    const params = op.params as { conversationId: string; sessionId: string; projectPath?: string; gitRoot?: string; gitRemoteUrl?: string; notARepo?: boolean };
+    const params = queued as { conversationId: string; sessionId: string; projectPath?: string; gitRoot?: string; gitRemoteUrl?: string; notARepo?: boolean };
     // Superseded while queued: the session resumed under a fresh uuid (or the
     // local mapping was pruned). Executing anyway would clobber the newer
     // binding, so discard — the newer link enqueued its own op.
@@ -11138,20 +11151,7 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
   }
 
   if (op.type === "addMessages") {
-    const params = op.params as {
-      conversationId: string;
-      messages: Array<{
-        messageUuid?: string;
-        role: "human" | "assistant" | "system";
-        content: string;
-        timestamp: number;
-        thinking?: string;
-        toolCalls?: any;
-        toolResults?: any;
-        images?: any;
-        subtype?: string;
-      }>;
-    };
+    const params = queued as unknown as OwnMessages;
     // Offload any still-inline images to file storage before re-sending, then
     // persist so the queue stops carrying raw base64 across attempts. Images
     // are normally offloaded at enqueue (syncMessagesBatch), but when the
@@ -11160,10 +11160,10 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
     // with a storageId reference once, instead of re-uploading the same bytes
     // (and re-bloating retry-queue.json / dropped-operations.json) every time.
     const hasInlineImage = params.messages.some(
-      (m) => Array.isArray(m.images) && m.images.some((i: any) => i?.data && !i?.storageId),
+      (m) => Array.isArray(m.images) && m.images.some((i) => i?.data && !i?.storageId),
     );
     if (hasInlineImage) {
-      await deps.syncService.offloadImages(params.messages as any, params.conversationId);
+      await deps.syncService.offloadImages(params.messages, params.conversationId);
       deps.retryQueue.persistNow();
     }
     await deps.syncService.addMessages({ ...params, reconcileRemoteExisting: true });
@@ -11173,19 +11173,7 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
   }
 
   if (op.type === "addMessage") {
-    const params = op.params as {
-      conversationId: string;
-      messageUuid?: string;
-      role: "human" | "assistant" | "system";
-      content: string;
-      timestamp: number;
-      thinking?: string;
-      toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>;
-      toolResults?: Array<{ toolUseId: string; content: string; isError?: boolean }>;
-      images?: Array<{ mediaType: string; data?: string; localPath?: string; storageId?: string }>;
-      subtype?: string;
-    };
-    await deps.syncService.addMessage(params);
+    await deps.syncService.addMessage(queued as Parameters<SyncService["addMessage"]>[0]);
     deps.updateState();
     return true;
   }
@@ -11366,6 +11354,7 @@ async function refuseTranscript(result: {messages: RawMessage[]}, pending: Pendi
 // refused pass commits nothing, so the transcript syncs in full once in scope.
 function transcriptOutOfScope(label: string, sessionId: string, workspacePath: string | null | undefined, launched = false): boolean {
   const refusal = transcriptScopeRefusal(workspacePath ?? null, activeConfig ?? {}, launched);
+  notePassScope(sessionId, workspacePath ?? null, launched);
   if (refusal) log(`Skipping ${label} session ${sessionId}: ${refusal}`);
   return refusal !== null;
 }
@@ -32324,6 +32313,7 @@ async function main(): Promise<void> {
     // drain. updateState is declared just below; onEnqueue only fires from
     // add(), which runs well after setup, so the forward reference is safe.
     onEnqueue: () => updateState(),
+    scopeOf: ({ sessionId, conversationId }) => passScope((sessionId as string | undefined) ?? findCachedSessionIdForConversation(conversationCache, conversationId as string)),
   });
 
   retryQueueRef = retryQueue; useOwnMessageQueue(retryQueue);

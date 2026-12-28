@@ -50,6 +50,20 @@ export function isPathExcluded(projectPath: string, excludedPaths?: string): boo
   return false;
 }
 
+/**
+ * Take the excluded folders on disk into the config a running daemon syncs by.
+ * Answers whether a folder came back into sync, so its transcripts are read now.
+ */
+export function takeExcludedPaths(active: Config, onDisk: Config, log: (message: string) => void): boolean {
+  const before = active.excluded_paths ?? "", after = onDisk.excluded_paths ?? "";
+  if (before === after) return false;
+  active.excluded_paths = onDisk.excluded_paths;
+  log(`Excluded paths: ${after || "none"}`);
+  const list = (value: string) => value.split(",").map(p => p.trim()).filter(p => p.length > 0);
+  const kept = list(after);
+  return list(before).some(p => !kept.includes(p));
+}
+
 /** A folder is in a list when it is one of them or sits below one; a
  *  worktree outside its checkout (Codex keeps them under ~/.codex/worktrees)
  *  counts as its checkout, the same reach a sharing rule has. The person's
