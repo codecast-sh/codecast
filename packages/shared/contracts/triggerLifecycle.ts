@@ -33,14 +33,22 @@ export function withoutStashedRunNote(body: string): string {
   return (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
 }
 
+// Said to a run that lands in a conversation its person reads. A stashed
+// session's run gets STASHED_RUN_NOTE instead: nobody has read its last turns,
+// so an ask made in them still has to be made in full when it comes back.
+export const INLINE_REPLY_NOTE = "This run is one more turn in a conversation the person reads from top to bottom, so what you told them in earlier turns is still in front of them. The exception is a turn whose message said the session was stashed: they have not seen that one, and anything in it that still matters is new to them. The reply that ends the turn is for what is new since your last one: what happened, what you did about it, a plan or deadline that moved. When nothing is new, one short sentence saying so is the whole reply. A request they have not answered still stands where you made it; bring it up again only when its facts changed or its deadline is close enough that waiting for the next run would miss it. The full picture, open requests included, belongs in the completion summary and the pinned state, which replace themselves each run.";
+
 // The defaults a trigger's run reads after its prompt. A role's routine gets
-// none: the role's opening message already says how it works.
-export function triggerLifecycleInstructions(task: { _id: string; short_id?: string; role_id?: string }): string | null {
+// none: the role's opening message already says how it works. A run that lands
+// in a standing conversation also learns what its reply there is for: without
+// that, each quiet firing wrote the whole status and every open ask again.
+export function triggerLifecycleInstructions(task: { _id: string; short_id?: string; role_id?: string; originating_conversation_id?: string }, stashed = false): string | null {
   if (task.role_id) return null;
   const handle = task.short_id || task._id;
   return [
     LIFECYCLE_OPENING + "subordinate to this trigger's prompt, explicit user instructions, and the session's existing permissions):",
     `Save this run's verified outcome with cast trigger complete ${handle} --summary - <<'EOF', the outcome and evidence on stdin. Completing one recurring run alone does not retire its trigger.`,
+    ...(task.originating_conversation_id && !stashed ? [INLINE_REPLY_NOTE] : []),
     "A spawned run is its parent session's worker, never an independent inbox thread. Put findings on the task or plan the work already belongs to and name that work in the completion summary. Do not file a new task merely because a run found something: the parent owns follow-up and escalation. The next firing replaces the trigger's summary, so preserve evidence on the existing work before completing.",
     "--needs-attention claims the human's eyes, so pass it only when they themselves must act, and then open the summary with the ask: what you need them to do, and by when if that matters. Work you have already given an owner does not need their eyes. A summary that leads with what passed, or that says something needs a look without naming the action, spends their attention instead of directing it.",
     `If this is a bounded trigger and its terminal condition is verified complete, save the outcome first, then cancel only this trigger with cast trigger cancel ${handle}.`,
@@ -115,7 +123,7 @@ export function precheckMessageBlock(message: string | null | undefined): string
  *  server's one writer (agentTasks.triggerFrameFor) and the eval harness's
  *  role-wake fixtures render the same bytes. */
 export function triggerRunFrame(
-  task: { _id: string; short_id?: string; title?: string; prompt?: string | null; role_id?: string; event_filter?: { event_type?: string }; requested_run_focus?: string; role_focus?: string | null; pending_events?: readonly PendingTriggerEvent[]; precheck_message?: string; hosted_home?: boolean },
+  task: { _id: string; short_id?: string; title?: string; prompt?: string | null; role_id?: string; originating_conversation_id?: string; event_filter?: { event_type?: string }; requested_run_focus?: string; role_focus?: string | null; pending_events?: readonly PendingTriggerEvent[]; precheck_message?: string; hosted_home?: boolean },
   read: { role: RoleCard | null; waiting?: WaitingSession | null; change?: AreaChange; stashed: boolean },
 ): string {
   // A hosted routine (hosted_home) wakes the hosted assistant, which has no
@@ -128,7 +136,7 @@ export function triggerRunFrame(
   const focus = orgReviewFocusOf(task.requested_run_focus);
   // A role's own focus for its check (org-staffing.md S38) follows the
   // routine's prompt: the prompt is the product's, the focus is the role's.
-  const body = [silentLeadNote(read.waiting), focus?.prompt, task.prompt, roleFocusBlock(task.role_focus), pendingEventsBlock(task.pending_events), precheckMessageBlock(task.precheck_message), triggerLifecycleInstructions(task)].filter(Boolean).join("\n\n") + (read.stashed ? STASHED_RUN_NOTE : "");
+  const body = [silentLeadNote(read.waiting), focus?.prompt, task.prompt, roleFocusBlock(task.role_focus), pendingEventsBlock(task.pending_events), precheckMessageBlock(task.precheck_message), triggerLifecycleInstructions(task, read.stashed)].filter(Boolean).join("\n\n") + (read.stashed ? STASHED_RUN_NOTE : "");
   return formatScheduledTask({
     title: task.title || "",
     task_id: String(task._id),
