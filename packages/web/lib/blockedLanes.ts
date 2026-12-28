@@ -6,7 +6,7 @@
 // The banner draws one lane per group of machines that share an inventory, and
 // each lane says what will happen there: continue, switch, or wait for a reset
 // (with the account that would end the wait, when one is kept off them).
-import { claudeSignedOut, fleetAccount, isFleetProfile, isUsageExhausted, profileHasSetupToken, profileNeedsSignIn, runsPushedLogin, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { claudeSignedOut, fleetAccount, isExhaustionCurrent, isFleetProfile, isUsageExhausted, profileHasSetupToken, profileNeedsSignIn, runsPushedLogin, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { deadLoginWithRoom, exhaustedLabel, fallbackProfiles, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
 
 export type LaneProfile = {
@@ -35,6 +35,8 @@ export type LaneDevice = {
   fleet_store?: boolean;
   /** Set on a machine read through its ChatGPT login (needsPerson.codexDevice): the pool holds Claude accounts only. */
   codex?: boolean;
+  /** `exhausted_at`: when recovery found no account left to try here. */
+  auto_switch_state?: { exhausted_at?: number };
   profiles: LaneProfile[];
 };
 
@@ -105,10 +107,18 @@ function laneLabel(devices: LaneDevice[]): string {
   return `${devices[0].label} + ${devices.length - 1} more`;
 }
 
+/** Recovery tried every account here, and no reading taken since shows room on
+ *  this one. An old meter whose window rolled over reads as room, while the
+ *  account may have refused the sessions minutes ago. */
+function foundSpent(d: LaneDevice, usage: CcUsage | undefined, now: number): boolean {
+  const at = d.auto_switch_state?.exhausted_at;
+  return isExhaustionCurrent(at, d.profiles, now) && (usage?.fetched_at ?? 0) <= at!;
+}
+
 /** Machines that hold the same accounts and run the same one decide the same way. */
 function inventoryKey(d: LaneDevice, now: number): string {
   const emails = [...new Set(d.profiles.map((p) => emailKey(p.email)).filter(Boolean))].sort();
-  return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
+  return `${d.codex ? "codex|" : ""}${d.line_host ? "line" : d.is_remote ? "remote" : "local"}|${isExhaustionCurrent(d.auto_switch_state?.exhausted_at, d.profiles, now) ? "spent|" : ""}${emailKey(fleetAccount(d, now).email)}|${emails.join(",")}`;
 }
 
 // The profiles that are the account a machine runs: its own login and the
@@ -170,7 +180,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     // dead login, the live copy of that same account is one of them.
     const options: LaneAccount[] = [];
     for (const d of devices) {
-      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
+      const candidates = fallbackProfiles(d.profiles.filter((p) => usableOn(d, p, now) && !foundSpent(d, p.usage, now)), signedOutOn(d, now) ? undefined : fleetEmailOf(d), now, models);
       for (const p of candidates) {
         const k = p.email ? `email:${p.email}` : `name:${p.name}`;
         const existing = options.find((o) => o.key === k);
@@ -198,13 +208,15 @@ export function blockedLanes<S extends LaneSession>(input: {
                 ? "signed out"
                 : isUsageExhausted(p.usage, now, models)
                   ? exhaustedLabel(p.usage, now)
-                  : null;
+                  : foundSpent(d, p.usage, now)
+                    ? "no room when last tried"
+                    : null;
         if (why) unavailable.set(p.email, why);
       }
     }
 
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
-    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models));
+    const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d), now, models) || foundSpent(d, fleetUsageOf(d), now));
     const signedOut = devices.length > 0 && devices.every((d) => signedOutOn(d, now));
     const holdsUsable = devices.some((d) => d.profiles.some((p) => !!p.email && usableOn(d, p, now)));
     const mustMove = signedOut ? holdsUsable : limitOnly && fleetSpent;
