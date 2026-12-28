@@ -5966,6 +5966,8 @@ export default defineSchema({
     // Set on CI deliveries (check_run, check_suite, workflow_run): the
     // repository whose drain folds them (githubWebhooks.drainCiEvents).
     ci_repository: v.optional(v.string()),
+    // How often the late sweep's run of its processor threw (lateWebhooks.failed).
+    late_tries: v.optional(v.number()),
     // Legacy: the stale-drain stamp before drain_markers. No longer written.
     ci_redrain_at: v.optional(v.number()),
   })

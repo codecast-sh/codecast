@@ -1,0 +1,123 @@
+// GitHub deliveries whose scheduled job has not come are worked off here (ct-120859). Storing a delivery schedules the
+// job that reads it, so when the queue of scheduled jobs stood still on Dec 28 2026, a push to main was unknown for
+// over half an hour and no release went out. This cron runs the same processors from its own run, which needs no slot
+// in that queue.
+//
+// Each delivery counts once: a processor takes it in the transaction that marks it processed, so whichever of the job
+// and this sweep comes second finds it done. Comments are not taken here, their own sweep reads them
+// (githubWebhooks.processCommentWebhooks), nor issues, which issue sync reads again itself. Triggers a delivery sets
+// off are scheduled jobs of their own and still wait for the queue.
+import { v } from "convex/values";
+import { internalAction, internalMutation, internalQuery } from "./functions";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { githubProcessorOf } from "./lib/githubProcessors";
+import { jobQueueChecksOn } from "./lib/systemConfigRead";
+
+/** How long a delivery's own job may take to start before the sweep takes it. */
+export const LATE_MS = 2 * 60_000;
+/** Older ones are left alone: a day-old event is no news, and rows no processor ever finished must not hold the head. */
+const TOO_OLD_MS = 24 * 3600_000;
+/** Deliveries one pass works off, and how much of the queue it reads to find them. */
+export const LATE_MAX = 20;
+const READ_ROWS = 60;
+const READ_CHARS = 4_000_000;
+/** Batches of CI deliveries one pass folds, 50 each, shared out over the repositories that have some. */
+const CI_BATCHES = 10;
+const CI_REPOSITORIES = 100;
+/** Tries before a delivery its processor cannot read is marked processed and logged. */
+export const LATE_TRIES_MAX = 3;
+
+const COMMENTS = new Set(["issue_comment", "pull_request_review_comment"]);
+
+type Late = { id: Id<"github_webhook_events">; event_type: string; action?: string; branch: string };
+
+/** What a delivery is in order with: its repository's branch, or the repository when it names none. */
+function branchOf(event: Doc<"github_webhook_events">): string {
+  try {
+    const p = JSON.parse(event.payload);
+    const ref: string = p.pull_request?.head?.ref ?? String(p.ref ?? "").replace("refs/heads/", "");
+    return `${p.repository?.full_name ?? ""} ${ref}`;
+  } catch {
+    return String(event._id);
+  }
+}
+
+/** The late deliveries, oldest first, and the repositories whose CI deliveries wait. Empty while the checks are off. */
+export const late = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<{ events: Late[]; ci: string[] }> => {
+    if (!(await jobQueueChecksOn(ctx))) return { events: [], ci: [] };
+    const now = Date.now();
+    const events: Late[] = [];
+    let rows = 0;
+    let chars = 0;
+    const queue = ctx.db.query("github_webhook_events").withIndex("by_ci_pending", (q) =>
+      q.eq("ci_repository", undefined).eq("processed", false).gt("_creationTime", now - TOO_OLD_MS).lt("_creationTime", now - LATE_MS));
+    for await (const e of queue) {
+      if (!COMMENTS.has(e.event_type) && githubProcessorOf(e.event_type, e.action)) events.push({ id: e._id, event_type: e.event_type, action: e.action, branch: branchOf(e) });
+      if (events.length === LATE_MAX || ++rows >= READ_ROWS || (chars += e.payload.length) >= READ_CHARS) break;
+    }
+    // One row per repository: the index puts a repository's unprocessed deliveries first, oldest first.
+    const ci: string[] = [];
+    for (let after = "", n = 0; n < CI_REPOSITORIES; n++) {
+      const first: Doc<"github_webhook_events"> | null = await ctx.db.query("github_webhook_events").withIndex("by_ci_pending", (q) => q.gt("ci_repository", after)).first();
+      if (!first?.ci_repository) break;
+      after = first.ci_repository;
+      if (!first.processed && first._creationTime < now - LATE_MS) ci.push(after);
+    }
+    return { events, ci };
+  },
+});
+
+/** A processor threw on a delivery: count it, and take the delivery out of the queue after its last try. */
+export const failed = internalMutation({
+  args: { event_id: v.id("github_webhook_events"), error: v.string() },
+  handler: async (ctx, args): Promise<null> => {
+    const event = await ctx.db.get(args.event_id);
+    if (!event || event.processed) return null;
+    const late_tries = (event.late_tries ?? 0) + 1;
+    const over = late_tries >= LATE_TRIES_MAX;
+    if (over) console.error(`late webhooks: ${event.event_type} ${event.delivery_id} given up after ${late_tries} tries: ${args.error}`);
+    await ctx.db.patch(event._id, { late_tries, ...(over ? { processed: true } : {}) });
+    return null;
+  },
+});
+
+export const sweep = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ events: number; ci: number }> => {
+    const { events, ci }: { events: Late[]; ci: string[] } = await ctx.runQuery(internal.lateWebhooks.late, {});
+    // One after the other, oldest first. When one fails, what came after it on its branch waits for the next pass.
+    const held = new Set<string>();
+    let done = 0;
+    for (const e of events) {
+      if (held.has(e.branch)) continue;
+      const p = githubProcessorOf(e.event_type, e.action)!;
+      try {
+        await (p.run === "action" ? ctx.runAction(p.fn, { event_id: e.id }) : ctx.runMutation(p.fn, { event_id: e.id }));
+        done++;
+      } catch (err) {
+        held.add(e.branch);
+        await ctx.runMutation(internal.lateWebhooks.failed, { event_id: e.id, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) });
+      }
+    }
+    let folded = 0;
+    let open = ci;
+    for (let left = CI_BATCHES; left > 0 && open.length; ) {
+      const more: string[] = [];
+      for (const repository of open) {
+        if (left-- <= 0) break;
+        try {
+          const r: { events: number } = await ctx.runMutation(internal.githubWebhooks.drainCiEvents, { repository, once: true });
+          folded += r.events;
+          if (r.events) more.push(repository);
+        } catch (err) {
+          console.error(`late webhooks: CI of ${repository}: ${err instanceof Error ? err.message : err}`);
+        }
+      }
+      open = more;
+    }
+    return { events: done, ci: folded };
+  },
+});
