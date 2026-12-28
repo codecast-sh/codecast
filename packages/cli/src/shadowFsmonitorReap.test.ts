@@ -8,6 +8,7 @@ import { pollUntil } from "./test-helpers/pollUntil.js";
 import {
   IDLE_MS,
   MAX_AGE_MS,
+  MAX_LIVE_DAEMONS,
   claudeIdleSince,
   gitDirFromEnviron,
   gitDirFromPsEnv,
@@ -108,6 +109,45 @@ describe("planShadowReap", () => {
   test("never judges another user's daemon", () => {
     const procs = [row(200, 1, DAEMON, 10 * MAX_AGE_MS, 502)];
     expect(plan(procs, { 200: SHADOW }, false)).toEqual([]);
+  });
+
+  /** `n` live sessions, oldest daemon first, a minute apart, the youngest past IDLE_MS. */
+  function fleet(n: number) {
+    const procs: ProcRow[] = [row(1, 0, "/sbin/launchd", 1e9, 0)];
+    const dirs: Record<number, string> = {};
+    const claudes: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const claude = 1000 + i * 3;
+      const age = IDLE_MS + (n - i) * 60_000;
+      procs.push(row(claude, 50, "/Users/a/.codecast/bin/claude --resume x", age));
+      procs.push(row(claude + 1, claude, WRAPPER, age));
+      procs.push(row(claude + 2, claude + 1, DAEMON, age));
+      dirs[claude + 2] = `${SHADOW}-${i}`;
+      claudes.push(claude);
+    }
+    return { procs, dirs, claudes };
+  }
+  const stopped = (planned: ReturnType<typeof plan>, reason: string) => planned.filter((d) => d.reason === reason).map((d) => d.row.pid);
+
+  test("stops the oldest working daemons past the cap", () => {
+    expect(MAX_LIVE_DAEMONS).toBe(32);
+    const { procs, dirs, claudes } = fleet(MAX_LIVE_DAEMONS + 2);
+    const planned = plan(procs, dirs);
+    expect(stopped(planned, "crowded")).toEqual([claudes[0] + 2, claudes[1] + 2]);
+    expect(planned.filter((d) => d.reason === null)).toHaveLength(MAX_LIVE_DAEMONS);
+  });
+
+  test("idle ones stop first and do not count toward the cap, even when they are the youngest", () => {
+    const withIdle = (n: number) => {
+      const { procs, dirs, claudes } = fleet(n);
+      const idle = new Set(claudes.slice(-3));
+      const planned = plan(procs, dirs, true, (pid) => (idle.has(pid) ? NOW - IDLE_MS - 30_000 : null));
+      expect(stopped(planned, "idle")).toEqual([...idle].map((pid) => pid + 2));
+      expect(planned.filter((d) => d.reason === null)).toHaveLength(MAX_LIVE_DAEMONS);
+      return stopped(planned, "crowded").map((pid) => claudes.indexOf(pid - 2));
+    };
+    expect(withIdle(MAX_LIVE_DAEMONS + 3)).toEqual([]);
+    expect(withIdle(MAX_LIVE_DAEMONS + 4)).toEqual([0]);
   });
 });
 
