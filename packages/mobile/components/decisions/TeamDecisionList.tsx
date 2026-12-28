@@ -8,6 +8,7 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useDecisionRows } from '@codecast/web/hooks/useDecisionRows';
 import { useSyncTeamDecisions, useSyncTeamLineDecisions } from '@codecast/web/hooks/useSyncSessionDecisions';
 import { arrangeDecisions, decisionOwner, decisionView, isEscalated } from '@codecast/web/lib/decisions/decisionRows';
+import { decisionQueueHref } from '@codecast/web/lib/decisions/decisionSet';
 import { ageShort } from '@codecast/web/lib/lineFlow';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
@@ -43,7 +44,7 @@ export function TeamDecisionList({ header }: { header: React.ReactElement }) {
       ListHeaderComponent={header}
       ListEmptyComponent={<View style={styles.empty}><Text style={styles.emptyTitle}>No open decisions</Text></View>}
       renderItem={({ item: d }) => (
-        <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={() => router.push(`/decisions/${d._id}`)}>
+        <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={() => router.push(decisionQueueHref(d._id) as never)}>
           <View style={styles.meta}>
             <Text style={[styles.owner, !decisionOwner(d) && { color: Theme.orange }]}>{ownerName(d)}</Text>
             {isEscalated(d) ? <Text style={[styles.tag, { color: Theme.red }]}>Escalated</Text> : d.blocking ? <Text style={[styles.tag, { color: Theme.yellow }]}>Blocking</Text> : null}

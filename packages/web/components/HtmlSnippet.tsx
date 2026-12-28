@@ -89,7 +89,7 @@ function useDebounced(value: string, ms: number): string {
 export type CanvasEvent = { kind: "press" | "change"; name: string; data: Record<string, string>; value?: string };
 
 /** Renders sanitized HTML into a Shadow DOM so its styles are encapsulated. `onEvent` makes it interactive: the markup carries no handlers, only names. */
-export function ShadowCanvas({ html, className = "", onEvent }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void }) {
+export function ShadowCanvas({ html, className = "", onEvent, children }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void; children?: ReactNode }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<ShadowRoot | null>(null);
   const router = useRouter();
@@ -158,7 +158,7 @@ export function ShadowCanvas({ html, className = "", onEvent }: { html: string; 
     return releasePictures;
   }, [html, server, jwt, pending]);
 
-  return <div className={className} style={{ contain: "layout paint", isolation: "isolate", position: "relative" }}><div ref={hostRef} className={CANVAS_HOST_CLASS} /></div>;
+  return <div className={className} style={{ contain: "layout paint", isolation: "isolate", position: "relative" }}><div ref={hostRef} className={CANVAS_HOST_CLASS}>{children}</div></div>;
 }
 
 // The fence language the canvas claims. Owned here so every markdown dispatcher
