@@ -100,7 +100,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     effectiveTargetMessageId,
     isJumpingToTarget,
     targetMode,
-  } = useConversationMessages(sessionId, targetMessageId, undefined, targetTimestamp, targetNonce);
+  } = useConversationMessages(sessionId, targetMessageId, undefined, targetTimestamp, targetNonce, undefined, seat?.layout.foldWorkingTurns);
 
   const convCommand = useInboxStore((s) => s.convCommand);
   const [resumeState, setResumeState] = useState<"idle" | "resuming" | "sent" | "failed">("idle");

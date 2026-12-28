@@ -81,7 +81,7 @@ export function AnchorConversation({ conversationId, hideHeader, seedOwnership =
     jumpToEnd,
     jumpToTimestamp,
     targetMode,
-  } = useConversationMessages(conversationId, request?.messageId, undefined, undefined, request?.nonce);
+  } = useConversationMessages(conversationId, request?.messageId, undefined, undefined, request?.nonce, undefined, foldWorkingTurns);
   // The thread settled on the request's row: the host lands on what it wanted
   // inside it, once per nonce (the layout can settle the same target again
   // when its window re-renders) and never for a request already replaced.

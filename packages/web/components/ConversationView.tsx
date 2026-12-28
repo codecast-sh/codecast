@@ -5455,7 +5455,8 @@ const ConversationViewInner = (
             {/* Earlier messages indicator at top (chevron, or spinner while loading) */}
             {(hasMoreAbove || isLoadingOlder) && (
               <EdgeMessagesIndicator dir="up" loading={!!isLoadingOlder}>
-                {conversation?.message_count && messages.length < conversation.message_count
+                {/* A clean thread leaves most messages out, so their number says nothing about what is above. */}
+                {!cleanRows && conversation?.message_count && messages.length < conversation.message_count
                   ? `${conversation.message_count - messages.length} earlier messages`
                   : "Scroll up to load more"}
               </EdgeMessagesIndicator>

@@ -5,6 +5,7 @@ import { makeCollectionSig } from "../store/wakeSig";
 import { whenInputQuiet } from "../lib/inputQuiet";
 import { windowDrawsTranscripts } from "../lib/windowRole";
 import { windowOrgTree } from "../store/orgSlice";
+import { cleanThreadOf, syncCleanThread } from "./cleanThreadSync";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import { buildDecisionQueue } from "./useDecisionQueue";
@@ -504,6 +505,28 @@ function publishProtectedIds(st: ReturnType<typeof useInboxStore.getState>, rows
   useInboxStore.setState({ warmProtectedIds: new Set(rows.map((r) => r.id)) });
 }
 
+/** Roles' threads read at a time: each read walks megabytes on the server. */
+const MAX_CLEAN_WARMS = 2;
+let cleanWarms = 0;
+const cleanTried = new Set<string>();
+
+/** A role that reads as a clean chat opens on the rows that chat draws
+ *  (lib/cleanThreadCache), which its raw tail rarely holds. Read once per page
+ *  life for each one no visit has read yet. */
+function warmCleanThreads(convex: ConvexClient, st: ReturnType<typeof useInboxStore.getState>, rows: WarmRow[]): void {
+  const clean = new Set(Object.values((st as any).anchors ?? {}).flatMap((a: any) => (a?.clean_chat && a.conversation_id ? [String(a.conversation_id)] : [])));
+  if (!clean.size) return;
+  for (const { id, serverCount } of rows) {
+    if (cleanWarms >= MAX_CLEAN_WARMS) return;
+    if (!clean.has(id) || !serverCount || cleanTried.has(id) || cleanThreadOf(id)) continue;
+    cleanTried.add(id);
+    cleanWarms++;
+    void syncCleanThread((query, args) => convex.query(query, args), id)
+      .catch((err: unknown) => { console.warn("[inboxWarm] clean thread warm failed", { id, err }); })
+      .finally(() => { cleanWarms--; warmVisibleSessions(convex); });
+  }
+}
+
 /** One warm pass over what is on screen. Idempotent and cheap when caught up:
  *  visualOrder is memoized on the placement inputs, and every row already at
  *  its tier depth plans to nothing. */
@@ -514,6 +537,7 @@ export function warmVisibleSessions(convex: ConvexClient): void {
   publishProtectedIds(st, rows);
   const plan = planWarm(rows);
   lastPass = { at: Date.now(), planned: plan.length, kinds: plan.map((a) => a.kind) };
+  warmCleanThreads(convex, st, rows);
   for (const action of plan) {
     if (action.kind === "row") runRow(convex, action.id);
     else if (action.kind === "cold") runCold(convex, action);
