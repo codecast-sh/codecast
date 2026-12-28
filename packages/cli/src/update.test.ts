@@ -4,12 +4,12 @@
 // signature gate holds signed clients to signed releases. Every side effect
 // is injected; no process, network or file outside the fixture is touched.
 import { describe, expect, it } from "bun:test";
-import { chmodSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync } from "node:crypto";
 import { publicKeyToBase64, sha256Hex, signManifest, type UpdaterFs } from "@platform/cli-kit/update";
-import { DARWIN_SIGNING_TEAM, MANAGED_UPDATE_NOTE, SOURCE_UPDATE_NOTE, howToUpdate, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
+import { DARWIN_SIGNING_TEAM, MANAGED_UPDATE_NOTE, SOURCE_UPDATE_NOTE, howToUpdate, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, ensureCastAlias, installedPath, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
 import { UPDATE_DEFER_RETRIES, UPDATE_DEFER_RETRY_MS, forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate";
 import { exclusiveUpdate, isReleaseRace, updateWithRetry } from "./updateRetry";
 
@@ -533,4 +533,64 @@ it("names the way an update reaches this machine, so nobody is sent to a command
   expect(howToUpdate(false, false)).toBe("install it with: cast update");
   expect(howToUpdate(false, true)).toBe(MANAGED_UPDATE_NOTE);
   expect(howToUpdate(true, false)).toBe(SOURCE_UPDATE_NOTE);
+});
+
+describe("the cast link while an update swaps the binary", () => {
+  it("names the installed binary, whatever the replaced one is called by now", () => {
+    for (const seen of ["/h/bin/codecast", "/h/bin/codecast.backup", "/h/bin/codecast.backup (deleted)", "/h/bin/codecast (deleted)"]) expect(installedPath(seen)).toBe("/h/bin/codecast");
+    expect(updateLockPath(installedPath("/h/bin/codecast.backup (deleted)"))).toBe("/h/bin/codecast.update.lock");
+  });
+
+  it("leaves the link alone while the binary is missing between the two renames", () => {
+    let written = 0;
+    const up = { ensureAlias: () => void written++ };
+    ensureCastAlias(join(tmpdir(), "no-such-install", "codecast"), up);
+    expect(written).toBe(0);
+    ensureCastAlias(process.execPath, up);
+    expect(written).toBe(1);
+  });
+
+  // A broken `cast` cannot run the command that would repair it, so the daemon does, at its start and at every health report.
+  it("is repaired by a daemon that was running before the binary was swapped", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cast-link-")));
+    try {
+      const exe = join(dir, "codecast"), link = join(dir, "cast"), script = join(dir, "daemon.ts");
+      copyFileSync(process.execPath, exe);
+      writeFileSync(script, `import { copyFileSync, renameSync, symlinkSync, unlinkSync } from "node:fs";
+import { ensureCastAlias } from ${JSON.stringify(join(import.meta.dir, "update.ts"))};
+const [exe, link] = process.argv.slice(2);
+renameSync(exe, exe + ".backup"); copyFileSync(exe + ".backup", exe); unlinkSync(exe + ".backup");
+symlinkSync(exe + ".backup (deleted)", link);
+ensureCastAlias();
+`);
+      const run = Bun.spawnSync([exe, script, exe, link], { env: { PATH: process.env.PATH!, HOME: dir, CODECAST_NO_AUTO_UPDATE: "1" } });
+      expect(run.stderr.toString()).toBe("");
+      expect(readlinkSync(link)).toBe(exe);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const daemon = readFileSync(join(import.meta.dir, "daemon.ts"), "utf8");
+    const health = daemon.slice(daemon.indexOf("    logHealthSummary().catch"), daemon.indexOf("  }, HEALTH_REPORT_INTERVAL_MS);"));
+    expect(health).toContain("ensureCastAlias();");
+  }, 30_000);
+
+  // Runs the shipped wiring from a binary that was renamed and deleted, which is what a command started mid update is.
+  it.skipIf(process.platform !== "linux")("a command started from the replaced binary keeps the link right, and repairs a broken one", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cast-link-")));
+    try {
+      const exe = join(dir, "codecast"), link = join(dir, "cast"), script = join(dir, "start.ts");
+      copyFileSync(process.execPath, exe);
+      writeFileSync(script, `import { ensureCastAlias } from ${JSON.stringify(join(import.meta.dir, "update.ts"))};\nensureCastAlias();\nconsole.log(process.execPath);\n`);
+      for (const before of [exe, `${exe}.backup (deleted)`]) {
+        copyFileSync(process.execPath, `${exe}.backup`);
+        symlinkSync(before, link);
+        const run = Bun.spawnSync(["sh", "-c", 'exec 9<"$1.backup"; rm "$1.backup"; exec /proc/self/fd/9 "$2"', "sh", exe, script], { env: { PATH: process.env.PATH!, HOME: dir, CODECAST_NO_AUTO_UPDATE: "1" } });
+        expect(run.stdout.toString().trim()).toBe(`${exe}.backup (deleted)`);
+        expect(readlinkSync(link)).toBe(exe);
+        rmSync(link);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
