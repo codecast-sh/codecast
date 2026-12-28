@@ -165,6 +165,13 @@ describe("machine pools", () => {
     expect(pools.map((p) => [p.name, p.machines.map((d) => d.device_id)])).toEqual([["Codecast Worker", ["w2", "w10", "new"]], ["Union Mac", ["a", "i"]]]);
   });
 
+  it("two laptops whose names carry a number stay computers; beside a remote machine they are a pool", () => {
+    const laptop = (id: string, name: string) => m(id, name, { is_remote: false, platform: "darwin", label: "macOS - MacBook-Pro" });
+    const laptops = [laptop("a14", "MacBook Pro 14"), laptop("b16", "MacBook Pro 16"), laptop("c16", "MacBook Pro 16")];
+    expect(machinePools(laptops)).toEqual({ computers: laptops, pools: [] });
+    expect(machinePools([laptop("u1", "Union Mac 1"), m("u2", "Union Mac 2", { platform: "darwin" })]).pools.map((p) => p.machines.length)).toEqual([2]);
+  });
+
   it("a short-lived CI machine joins its repository's pool, and a lone numbered laptop stays a computer", () => {
     const { computers, pools } = machinePools([
       m("ci1", "Codecast CI 1", { reserved_for: "ci: acme/app pool (pl-1)" }), m("spot", "", { reserved_for: "ci: acme/app pool" }),
