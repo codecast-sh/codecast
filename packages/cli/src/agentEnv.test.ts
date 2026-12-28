@@ -146,7 +146,7 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unit-"));
     try {
       fs.writeFileSync(path.join(dir, "codecast-daemon.service"), `[Service]\nUser=${me}\nExecStart=/usr/local/bin/cast _daemon\n`);
-      expect(under(null, `console.log(require("./systemdDaemonUnit.ts").findSystemDaemonUnit(undefined, ${JSON.stringify(dir)}))`)).toBe("codecast-daemon.service");
+      expect(under(null, `console.log(require("./systemdUnits.ts").findSystemDaemonUnit(undefined, ${JSON.stringify(dir)}))`)).toBe("codecast-daemon.service");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

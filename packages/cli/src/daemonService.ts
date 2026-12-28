@@ -36,7 +36,8 @@ type ServiceFiles = { home?: string | null; systemUnit?: string | null };
 /** The state folder this account's daemon service runs on. */
 export function serviceStateDir({ home = accountHome(), systemUnit = readSystemDaemonUnit() }: ServiceFiles = {}): string {
   const own = path.join(home ?? process.env.HOME ?? "", ".codecast");
-  if (systemUnit !== null) return unitStateDir(systemUnit) ?? own;
+  const unit = systemUnit ?? readUserUnit(home ?? undefined);
+  if (unit !== null) return unitStateDir(unit) ?? own;
   try {
     if (home) return plistStateDir(fs.readFileSync(path.join(home, "Library", "LaunchAgents", "sh.codecast.daemon.plist"), "utf-8")) ?? own;
   } catch { /* no LaunchAgent */ }
@@ -48,13 +49,16 @@ export function ownsDaemonService(files?: ServiceFiles): boolean {
   return real(defaultConfigDir()) === real(serviceStateDir(files));
 }
 
-const userUnitPath = (): string => path.join(process.env.HOME || os.homedir(), ".config", "systemd", "user", "codecast.service");
+/** This user's own codecast.service. Only Linux runs it: on a Mac the file can only be one synced from another machine. */
+function readUserUnit(home = process.env.HOME || os.homedir()): string | null {
+  if (process.platform !== "linux") return null;
+  const file = path.join(home, ".config", "systemd", "user", "codecast.service");
+  try { return fillSpecifiers(fs.readFileSync(file, "utf-8"), { home: accountHome() ?? os.homedir() }); } catch { return null; }
+}
 
 /** The systemd unit that runs this account's daemon: the system one, else this user's own. Null with neither. */
 export function readServiceUnit(): string | null {
-  const system = readSystemDaemonUnit();
-  if (system !== null) return system;
-  try { return fillSpecifiers(fs.readFileSync(userUnitPath(), "utf-8"), { home: accountHome() ?? os.homedir() }); } catch { return null; }
+  return readSystemDaemonUnit() ?? readUserUnit();
 }
 
 /** What a unit's ExecStart runs, without systemd's prefix characters. */
@@ -73,7 +77,7 @@ export function unitRunsCommand(unit: string, executable: string, args: string[]
 
 /** Why this command leaves the machine's daemon service alone, or null when the service is its own or there is none. */
 export function foreignDaemonService(launchAgent: string | null): string | null {
-  if (!launchAgent && !fs.existsSync(userUnitPath()) && !findSystemDaemonUnit()) return null;
+  if (!launchAgent && readUserUnit() === null && !findSystemDaemonUnit()) return null;
   return ownsDaemonService() ? null
     : `The daemon service on this machine runs on ${serviceStateDir()}, and this command uses ${defaultConfigDir()} (HOME or CODECAST_DIR points there), so it leaves the service alone.`;
 }
