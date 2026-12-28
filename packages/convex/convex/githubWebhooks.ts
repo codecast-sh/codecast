@@ -73,6 +73,7 @@ import { newestRows } from "./lib/prWakeContext";
 import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
+import { githubProcessorOf } from "./lib/githubProcessors";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -312,29 +313,9 @@ export const storeWebhookEvent = internalMutation({
     });
     const prNumber: number | undefined = payload?.pull_request?.number ?? payload?.issue?.number;
 
-    if (args.event_type === "pull_request") {
-      if (args.action === "opened") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPROpenedEvent, { event_id: eventId });
-      } else if (args.action === "synchronize") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRSynchronizeEvent, { event_id: eventId });
-      } else if (args.action === "closed") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRClosedEvent, { event_id: eventId });
-      } else {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRMetaEvent, { event_id: eventId });
-      }
-    } else if (args.event_type === "push") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPushEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review_comment") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewCommentEvent, { event_id: eventId });
-    } else if (args.event_type === "status") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processStatusEvent, { event_id: eventId });
-    } else if (args.event_type === "deployment_status") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processDeploymentStatusEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review_thread") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewThreadEvent, { event_id: eventId });
-    }
+    // Its processor. One whose job does not start in time is run by lateWebhooks.sweep.
+    const processor = githubProcessorOf(args.event_type, args.action);
+    if (processor) void ctx.scheduler.runAfter(0, processor.fn, { event_id: eventId });
 
     // Issue sync (docs/architecture/issue-sync.md S6). Deliberately its own
     // statement rather than another arm of the chain above: that chain is the
@@ -400,6 +381,8 @@ const LATE_OPENED_ATTEMPTS = 5;
 export const openedUnanswered = internalMutation({
   args: { event_id: v.id("github_webhook_events"), attempt: v.number() },
   handler: async (ctx, args): Promise<void> => {
+    // The job and the late sweep can both have asked GitHub: the first one's retries stand for both.
+    if (args.attempt === 1 && (await ctx.db.get(args.event_id))?.processed) return;
     if (args.attempt >= LATE_OPENED_ATTEMPTS) return await ctx.db.delete(args.event_id);
     await ctx.db.patch(args.event_id, { processed: true });
     await ctx.scheduler.runAfter(args.attempt * 60_000, internal.githubWebhooks.processPROpenedEvent, args);
@@ -441,6 +424,7 @@ export const processPROpenedEvent = internalAction({
 
     const result = await ctx.runMutation(internal.githubWebhooks.matchPRToConversation, {
       event_id: args.event_id,
+      ...(args.attempt ? { retry: true } : {}),
       repository: repositoryFullName,
       pr_number: prNumber,
       head_ref: pull.head_ref ?? pr.head.ref,
@@ -462,6 +446,8 @@ export const processPROpenedEvent = internalAction({
       created_at: pull.created_at ?? Date.now(),
       updated_at: pull.updated_at ?? Date.now(),
     });
+
+    if (result.taken) return { success: false, reason: "Event not found or already processed" };
 
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
@@ -543,7 +529,8 @@ export const processPRSynchronizeEvent = internalAction({
 
     // A new head commit invalidates every check that ran on the old one, so the
     // check list resets here rather than lingering green over new code.
-    await ctx.runMutation(internal.githubWebhooks.applyPRSynchronize, {
+    const applied = await ctx.runMutation(internal.githubWebhooks.applyPRSynchronize, {
+      event_id: args.event_id,
       pr_id: prData._id,
       head_sha: pr.head?.sha,
       base_sha: pr.base?.sha,
@@ -553,6 +540,7 @@ export const processPRSynchronizeEvent = internalAction({
       actor_avatar_url: payload.sender?.avatar_url,
       happened_at: Date.parse(pr.updated_at) || undefined,
     });
+    if (applied?.taken) return { success: false, reason: "Event not found or already processed" };
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
     const token = await installationTokenForPR(ctx, prData);
@@ -592,6 +580,8 @@ export const processPRSynchronizeEvent = internalAction({
 
 export const applyPRSynchronize = internalMutation({
   args: {
+    // The delivery it applies, marked processed in the same write: applied twice, it would clear the new head's checks.
+    event_id: v.id("github_webhook_events"),
     pr_id: v.id("pull_requests"),
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
@@ -603,7 +593,9 @@ export const applyPRSynchronize = internalMutation({
     actor_avatar_url: v.optional(v.string()),
     happened_at: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ ok: boolean; taken?: boolean }> => {
+    if ((await ctx.db.get(args.event_id))?.processed) return { ok: false, taken: true };
+    await ctx.db.patch(args.event_id, { processed: true });
     const result = await patchPullRequest(ctx, args.pr_id, {
       head_sha: args.head_sha,
       base_sha: args.base_sha,
@@ -651,6 +643,7 @@ export const processPRClosedEvent = internalMutation({
   handler: async (ctx, args): Promise<{ success: boolean; reason?: string }> => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false, reason: "Event not found" };
+    if (event.processed) return { success: false, reason: "Already processed" };
 
     const payload = JSON.parse(event.payload) as any;
     const prPayload = payload.pull_request;
@@ -711,6 +704,7 @@ export const processPRMetaEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -821,6 +815,7 @@ export const processReviewEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -1062,6 +1057,7 @@ export const processReviewCommentEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
 
     const payload = JSON.parse(event.payload) as any;
     let handled = false;
@@ -1092,6 +1088,7 @@ export const processReviewThreadEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -1378,9 +1375,11 @@ function parsePayload(event: Doc<"github_webhook_events">): any {
 }
 
 export const drainCiEvents = internalMutation({
-  args: { repository: v.string() },
+  // once: fold one batch and leave the claim and the chain of passes as they are (lateWebhooks.sweep).
+  args: { repository: v.string(), once: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository, Date.now() - CI_DRAIN_SETTLE_MS).take(CI_DRAIN_BATCH);
+    if (events.length === 0 && args.once) return { events: 0, prs: 0, settled: 0, failed: [] as string[] };
     if (events.length === 0) {
       // Release only after reading the whole queue: a delivery stored under the
       // claim scheduled nothing, and one stored now conflicts with this read.
@@ -1434,9 +1433,11 @@ export const drainCiEvents = internalMutation({
 
     await scheduleMergeStateRefreshes(ctx, [...settled], CHECK_MERGE_STATE_DELAY_MS);
     // A pass that drained anything keeps the claim and looks again; only an empty pass releases.
-    const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
-    await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
-    await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
+    if (!args.once) {
+      const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
+      await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+      await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
+    }
     return { events: events.length, prs: byPr.size, settled: settled.size, failed };
   },
 });
@@ -1491,6 +1492,7 @@ export const processStatusEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -1526,6 +1528,7 @@ export const processDeploymentStatusEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
     const deploy = deploymentStatusEventOf(JSON.parse(event.payload));
     return { success: true, deploys: deploy ? await recordGithubDeployStatus(ctx, deploy) : [] };
@@ -1621,6 +1624,7 @@ export const processPushEvent = internalMutation({
   handler: async (ctx, args): Promise<{ success: boolean; reason?: string; commits_created?: number }> => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false, reason: "Event not found" };
+    if (event.processed) return { success: false, reason: "Already processed" };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -1913,6 +1917,8 @@ export function chooseShepherdConversation(
 export const matchPRToConversation = internalMutation({
   args: {
     event_id: v.id("github_webhook_events"),
+    /** A later try of a delivery already out of the queue (openedUnanswered). */
+    retry: v.optional(v.boolean()),
     repository: v.string(),
     pr_number: v.number(),
     head_ref: v.string(),
@@ -1936,13 +1942,15 @@ export const matchPRToConversation = internalMutation({
     updated_at: v.number(),
   },
   handler: async (ctx, args) => {
+    // Another run of this delivery wrote it between this one's read and now.
+    if (!args.retry && (await ctx.db.get(args.event_id))?.processed) return { matched_conversation_id: null, pr_id: null, team_id: null, taken: true };
     // The installation decides the team, as it does for pushes. A session on
     // the same branch name cannot: branch names repeat across every user and
     // repository, so a stranger's team would take the pull request.
     const teamId = await resolveTeamForRepository(ctx, args.repository);
     if (!teamId) {
       await ctx.db.patch(args.event_id, { processed: true });
-      return { matched_conversation_id: null, pr_id: null, team_id: null };
+      return { matched_conversation_id: null, pr_id: null, team_id: null, taken: false };
     }
 
     // Only sessions the author owns or the team may read. Linked sessions are
@@ -2066,6 +2074,7 @@ export const matchPRToConversation = internalMutation({
       matched_conversation_id: open ? shepherd?._id ?? null : null,
       pr_id: prId,
       team_id: teamId,
+      taken: false,
     };
   },
 });
