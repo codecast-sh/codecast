@@ -84,6 +84,7 @@ import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS,
 import { usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
+import { RESUME_TEXT, switchContinueClientId, switchOwesResume } from "./pendingMessageWrites";
 import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
@@ -628,14 +629,15 @@ export const enqueueSwitchContinue = internalMutation({
     // Mac down (ct-113255).
     if (command && daemonAdmitsContinues(command.result)) return;
     const conv = await ctx.db.get(conversationId);
-    const clientId = args.client_ids?.[conversationId] ?? `acct-switch-${args.command_id}-${conversationId}`;
+    const clientId = args.client_ids?.[conversationId] ?? switchContinueClientId(args.command_id, conversationId);
     // A continue already waiting is the retry. One already delivered under
     // this client id comes back from the dedupe inside enqueuePendingMessage,
     // so a daemon that did enqueue and a server backup do not double.
     if (conv && !(await hasUndeliveredContinue(ctx, conv._id))) {
       await enqueuePendingMessage(ctx, conv, args.user_id, {
-        content: "continue",
+        content: RESUME_TEXT,
         client_id: clientId,
+        codecast_resume: switchOwesResume(command, args.user_id, conversationId, Date.now()),
       });
     }
     if (args.index + 1 >= args.conversation_ids.length) return;
@@ -1170,7 +1172,7 @@ async function continueLimitParks(
     primary,
     continueBlocked: true,
     now,
-    continueClientIds: limitContinueClientIds(sending, bucket),
+    loopContinueIds: limitContinueClientIds(sending, bucket),
   });
   if (!probe) return { ...res, probe: null };
   const at = now + THROTTLE_CONTINUE_SPACING_MS;
@@ -1237,7 +1239,7 @@ export const throttleContinueCheck = internalMutation({
         primary,
         continueBlocked: true,
         now,
-        continueClientIds: limitContinueClientIds(step.batch, probe.bucket),
+        loopContinueIds: limitContinueClientIds(step.batch, probe.bucket),
       });
       await turns.record(ctx, uncapped, step.batch, res);
       if (step.remaining > 0) {

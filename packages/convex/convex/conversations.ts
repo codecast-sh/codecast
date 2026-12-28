@@ -3,6 +3,7 @@ import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
+import { isCodecastResume } from "./pendingMessageWrites";
 import { parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -5341,6 +5342,8 @@ export const readConversationLines = internalQuery({
         content: m.content || "",
         timestamp: new Date(m.timestamp).toISOString(),
         message_uuid: m.message_uuid || undefined,
+        // Codecast's own "continue" after an account limit, nobody's words. Present only when true (pendingMessageWrites.ts isCodecastResume).
+        ...((await isCodecastResume(ctx, m)) ? { codecast_resume: true } : {}),
         tool_calls: m.tool_calls?.map((tc) => ({ id: tc.id, name: tc.name, input: cap(tc.input, 500) })),
         tool_results: m.tool_results?.map((tr) => ({ tool_use_id: tr.tool_use_id, content: cap(tr.content, 1000), is_error: tr.is_error })),
       });

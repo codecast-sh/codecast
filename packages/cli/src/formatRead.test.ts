@@ -186,6 +186,13 @@ describe("formatReadResult fits a page an agent can read whole", () => {
   const said = (line: number, text: string) => ({ line, role: "assistant", content: text, timestamp: at });
   const resultOnly = (line: number) => ({ line, role: "user", content: "", timestamp: at, tool_results: [{ content: "ok" }] });
 
+  test("codecast's own continue is told apart from one somebody wrote", () => {
+    const line = (n: number, over = {}) => ({ line: n, role: "user", content: "continue", timestamp: at, ...over });
+    const out = strip(formatReadResult({ conversation, messages: [line(1, { codecast_resume: true }), line(2)] }));
+    expect(out.match(/sent by codecast after an account limit/g)).toHaveLength(1);
+    expect(out).toMatch(/1: \S+ \(sent by codecast/);
+  });
+
   test("a turn holding only tool results prints nothing unless --full", () => {
     const result = { conversation, messages: [said(1, "hello"), resultOnly(2)] };
     expect(strip(formatReadResult(result))).not.toContain("2: [user]");
