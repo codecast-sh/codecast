@@ -771,15 +771,13 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
       )}
-      {/* A hosted conversation says its wait once, in the composer's status line. */}
-      {bannerState === "queued" && !hostedConversation && (
-        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-queued">
+      {/* A cold launch or resume says it is starting. Any other message on its way
+          draws no line: past the grace it turns "stuck", which offers Cancel. A hosted
+          conversation says its wait once, in the composer's status line. */}
+      {bannerState === "queued" && (agentStatus === "starting" || agentStatus === "resuming") && !hostedConversation && (
+        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-starting">
           <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 animate-pulse flex-shrink-0" />
-          {/* Cold launch/resume genuinely "starts up"; an alive-but-parked session
-              (or one the daemon has claimed: "connected") is just being delivered to. */}
-          <span>{agentStatus === "starting" || agentStatus === "resuming"
-            ? "Starting up — your message will send once the session is ready"
-            : "Queued — delivering your message to the agent"}</span>
+          <span>Starting up — your message will send once the session is ready</span>
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
         </div>
       )}
