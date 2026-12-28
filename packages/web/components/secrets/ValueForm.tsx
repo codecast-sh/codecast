@@ -5,7 +5,7 @@
 // its Convex action and nowhere else.
 
 import { OnlyPicker } from "./AccessSection";
-import { ROLE_LABEL } from "@codecast/shared/contracts/secretAccess";
+import { ROLE_LABEL, grantTo } from "@codecast/shared/contracts/secretAccess";
 import { useT } from "../../hooks/useI18n";
 import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { useRef, useState } from "react";
@@ -192,7 +192,7 @@ function TypedValueEditor({ row, mode, review, onStart, onFilling, onDone, onCan
   // is a fixed line beside the picker rather than a chip whose removal would do nothing.
   const asker = proposal?.grants.find((g) => g.to.user && g.to.user === row.requested_by);
   const [only, setOnly] = useState<OnlyPick[]>(() =>
-    proposal ? proposal.grants.filter((g) => g !== asker).map((g) => ({ to: g.to.group ? { group: g.to.group } : { user: g.to.user! }, name: g.name, role: g.role })) : [],
+    proposal ? proposal.grants.filter((g) => g !== asker).map((g) => ({ to: grantTo(g.to), name: g.name, role: g.role })) : [],
   );
   const [picked, setPicked] = useState(false);
   const kept = asker ? [{ to: { user: asker.to.user! }, role: asker.role }] : [];

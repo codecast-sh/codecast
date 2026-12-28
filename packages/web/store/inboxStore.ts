@@ -7871,6 +7871,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** A secret's Activity or Previous (`events:<id>`, `versions:<id>`) as a press shows it; undefined drops it. */
   stageSecretHistory: (key: string, rows: unknown[] | undefined) => void;
   settleSecretStub: (stubId: string, shortId: string | null) => void;
+  /** The team's Vault opens to its admins only: its open secrets narrow on the server, and the feed brings them (vaultAccess.setAdminsOnly). */
+  setVaultAdminsOnly: (teamId: string, on: boolean) => Promise<any>;
   /** Who may use a team secret (vault.md, Access): paints `summary` on the row; the side effect writes `access`, spending `grant` when a passkey confirmed it. */
   setSecretAccess: (id: string, access: AccessInput, summary: AccessSummary, grant?: string) => Promise<any>;
   /** Ends a manager's session give on a secret before it runs out. */
@@ -15079,6 +15081,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!row) return;
     // A team that manages it again is an open secret: no summary, as the server sends it.
     row.access = summary.team === "manage" && !summary.grants.length ? undefined : summary;
+  }),
+  setVaultAdminsOnly: asyncAction(function (this: Draft, teamId: string, on: boolean) {
+    const team = (this.teams ?? []).find((t: any) => t?._id === teamId);
+    if (team) team.vault_admins_only = on;
   }),
   endSecretGive: asyncAction(function (this: Draft, _id: string, _conversationId: string) {}),
   declineSecretAsk: asyncAction(function (this: Draft, id: string, userId: string) {

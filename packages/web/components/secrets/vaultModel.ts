@@ -160,15 +160,15 @@ export function envPairLabel(names: readonly string[]): string | null {
 export type Scope = "all" | "team" | "personal";
 
 /** A "Can use" pick on the list: a person (with the groups they are in) or a group. */
-export type CanUsePick = { user: string; groups: readonly string[]; name: string } | { group: string; name: string };
+export type CanUsePick = { user: string; groups: readonly string[]; admin?: boolean; name: string } | { group: string; name: string };
 
-/** Whether a restricted row opens to the pick: the team's role, a grant to the person, or one to a group the pick is or holds. */
+/** Whether a restricted row opens to the pick: the team's role, a grant to the person, the admins' while they are one, or one to a group the pick is or holds. */
 export function restrictedOpensTo(r: SecretMeta, pick: CanUsePick): boolean {
   const a = r.access;
   if (!a || r.status === "requested") return false;
   if (a.team !== "none") return true;
   const groups = "user" in pick ? new Set(pick.groups) : new Set([pick.group]);
-  return a.grants.some((g) => (g.to.group ? groups.has(g.to.group) : "user" in pick && g.to.user === pick.user));
+  return a.grants.some((g) => (g.to.admins ? "user" in pick && !!pick.admin : g.to.group ? groups.has(g.to.group) : "user" in pick && g.to.user === pick.user));
 }
 
 /**

@@ -299,17 +299,19 @@ named with its workspace and nothing is filed.
 A personal secret is its owner's alone. A team secret carries an optional
 `access` (`shared/contracts/secretAccess.ts`): a role for everyone in the
 team (`manage`, `use` or `none`) and grants of `use` or `manage` to groups
-(`team_groups`, `team_group_members`) and people. Absent means everyone in the
+(`team_groups`, `team_group_members`), people and the team's admins (`{ admins: true }`,
+whoever is one when it is judged). Absent means everyone in the
 team manages it, so a team that restricts nothing sees no change. A secret is
 **restricted** when the team's role is not `manage`.
 
-A person's role is the highest of the team's, their own grant and the grants
-of the groups they are in; there are no deny rules. `none` sees a locked row
+A person's role is the highest of the team's, their own grant, the grants
+of the groups they are in and, while they are an admin, the admins' grant; there are no deny rules. `none` sees a locked row
 (name, kind, short id, status `locked`, and who has access), never env, sites,
 note, fingerprint, guards, usage or request text. A requested row is never
 locked. `use` reads the value everywhere (reveal, `get`, `run`, `env`, `otp`,
 sign-in) and holds it in the redaction feed. `manage` adds rotate, fill,
-restore, edit, the guards, delete and access. Team admins hold no role by
+restore, edit, the guards, delete and access. Without an admins
+grant, team admins hold no role by
 being admins: they read any restricted secret's activity and can always change
 its access (the override), which takes a passkey, notifies its managers
 (of who gained or lost use or manage) and is recorded, so no secret is left unmanageable. The person who creates a
@@ -317,6 +319,19 @@ secret, and the one who fills a request, keep manage, and so does a manager
 changing access: a change that leaves them out keeps their Can manage. A
 manager steps down by setting their own grant to Can use, while someone else
 still manages it.
+
+**Admins only.** An admin switches a team's Vault to its admins alone in
+Settings > Vault access (`teams.vault_admins_only`, `vaultAccess.setAdminsOnly`,
+a person signed in). Every secret open to the whole team narrows to
+`{ team: none, admins: manage }` in pages (`narrowToAdminsPage`), each settled
+as any narrowing is, so a value someone losing use held is marked exposed. A
+secret already restricted keeps the people it names. From then on a secret
+that names nobody lands the same way (`defaultAccessFor`, at create and at
+request); its author keeps manage, and a request's asker keeps use. Turning it
+off changes only what lands next. Becoming an admin, stopping, or leaving is
+judged at once, and what follows (exposure, asks, approvals, the redaction
+version) is settled in pages (`settleMember`), since a team can hold more
+secrets than one transaction may read.
 
 **The judge.** `lib/secretAccess.ts` `vaultAccessFor` reads the caller's
 memberships and groups once and answers a role per row, reading the team off
@@ -432,7 +447,7 @@ Rejoining revives nothing. A team being deleted skips all of it.
   finds the secrets naming them. The detail panel's Access section is shaped
   like a sharing dialog; a locked secret's panel shows who has it and Ask for
   access. The Add dialog restricts a new team secret to groups and people.
-  Settings > Vault groups lists each group's people and the secrets it opens;
+  Settings > Vault access holds the admins only switch and lists each group's people and the secrets it opens;
   admins edit it.
 - **Cmd+K.** A secret's name, env var, site or short id finds it in the
   palette (`components/secrets/PaletteSecrets.tsx`, `matchPaletteSecrets`):
