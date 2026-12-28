@@ -10,8 +10,9 @@ import { spawnSync } from "node:child_process";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { bunRunCap, bunRunFits, readCheckConfig, readChecker, readWatchState, removeOwnState, watchDir, watcherIdentity, writeWatchState } from "./check.js";
-import { bunBinary, bunCachePath, bunCheckArgs, BUN_CACHE_MIN_VERSION, bunCheckUnavailable, bunPeakKey, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, runCheckProcess, treeSignature, versionAtLeast } from "./checkBun.js";
-import { repoOf } from "./checkCapacity.js";
+import { bunBinary, bunCachePath, bunCheckArgs, BUN_CACHE_MIN_VERSION, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, runCheckProcess, treeSignature, versionAtLeast } from "./checkBun.js";
+import { programFiles } from "./checkAffected.js";
+import { bunPeakKey, repoOf } from "./check.js";
 import { readPeaks } from "./watcherMemory.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 
@@ -131,7 +132,7 @@ describe("checker = \"bun\"", () => {
     const plain = bunCheckArgs(tree, "tsconfig.json").join(" ");
     expect(await args("1.4.4", false)).toBe(plain);
     expect(await args("1.4.4", true)).toBe(plain);
-    const saved = `--incremental --tsBuildInfoFile=${path.join(watchDir(tree, "web"), "cache.tsbuildinfo")}`;
+    const saved = `--listFiles --incremental --tsBuildInfoFile=${path.join(watchDir(tree, "web"), "cache.tsbuildinfo")}`;
     expect(await args("1.5.0", false)).toBe(plain.replace(" --threads", ` ${saved} --threads`));
     expect(await args("1.5.0", true)).toBe(plain.replace(" --threads", ` ${saved} --force --threads`));
   });
@@ -164,6 +165,9 @@ mkdir -p "${dir}"; touch "${bunCachePath(dir)}"; sleep 0.6\necho "✓ No type er
     expect(await check("cold")).toMatchObject(bad);
     expect(fs.existsSync(bunCachePath(watchDir(tree, "web")))).toBe(true);
     expect(await check("cached")).toMatchObject(bad);
+    // The program's files go to the list a bare ask reads, and stay out of the diagnostics.
+    expect([...programFiles(tree, { name: "web", tsconfig: "tsconfig.json" }, [tree])!].sort()).toEqual(["a.ts", "b.ts"]);
+    expect(readBunResult(watchDir(tree, "web"), "cached")!.diagnostics!.trim().split("\n")).toHaveLength(1);
     fs.writeFileSync(path.join(tree, "b.ts"), "export const n: number = 1;\n");
     expect(await check("fixed")).toMatchObject({ errors: 0 });
     fs.writeFileSync(path.join(tree, "b.ts"), 'export const n: string = "y";\n');
@@ -286,10 +290,13 @@ mkdir -p "${dir}"; touch "${bunCachePath(dir)}"; sleep 0.6\necho "✓ No type er
     const GB = 2 ** 30;
     const total = 64 * GB;
     const free = (gb: number) => ({ availableBytes: gb * GB, swapUsedBytes: 0, swapTotalBytes: 8 * GB }) as never;
-    expect(bunRunCap(16, {})).toBe(4);
-    expect(bunRunCap(2, {})).toBe(1);
-    expect(bunRunCap(64, {})).toBe(4);
-    expect(bunRunCap(16, { CAST_CHECK_BUN_RUNS: "2" })).toBe(2);
+    expect(bunRunCap(4, 16, {})).toBe(4);
+    expect(bunRunCap(4, 2, {})).toBe(1);
+    expect(bunRunCap(4, 64, {})).toBe(4);
+    expect(bunRunCap(4, 16, { CAST_CHECK_BUN_RUNS: "2" })).toBe(2);
+    // One-thread runs: one a core.
+    expect(bunRunCap(1, 4, {})).toBe(4);
+    expect(bunRunCap(1, 16, {})).toBe(8);
     // The first run starts with no memory to spare; a second needs its size free; the cap is a hard stop.
     expect(bunRunFits(0, 4, 3 * GB, free(0), total)).toBe(true);
     expect(bunRunFits(1, 4, 3 * GB, free(1), total)).toBe(false);

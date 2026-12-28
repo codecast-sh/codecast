@@ -31,11 +31,11 @@ import { queueMark, STILL_ON_HOST, STILL_RUNNING, type QueueMark } from "./stati
 
 /**
  * What this machine could not judge and another machine may: its admission saying no, a pass here that outlived the
- * wait, or a watcher that died here. A dead one was only ever asked again here, and web's died twice on one host, of
+ * wait, a watcher that died here, or no node or bun to check with. A dead one was only ever asked again here, and web's died twice on one host, of
  * a full heap and then with no reason logged, while no other machine was tried (ct-116010, Dec 21). Asking again here
  * for a slow pass waited out Verify's hour on a starved or wedged watcher: sim on Ashot Main Mac never finished in 58 min while web and mobile passed (ct-113748, Dec 21).
  */
-export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed", "heap", "died", "no-node"]);
+export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed", "heap", "died", "no-node", "no-bun"]);
 
 /**
  * How long one `cast check --elsewhere` asks this machine, across all its projects. They are asked in turn, or side
@@ -238,6 +238,7 @@ function hereWhy({ kind, detail }: CheckFailure): string {
     case "wait-elapsed": return detail.unasked ? "its time ran out before the typecheck's turn" : "its typecheck pass outlived the wait";
     case "heap": return "its typecheck watcher ran out of heap";
     case "no-node": return "no node to run tsc";
+    case "no-bun": return "no bun to check with";
     default: return "its typecheck watcher died";
   }
 }
@@ -408,7 +409,7 @@ export async function checkRefusedElsewhere(
     // Room mends only what lacked it: each kind of dead watcher keeps the remedy cast check gives for it (summarize).
     const unfit = refused.every((x) => neverHere(x.failure.detail.short)) && !!result.allSeen && result.tried.every((t) => t.tooSmall);
     const remedies = unfit ? [ADD_BIGGER] : noRoom || busy || slow ? [MAKE_ROOM] : [];
-    for (const kind of ["heap", "no-node", "died"] as const) {
+    for (const kind of ["heap", "no-node", "no-bun", "died"] as const) {
       const hint = summarize(refused.filter((x) => x.failure.kind === kind)).hint;
       if (hint) remedies.push(hint[0]!.toUpperCase() + hint.slice(1));
     }

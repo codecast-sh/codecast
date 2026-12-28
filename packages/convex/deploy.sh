@@ -113,8 +113,8 @@ else
     bun scripts/held-list.ts --changes "$CHANGES" || refuse_held_list
 fi
 
-# The whole-program typecheck goes through `cast check convex`, whose watchers
-# share the machine's memory budget, and the CLI's own fresh tsc is skipped
+# The whole-program typecheck goes through `cast check convex`, which queues
+# for the machine's memory with every other check, and the CLI's own fresh tsc is skipped
 # (scripts/typecheck.ts says why: a Land's deploy beside five watchers ran a
 # host out of memory for 30 minutes on 2026-12-21).
 # Land with the landing gate on names the commit its landing CI passed

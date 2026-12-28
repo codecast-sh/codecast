@@ -5774,8 +5774,9 @@ with no project given, the ones this tree's changes reach: those whose program h
 changed since the fork point from origin's default branch (committed, staged, unstaged or
 untracked), or one in the same folder, and every one when nothing changed. Without that file, the tsconfig nearest this
 directory. A project can also be a directory or a tsconfig path. One watcher serves every
-session on the tree and re-checks only what changed, so an answer takes seconds. checker = "bun"
-at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
+session on the tree and re-checks only what changed, so an answer takes seconds. A [bun] table
+(the bun it pins, which cast fetches) or checker = "bun" (the machine's own) runs one
+\`bun check\` per ask instead (\`cast guide check\`).
 
   cast check                            the projects this tree's changes reach
   cast check --all                      every project
@@ -5791,7 +5792,7 @@ stayed full or the watcher's answer was stale; 124 the pass outlived the wait an
 (75 with --elsewhere, when no host answered either).
 Whenever a failure has a next action, the last stderr line is "cast: hint: <next action>".`,
   )
-  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track); with checker = \"bun\", check every file again")
+  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track); in a tree that checks with bun, check every file again")
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
@@ -5807,7 +5808,8 @@ program
   .option("--bun <bin>", "One bun check run instead")
   .option("--run <id>", "Its id")
   .option("--fresh", "Check every file, whatever bun saved")
-  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean }) => {
+  .option("--threads <n>", "Threads that run uses")
+  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean; threads?: string }) => {
     const { runCheckProcess } = await import("./checkBun.js");
     await runCheckProcess(root, project, tsconfig, o);
   });
