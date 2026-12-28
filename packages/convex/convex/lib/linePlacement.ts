@@ -174,6 +174,12 @@ async function teamMemberIds(ctx: Ctx, teamId: string): Promise<string[]> {
   return [...new Set(rows.map((m) => String(m.user_id)))];
 }
 
+/** The repository a machine reports for a folder: its deepest checkout that holds it. */
+export function checkoutOriginOf(device: { git_plane?: Array<{ root: string; origin?: string }> | null } | null, folder: string | undefined): string | null {
+  const held = (device?.git_plane ?? []).filter((g) => g.origin && folder && pathUnderRoot(folder, g.root)).sort((a, b) => b.root.length - a.root.length)[0];
+  return held ? normalizeGitOrigin(held.origin!) : null;
+}
+
 /** A checkout as a session recorded it: its root and its remote. */
 export type RecordedRepo = { git_root?: string | null; git_remote_url: string };
 
@@ -181,7 +187,7 @@ export type RecordedRepo = { git_root?: string | null; git_remote_url: string };
  *  runs, or every machine that does is `out` (offline, or without the sign-in of an agent the flow needs). */
 export type PoolGap =
   | { gap: "no_repository"; folder?: string }
-  | { gap: "no_machines"; origin: string }
+  | { gap: "no_machines"; origin: string; /** The role's own folder is in that repository, so its runner's machine can take the run. */ seated?: true }
   | { gap: "all_out"; origin: string; out: MachineOut[] };
 
 type PoolAsk = {
@@ -191,6 +197,9 @@ type PoolAsk = {
   team_id?: string | null;
   needs?: readonly string[];
   known?: Map<string, LineSlot>;
+  /** The repository the run's flow belongs to (flowRoute.flowRepository): it names the pool, and the folder only a
+   *  subpath when it is in that same repository. */
+  repository?: string;
   /** What the role's sessions recorded of the folder, read only when no machine of the runner reports it. */
   recorded?: () => Promise<RecordedRepo | null>;
 };
@@ -207,27 +216,28 @@ type PoolAsk = {
  * @agent-quality, Dec 20: 14 runs started nowhere and a fix refused while the line's machines offered its repository).
  */
 export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | PoolGap> {
-  const { project_path: folder, now, needs } = o;
-  if (!folder) return { gap: "no_repository" };
+  const { project_path: folder = "", now, needs } = o;
+  if (!folder && !o.repository) return { gap: "no_repository" };
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", o.runner)).collect();
   let checkout: { root: string; origin: string } | null = null;
   for (const d of devices) {
     for (const g of d.git_plane ?? []) {
-      if (!g.origin || !pathUnderRoot(folder, g.root) || (checkout && checkout.root.length >= g.root.length)) continue;
+      if (!folder || !g.origin || !pathUnderRoot(folder, g.root) || (checkout && checkout.root.length >= g.root.length)) continue;
       checkout = { root: g.root, origin: g.origin };
     }
   }
-  if (!checkout) {
+  if (!checkout && folder) {
     const seen = await o.recorded?.();
     // A session moved between machines can keep its old root: its folder is then the checkout itself.
     if (seen) checkout = { root: seen.git_root && pathUnderRoot(folder, seen.git_root) ? seen.git_root : folder, origin: seen.git_remote_url };
   }
-  const origin = checkout && normalizeGitOrigin(checkout.origin);
-  if (!checkout || !origin) return { gap: "no_repository", folder };
+  const seated = checkout && normalizeGitOrigin(checkout.origin);
+  const origin = o.repository ?? seated;
+  if (!origin) return { gap: "no_repository", folder };
   // A worktree no row names is found through its main checkout: the folder is then the one inside the worktree.
   const worktree = worktreeOfPath(folder)?.path;
-  const top = worktree && pathUnderRoot(worktree, checkout.root) ? worktree : checkout.root;
-  const subpath = folder.slice(top.length).replace(/^\/+/, "");
+  const top = checkout && worktree && pathUnderRoot(worktree, checkout.root) ? worktree : checkout?.root;
+  const subpath = top && seated === origin ? folder.slice(top.length).replace(/^\/+/, "") : "";
   const offers = (d: any) => (d.line_slots ?? []).some((s: any) => s.origin === origin);
   const outOf = (ds: any[]) => ds.filter(offers).map((device) => ({ device, missing: isDeviceOnline(device, now) ? missingAgentOn(device, needs, now) : null })).filter((d) => d.missing || !isDeviceOnline(d.device, now));
   const own = await slotsFor(ctx, devices, origin, now, needs, o.known);
@@ -240,7 +250,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const shared = await slotsFor(ctx, team, origin, now, needs, o.known);
   const out = [...outOf(devices), ...outOf(team)];
   if (shared.length) return { origin, subpath, slots: shared, out };
-  return out.length ? { gap: "all_out", origin, out } : { gap: "no_machines", origin };
+  return out.length ? { gap: "all_out", origin, out } : { gap: "no_machines", origin, ...(seated === origin ? { seated: true as const } : {}) };
 }
 
 /** `known`: the machines a pass already read (orgLine passSlots), by device and origin; a slot taken through one pool is taken in all. */

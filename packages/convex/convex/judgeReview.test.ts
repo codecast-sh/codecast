@@ -9,7 +9,7 @@ import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { findingLabeled, markFindingWrong, sweepJudgeReviews } from "./judgeReview";
 import { JUDGE_REVIEW_ATTEMPTS, JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
-import { LINE_RUNS_PER_RUNNER, type LineLoads } from "./orgLine";
+import { LINE_RUNS_PER_RUNNER, type LineLoads } from "./lib/lineLoad";
 import { roleHandsToday } from "./lib/orgCaps";
 
 const TOKEN = "cast_judge_review_token";

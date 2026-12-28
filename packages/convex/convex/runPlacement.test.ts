@@ -52,6 +52,21 @@ describe("the placement a start asks for", () => {
     expect(await check({ serves: true })).toEqual(held);
   });
 
+  test("is refused from a checkout of another repository than the library flow's own", async () => {
+    const { t, me, check } = await world();
+    const save = (repository: string) => t.run(async (ctx) => {
+      for (const w of await ctx.db.query("workflows").collect()) await ctx.db.delete(w._id);
+      await ctx.db.insert("workflows", { user_id: me, slug: "onefix", name: "onefix", source: "", nodes: [], edges: [], runs_from: "library", repository, created_at: 1, updated_at: 1 } as any);
+    });
+    const start = () => t.mutation(api.workflow_runs.createFromCli, { api_token: "t", workflow_name: "onefix", detach: true, run_on_device: "laptop", place_device: "box", place_origin: ORIGIN });
+    await save("github.com/acme/product");
+    const refusal = "onefix runs in github.com/acme/product, and it was asked for from a checkout of github.com/codecast-sh/codecast";
+    expect(await check({ workflow_name: "onefix" })).toEqual({ refusal });
+    await expect(start()).rejects.toThrow(`onefix did not start: ${refusal}`);
+    await save("github.com/codecast-sh/codecast");
+    expect(await check({ workflow_name: "onefix" })).toEqual({ project_path: "/src/codecast" });
+  });
+
   test("is what createFromCli says", async () => {
     const { t, check } = await world({ git_plane: [] });
     const said = (await check()) as { refusal: string };
@@ -66,4 +81,7 @@ test("a line run for a folder in an unreported worktree goes to the same folder 
   const pool = (project_path: string) => t.run((ctx) => findLinePool(ctx, { runner: String(me), project_path, now: Date.now() }));
   expect(await pool("/src/codecast/.codecast/worktrees/w1/packages/web")).toMatchObject({ subpath: "packages/web", slots: [{ root: "/slot/codecast" }] });
   expect(await pool("/src/codecast/packages/web")).toMatchObject({ subpath: "packages/web" });
+  // A flow of that same repository keeps the folder.
+  const own = await t.run((ctx) => findLinePool(ctx, { runner: String(me), project_path: "/src/codecast/.codecast/worktrees/w1/packages/web", repository: "github.com/codecast-sh/codecast", now: Date.now() }));
+  expect(own).toMatchObject({ subpath: "packages/web", slots: [{ root: "/slot/codecast" }] });
 });
