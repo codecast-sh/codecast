@@ -6,6 +6,7 @@ import type { SessionEdits } from "../land/attribute.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
+import type { RunLive } from "./liveRuns.js";
 import type { UnpushedCommit } from "./unpushedCommits.js";
 import { lineRunsRoot } from "./runDirs.js";
 
@@ -168,11 +169,11 @@ export function readFrozenChange(runDir: string | undefined): FrozenChange | nul
  * checkout's run dirs, runDirs.ts). A run is live while its worktree is on disk: the daemon's worktree sweep removes a
  * run's tree once the server lists no live run working in it (worktreeGc.ts), so this needs no server call, and a run
  * that just ended keeps its files for the few minutes until the sweep. A run placed on another machine has no tree
- * here: `placedLive` asks the server about it, and one nobody can be asked about counts as live, since a file held out
+ * here: `placedLive` asks the server about it, and an answer that cannot be read counts as live, since a file held out
  * is said while one taken from it lands unfinished. Each file maps to the run that froze it (its run dir's name), so a
  * refreeze that leaves one out can say where it went.
  */
-export async function claimedByOtherRuns(root: string, runDir: string, change: Pick<FrozenChange, "session" | "conversation" | "branch">, placedLive: RunLive = async () => true): Promise<Map<string, string>> {
+export async function claimedByOtherRuns(root: string, runDir: string, change: Pick<FrozenChange, "session" | "conversation" | "branch">, placedLive: RunLive = async () => null): Promise<Map<string, string>> {
   const { runWorktreePath } = await import("./subjectStation.js");
   const { YOUNG_TREE_MS } = await import("./runBranch.js");
   const runs = lineRunsRoot(root);
@@ -189,22 +190,12 @@ export async function claimedByOtherRuns(root: string, runDir: string, change: P
     const live = [
       ...(mine(here) && !here.pushed && (await runWorktreePath(root, here.worktree)) ? [here] : []),
       // Its run's id is recorded once the run exists; until then a fresh record is a run on its way.
-      ...(mine(placed) && (placed.run ? await placedLive(placed.run) : Date.now() - fs.statSync(path.join(dir, PLACED_CHANGE_FILE)).mtimeMs < YOUNG_TREE_MS) ? [placed] : []),
+      ...(mine(placed) && (placed.run ? (await placedLive(placed.run)) !== false : Date.now() - fs.statSync(path.join(dir, PLACED_CHANGE_FILE)).mtimeMs < YOUNG_TREE_MS) ? [placed] : []),
     ];
     for (const other of live) for (const p of [...other.paths, ...(other.carried ?? [])]) claimed.set(p, d);
   }
   return claimed;
 }
-
-/** Whether a run is still going, wherever it runs. */
-export type RunLive = (runId: string) => Promise<boolean>;
-
-/** RunLive as the server answers it through `post`. A run it cannot say anything of counts as live (claimedByOtherRuns). */
-export const runLiveVia = (post: (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>): RunLive => async (runId) => {
-  const read = await post("/cli/workflow-runs/list", { run_id: runId, limit: 1, slim: true }, { throwOnError: true }).catch(() => null);
-  const run = Array.isArray(read?.runs) ? read.runs[0] : null;
-  return !run || ["pending", "running", "paused"].includes(String(run.status));
-};
 
 /** Where the asking machine keeps a change it placed on another machine (placedChange.ts), apart from change.json, which a run here reads as its own. */
 const PLACED_CHANGE_FILE = "placed-change.json";

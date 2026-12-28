@@ -461,7 +461,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
 async function refreezeAfterFix(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, cwd: string, options: RunOptions, sentAt: number, whose: string): Promise<NodeOutcome> {
   try {
     const { refreezeSessionChange, resumeAfterFix } = await import("./flowChange.js");
-    const { runLiveVia } = await import("./flowChangeFile.js");
+    const { runLiveVia } = await import("./liveRuns.js");
     const { change, moved, held } = await refreezeSessionChange(cwd, context["run_dir"], await runWorktreePath(cwd, context["worktree"]), { since: sentAt, resume: resumeAfterFix(graph, node.id, options.taskId), placedLive: runLiveVia((route, body) => cliCall(options, route, body)) });
     Object.assign(context, frozenChangeContext(context["run_dir"], context["project_path"]));
     const heldNote = noteHeld(context, held);

@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { freezeSessionChange, refreezeSessionChange, snapshotRunTree } from "./flowChange";
-import { readFrozenChange, runLiveVia, writePlacedChange, type RunLive } from "./flowChangeFile";
+import { readFrozenChange, writePlacedChange } from "./flowChangeFile";
+import { runLiveVia, type RunLive } from "./liveRuns";
 import { lineRunsRoot } from "./runDirs";
 import { preparePlacedChange, pushChangeBranch, refreezePlacedChange, type CastRun } from "./placedChange";
 import { noteRebase } from "./rebaseRecord";
@@ -171,7 +172,7 @@ describe("a placed run's refreeze", () => {
     writePlacedChange(other, held);
     const early = await sendBack();
     expect([early.paths, b(early.tip)]).toEqual([["a.txt"], "base"]);
-    expect(early.held.map((h) => h.path)).toEqual(["b.txt"]);
+    expect(early.held).toEqual([{ path: "b.txt", why: "another live run change-other of this session froze it, so it ships there" }]);
 
     writePlacedChange(other, { ...held, run: "run-b" });
     const asked: string[] = [];

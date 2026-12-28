@@ -28,7 +28,8 @@ import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, libraryForWrite, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, branchSessions, callingSubject, changeTaskDescription, changeTitleOf, pendingStart, spawnerArgs, taskChange, writersOf } from "./flowRunSubject.js";
-import { checkFlowStart, runLiveVia, workspaceTree } from "./flowStartChecks.js";
+import { checkFlowStart, workspaceTree } from "./flowStartChecks.js";
+import { runLiveVia } from "./workflow/liveRuns.js";
 import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
@@ -468,7 +469,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       if (opts.checkout) {
         const { claimCheckoutRun } = await import("./workflow/checkoutRunHold.js");
-        await claimCheckoutRun(checkoutGitDir, runLiveVia(deps)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
+        await claimCheckoutRun(checkoutGitDir, runLiveVia(deps.cliPost)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
       }
       // The branch is this run's alone before anything moves or checks it out, and before a task is made for a run
       // that would be refused (workflow/runBranch.ts, ct-98893). A task not made yet has no branch or tree of its own.
