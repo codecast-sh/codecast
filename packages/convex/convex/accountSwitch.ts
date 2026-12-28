@@ -1,4 +1,4 @@
-import { isClosedSession } from "@codecast/shared/contracts";
+import { rankForMachine, type AccountChoice, isClosedSession } from "@codecast/shared/contracts";
 // Claude Code account switching + mass-continue for limit-blocked sessions.
 //
 // The daemon owns the actual swap (the credential lives in the machine's
@@ -72,7 +72,7 @@ import {
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, MANUAL_SWITCH_FLIGHT_MS, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
-import { keptAccounts, machinesByAccount, rankForMachine, type AccountChoice } from "./lib/accountSpread";
+import { keptAccounts, machinesByAccount } from "./lib/accountSpread";
 import { markLimits } from "./lib/limitMarks";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";

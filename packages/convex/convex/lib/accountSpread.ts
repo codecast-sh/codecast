@@ -2,24 +2,15 @@
 // machine decides alone and from the same meters, so ranking by room alone
 // sends them all to the same account: on 2026-12-28 nine machines sat on one
 // and spent its 5 hour window in half an hour. Here a machine counts who is
-// already on each account, moves still on their way included.
+// already on each account, moves still on their way included, and
+// rankForMachine (shared usageLimits.ts) orders the accounts by that.
 import type { Doc } from "../_generated/dataModel";
-import { headroomScore, type CcUsage } from "@codecast/shared/contracts";
 import { fleetAccount } from "../ccAccountsShared";
 
-/** Past this, an account is a last resort however few machines are on it. */
-export const ROOMY_PERCENT = 80;
 /** How long a switch the server sent may take to show in the machine's heartbeat. */
 export const MOVE_IN_FLIGHT_MS = 5 * 60 * 1000;
 
 const key = (email?: string | null) => (email ?? "").trim().toLowerCase();
-
-export type AccountChoice = {
-  /** Machines on each account, by lowercased email. */
-  machines?: ReadonlyMap<string, number>;
-  /** Accounts kept for the machines this one belongs to (keptAccounts). */
-  kept?: ReadonlySet<string>;
-};
 
 type MachineRow = Pick<Doc<"devices">, "device_id" | "cc_accounts" | "cc_auto_switch_state">;
 
@@ -57,24 +48,4 @@ export function keptAccounts(
   return new Set(shares
     .filter((s) => !s.team_id && s.device_ids?.includes(deviceId) && s.device_ids.every((id) => local.has(id)))
     .map((s) => key(s.email)));
-}
-
-/**
- * Orders the accounts a machine may move to (fallbackProfiles, roomiest
- * first): its kept accounts while they have room, then accounts with room by
- * how few machines are on them, then the nearly spent, then the unmeasured.
- * Ties keep the order they came in.
- */
-export function rankForMachine<P extends { email?: string; usage?: CcUsage | null }>(profiles: readonly P[], choice: AccountChoice | undefined, now: number): P[] {
-  if (!choice) return [...profiles];
-  const tier = (p: P) => {
-    const used = headroomScore(p.usage, now);
-    if (used < ROOMY_PERCENT) return choice.kept?.has(key(p.email)) ? 0 : 1;
-    return used <= 100 ? 2 : 3;
-  };
-  const load = (p: P) => choice.machines?.get(key(p.email)) ?? 0;
-  return profiles
-    .map((p) => ({ p, tier: tier(p), load: load(p) }))
-    .sort((a, b) => a.tier - b.tier || a.load - b.load)
-    .map((x) => x.p);
 }
