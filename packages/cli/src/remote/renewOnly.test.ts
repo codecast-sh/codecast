@@ -154,6 +154,12 @@ d("a sign-in push to a machine kept for its records", () => {
     });
   });
 
+  test("an Antigravity login is not started there: neither its token nor its two empty files", () => {
+    put(".codecast/config.json", '{"user_id":"U"}');
+    const dirs = ["~/.gemini/antigravity-cli/antigravity-oauth-token-unified", "~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session", "~/.gemini/antigravity-unified-session"];
+    nothingWritten(() => expect(push("agents", bundle({ files: [file(dirs[0]!, '{"token":{"refresh_token":"r"}}', { grant: "g" }), file(dirs[1]!, ""), file(dirs[2]!, "")] }))).toMatchObject({ pushed: true, files: 0, kept: [] }));
+  });
+
   test("a login this device never pushed stays, whoever else pushed it", () => {
     machine();
     nothingWritten(() => expect(push("agents", bundle({ files: [file("~/.grok/auth.json", "laptop's")] })).kept).toEqual(["~/.grok/auth.json host-owned"]));

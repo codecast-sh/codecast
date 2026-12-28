@@ -55,6 +55,23 @@ describe("cast hosts logins (#99)", () => {
     await cast("i-old", "--all");
     expect(readHosts()[0].logins).toEqual({ off: [] });
   });
+
+  test("turning on an opt-in login says when it is held back, on a machine kept for its records too", async () => {
+    const before = deps;
+    const row = (teams?: string[], reserved_for?: string) => { deps = { ...before, reservations: async () => [{ device_id: "d", cloud_host: { instance_id: "i-old" }, ...(teams ? { shared_team_ids: teams } : {}), ...(reserved_for ? { reserved_for } : {}) }] }; };
+    const said = async () => { writeHosts([legacy]); return (await cast("i-old", "--on", "antigravity")).join(" "); };
+    try {
+      row();
+      expect(await said()).toContain("antigravity is not sent to i-old");
+      expect(readHosts()[0].logins).toEqual({ off: [], also: ["antigravity"] });
+      row(["team"]);
+      expect(await said()).toContain("antigravity is not sent to i-old");
+      row(["team"], "records, until lifted");
+      expect(await said()).toContain("antigravity is not sent to i-old");
+      row([]);
+      expect(await said()).not.toContain("not sent");
+    } finally { deps = before; }
+  });
 });
 
 describe("cast hosts logins --aws-profile", () => {

@@ -9,8 +9,9 @@
  */
 
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
-import { hostReservations, readHosts, reservationOf, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, loginsTo, ownerOnlyHost, readHosts, reservationOf, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
+import { withoutOptInLogins } from "./agentAuth.js";
 import type { RemoteHost } from "./session-move.js";
 
 /** The registry entries at this host's address: a Scaleway Mac's RemoteHost, or one built by hand, carries no reservation of its own. */
@@ -49,14 +50,17 @@ function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
   return machineCopies({ reserved_for: labels[0] });
 }
 
-/** `host` with its reservation as the server has it now, or the last known one while the server is out of reach. */
+/** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read. */
 export async function withReservation(host: RemoteHost, rows?: Parameters<typeof hostReservations>[0]): Promise<RemoteHost> {
   const entries = registered(host);
   if (!entries.length) return host;
-  const read = (await hostReservations(rows, Date.now(), entries)).map((r) => reservationOf(r.host));
+  const hosts = (await hostReservations(rows, Date.now(), entries)).map((r) => r.host);
+  const read = hosts.map(reservationOf);
+  const logins = !hosts.every((h) => ownerOnlyHost(h)) ? withoutOptInLogins(host.logins) : host.fromRegistry && hosts.length === 1 ? loginsTo(hosts[0]!) : host.logins;
   const labels = read.map((r) => r.reservedFor).filter(Boolean);
   return {
     ...host,
+    ...(logins ? { logins } : {}),
     reservedFor: labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0],
     reservationKnown: read.some((r) => r.reservationKnown),
   };
