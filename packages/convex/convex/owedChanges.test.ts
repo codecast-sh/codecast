@@ -22,7 +22,7 @@ async function world(over: { reserved_for?: string } = {}) {
     await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now });
     await ctx.db.insert("devices", { user_id: user, device_id: "w7", label: "Worker 7", platform: "linux", last_seen: now, ...over });
     const sample = { at: now, memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal", load1: 1, logicalCpus: 8, diskFreeBytes: 60 * GB };
-    await ctx.db.insert("machine_resources", { user_id: user, device_id: "w7", updated_at: now, snapshot: { version: 1, deviceId: "w7", platform: "linux", sample, processes: [], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] } });
+    await ctx.db.insert("machine_resources", { user_id: user, device_id: "w7", received_at: now, history: [], snapshot: { version: 1, deviceId: "w7", platform: "linux", sample, processes: [], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] } });
     const nodes = [{ id: "start", type: "start", label: "Start" }, { id: "check", type: "command", label: "Check" }, { id: "exit", type: "exit", label: "Exit" }];
     const flow = (slug: string, source: string) => ctx.db.insert("workflows", { user_id: user, name: slug, slug, label: slug, source, nodes, edges: [{ from: "start", to: "check" }, { from: "check", to: "exit" }], created_at: now, updated_at: now });
     const change = await flow("change", SHIPS), review = await flow("review", READS);
