@@ -10,7 +10,7 @@ import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot }
 import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
 import { assertNotRegisterOnly } from "./registerOnly";
 import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
-import { claudeProfileStart } from "../sessionLaunch";
+import { PIN_NEEDS_NEWER_DAEMON, claudeProfileStart } from "../sessionLaunch";
 import { codexProfileStart } from "../codexProfileLaunch";
 import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
@@ -473,6 +473,17 @@ export async function enqueueStartSession(
 
   const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target) ?? await codexProfileStart(ctx, userId, conv, opts.agentType, target) ?? await opencodeProfileStart(ctx, userId, conv, opts.agentType, target);
   if (profiled?.refused) return null;
+  // A trigger's pin holds for the run's whole life (cc_pin_fixed): a restart (project, agent, reconfigure, handoff)
+  // starts on the pinned account or profile, and an agent that cannot hold the pin is refused, never run unpinned. So is a
+  // machine whose daemon does not know such pins: it would move a pooled one to the account its store is on. With no
+  // machine to route to the start goes to whichever daemon asks first, which may be one of those.
+  const fixedPin = fixedPinOf(conv);
+  const fixedRefusal = fixedPinRefusal(conv, opts.agentType)
+    ?? (fixedPin && !(target && (await ownDevice(ctx, userId, target))?.run_pins) ? PIN_NEEDS_NEWER_DAEMON : null);
+  if (fixedRefusal) {
+    await ctx.db.patch(opts.conversationId, { session_error: fixedRefusal, updated_at: Date.now() });
+    return null;
+  }
 
   // Keep ownership in lockstep with routing: the machine we route to becomes the
   // owner, which also lets a live device reclaim a session whose prior owner went
@@ -528,11 +539,13 @@ export async function enqueueStartSession(
   // that machine's current login when it has a live setup-token. Stamped on
   // the row too, so the pin survives every resume. Resolved here, the single
   // start chokepoint.
-  let ccAccount = profiled ? undefined : opts.ccAccount;
+  const pinnedAccount = !profiled && fixedPin && conv?.cc_account ? conv.cc_account : undefined;
+  let ccAccount = profiled ? undefined : (pinnedAccount ?? opts.ccAccount);
   const targetDevice = !profiled && opts.agentType === "claude" && target ? await ownDevice(ctx, userId, target) : null;
   // The pool moved on since this account was named: the start runs on what the
-  // machine is on now, and the row names no account the session is not on.
-  if (ccAccount && accountOffStore(targetDevice?.cc_accounts, ccAccount, Date.now())) {
+  // machine is on now, and the row names no account the session is not on. A
+  // trigger's pin says who pays, so its run keeps the account and waits for it.
+  if (!pinnedAccount && ccAccount && accountOffStore(targetDevice?.cc_accounts, ccAccount, Date.now())) {
     ccAccount = undefined;
     if (conv?.cc_account) await ctx.db.patch(opts.conversationId, { cc_account: undefined, cc_account_auto: undefined });
   }
@@ -543,7 +556,9 @@ export async function enqueueStartSession(
     }
   }
   if (ccAccount) args.cc_account = ccAccount;
-  if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
+  if (pinnedAccount) Object.assign(args, { cc_account_required: true, cc_pin_fixed: true }); // fixed: the daemon words a refusal without the account's name
+  else if (fixedPin && profiled) args.cc_pin_fixed = true; // and without the profile's
+  else if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
   else if (ccAccount && opts.ccAccountRequired && opts.agentType === "claude") args.cc_account_required = true;
   if (opts.stableMode) args.stable_mode = opts.stableMode;
   if (opts.stableExclude?.length) args.stable_exclude = opts.stableExclude;
@@ -559,6 +574,25 @@ export async function enqueueStartSession(
 }
 
 export { ownDevice };
+
+/** The trigger pin a run's conversation holds for its whole life (cc_pin_fixed), or null. */
+export function fixedPinOf(conv: Pick<Doc<"conversations">, "cc_pin_fixed" | "claude_profile" | "cc_account"> | null | undefined): string | null {
+  if (conv?.cc_pin_fixed !== true) return null;
+  return conv.claude_profile ? `profile ${conv.claude_profile}` : conv.cc_account ? `account ${conv.cc_account}` : null;
+}
+
+/** Whether a reader must not see the account and profile of a run that carries a trigger pin, held or moved off by a person
+ *  (cc_pin_fixed true or false): which account pays for a trigger's runs is its owner's business, and a co-owner of the
+ *  session is not that person. */
+export function pinKeptFrom(conv: Pick<Doc<"conversations">, "user_id" | "cc_pin_fixed">, viewerId: Id<"users"> | null | undefined): boolean {
+  return typeof conv.cc_pin_fixed === "boolean" && String(viewerId ?? "") !== String(conv.user_id);
+}
+
+/** Why a run held to its trigger's pin cannot start as `agentType`, or null. Only Claude can take the pin. */
+export function fixedPinRefusal(conv: Parameters<typeof fixedPinOf>[0], agentType: string): string | null {
+  const pin = fixedPinOf(conv);
+  return pin && agentType !== "claude" ? `This run is pinned to the account or profile its trigger names, which only Claude can use. Keep it on claude, or change the trigger's pin` : null;
+}
 
 /** Each queued row's place (1 = next), by conversation id. */
 export function placesOf(rows: Doc<"conversations">[]): Map<string, number> {

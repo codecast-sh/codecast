@@ -1,6 +1,9 @@
 import { parseWorkflowHarnessFrame, stripPastedContent } from "@codecast/shared/contracts";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
 import { internal } from "../_generated/api";
+import type { Doc } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
+import { clipText } from "./wellFormed";
 
 const TAG_MARKER = /<\/?[a-zA-Z][\w-]*(?:\s[^>]*)?>/g;
 const LINE_MARKER = /^[ \t]*(?:#{1,6}|>|[-*+]|\d+[.)])[ \t]+/gm;
@@ -46,4 +49,33 @@ export async function nameUntitledSession(ctx: { db: any }, conversation: any, t
   if (!conversation || conversation.title || (conversation.message_count ?? 0) > 0) return;
   const named = provisionalTitle(text);
   if ("title" in named) await ctx.db.patch(conversation._id, named);
+}
+
+// First-message fetch only feeds a title fallback, so it's only needed for
+// the title-less conversations that actually made the displayed slice.
+export async function resolveFirstMessageTitles(ctx: QueryCtx, convs: Doc<"conversations">[]) {
+  const firstMsgByConv = new Map<string, string>();
+  await Promise.all(
+    convs.map(async (conv) => {
+      if (conv.title) return;
+      const firstMessages = await ctx.db
+        .query("messages")
+        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
+        .order("asc")
+        .take(10);
+      for (const msg of firstMessages) {
+        const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
+        if (msg.role === "user" && !hasToolResults) {
+          const text = msg.content?.trim();
+          if (text) {
+            let firstUserMessage = clipText(text, 120);
+            if (text.length > 120) firstUserMessage += "...";
+            firstMsgByConv.set(conv._id.toString(), firstUserMessage);
+            break;
+          }
+        }
+      }
+    })
+  );
+  return firstMsgByConv;
 }

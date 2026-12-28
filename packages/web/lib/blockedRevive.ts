@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { blockedHeadlineCause } from "@codecast/convex/convex/ccAccountsShared";
 import { tActive } from "@codecast/shared/i18n";
 import { apiErrorBadge } from "./apiErrorBadge";
-import { nothingToContinue } from "./limitContinue";
+import { leftPinnedLine, nothingToContinue, switchedLine } from "./limitContinue";
 import { requestAccountSwitchCommand } from "./sessionCommands";
 import { useInboxStore, type InboxSession } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -53,6 +53,7 @@ export async function reviveBlockedSessions({
   skippedWorkers,
   includeSubagents,
   dismissWorkers,
+  leavePinned,
   executorLabelFor,
 }: {
   target: { email?: string; profile?: string } | undefined;
@@ -60,6 +61,8 @@ export async function reviveBlockedSessions({
   skippedWorkers: InboxSession[];
   includeSubagents: boolean;
   dismissWorkers: boolean;
+  /** Every row was still ticked, so nobody named a trigger's pinned run: it stays on its account. A lone row is named by the press. */
+  leavePinned: boolean;
   executorLabelFor: (sess: InboxSession) => string;
 }): Promise<void> {
   const ids = sessions.map((sess) => sess._id);
@@ -84,7 +87,14 @@ export async function reviveBlockedSessions({
       include_subagents: includeSubagents,
       continue_client_ids: clientIds,
       ...(!dismissWorkers ? { conversation_ids: ids } : {}),
+      ...(leavePinned ? { leave_pinned: true } : {}),
     });
+    const left = (res as { left_pinned_ids?: string[] }).left_pinned_ids ?? [];
+    for (const id of left) store.removeOptimisticMessage(id, clientIds[id]);
+    if (left.length > 0) {
+      store.clearBlockedReviveRequested(left);
+      toast.info(leftPinnedLine(left.length));
+    }
     if (nothingToContinue(res)) {
       for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
       store.clearBlockedReviveRequested(ids);
@@ -105,7 +115,7 @@ export async function reviveBlockedSessions({
     const dismissed = (res as { dismissed_subagents?: number }).dismissed_subagents ?? 0;
     toast.success(
       (targetLabel
-        ? `Switching to ${targetLabel} — ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} will continue on it`
+        ? switchedLine(targetLabel, res)
         : `Queued "continue" to ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} on the current account` +
           (restarted > 0 ? ` (${restarted} restarted first)` : "")) +
         (res.unreachable > 0 ? ` (${res.unreachable} unreachable: daemon offline)` : "") +
