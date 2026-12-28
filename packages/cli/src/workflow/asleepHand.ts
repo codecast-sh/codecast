@@ -32,18 +32,27 @@ export function asleepOnItsWait(row: any, pin: unknown = row?.thread_state_statu
   return isHibernated(row) && !row?.is_killed && pin === "dormant";
 }
 
-type TailMessage = { role?: string; timestamp?: string | number; tool_results?: unknown[] | null };
+type TailMessage = { role?: string; timestamp?: string | number; tool_calls?: unknown[] | null; tool_results?: unknown[] | null };
 /** How much of a hand's transcript is read to tell whether a turn began after its pin. */
 export const PIN_TAIL = 20;
 
+// How long after a finished reply the next words can still be the same turn's.
+const SAME_TURN_MS = 60_000;
+
 /** Whether a pin made at `pinAt` is still the hand's last word, by the end of its transcript (/cli/read): no turn began
- *  after it. The turn that pinned goes on past its pin with that command's own result and its closing words, so only a
- *  message that opens a turn counts: a person's, another session's, a wake's. A tail that does not reach back to the
- *  pin shows nothing of it, and the hand has moved on. */
+ *  after it. The turn that pinned goes on past its pin with that command's own result and its closing words, so only
+ *  what opens a turn counts: a message from a person, another session, a trigger or a background task's notice; or
+ *  words long after a finished reply, since the prompts the harness writes for itself (a usage limit's reset, a wake of
+ *  its own) reach the transcript as no user message. A tail that does not reach back to the pin shows nothing of it,
+ *  and the hand has moved on. */
 export function pinIsLastWord(messages: TailMessage[], pinAt: number): boolean {
   const at = (m: TailMessage) => typeof m.timestamp === "number" ? m.timestamp : Date.parse(String(m.timestamp));
-  const since = messages.filter((m) => at(m) > pinAt);
-  return since.length < messages.length && !since.some((m) => m.role === "user" && !m.tool_results?.length);
+  const opensTurn = (m: TailMessage, before?: TailMessage) => m.role === "user"
+    ? !m.tool_results?.length
+    : before?.role === "assistant" && !before.tool_calls?.length && at(m) - at(before) > SAME_TURN_MS;
+  // A system row (a wake the harness set itself, a turn's figures) is nobody's words, so the pause is read across it.
+  const said = messages.filter((m) => m.role !== "system");
+  return said.some((m) => at(m) <= pinAt) && !said.some((m, i) => at(m) > pinAt && opensTurn(m, said[i - 1]));
 }
 
 // The watchdog revives a hand that died mid-work on its first pass after a

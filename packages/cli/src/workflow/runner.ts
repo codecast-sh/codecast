@@ -897,13 +897,12 @@ async function waitOnStation(
   };
   // Whether a hand that reads done still stands on its dormant pin; null when that could not be read. Its row reads so
   // for a moment when codecast restarts under a parked hand, and a changed status alone is nothing new: a pin the run
-  // has seen it wait on stands until its transcript moves (heldDormant), and one the run has not, as when its runner was
-  // started again, stands unless a turn began after it (ct-120442). A hand that ended a further turn without pinning
-  // again is what a done read with an old dormant pin meant before that, and still settles.
-  let heldPinAt: unknown;
+  // has seen it wait on stands while its transcript has not moved (heldDormant). One that moved, or a wait this runner
+  // has not seen, is judged by the transcript: the pin stands unless a turn began after it, since a restart also syncs
+  // the rest of the turn that pinned (ct-120442). A hand that ended a further turn without pinning again settles.
   const standsOnPin = async (pinAt: unknown): Promise<boolean | null> => {
     if (heldDormant) return true;
-    if (typeof pinAt !== "number" || pinAt === heldPinAt) return false;
+    if (typeof pinAt !== "number") return false;
     const read = await cliCall(options, "/cli/read", { conversation_id: conversationId, tail: PIN_TAIL });
     return read ? pinIsLastWord(Array.isArray(read.messages) ? read.messages : [], pinAt) : null;
   };
@@ -1081,7 +1080,6 @@ async function waitOnStation(
       : undefined;
     // A row that reads dormant on the hand's own dormant pin is the wait it declared, held as the settled read is (below).
     if (restPin?.status === "dormant" && !row.awaiting_input && !row.blocked_on) {
-      heldPinAt = restPin.at;
       await holdDormant(row);
       continue;
     }
@@ -1142,7 +1140,6 @@ async function waitOnStation(
         continue;
       }
       if (stands) {
-        if (pinned) heldPinAt = pinned.at;
         await holdDormant(row);
         continue;
       }
