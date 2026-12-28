@@ -7,6 +7,7 @@ import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import {
   MAX_AGE_MS,
+  MAX_LIVE_DAEMONS,
   gitDirFromEnviron,
   gitDirFromPsEnv,
   isFsmonitorDaemonCommand,
@@ -94,6 +95,28 @@ describe("planShadowReap", () => {
   test("never judges another user's daemon", () => {
     const procs = [row(200, 1, DAEMON, 10 * MAX_AGE_MS, 502)];
     expect(plan(procs, { 200: SHADOW }, false)).toEqual([]);
+  });
+
+  test("stops the oldest young daemons once more than the cap are alive", () => {
+    expect(MAX_LIVE_DAEMONS).toBe(32);
+    const procs: ProcRow[] = [row(1, 0, "/sbin/launchd", 1e9, 0)];
+    const dirs: Record<number, string> = {};
+    const n = 4;
+    for (let i = 0; i < n; i++) {
+      const claude = 1000 + i * 3;
+      const age = (n - i) * 60_000;
+      procs.push(row(claude, 50, "/Users/a/.codecast/bin/claude --resume x", age));
+      procs.push(row(claude + 1, claude, WRAPPER, age));
+      procs.push(row(claude + 2, claude + 1, DAEMON, age));
+      dirs[claude + 2] = `${SHADOW}-${i}`;
+    }
+    const planned = planShadowReap(
+      procs,
+      new Map(Object.entries(dirs).map(([k, v]) => [Number(k), v])),
+      { now: NOW, uid: 501, dirExists: () => true, maxLive: 2 },
+    );
+    expect(planned.filter((d) => d.reason === "crowded").map((d) => d.row.pid)).toEqual([1002, 1005]);
+    expect(planned.filter((d) => d.reason === null).map((d) => d.row.pid)).toEqual([1008, 1011]);
   });
 });
 
