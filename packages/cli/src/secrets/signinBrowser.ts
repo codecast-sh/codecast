@@ -14,6 +14,7 @@
 // Values travel over the browser's loopback CDP socket and the HTTPS call to
 // the backend, nowhere else: no line printed here names a cookie or a value.
 
+import { vaultOrigin } from "./vaultSession.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { browserCookies, localCookiesForHost } from "../browser/credentials.js";
@@ -233,10 +234,10 @@ export function cliEndpoint(): Endpoint | null {
 }
 
 /** A /cli/vault call with a short leash: `open` must not wait 45s on a slow backend. Throws the server's sentence. */
-async function vaultPost(ep: Endpoint, route: string, body: Record<string, unknown>, timeoutMs = 8_000): Promise<any> {
+async function vaultPost(ep: Endpoint, route: string, body: Record<string, unknown>, timeoutMs = 8_000, headers: Record<string, string> = {}): Promise<any> {
   const res = await cliFetch(`${ep.siteUrl}${route}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({ api_token: ep.apiToken, ...body }),
   }, { timeoutMs });
   const out = await res.json().catch(() => ({ error: `HTTP ${res.status} from ${route}` }));
@@ -305,7 +306,7 @@ export async function useVaultSignin(rawUrl: string, deps: SigninUseDeps): Promi
   /** The saved jar with its value_updated_at; undefined when there is none, or Ask first holds the read (`held`). */
   const readSaved = async (): Promise<{ payload: SigninPayload; value_updated_at?: number } | undefined> => {
     const conversation = deps.conversation();
-    const res = await vaultPost(ep, "/cli/vault/read", { refs: [ref], purpose: "signin", ...(conversation ? { conversation } : {}) });
+    const res = await vaultPost(ep, "/cli/vault/read", { refs: [ref], purpose: "signin", ...(conversation ? { conversation } : {}) }, undefined, vaultOrigin());
     if (isNeedsApproval(res)) held = res;
     const saved = res.secrets?.[0];
     return saved?.payload?.cookies?.length ? saved : undefined;

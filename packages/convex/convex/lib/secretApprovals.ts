@@ -32,7 +32,7 @@ export async function recordSecretEvent(
   ctx: Ctx,
   row: { _id: Id<"secrets">; workspace: string; name: string; short_id: string },
   kind: Doc<"secret_events">["kind"],
-  fields: { actor?: Id<"users">; conversation_id?: Id<"conversations">; purpose?: string; decision_id?: Id<"session_decisions">; detail?: string; restricted?: boolean; at?: number } = {},
+  fields: { actor?: Id<"users">; conversation_id?: Id<"conversations">; purpose?: string; device_id?: string; trigger?: string; unknown_session?: boolean; decision_id?: Id<"session_decisions">; detail?: string; restricted?: boolean; at?: number } = {},
 ) {
   await ctx.db.insert("secret_events", {
     secret_id: row._id,
@@ -43,6 +43,9 @@ export async function recordSecretEvent(
     actor_user_id: fields.actor,
     conversation_id: fields.conversation_id,
     purpose: fields.purpose,
+    device_id: fields.device_id,
+    trigger: fields.trigger,
+    ...(fields.unknown_session ? { unknown_session: true } : {}),
     decision_id: fields.decision_id,
     ...(fields.detail ? { detail: fields.detail } : {}),
     ...(fields.restricted ? { restricted: true } : {}),

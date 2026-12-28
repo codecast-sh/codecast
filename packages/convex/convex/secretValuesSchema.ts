@@ -85,6 +85,10 @@ export const secretValueTables = {
     conversation_id: v.optional(v.id("conversations")),
     // What an agent read it for: get, run, env, otp or signin.
     purpose: v.optional(v.string()),
+    // Where a read came from: the machine, and the trigger (tr-N) of a scheduled job.
+    device_id: v.optional(v.string()),
+    trigger: v.optional(v.string()),
+    unknown_session: v.optional(v.boolean()), // it named a session that is none of the caller's
     // The approval decision an ask_first read filed or that settled it.
     decision_id: v.optional(v.id("session_decisions")),
     // Those old workspace-wide rows: how many values the daemon received.

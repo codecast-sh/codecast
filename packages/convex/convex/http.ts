@@ -37,6 +37,7 @@ import { registerCiRoutes } from "./lib/ciRoutes";
 import { registerDecisionReaderRoutes } from "./lib/decisionReaderRoutes";
 import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
 import { publishedKeys } from "./lib/codecastSigning";
+import { VAULT_DEVICE_HEADER, VAULT_TRIGGER_HEADER } from "@codecast/shared/contracts/secrets";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
@@ -3755,7 +3756,10 @@ cliRoute("/cli/vault/create", async (ctx, body) => ctx.runAction((api as any).se
 cliRoute("/cli/vault/rotate", async (ctx, body) => ctx.runAction((api as any).secrets.rotate, body));
 cliRoute("/cli/vault/refresh", async (ctx, body) => ctx.runAction((api as any).secrets.refresh, body));
 cliRoute("/cli/vault/update", async (ctx, body) => ctx.runMutation((api as any).secrets.updateMeta, body));
-cliRoute("/cli/vault/read", async (ctx, body) => ctx.runAction((api as any).secrets.cliRead, body));
+cliRoute("/cli/vault/read", async (ctx, body, request) => {
+  const from = { device_id: request.headers.get(VAULT_DEVICE_HEADER) ?? undefined, trigger: request.headers.get(VAULT_TRIGGER_HEADER) ?? undefined };
+  return ctx.runAction((api as any).secrets.cliRead, { ...body, ...from });
+});
 cliRoute("/cli/vault/request", async (ctx, body) => ctx.runMutation((api as any).secrets.request, body));
 cliRoute("/cli/vault/fulfill", async (ctx, body) => ctx.runAction((api as any).secrets.fulfill, body));
 cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secrets.remove, body));

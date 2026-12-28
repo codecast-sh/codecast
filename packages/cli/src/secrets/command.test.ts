@@ -398,9 +398,9 @@ describe("cast vault on the wire", () => {
   });
 
   test("show prints metadata and activity", async () => {
-    h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/events" ? [{ kind: "read", purpose: "run", at: Date.now() - 60_000, actor_name: "Ana", session_short_id: "jx7c6zk", session_title: "billing tests" }] : meta({ fingerprint: "sk_t…wxyz" }));
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/events" ? [{ kind: "read", purpose: "run", at: Date.now() - 60_000, actor_name: "Ana", session_short_id: "jx7c6zk", session_title: "billing tests" }, { kind: "read", purpose: "run", at: Date.now() - 90_000, actor_name: "Ana", trigger: "tr-7", machine: "Studio", unknown_session: true }] : meta({ fingerprint: "sk_t…wxyz" }));
     await h.run("show", "stripe-test");
-    for (const part of ["sec-4", "stripe-test", "sk_t…wxyz", "read (run)", "jx7c6zk", "billing tests"]) expect(h.out()).toContain(part);
+    for (const part of ["sec-4", "stripe-test", "sk_t…wxyz", "read (run)", "jx7c6zk", "billing tests", "tr-7", "on Studio", "unknown session"]) expect(h.out()).toContain(part);
     expect(h.calls[1]).toEqual({ path: "/cli/vault/events", body: { ref: "sec-4" } });
   });
 

@@ -4,7 +4,7 @@ import * as path from "path";
 import { governor } from "./loadGovernor.js";
 import { deviceId } from "./remote/device.js";
 import { runTriggerPrecheck } from "./precheckRunner.js";
-import { triggerPrecheckPassed } from "@codecast/shared/contracts";
+import { TRIGGER_ENV, triggerPrecheckPassed } from "@codecast/shared/contracts";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
 
 installSchedulerHarness();
@@ -37,6 +37,19 @@ describe("precheck gate", () => {
     expect(calls.claimed).toEqual(["t1", "quiet"]);
     expect(calls.injected).toEqual(["conv123"]);
     expect(calls.skipped.map((skip) => skip.taskId)).toEqual(["quiet"]);
+  });
+
+  it("the command knows its trigger, and not one the daemon was started under", async () => {
+    const out = path.join(dir, "trigger.txt");
+    process.env[TRIGGER_ENV] = "tr-1";
+    try {
+      const gate = `echo "[$${TRIGGER_ENV}]" >> ${out}`;
+      const { scheduler } = makeScheduler([injectTask(gate, { short_id: "tr-9" }), injectTask(gate, { _id: "older" })], { claimResult: (t) => t });
+      await scheduler.poll();
+    } finally {
+      delete process.env[TRIGGER_ENV];
+    }
+    expect(fs.readFileSync(out, "utf8").trim().split("\n").sort()).toEqual(["[]", "[tr-9]"]);
   });
 
   it("exit 0 lets the run proceed and records no skip", async () => {

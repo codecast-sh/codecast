@@ -61,7 +61,7 @@ import {
 } from "./inject.js";
 import { NEEDS_APPROVAL_EXIT, WHY_OPTION, exitForApproval, isNeedsApproval } from "./approval.js";
 import { envFromFiles, readEnvFiles, referencedSecrets, unresolvedRefs } from "./envFile.js";
-import { vaultSession } from "./vaultSession.js";
+import { vaultOrigin, vaultSession } from "./vaultSession.js";
 import { envToSecret, planProjectRead, preferredWorkspace, projectVault, unfilledGaps, varsBySecret, type VaultGap, type VaultMap } from "./projectMap.js";
 import { refreshDaemonRedaction } from "./redactionSource.js";
 import { refuseNewSecretFlags, renewRequest } from "./renewRequest.js";
@@ -187,7 +187,7 @@ export function filterSecrets(rows: SecretMeta[], f: { query?: string; kind?: st
  */
 export async function readSecrets(deps: PublishDeps, refs: string[], purpose: SecretReadPurpose, why?: string): Promise<ReadSecret[]> {
   const prefer = await preferredWorkspace(deps);
-  const res = await apiPost(deps, "/cli/vault/read", { refs, purpose, ...(why ? { why } : {}), ...(prefer ? { prefer } : {}), ...conversationOf() });
+  const res = await apiPost(deps, "/cli/vault/read", { refs, purpose, ...(why ? { why } : {}), ...(prefer ? { prefer } : {}), ...conversationOf() }, { headers: vaultOrigin() });
   if (isNeedsApproval(res)) exitForApproval(res, why);
   await refreshDaemonRedaction();
   return res.secrets;

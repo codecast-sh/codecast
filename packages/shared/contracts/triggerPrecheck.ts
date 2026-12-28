@@ -34,6 +34,9 @@ export type TriggerPrecheckMode = (typeof TRIGGER_PRECHECK_MODES)[number];
 /** The env var a `state` precheck reads its previous state from. */
 export const TRIGGER_PRECHECK_STATE_ENV = "CAST_PRECHECK_STATE";
 
+/** The env var that tells a precheck, and any cast command under it, which trigger (`tr-N`) it runs for. */
+export const TRIGGER_ENV = "CODECAST_TRIGGER_ID";
+
 /** Largest state a `state` precheck may keep, and the stdout read from any
  *  precheck: room for a cursor or a list of ids, not a database. */
 export const TRIGGER_PRECHECK_STATE_CHARS = 16_000;

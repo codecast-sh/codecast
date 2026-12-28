@@ -5,6 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { spawnSync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
+import { TRIGGER_ENV } from "@codecast/shared/contracts/triggerPrecheck";
 
 // Env a daemon-launched agent must NOT inherit from whatever started it.
 //
@@ -113,6 +114,7 @@ export function scrubAgentEnv<T extends Record<string, string | undefined>>(env:
   delete env[SDK_SESSION_ENV];
   delete env.PASEO_AGENT_ID;
   delete env.CODECAST_SERVER;
+  delete env[TRIGGER_ENV];
   for (const v of Object.keys(env)) if (v.startsWith("HERDR_")) delete env[v];
   return env;
 }

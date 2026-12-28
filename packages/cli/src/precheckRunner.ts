@@ -55,7 +55,7 @@ export function runTriggerPrecheck(opts: {
   command: string;
   cwd: string;
   timeoutMs?: number;
-  /** Extra environment (a `state` precheck's previous state). */
+  /** Extra environment: the trigger it runs for, and a `state` precheck's previous state. */
   env?: Record<string, string>;
 }): Promise<TriggerPrecheckResult> {
   const timeoutMs = opts.timeoutMs ?? TRIGGER_PRECHECK_TIMEOUT_MS;
@@ -93,7 +93,7 @@ export function runTriggerPrecheck(opts: {
         // Own process group, so the timeout kill reaches the whole pipeline.
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: scrubAgentEnv({ ...process.env, PATH: agentSpawnPath(), ...opts.env }),
+        env: { ...scrubAgentEnv({ ...process.env, PATH: agentSpawnPath() }), ...opts.env },
       });
     } catch (err) {
       settle({ error: err instanceof Error ? err.message : String(err) });

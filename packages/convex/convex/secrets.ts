@@ -41,6 +41,8 @@ import { ambiguousCallerRef, findConversationByAnyRefWhere } from "./conversatio
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
+import { isValidDeviceId, splitPresentedToken } from "@platform/auth/tokenFormat";
+import { claimMachineName } from "./lib/deployClaim";
 import {
   bareSite,
   chromeSigninRunSite,
@@ -465,6 +467,12 @@ export const events = query({
       // A session the viewer cannot open is named as a session, never by its title.
       if (c) convs.set(id, (await canAccessConversation(ctx, userId, c)) ? { short_id: c.short_id, title: c.title } : { short_id: c.short_id });
     }
+    const machines = new Map<string, string>();
+    for (const e of evs) {
+      const key = e.device_id && e.actor_user_id && `${e.actor_user_id}:${e.device_id}`;
+      if (!key || machines.has(key)) continue;
+      machines.set(key, claimMachineName(await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", e.actor_user_id).eq("device_id", e.device_id)).first(), e.device_id!));
+    }
     return evs.map((e) => ({
       _id: String(e._id),
       kind: e.kind,
@@ -476,6 +484,9 @@ export const events = query({
       session_short_id: e.conversation_id ? convs.get(String(e.conversation_id))?.short_id : undefined,
       session_title: e.conversation_id ? convs.get(String(e.conversation_id))?.title : undefined,
       decision_short_id: e.decision_id ? decisions.get(String(e.decision_id)) : undefined,
+      machine: machines.get(`${e.actor_user_id}:${e.device_id}`),
+      trigger: e.trigger,
+      unknown_session: e.unknown_session,
     }));
   },
 });
@@ -1270,9 +1281,16 @@ export const readTargets = internalQuery({
     const asking = await resolveConversation(ctx, args.user_id, args.conversation);
     if ("error" in asking) return { error: asking.error };
     const { conversation } = asking;
-    return { rows, conversation_id: conversation?._id };
+    return { rows, conversation_id: conversation?._id, unknown_session: !!args.conversation && !conversation };
   },
 });
+
+/** The trigger a read names, when it is the caller's own. */
+async function callersTrigger(ctx: any, userId: Id<"users">, ref?: string): Promise<string | undefined> {
+  if (!ref || !/^tr-\d+$/.test(ref)) return undefined;
+  const task: Doc<"agent_tasks"> | null = await ctx.db.query("agent_tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
+  return task && String(task.user_id) === String(userId) ? ref : undefined;
+}
 
 export const recordReads = internalMutation({
   args: {
@@ -1281,6 +1299,9 @@ export const recordReads = internalMutation({
     kind: v.union(v.literal("read"), v.literal("revealed")),
     conversation_id: v.optional(v.id("conversations")),
     purpose: v.optional(purposeValidator),
+    device_id: v.optional(v.string()),
+    trigger: v.optional(v.string()),
+    unknown_session: v.optional(v.boolean()),
     why: v.optional(v.string()),
     // revealed: the passkey grant string a passkey secret's reveal spends.
     grant: v.optional(v.string()),
@@ -1299,6 +1320,7 @@ export const recordReads = internalMutation({
       }
     }
     const now = Date.now();
+    const trigger = await callersTrigger(ctx, args.user_id, args.trigger);
     for (const id of args.ids) {
       const row = await ctx.db.get(id);
       if (!row) continue;
@@ -1306,7 +1328,7 @@ export const recordReads = internalMutation({
       const kind = args.kind === "read" && args.purpose === "signin" ? "signed_in" : args.kind;
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
-      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose });
+      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose, device_id: args.device_id, trigger, unknown_session: args.unknown_session });
       if (args.kind === "read") await ctx.scheduler.runAfter(USE_TALLY_DELAY_MS, internal.secrets.tallyUse, { id: row._id, through: now });
     }
     return null;
@@ -1396,10 +1418,15 @@ export const cliRead = action({
     purpose: purposeValidator,
     why: v.optional(v.string()),
     prefer: v.optional(v.string()),
+    /** Where the read came from, as the CLI says it. A token bound to a machine says so itself. */
+    device_id: v.optional(v.string()),
+    trigger: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<any> => {
     const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
+    const said = splitPresentedToken(args.api_token).deviceId ?? args.device_id;
+    const device_id = said && isValidDeviceId(said) ? said : undefined;
     const refs = [...new Set(args.refs.map((r) => r.trim()).filter(Boolean))];
     if (!refs.length) return { error: "Name the secrets to read: cast vault lists them" };
     if (refs.length > MAX_LIST) return { error: `Read at most ${MAX_LIST} secrets at once` };
@@ -1417,6 +1444,9 @@ export const cliRead = action({
       kind: "read",
       conversation_id: got.conversation_id,
       purpose: args.purpose,
+      device_id,
+      trigger: args.trigger,
+      unknown_session: got.unknown_session,
       why: args.why,
     });
     if (held) return held;

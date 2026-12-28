@@ -30,7 +30,7 @@ describe("cast vault get in a folder with another session", () => {
     fs.writeFileSync(path.join(project, `${OTHER}.jsonl`), "{}\n");
     server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
       if (new URL(req.url).pathname !== "/cli/vault/read") return Response.json({});
-      asked.push(await req.json());
+      asked.push({ ...(await req.json()) as object, device: req.headers.get("x-codecast-device"), trigger: req.headers.get("x-codecast-trigger") });
       return Response.json({ secrets: [{ id: "x", short_id: "sec-4", name: "stripe-test", kind: "key", payload: { value: "v" } }] });
     } });
     fs.writeFileSync(path.join(home, ".codecast", "config.json"), JSON.stringify({ auth_token: "7".repeat(64), convex_url: `http://127.0.0.1:${server.port}`, user_id: "u" }));
@@ -48,8 +48,12 @@ describe("cast vault get in a folder with another session", () => {
     await p.exited;
     while (!fs.existsSync(`${out}.done`)) await Bun.sleep(50);
     expect({ asked: asked.length, err: asked.length ? "" : fs.readFileSync(`${out}.err`, "utf8") }).toEqual({ asked: 1, err: "" });
-    return asked[0].conversation;
+    return asked[0];
   };
-  test("a process with no session names none", async () => { expect(await get({})).toBeUndefined(); }, 60_000);
-  test("a process with a session names its own", async () => { expect(await get({ CLAUDE_CODE_SESSION_ID: OWN })).toBe(OWN); }, 60_000);
+  test("a process with no session names none", async () => { expect((await get({})).conversation).toBeUndefined(); }, 60_000);
+  test("a process with a session names its own", async () => { expect((await get({ CLAUDE_CODE_SESSION_ID: OWN })).conversation).toBe(OWN); }, 60_000);
+  test("a read says its machine, and its trigger under one", async () => {
+    expect(await get({ CODECAST_TRIGGER_ID: "tr-7" })).toMatchObject({ device: expect.stringMatching(/^[0-9a-f]{16}$/), trigger: "tr-7" });
+    expect((await get({})).trigger).toBeNull();
+  }, 60_000);
 });

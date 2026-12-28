@@ -2,6 +2,7 @@
 // which env vars come from which Vault secrets, so the repo keeps no .env on
 // disk. `cast vault run` and `env` with no names read its ready part, `cast vault ls` marks
 // what it uses, and `cast dev` starts servers with it (docs/architecture/vault.md).
+import { vaultOrigin } from "./vaultSession.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ambiguousSecretName, pickSecretByName, type SecretMeta, type SecretNeedsApproval } from "@codecast/shared/contracts/secrets";
@@ -122,7 +123,7 @@ export async function loadProjectEnv(deps: PublishDeps, map: VaultMap, conversat
   const prefer = await preferredWorkspace(deps);
   const { read, gaps } = planProjectRead(map, metas, prefer);
   if (!read.length) return { env: {}, gaps };
-  const res = await apiPost(deps, "/cli/vault/read", { refs: read, purpose: "run", ...(prefer ? { prefer } : {}), ...(conversation ? { conversation } : {}) }, { exitOnError: false });
+  const res = await apiPost(deps, "/cli/vault/read", { refs: read, purpose: "run", ...(prefer ? { prefer } : {}), ...(conversation ? { conversation } : {}) }, { exitOnError: false, headers: vaultOrigin() });
   if (isNeedsApproval(res)) return res;
   await refreshDaemonRedaction();
   const m = materialize(res.secrets as ReadSecret[], { map: envToSecret(map), writeFiles: false });

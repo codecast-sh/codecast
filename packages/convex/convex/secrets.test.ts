@@ -2,6 +2,7 @@
 // the workspaces the caller holds, a ciphertext is bound to its workspace, an
 // agent's read is recorded against its session, and a request filled by a
 // person wakes the asking session without the value in the message.
+import { presentToken } from "@platform/auth/tokenFormat";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
 import { hashToken } from "./apiTokens";
@@ -106,6 +107,30 @@ test("cliRead records one read per secret naming the session, and bumps use", as
   const evs = await as(ana).query(api.secrets.events, { ref: "stripe-test" });
   expect(evs[0]).toMatchObject({ kind: "read", session_short_id: "jx7ana1", session_title: "Wire up billing", actor_name: "Ana" });
   expect(await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["nope"], purpose: "get" })).toMatchObject({ error: expect.stringMatching(/cast vault request nope/) });
+});
+
+test("a read's trail names its machine and trigger; a token bound to a machine names it without being told", async () => {
+  const { t, as, ana, ben, acme } = await seed();
+  await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });
+  const [mac, box] = ["a1b2c3d4e5f60718", "0f0f0f0f0f0f0f0f"];
+  await t.run(async (ctx: any) => {
+    await ctx.db.insert("devices", { user_id: ana, device_id: mac, label: "macOS - studio", platform: "darwin", last_seen: Date.now() });
+    for (const [short_id, user_id] of [["tr-7", ana], ["tr-8", ben]] as const) {
+      await ctx.db.insert("agent_tasks", { user_id, short_id, title: "Check mentions", prompt: "p", schedule_type: "recurring", status: "scheduled", created_at: Date.now() });
+    }
+  });
+  const route = async (api_token: string, headers: Record<string, string> = {}, body: Record<string, unknown> = {}) => {
+    const res = await t.fetch("/cli/vault/read", { method: "POST", headers, body: JSON.stringify({ api_token, refs: ["stripe-test"], purpose: "run", ...body }) });
+    expect((await res.json()).secrets[0].payload).toEqual({ value: STRIPE });
+    const { machine, trigger, unknown_session } = (await as(ana).query(api.secrets.events, { ref: "stripe-test" }))[0];
+    return { machine, trigger, unknown_session };
+  };
+  expect(await route(ANA_TOKEN, { "x-codecast-device": mac, "x-codecast-trigger": "tr-7" })).toEqual({ machine: "studio", trigger: "tr-7", unknown_session: undefined });
+  // An older cast sends no header; its token says the machine when it is bound to one.
+  expect(await route(presentToken(ANA_TOKEN, mac))).toEqual({ machine: "studio", trigger: undefined, unknown_session: undefined });
+  expect(await route(ANA_TOKEN)).toEqual({ machine: undefined, trigger: undefined, unknown_session: undefined });
+  // A machine with no row goes by its id; a teammate's trigger is not taken; a session nobody knows is marked.
+  expect(await route(ANA_TOKEN, { "x-codecast-device": box, "x-codecast-trigger": "tr-8" }, { conversation: "no-such-session" })).toEqual({ machine: box, trigger: undefined, unknown_session: true });
 });
 
 test("request then fulfill: the asking session gets a ready line with no value, and wakes", async () => {

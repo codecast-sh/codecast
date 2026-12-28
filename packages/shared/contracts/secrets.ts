@@ -946,3 +946,7 @@ export function secretHealth(
   if (row.kind !== "signin" && row.last_used_at !== undefined && now - row.last_used_at > SECRET_HEALTH_DAYS.stale * DAY_MS) return "stale";
   return null;
 }
+
+/** Where a Vault read came from, for its trail: the machine and, for a scheduled job, its trigger. Headers, so a server that does not know them ignores them. */
+export const VAULT_DEVICE_HEADER = "x-codecast-device";
+export const VAULT_TRIGGER_HEADER = "x-codecast-trigger";

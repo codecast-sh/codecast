@@ -289,6 +289,7 @@
     "./contracts/secretAccess": "./contracts/secretAccess.ts",
     "./contracts/keyAccessCard": "./contracts/keyAccessCard.ts",
     "./contracts/secrets": "./contracts/secrets.ts",
+    "./contracts/triggerPrecheck": "./contracts/triggerPrecheck.ts",
     "./contracts/mcpServers": "./contracts/mcpServers.ts",
     "./contracts/mcpGateway": "./contracts/mcpGateway.ts",
     "./contracts/deliveryHold": "./contracts/deliveryHold.ts",
