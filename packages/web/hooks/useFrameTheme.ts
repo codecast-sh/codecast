@@ -1,18 +1,25 @@
 import { useCallback, type RefObject } from "react";
+import { rootThemeKey } from "../lib/theme/rootThemeKey";
 import { useTheme } from "../components/ThemeProvider";
 import { useWatchEffect } from "./useWatchEffect";
 import { PAGE_THEME_MESSAGE, PAGE_THEME_TOKENS, type PageThemeTokens } from "../../shared/render/pageTheme";
 
 /** The --sol-* values this window paints with right now, whatever palette and
  *  visual style produced them. */
+const palettes = new WeakMap<HTMLElement, { key: string; tokens: PageThemeTokens }>();
 function liveTokens(): PageThemeTokens {
-  const style = getComputedStyle(document.documentElement);
+  const root = document.documentElement;
+  const key = rootThemeKey(root);
+  const cached = palettes.get(root);
+  if (cached?.key === key) return { ...cached.tokens };
+  const style = getComputedStyle(root);
   const tokens: PageThemeTokens = {};
   for (const name of PAGE_THEME_TOKENS) {
     const value = style.getPropertyValue(`--${name}`).trim();
     if (value) tokens[name] = value;
   }
-  return tokens;
+  palettes.set(root, { key, tokens });
+  return { ...tokens };
 }
 
 /** The alpha of a computed CSS colour, in any syntax the browser serializes:
@@ -45,10 +52,12 @@ function surfaceBehind(el: Element | null): string | null {
  *  frame holds. */
 function postTheme(frame: HTMLIFrameElement | null, theme: string, blend: boolean) {
   try {
+    const target = frame?.contentWindow;
+    if (!target) return;
     const tokens = liveTokens();
     const surface = blend ? surfaceBehind(frame) : null;
     if (surface) tokens["sol-bg"] = surface;
-    frame?.contentWindow?.postMessage({ type: PAGE_THEME_MESSAGE, theme, tokens }, "*");
+    target.postMessage({ type: PAGE_THEME_MESSAGE, theme, tokens }, "*");
   } catch {
     // The frame is mid-navigation; its load posts again.
   }
