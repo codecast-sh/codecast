@@ -1,18 +1,20 @@
 // The team's roles, its line, its flow runs and its sessions, after the person whose machine or grant they use has left
 // the team. Synthetic data only.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
-import { HOST, NOW, fixtures } from "./orgLine.testkit";
+import { HOST, NOW, fixtures, takeNow } from "./orgLine.testkit";
 import { lineQueueFor, startPlanned, sweepCore } from "./orgLine";
 import { lineSlugOf } from "./orgRoles";
 import { userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { reachableRole } from "./pendingMessages";
 import { deliverToAnchor } from "./anchors";
 import { queueRunOnDaemon } from "./workflow_runs";
+
+beforeEach(takeNow);
 
 setDefaultTimeout(60_000);
 
