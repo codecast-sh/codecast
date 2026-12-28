@@ -10,7 +10,9 @@ import {
   ccKeychainReadItems,
   ccKeychainWriteItem,
   claudeConfigDir,
+  hasLoginKeychain,
   readLocalCredentialAsync,
+  useFileStore,
 } from "./ccKeychain.js";
 
 // Every test runs with a sandboxed env: HOME in a temp dir, and a PATH that
@@ -182,5 +184,53 @@ describe("readLocalCredentialAsync", () => {
   it("returns null when neither the keychain nor the file has one", async () => {
     process.env.CLAUDE_CONFIG_DIR = path.join(tmp, "config");
     expect(await readLocalCredentialAsync()).toBeNull();
+  });
+});
+
+// The Mac account behind this (6962, 2026-12-28) was made over ssh and never
+// signed in at the screen: Library/Keychains held only the folder of the data
+// protection keychain. Its daemon read "locked" every tick, so the machine
+// never started on the pool accounts it held.
+describe("a Mac account with no login keychain", () => {
+  let home: string;
+  let forced: string | undefined;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "no-keychain-"));
+    forced = process.env.CC_ACCOUNTS_FORCE_FILE;
+    delete process.env.CC_ACCOUNTS_FORCE_FILE;
+    fs.mkdirSync(path.join(home, "Library", "Keychains", "2E9ED962-C5F7-59DB-8D4F-6A89C9BC37D6"), { recursive: true });
+  });
+  afterEach(() => {
+    if (forced === undefined) delete process.env.CC_ACCOUNTS_FORCE_FILE;
+    else process.env.CC_ACCOUNTS_FORCE_FILE = forced;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const add = (...file: string[]) => {
+    fs.mkdirSync(path.dirname(path.join(home, "Library", ...file)), { recursive: true });
+    fs.writeFileSync(path.join(home, "Library", ...file), "");
+  };
+
+  it("keeps its credentials in files, until it has a keychain", () => {
+    expect([hasLoginKeychain(home), useFileStore("darwin", home)]).toEqual([false, true]);
+    add("Keychains", "login.keychain-db");
+    expect([hasLoginKeychain(home), useFileStore("darwin", home)]).toEqual([true, false]);
+  });
+
+  it("counts an older keychain file and a default set elsewhere as one, and no folder at all as none", () => {
+    add("Keychains", "login.keychain");
+    expect(hasLoginKeychain(home)).toBe(true);
+    fs.rmSync(path.join(home, "Library"), { recursive: true });
+    expect(hasLoginKeychain(home)).toBe(false);
+    add("Preferences", "com.apple.security.plist");
+    expect(hasLoginKeychain(home)).toBe(true);
+  });
+
+  it("leaves the choice made by hand alone, and other systems on files", () => {
+    process.env.CC_ACCOUNTS_FORCE_FILE = "0";
+    expect(useFileStore("darwin", home)).toBe(false);
+    expect(useFileStore("linux", home)).toBe(true);
+    add("Keychains", "login.keychain-db");
+    process.env.CC_ACCOUNTS_FORCE_FILE = "1";
+    expect(useFileStore("darwin", home)).toBe(true);
   });
 });

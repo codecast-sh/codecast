@@ -193,3 +193,26 @@ export function keychainAcct(item: CcKeychainItem): string {
     throw error;
   }
 }
+
+/** Whether a Mac account has a login keychain. The first sign-in at the Mac's
+ *  own screen makes it, so an account only ever reached over ssh or run by
+ *  launchd has none: every write there fails, and the status probe
+ *  (keychainStatus.ts) reads the same as a lock. The home folder is the
+ *  account's own, as `security` takes it, whatever $HOME says. */
+export function hasLoginKeychain(home = os.userInfo().homedir): boolean {
+  // A person who made another keychain their default has this file.
+  if (fs.existsSync(path.join(home, "Library", "Preferences", "com.apple.security.plist"))) return true;
+  try {
+    return fs.readdirSync(path.join(home, "Library", "Keychains")).some((f) => /\.keychain(-db)?$/.test(f));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+/** Whether this machine's Claude credentials live in files, as Claude Code
+ *  keeps its own where no keychain is. CC_ACCOUNTS_FORCE_FILE decides it by
+ *  hand: 1 for files, 0 for the keychain. */
+export function useFileStore(platform: NodeJS.Platform = process.platform, home?: string): boolean {
+  const forced = process.env.CC_ACCOUNTS_FORCE_FILE;
+  return platform !== "darwin" || forced === "1" || (forced !== "0" && !hasLoginKeychain(home));
+}
