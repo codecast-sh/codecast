@@ -3,6 +3,7 @@ import { renderEmail, escapeHtml, type RenderedEmail } from "./render";
 import {
   artifactComment,
   confirmNewEmail,
+  connectAccount,
   emailChanged,
   passkeyAdded,
   passwordChanged,
@@ -40,6 +41,7 @@ const ALL: Array<{ name: string; email: RenderedEmail }> = [
     }),
   },
   { name: "confirmNewEmail", email: confirmNewEmail({ code: "481516", email: "dev@example.com", expiryMinutes: 15 }) },
+  { name: "connectAccount", email: connectAccount({ code: "271828", email: "dev@example.com", expiryMinutes: 15 }) },
   {
     name: "emailChanged",
     email: emailChanged({

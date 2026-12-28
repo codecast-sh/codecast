@@ -250,6 +250,22 @@ export function confirmNewEmail(args: { code: string; email: string; expiryMinut
   });
 }
 
+/** The code that lets a sign-in which landed on a new, empty account open the account at this address (accountEmail.ts). */
+export function connectAccount(args: { code: string; email: string; expiryMinutes: number }): RenderedEmail {
+  return renderEmail({
+    subject: `${args.code} is your Codecast code to connect a sign-in`,
+    preheader: `Enter this code to open your account from the new sign-in. It expires in ${args.expiryMinutes} minutes.`,
+    eyebrow: "connect a sign-in",
+    heading: "Connect your account",
+    blocks: [
+      { kind: "text", value: `Enter this code in the app and the sign-in you just used will open the Codecast account at **${args.email}**.` },
+      { kind: "code", code: args.code, hint: `expires in ${args.expiryMinutes} minutes` },
+      { kind: "note", value: "Didn't ask for this? Do not share the code: whoever enters it can open your account. Nothing changes without it." },
+    ],
+    reason: `You received this because someone signed in to Codecast asked to connect to the account at ${args.email}.`,
+  });
+}
+
 /** An account moved to a new sign-in address (accountEmail.ts), mailed to the address it left: the one mailbox a person who did not do this still reads. */
 export function emailChanged(args: { oldEmail: string; newEmail: string; changedAt: number; settingsUrl: string }): RenderedEmail {
   return renderEmail({

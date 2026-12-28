@@ -65,6 +65,7 @@ import { decisionItems, flatAllItems, flatCountRows, listHeaderTotal, sectionIte
 import { hostedStopsSig, splitHostedStops } from '@codecast/web/lib/hostedNotice';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { workspaceSheetItems } from '@/lib/workspaceSheet';
+import { ConnectAccount } from '@/components/auth/ConnectAccount';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
 
 // A thrown Convex query error (e.g. searchConversations timing out on a
@@ -558,6 +559,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
           <FontAwesome name="inbox" size={32} color={Theme.textMuted0} />
           <RNText style={styles.emptyText}>No sessions yet</RNText>
           <RNText style={styles.emptySubtext}>Sessions you run with the codecast CLI will appear here</RNText>
+          <ConnectAccount />
         </RNView>
       ) }];
     }

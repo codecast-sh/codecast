@@ -2,10 +2,11 @@
 // to the address and entered back here. For the account's own address that
 // sets `users.emailVerificationTime` (which lib/workDomain's emailProven
 // reads): password sign-up does not verify the address, so this is how such
-// an account proves it later. Three callers: finding your team by work email
+// an account proves it later. Its callers: finding your team by work email
 // (teamDiscovery.ts), the Free allowance of the hosted assistant
-// (assistant/freeGate.ts), and moving the account to a new address
-// (accountEmail.ts), which mails the code to the address being moved to.
+// (assistant/freeGate.ts), and accountEmail.ts, which mails the code to
+// another address: one the account is moving to, or one an existing account
+// signs in with that this sign-in should open.
 //
 // One code per person at a time (work_email_codes), stored hashed, good for
 // CODE_TTL_MS and MAX_CODE_ATTEMPTS tries, and at most CODES_PER_HOUR mailed.
@@ -53,11 +54,11 @@ export async function hasLiveCode(ctx: Pick<MutationCtx, "db">, user: Doc<"users
 }
 
 /** Mails a fresh code, replacing any earlier one: to the person's account
- *  email to prove it, or to `movingTo`, the address the account is moving to,
- *  worded as that. Throws when there is no address or they asked too often
+ *  email to prove it, or to `other.email`, worded for what the code there does:
+ *  move the account to it, or connect this sign-in to its account. Throws when there is no address or they asked too often
  *  this hour. */
-export async function sendEmailCode(ctx: MutationCtx, user: Doc<"users">, movingTo?: string): Promise<{ sent_to: string }> {
-  const email = movingTo ?? user.email;
+export async function sendEmailCode(ctx: MutationCtx, user: Doc<"users">, other?: { email: string; purpose: "moving" | "connecting" }): Promise<{ sent_to: string }> {
+  const email = other?.email ?? user.email;
   if (!email) refuse("This account has no email address to confirm");
   const limit = await bumpWindow(ctx.db, `work-email-code:${user._id}`, CODES_PER_HOUR, 60 * 60 * 1000);
   if (!limit.ok) refuse("Too many codes this hour, try again later");
@@ -66,7 +67,7 @@ export async function sendEmailCode(ctx: MutationCtx, user: Doc<"users">, moving
   const existing = await codeRow(ctx, user);
   if (existing) await ctx.db.patch(existing._id, row);
   else await ctx.db.insert("work_email_codes", row);
-  await ctx.scheduler.runAfter(0, internal.teamDiscovery.deliverWorkEmailCode, { email, code, ...(movingTo ? { moving: true } : {}) });
+  await ctx.scheduler.runAfter(0, internal.teamDiscovery.deliverWorkEmailCode, { email, code, ...(other ? { [other.purpose]: true } : {}) });
   return { sent_to: email };
 }
 
