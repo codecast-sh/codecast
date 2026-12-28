@@ -143,7 +143,15 @@ export function machineWaitStatusLabel(reason: MachineWaitReason): string {
   }
 }
 
-type HeldRow = Pick<WaitRow, "has_pending" | "pending_hold_reason" | "send_held">;
+export type HeldRow = Pick<WaitRow, "has_pending" | "pending_hold_reason" | "send_held">;
+
+/** A held message that a press of the person's lets go: another agent, another machine, or the machine's own trouble.
+ *  Not a restart, which the daemon does by itself, nor a screen to answer, which the session's own card asks for. */
+export function heldForPerson(row: HeldRow): boolean {
+  const held = row.has_pending ? heldMessageOf(row) : null;
+  const fix = held && !held.onScreen ? describeHold(held.reason).fix : null;
+  return fix === "switch_agent" || fix === "move" || fix === "machine";
+}
 
 /** What keeps one waiting session, and what would let it go. A machine nobody
  *  can reach is the cause of everything on it; past that, the reason its own
