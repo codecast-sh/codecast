@@ -49,6 +49,13 @@ export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" 
 export const LIVE_RUN_STATUSES = ["pending", "running", "paused"] as const;
 const RUNS_PER_STATUS = 50;
 
+/** The run whose session is `sessionId`, while it goes on; null when there is none or it has ended. */
+export async function liveRunOfSession(ctx: { db: any }, sessionId: Id<"conversations"> | undefined): Promise<Doc<"workflow_runs"> | null> {
+  const session = sessionId ? await ctx.db.get(sessionId) : null;
+  const run = session?.workflow_run_id ? await ctx.db.get(session.workflow_run_id) : null;
+  return run && (LIVE_RUN_STATUSES as readonly string[]).includes(run.status) ? run : null;
+}
+
 type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
 
 /** How many tasks a session's waits elsewhere are remembered on, newest last. */

@@ -18,6 +18,7 @@
 //    Codex logins: tokens and quota, with their API list price as an
 //    equivalent only). The dispatcher's cap reads billed money; quota holds runs.
 
+import { refuseNewWorkOn } from "./lib/recordsMachine";
 import { poolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -1652,7 +1653,9 @@ export const runsForCli = query({
  * from (cli daemonGraph.ts), so the run proves against unfixed code with the
  * stations as they are now.
  */
-async function queueTrialRun(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, like: Doc<"workflow_runs">, device: string, now: number): Promise<Id<"workflow_runs">> {
+export async function queueTrialRun(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, like: Doc<"workflow_runs">, device: string, now: number): Promise<Id<"workflow_runs">> {
+  // A new run: none on a machine reserved for its records (lib/recordsMachine).
+  await refuseNewWorkOn(ctx as any, userId, device, task.short_id);
   const { run_id } = await createRunCore(ctx as any, userId, {
     workflow_name: like.workflow_name ?? "workflow",
     ...(like.workflow_id ? { workflow_id: like.workflow_id } : {}),

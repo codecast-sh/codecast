@@ -1,4 +1,6 @@
 import { mutation } from "./functions";
+import { runMachine } from "./lib/runMachine";
+import { liveRunOfSession } from "./lib/parkedWake";
 import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { v } from "convex/values";
 import { boundSessionsOf } from "./lib/taskOwner";
@@ -155,6 +157,10 @@ export async function spawnSessionCore(
     // `cast spawn`: a brand-new session whose start may wait in the work
     // queue (workQueue.ts). A handoff continues running work and never waits.
     queueable?: boolean;
+    // The machine a live run this session is a station of already runs on: found by the server (liveRunMachineOf).
+    stationOfRunOn?: string;
+    // An automatic spawn inside a mutation that does other work: a refusal marks only this row (enqueueStartSession).
+    refusalAsSessionError?: boolean;
     // Merge this isolated worker's changes into its parent's checkout when it
     // finishes done.
     mergeBackOnDone?: boolean;
@@ -286,11 +292,11 @@ export async function spawnSessionCore(
     const { queued } = await admitSubagent(ctx, conversationId, runnerUserId, {
       device: opts.targetDeviceId ?? opts.fleet.device,
       caps: spawnedCaps(opts.fleet.caps, { device: opts.targetDeviceId ?? opts.fleet.device, spawnDevice: opts.fleet.device }),
-      start: { ...start, queueable },
+      start: { ...start, queueable, ...(opts.stationOfRunOn ? { stationOfRunOn: opts.stationOfRunOn } : {}) },
     });
     return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault });
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault, stationOfRunOn: opts.stationOfRunOn, refusalAsSessionError: opts.refusalAsSessionError });
 
   return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }
@@ -550,6 +556,9 @@ export const createSessionFromCli = mutation({
       mergeBackOnDone: !!subagentFields && !!asDef.isolated && (args.merge_back ?? asDef.mergeBack ?? false),
       roleStarted,
       queueable: !args.workflow_station,
+      // A station of a run already going on goes on where the run runs, a machine reserved for its records too. Found
+      // from the run itself, never from the flag alone.
+      ...(args.workflow_station ? { stationOfRunOn: await liveRunMachineOf(ctx, parentFields?.parent_conversation_id) } : {}),
     });
     // A cloud spawn (`cast spawn --cloud`) under a team policy with cloud
     // hosts off: refused after the insert, which the throw rolls back, so the
@@ -684,6 +693,12 @@ async function runSpawnerOf(ctx: { db: any }, userId: Id<"users">, parentId: Id<
   const run = parent?.is_workflow_primary && parent.workflow_run_id ? await ctx.db.get(parent.workflow_run_id) : null;
   if (!run?.spawner_conversation_id || String(run.user_id) !== String(userId)) return null;
   return findConversationByAnyRefWhere(ctx, ref, (c) => String(c._id) === String(run.spawner_conversation_id));
+}
+
+/** The machine the live run whose session is `parentId` runs on, or undefined: no such run, or it has ended. */
+async function liveRunMachineOf(ctx: { db: any }, parentId: Id<"conversations"> | undefined): Promise<string | undefined> {
+  const run = await liveRunOfSession(ctx, parentId);
+  return run ? runMachine(ctx, run) : undefined;
 }
 
 /**

@@ -153,7 +153,7 @@ export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities
   // one after a delete, which clears session_id but stamps session_deleted_at (and a spine plan only a session makes).
   const respawn = !!p.session_id || p.session_deleted_at != null || !!p.plan_id;
   const migrating = !respawn && (await hasFiledWork(ctx, p));
-  const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, {
+  const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, { refusalAsSessionError: true,
     agentType: "claude_code",
     model: PRIORITY_SESSION_MODEL,
     title: prioritySessionTitle(p.title),
