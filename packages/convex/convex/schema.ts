@@ -1,3 +1,4 @@
+import { overviewValue } from "./lib/sessionOverview";
 import { changeApprovalRecordValidator } from "./lib/changeApprovalRecordValidator";
 import { callNotesValidator } from "./lib/callNotesShape";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
@@ -1268,6 +1269,8 @@ export default defineSchema({
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
     // the dismissed stamp, which ends the equality.
     inbox_closed_at: v.optional(v.number()),
+    // A person's Done applies only to the retirement with this timestamp.
+    inbox_done_at: v.optional(v.number()),
     pending_kill_generation: v.optional(v.number()),
     inbox_deferred_at: v.optional(v.number()),
     // The user's own rest verdict — where they filed the row (Needs You,
@@ -1424,6 +1427,13 @@ export default defineSchema({
     // the fields has neither.
     pending_since: v.optional(v.number()),
     person_waiting_since: v.optional(v.number()),
+    // Why a queued message is held on a terminal screen only a person can clear:
+    // its delivery_disposition_reason (lib/queueWait.ts). Unset while none is.
+    send_held: v.optional(v.string()),
+    // Why a queued message is held for any other cause (its folder is missing, its
+    // agent is not installed): the same column, on a row with no screen. Never set
+    // beside send_held; read both through heldMessageOf (shared machineWait).
+    pending_hold_reason: v.optional(v.string()),
     // When messages already waiting last became this machine's to deliver: the
     // session left the start queue, finished a move, or changed machine. No
     // message counts as waiting on the machine before it (lib/queueWait.ts).
@@ -2382,6 +2392,9 @@ export default defineSchema({
     conversation_id: v.id("conversations"),
     story: v.optional(v.string()),
     summary: v.optional(v.string()),
+    overview: v.optional(overviewValue),
+    overview_attempt: v.optional(v.number()),
+    overview_attempt_revision: v.optional(v.number()),
     story_message_count: v.optional(v.number()),
     summary_message_count: v.optional(v.number()),
     // Legacy field from the first (per-conversation single-summary) design.
@@ -2797,6 +2810,8 @@ export default defineSchema({
     // dialog, so the person deciding what to do sees what it saw. Set and
     // cleared together with delivery_disposition_reason.
     delivery_hold_screen: v.optional(v.string()),
+    // The status an automatic "continue" had when the healer closed it for age.
+    expired_from: v.optional(v.string()),
     // The person chose "Send anyway" on a held message: the next delivery
     // types it past the dialog check, once.
     delivery_force: v.optional(v.boolean()),
@@ -2824,6 +2839,7 @@ export default defineSchema({
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
+    .index("by_owner_status_device_human", ["owner_user_id", "status", "target_device_id", "human"])
     .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
     .index("by_owner_status_device_human", ["owner_user_id", "status", "target_device_id", "human"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
@@ -3242,6 +3258,9 @@ export default defineSchema({
     // sign-in, expired, turned off for the account: CloudAgentSetupBlock),
     // heartbeat-reported, so Settings does not call it connected.
     cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
+    // The agent CLIs installed on this machine (AgentClientId), heartbeat-reported.
+    // Unset: not known (an older daemon, or no login PATH recorded there).
+    agent_clis: v.optional(v.array(v.string())),
     // Auto-switch on usage limits: limit-parked sessions switch this machine to the best saved profile and revive,
     // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
     // (read only while that is unset); the heartbeat never writes these.
