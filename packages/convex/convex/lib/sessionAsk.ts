@@ -25,6 +25,8 @@ export interface AskLine {
   /** The number `cast read` shows, when it differs from `line`: a line of a tail
    *  read that could not reach the start counts back from the end (-1 is the last). */
   ref?: number;
+  /** When the message was sent (ms epoch), so a question about a stretch of time can be answered. */
+  at?: number;
   kind: AskLineKind;
   /** Prose, clipped: whole-ish when it matched the question, a head otherwise. */
   text: string;
@@ -263,7 +265,7 @@ export async function readSession(
     cursor = page.cursor;
     tailDone = !page.cursor;
   }
-  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _c, timestamp: _t, ...l }, i) => ({ ...l, line: i + 1 }));
+  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _c, timestamp, ...l }, i) => ({ ...l, at: timestamp, line: i + 1 }));
   if (tailDone) return { lines: number(tail.reverse()), complete: true, headLines: 0, tailLines: 0 };
 
   // The tail's cursor is its oldest row; rows at that position it already read are skipped by id.
@@ -333,10 +335,20 @@ const KIND_LABEL: Record<AskLineKind, string> = {
   context: "injected context",
 };
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A moment as the excerpts print it, in UTC: "Dec 19 03:35". */
+export function askTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
 /** One line as the model reads it. `brief` drops tool results and keeps a head of the prose. */
 export function renderAskLine(l: AskLine, brief: boolean): string {
   const text = brief && l.text.length > BRIEF_TEXT_CHARS ? `${clipText(l.text, BRIEF_TEXT_CHARS)} […]` : l.text;
-  const out = [`[msg ${l.ref ?? l.line} · ${KIND_LABEL[l.kind]}${l.error ? ", error" : ""}]${text ? ` ${text}` : ""}`];
+  const when = l.at ? ` · ${askTime(l.at)}` : "";
+  const out = [`[msg ${l.ref ?? l.line} · ${KIND_LABEL[l.kind]}${l.error ? ", error" : ""}${when}]${text ? ` ${text}` : ""}`];
   for (const t of l.tools) out.push(`  tool call: ${t}`);
   if (!brief) for (const r of l.results) out.push(`  result: ${r}`);
   else if (l.error && l.results[0]) out.push(`  result: ${clipText(l.results[0], ERROR_RESULT_CHARS)}`);
@@ -497,6 +509,8 @@ export interface AskPromptInput {
   shownLines: number;
   excerpts: string;
   unread?: { headLines: number; tailLines: number };
+  /** When the question is asked (ms epoch), so "the last 5 hours" has an end. */
+  now?: number;
 }
 
 const EXCERPTS_TAG = "session_excerpts";
@@ -507,8 +521,9 @@ export function buildAskPrompt(input: AskPromptInput): string {
     : `Messages: ${input.totalLines} in all, ${input.shownLines} shown below.`;
   // A transcript can quote the closing tag; break it so the excerpts cannot end early.
   const excerpts = input.excerpts.replaceAll(`</${EXCERPTS_TAG}`, `<\\/${EXCERPTS_TAG}`);
+  const clock = input.now ? `\nAsked at ${askTime(input.now)} UTC; each message's marker ends with the time it was sent, in UTC.` : "";
   return `Session: ${input.title}
-${extent}
+${extent}${clock}
 
 Question: ${input.question}
 
@@ -543,6 +558,8 @@ export interface AskAnswerInput {
   read: AskRead;
   termCount: number;
   extraFiles?: Map<number, string[]>;
+  /** When the question is asked; a replay without one takes the newest message's time. */
+  now?: number;
 }
 
 /** The second call: the lines chosen from a read, and the answer request over them. */
@@ -562,6 +579,7 @@ export function askAnswerRequest(input: AskAnswerInput): { context: AskContext; 
     shownLines: context.shownLines.length,
     excerpts: context.text,
     unread,
+    now: input.now ?? read.lines.at(-1)?.at,
   });
   return { context, request: { model: CHEAP_MODEL, max_tokens: 1500, system: ASK_SYSTEM_PROMPT, prompt } };
 }
