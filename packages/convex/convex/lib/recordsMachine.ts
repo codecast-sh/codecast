@@ -23,10 +23,29 @@ export async function recordsRefusalOn(ctx: Ctx, userId: Id<"users">, deviceId: 
   return recordsRefusal(await ownDevice(ctx, userId, deviceId));
 }
 
+/** The refusal as thrown, so a caller that catches can tell it from other failures (startQueued). */
+export class RecordsRefusal extends Error {}
+
 /** Throw the refusal for `deviceId` when it has one. Inside a mutation the throw takes back everything it wrote. */
 export async function refuseNewWorkOn(ctx: Ctx, userId: Id<"users">, deviceId: string | null | undefined, what?: string): Promise<void> {
   const refusal = await recordsRefusalOn(ctx, userId, deviceId);
-  if (refusal) throw new Error(what ? `${what} did not start: ${refusal}` : refusal);
+  if (refusal) throw new RecordsRefusal(what ? `${what} did not start: ${refusal}` : refusal);
+}
+
+/**
+ * A trigger's last_run_summary with `refusal` as its first line, in front of the summary its last real run left, which
+ * the next run reads (triggerFrame). A new refusal replaces only that line; withoutRefusal takes it off again.
+ */
+export function withRefusal(summary: string | undefined, refusal: string): string {
+  const kept = withoutRefusal(summary);
+  return kept ? `${refusal}\n${kept}` : refusal;
+}
+const REFUSAL_LINE = /^Not started: .* is reserved for its records .*$/;
+export function withoutRefusal(summary: string | undefined): string | undefined {
+  if (!summary) return summary;
+  const nl = summary.indexOf("\n");
+  if (!REFUSAL_LINE.test(nl < 0 ? summary : summary.slice(0, nl))) return summary;
+  return nl < 0 ? undefined : summary.slice(nl + 1);
 }
 
 /**

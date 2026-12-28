@@ -16,7 +16,7 @@ import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
-import { recordsRefusalOn, refuseNewWorkOn } from "./recordsMachine";
+import { RecordsRefusal, recordsRefusalOn, refuseNewWorkOn } from "./recordsMachine";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -119,6 +119,13 @@ export async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: 
     });
   } catch (err) {
     await ctx.db.patch(conv._id, { session_error: err instanceof Error ? err.message : String(err), updated_at: now });
+    // Out of the queue and owned by no machine, its waiting messages would be any machine's to claim, and a claim
+    // starts the session: refused for a machine reserved for its records, they stay on the row, undeliverable.
+    if (err instanceof RecordsRefusal) {
+      for (const m of await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).collect()) {
+        await ctx.db.patch(m._id, { status: "undeliverable" });
+      }
+    }
     return null;
   }
   const m = device ? machines.find((x) => x.device.device_id === device) : undefined;
@@ -401,8 +408,9 @@ export async function enqueueStartSession(
     // station of already runs on. A station there goes on on a machine reserved for its records.
     stationOfRunOn?: string;
     // An automatic start inside a mutation that does other work too: a machine reserved for its records costs only this
-    // row, marked with session_error as the queue's draw does, rather than taking the whole mutation back.
-    refusalAsSessionError?: boolean;
+    // row, marked with session_error as the queue's draw does, rather than taking the whole mutation back. Called with
+    // the refusal, so the caller sends nothing after it (startSpawnedSession's first message).
+    onRefusal?: (refusal: string) => void;
   } & StartQueueOpts,
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
@@ -458,8 +466,9 @@ export async function enqueueStartSession(
   const refused = async (device: string | null | undefined): Promise<boolean> => {
     const refusal = await recordsRefusalOn(ctx, userId, device);
     if (!refusal) return false;
-    if (!opts.refusalAsSessionError || !conv) throw new Error(refusal);
+    if (!opts.onRefusal || !conv) throw new RecordsRefusal(refusal);
     await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
+    opts.onRefusal(refusal);
     return true;
   };
   // A start that names the machine is refused before it joins the queue; a default may queue, and the queue picks another.

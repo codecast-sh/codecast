@@ -73,12 +73,13 @@ export interface QueuedStart {
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
-export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean; stationOfRunOn?: string; refusalAsSessionError?: boolean } = {}): Promise<void> {
+export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean; stationOfRunOn?: string; refusalAsSessionError?: boolean } = {}): Promise<string | null> {
+  const refused: { text?: string } = {};
   await enqueueStartSession(ctx, runnerUserId, {
     queueable: opts.queueable,
     targetIsDefault: opts.targetIsDefault,
     ...(opts.stationOfRunOn ? { stationOfRunOn: opts.stationOfRunOn } : {}),
-    ...(opts.refusalAsSessionError ? { refusalAsSessionError: true } : {}),
+    ...(opts.refusalAsSessionError ? { onRefusal: (r: string) => { refused.text = r; } } : {}),
     conversationId,
     agentType: start.agentType,
     projectPath: start.projectPath,
@@ -101,11 +102,18 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
   // is ready. Never before the start: a pending message on a row nobody runs
   // yet would bring the session up and walk past the queue.
   const prompt = (start.prompt ?? "").trim();
+  // Refused on a machine reserved for its records: nothing starts, and a waiting first message would be any machine's
+  // to claim. Its words stay on the row, in the refusal.
+  if (refused.text) {
+    if (prompt) await ctx.db.patch(conversationId, { session_error: `${refused.text} Its first message was not sent: ${prompt}` });
+    return refused.text;
+  }
   if (prompt) {
     const conversation = await ctx.db.get(conversationId);
     const author = (start.briefFromUserId ?? start.callerUserId ?? runnerUserId) as Id<"users">;
     await enqueuePendingMessage(ctx, conversation, author, { content: prompt });
   }
+  return null;
 }
 
 const SLOT_SCAN = 500;
@@ -290,10 +298,11 @@ export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "
     started = drainQueue([...running.map((s) => s.row), ...queued], machines);
   }
   const byId = new Map(queuedDocs.map((d) => [String(d._id), d]));
+  let refused = false;
   for (const id of started) {
     const doc = byId.get(id)!;
     const start = doc.subagent_queued_start as QueuedStart | undefined;
-    await ctx.db.insert("subagent_slots", {
+    const slotId = await ctx.db.insert("subagent_slots", {
       user_id: doc.user_id,
       conversation_id: doc._id,
       ...(doc.parent_conversation_id ? { parent_conversation_id: doc.parent_conversation_id } : {}),
@@ -304,10 +313,14 @@ export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "
     await ctx.db.patch(doc._id, { subagent_slot: undefined, subagent_queued_start: undefined });
     // A row queued before this code knew how to start it has nothing to run;
     // it still takes the slot it was given, and its owner sees it idle.
-    // Started while another session's slot is settled: a refusal costs only this row.
-    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable, refusalAsSessionError: true });
+    // Started while another session's slot is settled: a refusal costs only this row, and its slot goes back at once.
+    if (start && await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable, refusalAsSessionError: true })) {
+      await ctx.db.delete(slotId);
+      refused = true;
+    }
   }
-  return started;
+  // A refused worker has left the queue, so the next one waiting takes the slot it gave back.
+  return refused ? [...started, ...(await drainFleet(ctx, userId, { reap: "when_blocked" }))] : started;
 }
 
 /** A machine reported a new limit: judge the user's queue again. */

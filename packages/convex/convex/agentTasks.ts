@@ -1,5 +1,5 @@
 import { namerFor } from "./lib/personNaming";
-import { triggerRefusalOnRecords } from "./lib/recordsMachine";
+import { triggerRefusalOnRecords, withRefusal, withoutRefusal } from "./lib/recordsMachine";
 import { closeReturnsOnDone, FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
@@ -981,7 +981,7 @@ export const getDueTasks = query({
       if (projectRunsInline(task)) continue;
       // Handed out once per refusal, so its claim can say why (last_run_summary, which `cast trigger show` prints).
       const records = await triggerRefusalOnRecords(ctx, task);
-      if (records && task.last_run_summary === records) continue;
+      if (records && task.last_run_summary === withRefusal(task.last_run_summary, records)) continue;
       window.set(device, taken + 1);
       dueTasks.push(task);
     }
@@ -1013,7 +1013,8 @@ export const claimTask = mutation({
     // On a machine reserved for its records a trigger starts no session for one living elsewhere (lib/recordsMachine).
     const records = await triggerRefusalOnRecords(ctx, task);
     if (records) {
-      if (task.last_run_summary !== records) await ctx.db.patch(task._id, { last_run_summary: records });
+      const said = withRefusal(task.last_run_summary, records);
+      if (task.last_run_summary !== said) await ctx.db.patch(task._id, { last_run_summary: said });
       return null;
     }
     // A role trigger whose session another account now runs: whatever moved
@@ -1025,6 +1026,12 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
+    // A refusal on a machine reserved for its records stood in front of the last run's summary; this run reads that summary.
+    const summary = withoutRefusal(task.last_run_summary);
+    if (summary !== task.last_run_summary) {
+      await ctx.db.patch(task._id, { last_run_summary: summary });
+      task.last_run_summary = summary;
+    }
     const sourceFields = claimRunSourceFields(task);
     const continues = triggerFiringContinues(task);
     // Through patchTask (scheduled → running are both armed statuses, so the

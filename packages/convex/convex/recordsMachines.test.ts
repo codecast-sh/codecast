@@ -548,3 +548,55 @@ describe("more refused paths", () => {
     expect((await rows()).length).toBe(before);
   });
 });
+
+describe("after a refusal nothing is left to start the session another way", () => {
+  const pendingOf = (t: any, id: any) => t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => String(m.conversation_id) === String(id)));
+
+  test("a refused fleet worker keeps its first message on the row, leaves nothing to claim, and gives its slot to the next one waiting", async () => {
+    const { t, user, livingOn, starts } = await setup();
+    const parent = await livingOn("lap");
+    const refused = await livingOn("lap");
+    const next = await livingOn("lap");
+    const before = (await starts()).length;
+    await t.run(async (ctx: any) => {
+      for (const [id, device, at] of [[refused, "rec", 1], [next, "lap", 2]] as const) {
+        await ctx.db.patch(id, { owner_device_id: undefined, parent_conversation_id: parent, subagent_slot: "queued", subagent_slot_at: at, subagent_caps: { per_session: 1 }, subagent_slot_device: device, subagent_queued_start: { agentType: "claude", projectPath: PATH, targetDeviceId: device, createdAt: at, prompt: "do the thing" } });
+      }
+    });
+    await t.run(async (ctx: any) => { await drainFleet(ctx, user); });
+    const row = await t.run((ctx: any) => ctx.db.get(refused));
+    expect(row.session_error).toMatch(/reserved for its records.*Its first message was not sent: do the thing/s);
+    expect((await pendingOf(t, refused)).filter((m: any) => m.status === "pending")).toEqual([]);
+    expect(await t.run(async (ctx: any) => (await ctx.db.query("subagent_slots").collect()).map((r: any) => String(r.conversation_id)))).toEqual([String(next)]);
+    expect((await starts()).slice(before)).toEqual(["lap"]);
+  });
+
+  test("a queued row refused when drawn keeps its waiting message on the row, and no machine can claim it", async () => {
+    const { t, user, create } = await setup();
+    const id = await create({ target_device_id: "lap" });
+    await t.run(async (ctx: any) => {
+      await ctx.db.patch(id, { owner_device_id: undefined, start_queue_key: 1, start_queue: { at: 1, rank: 0, device: "rec", start: { agentType: "claude", projectPath: PATH, targetDeviceId: "rec" } } });
+      await ctx.db.insert("pending_messages", { conversation_id: id, from_user_id: user, content: "the brief", status: "pending", created_at: 1, retry_count: 0 } as any);
+    });
+    await t.run(async (ctx: any) => { await drainStartQueue(ctx, user); });
+    const pending = await pendingOf(t, id);
+    expect(pending.map((m: any) => [m.content, m.status])).toEqual([["the brief", "undeliverable"]]);
+  });
+});
+
+test("a --spawn trigger's last summary survives its refusals and reaches its next run", async () => {
+  const { t, user, livingOn, reserve } = await setup();
+  const elsewhere = await livingOn("lap");
+  const task = await t.run((ctx: any) => ctx.db.insert("agent_tasks", { user_id: user, title: "a check", prompt: "look", schedule_type: "recurring", mode: "apply", status: "scheduled", retry_count: 0, run_count: 3, created_at: 1, run_at: 1, created_device_id: "rec", created_by_conversation_id: elsewhere, last_run_summary: "found two things" } as any));
+  const claim = () => t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: task, daemon_id: "d1" });
+  const summary = async () => (await t.run((ctx: any) => ctx.db.get(task))).last_run_summary;
+  expect(await claim()).toBeNull();
+  expect(await summary()).toMatch(/^Not started: rec is reserved for its records \(records, until further notice\).*\nfound two things$/);
+  await reserve("rec", "records, kept until the review ends");
+  expect(await claim()).toBeNull();
+  expect(await summary()).toMatch(/^Not started: rec is reserved for its records \(records, kept until the review ends\).*\nfound two things$/);
+  await reserve("rec", null);
+  const run = await claim();
+  expect(run).toMatchObject({ status: "running", last_run_summary: "found two things" });
+  expect(await summary()).toBe("found two things");
+});
