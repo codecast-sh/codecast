@@ -699,8 +699,12 @@ export function sshReachable(host: RemoteHost, timeoutMs = 4000): Promise<boolea
 /** Whether only its owner uses this host. The server's word for it expires, so a machine opened to a team while the server was out of reach does not pass on an old answer. */
 export const ownerOnlyHost = (host: Pick<CloudHost, "shared" | "ownerOnlyAt">, now = Date.now()): boolean => !host.shared && now - (host.ownerOnlyAt ?? 0) < RESERVATION_READ_MS;
 
-/** The host's login setting as a push may use it now: an opt-in login only while the host is its owner's alone. */
-export const loginsTo = (host: CloudHost): HostLogins | undefined => (ownerOnlyHost(host) ? host.logins : withoutOptInLogins(host.logins));
+/** Whether an opt-in login may go to this host now: its owner's alone, and not one that only gets renewals (recordsHost.ts copiesTo). */
+export const takesOptInLogins = (host: CloudHost): boolean =>
+  ownerOnlyHost(host) && !!reservationOf(host).reservationKnown && machineCopies({ reserved_for: host.reservedFor }).signIns === "all";
+
+/** The host's login setting as a push may use it now. */
+export const loginsTo = (host: CloudHost): HostLogins | undefined => (takesOptInLogins(host) ? host.logins : withoutOptInLogins(host.logins));
 
 export function toRemoteHost(host: CloudHost): RemoteHost {
   if (!host.address) throw new Error(`host ${host.id} has no address — start it first`);
