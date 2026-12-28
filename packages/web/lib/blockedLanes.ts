@@ -67,9 +67,11 @@ export type BlockedLane = {
    * offline: no machine can act on them until their owner is back.
    */
   state: "continue" | "switch" | "wait" | "offline";
-  /** The machine whose login stopped sessions here, and those sessions. Set while
-   *  they would continue on that login, or wait although its account has room:
-   *  then signing in brings them back before the reset. A switch needs none.
+  /** The machine to sign in on, and the sessions its login stopped, which the
+   *  sign-in restarts. Set while those would continue on that login, or while the
+   *  lane waits although a login of the machine has room: then signing in ends the
+   *  wait whatever stopped the sessions, so none of them need have stopped on it.
+   *  A switch needs none.
    *  `email` is the saved login to sign in as, which need not be the one the
    *  machine names; unset, it is that one. */
   signIn?: { device: LaneDevice; sessionIds: string[]; email?: string };
@@ -201,18 +203,19 @@ export function blockedLanes<S extends LaneSession>(input: {
     const mustMove = signedOut ? holdsUsable : limitOnly && fleetSpent;
     const state: BlockedLane["state"] =
       devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
-    // A live setup token carries the account whatever became of its login, so a restart is the cure there.
-    // A Codex session stopped on its ChatGPT login, which a Claude sign-in does not touch.
-    const loginOf = (s: S) => (s.pending_api_error_kind === "auth" && !devices.some((d) => d.codex) ? input.loginMachineFor?.(s) : undefined);
+    // A Codex session runs on its ChatGPT login, which a Claude sign-in does not touch.
+    const loginOf = (s: S) => (devices.some((d) => d.codex) ? undefined : input.loginMachineFor?.(s));
+    const stoppedOnLogin = g.sessions.filter((s) => s.pending_api_error_kind === "auth");
     // The saved login to bring a signed-out machine back on, the one it names first.
     const loginToRevive = (d: LaneDevice) =>
       signedOutOn(d) ? deadLoginWithRoom([...fleetProfilesOf(d), ...d.profiles], now) : undefined;
+    // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const signInHelps = (d: LaneDevice) =>
       state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d);
-    const signInDevice = g.sessions.map(loginOf).find((d) => !!d && signInHelps(d));
+    const signInDevice = (state === "wait" ? g.sessions : stoppedOnLogin).map(loginOf).find((d) => !!d && signInHelps(d));
     const signIn = signInDevice && {
       device: signInDevice,
-      sessionIds: g.sessions.filter((s) => loginOf(s)?.device_id === signInDevice.device_id).map((s) => s._id),
+      sessionIds: stoppedOnLogin.filter((s) => loginOf(s)?.device_id === signInDevice.device_id).map((s) => s._id),
       email: loginToRevive(signInDevice)?.email,
     };
 
