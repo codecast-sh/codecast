@@ -77,9 +77,10 @@ async function pressMidRecording(c: Awaited<ReturnType<typeof mountComposer>>, p
 
 test("the stash shortcut only stashes after a message goes out", async () => {
   const events: string[] = [];
+  const realSend = useInboxStore.getState().sendMessage;
+  useInboxStore.setState({ sendMessage: (() => { events.push("sent"); }) as any });
   const c = await mountComposer({ initialDraft: "Finish the work", props: {
     conversationId: SESSION, onGateSend: undefined,
-    onDidSend: () => events.push("sent"),
     onSendAndDismiss: () => events.push("stashed"),
   } });
   try {
@@ -89,6 +90,7 @@ test("the stash shortcut only stashes after a message goes out", async () => {
     await c.key("Enter", chord);
     expect(events).toEqual(["sent", "stashed"]);
   } finally {
+    useInboxStore.setState({ sendMessage: realSend });
     await c.unmount();
   }
 });

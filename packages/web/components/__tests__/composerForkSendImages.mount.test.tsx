@@ -153,6 +153,8 @@ test("Send and hide waits for the image before stashing the session", async () =
   let finish!: () => void;
   const { client, restore } = fakeConvex(new Promise<void>(resolve => { finish = resolve; }));
   const events: string[] = [];
+  const realSend = useInboxStore.getState().sendMessage;
+  useInboxStore.setState({ sendMessage: ((_id: string, _text: string, images?: string[]) => { events.push(`send with ${images?.join()}`); }) as any });
   const drop = { current: null as ((files: File[]) => void) | null };
   const { MessageInput } = await import("../MessageInput");
   const container = w.document.createElement("div");
@@ -162,7 +164,7 @@ test("Send and hide waits for the image before stashing the session", async () =
     await act(() => root.render(
       <ConvexProvider client={client}>
         <MessageInput conversationId={PARENT_ID} status="active" isSessionReady
-          onDropFiles={drop} onDidSend={() => events.push("send")}
+          onDropFiles={drop}
           onSendAndDismiss={() => events.push("stash")} />
       </ConvexProvider>,
     ));
@@ -172,9 +174,10 @@ test("Send and hide waits for the image before stashing the session", async () =
     expect(events).toEqual([]);
     finish();
     await flushUntil(() => events.length === 2);
-    expect(events).toEqual(["send", "stash"]);
+    expect(events).toEqual([`send with ${STORAGE_ID}`, "stash"]);
   } finally {
     finish();
+    useInboxStore.setState({ sendMessage: realSend });
     await act(() => root.unmount());
     container.remove();
     restore();
