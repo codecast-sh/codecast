@@ -1251,9 +1251,10 @@ export const syncGithubOrg = action({
     if (!githubToken) {
       throw new Error("GitHub account not connected with organization access");
     }
-    if ((await githubOrgOwnership(githubToken, org)) !== "yes") {
-      throw new Error("Only an owner of the GitHub organization can invite its members");
-    }
+    const owns = await githubOrgOwnership(githubToken, org);
+    if (owns === "no") throw new Error("Only an owner of the GitHub organization can invite its members");
+    if (owns === "expired") throw new Error("GitHub no longer accepts your sign-in: connect GitHub again, then sync");
+    if (owns === "unknown") throw new Error(`GitHub did not confirm that you own ${org}: check that the organization allows Codecast, or try again later`);
 
     // GitHub pages this list (30 a page by default): read every page, or an
     // organization larger than one page syncs only its first members.

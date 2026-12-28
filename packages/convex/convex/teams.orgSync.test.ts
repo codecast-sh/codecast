@@ -135,6 +135,19 @@ describe("GitHub org sync", () => {
     expect(requests).toEqual(["/user/memberships/orgs/acme"]);
   });
 
+  test.each([
+    ["restricts outside apps", () => new Response("{}", { status: 403 }), /did not confirm that you own acme/],
+    ["is asked during an outage", () => new Response("{}", { status: 503 }), /did not confirm that you own acme/],
+    ["cannot be reached", () => { throw new TypeError("fetch failed"); }, /did not confirm that you own acme/],
+    ["is asked with a revoked sign-in", () => new Response("{}", { status: 401 }), /connect GitHub again/],
+  ])("an owner whose organization %s is told so, and nobody is invited", async (_what, answer, said) => {
+    const w = await world();
+    globalThis.fetch = (async (input: any) => { requests.push(new URL(String(input)).pathname); return answer(); }) as any;
+    await expect(w.sync()).rejects.toThrow(said);
+    expect(await w.invites()).toEqual([]);
+    expect(requests).toEqual(["/user/memberships/orgs/acme"]);
+  });
+
   test.each(["", "a/b", "acme?x=1", "acme#", "..", "-acme", "a".repeat(40)])("the name %p is refused before any request", async (name) => {
     const w = await world();
     stubGitHub({ state: "active", role: "admin" });

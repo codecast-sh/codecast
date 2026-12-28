@@ -38,18 +38,20 @@ export const isGithubLogin = (value: string): boolean => /^[A-Za-z0-9](?:[A-Za-z
 
 /**
  * Whether the person behind `token` is an active owner of the organization, by
- * GitHub's own answer about them. "unknown" when GitHub would not say: an App
- * without permission to read members, or an organization that blocks it.
+ * GitHub's own answer about them. "expired" when GitHub refuses the token itself
+ * (401), "unknown" when it would not say: an App without permission to read
+ * members, an organization that blocks it, or GitHub out of reach.
  */
-export async function githubOrgOwnership(token: string, org: string): Promise<"yes" | "no" | "unknown"> {
+export async function githubOrgOwnership(token: string, org: string): Promise<"yes" | "no" | "expired" | "unknown"> {
   const response = await fetch(`${GITHUB}/user/memberships/orgs/${encodeURIComponent(org)}`, {
     headers: githubHeaders(token),
     signal: AbortSignal.timeout(15_000),
-  });
-  if (response.status === 404) return "no";
-  if (!response.ok) return "unknown";
-  const membership: any = await response.json().catch(() => null);
-  return membership?.state === "active" && membership?.role === "admin" ? "yes" : "no";
+  }).catch(() => null);
+  if (response?.status === 404) return "no";
+  if (response?.status === 401) return "expired";
+  const membership: any = response?.ok ? await response.json().catch(() => null) : null;
+  if (!membership) return "unknown";
+  return membership.state === "active" && membership.role === "admin" ? "yes" : "no";
 }
 
 /**
