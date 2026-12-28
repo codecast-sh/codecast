@@ -48,14 +48,16 @@ export const dataSyncTables = {
     device_id: v.optional(v.string()),
     // Strictly increasing per person: a machine reads every change past the last one it saw.
     seq: v.number(),
-    // First written while a hold was on or switched off, and not changed since: what a hold still passes on.
-    is_new: v.optional(v.boolean()),
+    // The seq at which the row was new: first written while a hold was on or switched off, and not changed since. A hold
+    // still passes the row on, but only while this equals seq (isNewRow): code that does not know the field gives the row
+    // a new seq when it rewrites it, and the row stops being new by that alone.
+    new_seq: v.optional(v.number()),
     // The path has an open entry in data_sync_held.
     on_hold: v.optional(v.boolean()),
   })
     .index("by_user_folder_rel", ["user_id", "folder", "rel"])
     .index("by_user_seq", ["user_id", "seq"])
-    .index("by_user_new", ["user_id", "is_new", "seq"])
+    .index("by_user_new_seq", ["user_id", "new_seq"])
     .index("by_user_sha", ["user_id", "sha256"]),
 
   // What a hold kept back: each deletion and changed version a machine

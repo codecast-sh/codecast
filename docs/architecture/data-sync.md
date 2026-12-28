@@ -17,7 +17,21 @@ The daemon finds declarations in the repos of its codecast panes (`@codecast_pro
 
 ## The index
 
-`convex/dataSync.ts` keeps one row per file (`data_files`): path, sha256, size, the writer's mtime, a tombstone flag, and the storage id of its bytes. Every write takes a `seq` that only grows per person, so a machine reads every change past the last one it saw. Bytes live in Convex storage, deduplicated by sha256; a commit that names uploaded bytes is checked against the storage's own size and sha256, and bytes no row points to any more are deleted. Limits: 25 MiB a file, 2 GiB a person.
+`convex/dataSync.ts` keeps one row per file (`data_files`): path, sha256, size, the writer's mtime, a tombstone flag, and the storage id of its bytes. Every write takes a `seq` that only grows per person, so a machine reads every change past the last one it saw. Bytes live in Convex storage, deduplicated by sha256; a commit that names uploaded bytes is checked against the storage's own size and sha256, and bytes no row points to any more are deleted. Limits: 25 MiB a file, 2 GiB a person. A hold changes both: some changes are not passed on, and the held list keeps its bytes.
+
+## The hold
+
+While one of a person's machines is reserved with a purpose that starts with "records", their folders pass on only new files. A machine still sends what it has, and `commit` decides:
+
+- A file whose path the index has never seen gets a row and reaches every machine.
+- A deletion or a changed file leaves the row as it is and goes on the held list (`data_sync_held`) with the machine that sent it. No other machine receives it.
+- The reserved machine's own token is refused, so its files stay as they are.
+
+The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. After that, a machine gets the new files from the hold and everything written since the switch. What was held is not carried out.
+
+A row counts as new only while its `new_seq` equals its `seq`. A backend without the hold gives a row a new `seq` when it rewrites it, so the row stops being new and the hold keeps it back.
+
+The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size and `heldChanges` its entries. Nothing downloads a held version yet. `convex/lib/dataSyncHold.ts` holds the rules, and the comment at `setHold` the order for switching it off.
 
 ## A pass
 
