@@ -94,11 +94,9 @@ export async function stepCheckout(
   const head = (await gitTry(root, ["rev-parse", "--short=7", "HEAD"]))?.trim() || "HEAD";
   if (at === "missing") return { ...here, said: `This checkout (at ${head}) does not hold ${short} and cannot fetch it from origin, so it runs its own copy of the command's files, which may be older.` };
   const why = at === "behind" ? `This checkout (at ${head}) is behind ${short}` : `This checkout (at ${head}) holds commits the default branch does not have`;
-  const { mainCheckout, sweepScratchTrees, trackStep, treeWithRetries } = await import("./workflow/mergeScratch.js");
+  const { mainCheckout, trackStep, treeWithRetries } = await import("./workflow/mergeScratch.js");
   const { makingWithin, NoRoomToMake } = await import("./workspace/materializeSlot.js");
   const repo = mainCheckout(root);
-  // Trees the fresh-tree-per-step path left behind.
-  await sweepScratchTrees(repo).catch(() => {});
   // Making the tree and its setup wait for room on this machine together, for minutes at most: the deploy fails with
   // the machine's lack as its cause (NoRoomToMake) instead of sitting out its Send's timeout. A kept tree that only
   // moves needs no room.

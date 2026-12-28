@@ -61,7 +61,8 @@ import type { ShipDeployStep } from "../workspace/types.js";
 import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
 import { LEASE_LINE_MS, LeaseLineWait, LeftLine, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
-import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
+import { landPlace } from "./landPlace";
+import { holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
 import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy } from "./generatedFiles";
@@ -74,7 +75,7 @@ import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, waitingLanding,
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7; line: string };
 
 export type MergeStationArgs = StepTiming & {
-  /** The run's checkout: the repository the scratch tree is made from. */
+  /** The run's checkout: the repository whose land place (landPlace.ts) the station works in. */
   cwd: string;
   /** The pull request that merges; null lands `head` straight onto `into` with no pull request. */
   pr: number | null;
@@ -264,7 +265,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   }
   const needsLease = (steps: ShipDeployStep[]) => `${steps.map((s) => s.name).join(", ")} must go out before the merge, and only under the lease on ${args.repository ?? "the repository"}'s deploys, which could not be taken: ${unleased}`;
   // The checkout's lock still matters under the lease: a lease lost without its holder dying (a laptop asleep past it)
-  // goes to the next in line, and two stations of one checkout must still never share a scratch sweep or deploy at once.
+  // goes to the next in line, and two stations of one checkout must still never deploy at once.
   let unlock: () => void;
   try { unlock = await takeMergeLock(args.cwd, log); } catch (err) { await lease.release(); offSignals(); throw err; }
   // The steps that went out and the tree each deployed: a failure after one sends them again from main.
@@ -273,8 +274,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const leaseHeld = () => lease.assertHeld();
   const lostLease = (before: string, during = false) => stepWatch.lostLine(args.repository, before, during);
   try {
-    if (!args.scratch) await sweepScratchTrees(repo);
-    const made = await treeWithRetries(() => (args.scratch ?? acquiredTree)(repo, already ?? head), "to rebase in", log, args.wait);
+    const made = await treeWithRetries(() => (args.scratch ?? landPlace({ log, park: `origin/${into}` }))(repo, already ?? head), "to rebase in", log, args.wait);
     if ("error" in made) return refuse(made.error);
     tree = made;
     const work = tree;
@@ -673,7 +673,7 @@ async function proveRegenerated(args: MergeStationArgs, exec: Exec, r: Regenerat
   const log = args.log ?? (() => {});
   const git = (cwd: string, ...a: string[]) => exec("git", a, cwd);
   let tree: ScratchTree;
-  try { tree = await (args.scratch ?? acquiredTree)(mainCheckout(args.cwd), r.link.to); } catch (err) {
+  try { tree = await (args.scratch ?? landPlace({ log, park: `origin/${args.into}` }))(mainCheckout(args.cwd), r.link.to); } catch (err) {
     return `no worktree could be made to run their generators in (${message(err)})`;
   }
   try {

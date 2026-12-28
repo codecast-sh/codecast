@@ -170,7 +170,8 @@ export async function worktreeUse(repo: string, wt: string, opts: SweepOpts, sta
 async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
   const { listStates } = await import("./workspace/contract.js");
   const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
-  // Kept between a target's deploys so a send needs no checkout and install (deployAtCommit.ts keptTree).
+  // Kept between landings and deploys so neither needs a checkout and install of its own (workflow/landPlace.ts).
+  if (state?.purpose?.kind === "land-place") return "a landing's kept place";
   if (state?.purpose?.kind === "deploy-tree") return "a deploy target's kept tree";
   if (state && Date.parse(state.updatedAt) > startedAt) return "set up or changed since the sweep began";
   if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";

@@ -15,6 +15,8 @@
  * change both together.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { spawnSync } from "../proc.js";
 import { git as gitWrite } from "../wipSnapshot.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
@@ -132,4 +134,28 @@ export async function runWsInstall(tree: string, since?: string): Promise<number
     console.error(`install failed: ${(err as Error).message}`);
     return 1;
   }
+}
+
+/**
+ * The first `file:` dependency in bun.lock whose installed copy differs from its folder in `tree` (or has none), said in
+ * a few words, or null when every copy matches. bun keeps the copy it made under node_modules/.bun and never refreshes it
+ * when the folder changes under the same path, so a tree moved to another commit can run an older package
+ * (.codecast/workspace.toml's install purges them for that reason). Local CI's refresh_packages makes the same check.
+ */
+export function staleFileDepCopy(tree: string): string | null {
+  const lock = path.join(tree, "bun.lock");
+  if (!fs.existsSync(lock)) return null;
+  const deps = new Set([...fs.readFileSync(lock, "utf-8").matchAll(/"([^" ]+)@file:([^"]+)"/g)].map((m) => `${m[1]}\0${m[2]}`));
+  for (const dep of deps) {
+    const [name, dir] = dep.split("\0") as [string, string];
+    const store = path.join(tree, "node_modules", ".bun");
+    const prefix = `${name.replace(/\//g, "+")}@file+`;
+    const copies = fs.existsSync(store) ? fs.readdirSync(store).filter((e) => e.startsWith(prefix)).map((e) => path.join(store, e, "node_modules", name)).filter((c) => fs.existsSync(c)) : [];
+    if (!copies.length) return `no installed copy of ${name}`;
+    for (const copy of copies) {
+      const same = spawnSync("diff", ["-rq", "-x", "node_modules", path.join(tree, dir), copy], { encoding: "utf-8" });
+      if (same.status !== 0) return `the installed copy of ${name} differs from ${dir}`;
+    }
+  }
+  return null;
 }
