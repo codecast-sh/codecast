@@ -216,7 +216,7 @@ import { runCastCommand } from "./runCastCommand.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
-import { activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
+import { switchCodexAccount, activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
 import {
   codexPaneListFormat,
@@ -5691,12 +5691,24 @@ function noteStaleCodexPanes(): void {
 // (remote/agentAuth.ts); a remote never probes or snapshots its copy — the
 // app-server probe can refresh tokens, and a host that refreshes on a timer
 // is a host that rotates the laptop's grant.
-let codexUsageRefreshInFlight = false;
+let codexUsageRefreshInFlight: Promise<void> | undefined;
+
+function codexSwitchInventory() {
+  const accounts = getCodexAccountsHeartbeatPayload();
+  if (!accounts || isRemoteDevice()) return accounts ?? undefined;
+  return { ...accounts, can_switch: true };
+}
 
 async function maintainCodexUsageSnapshot(reason: string, opts: { force?: boolean } = {}): Promise<void> {
   if (isRemoteDevice()) return;
-  if (codexUsageRefreshInFlight) return;
-  codexUsageRefreshInFlight = true;
+  if (codexUsageRefreshInFlight) return codexUsageRefreshInFlight;
+  codexUsageRefreshInFlight = refreshCodexMeters(reason, opts).finally(() => {
+    codexUsageRefreshInFlight = undefined;
+  });
+  return codexUsageRefreshInFlight;
+}
+
+async function refreshCodexMeters(reason: string, opts: { force?: boolean }) {
   try {
     // Same tick, because the two answer one question together: which account is
     // live now, and which panes are still spending a different one.
@@ -5714,8 +5726,6 @@ async function maintainCodexUsageSnapshot(reason: string, opts: { force?: boolea
     }
   } catch (err) {
     log(`[ACCOUNTS] Codex usage refresh failed (${reason}): ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    codexUsageRefreshInFlight = false;
   }
 }
 
@@ -6111,7 +6121,7 @@ async function sendHeartbeat(): Promise<void> {
         // Codex (ChatGPT) account inventory — same shape as cc_accounts
         // (names/emails/plans + per-account usage, never tokens). Recomputed
         // when its backing files change (mtime-keyed cache).
-        codex_accounts: getCodexAccountsHeartbeatPayload() ?? undefined,
+        codex_accounts: codexSwitchInventory(),
         // Managed-provider-key metadata (pl-207): the device's ECDH public key
         // (not a secret — the web encrypts a key to it) + which providers have a
         // key here (ids only, never the keys). Lets the web show managed status
@@ -8766,6 +8776,30 @@ async function executeRemoteCommand(
             result = JSON.stringify({ removed: existed });
           } catch (err) {
             error = `Remove failed: ${err instanceof Error ? err.message : String(err)}`;
+          }
+          break;
+        }
+
+        if (parsed.codex_switch) {
+          try {
+            if (isRemoteDevice() || profile || parsed.codex_reset_credit) {
+              throw new Error("Cannot switch Codex during another account operation or on a managed remote");
+            }
+            if (codexUsageRefreshInFlight) await codexUsageRefreshInFlight;
+            const request = parsed.codex_switch;
+            switchCodexAccount(request.profile, request);
+            // The file has moved. A long turn can delay the restart, but the
+            // next turn settles again and the new login must reach the hosts.
+            let restartPending = false;
+            try { await settleCodexMain(); } catch { restartPending = true; }
+            // The scheduled server check resumes still-parked sessions on
+            // their owning machines once the new meters arrive. The Claude
+            // queue below only knows how to read Claude transcripts.
+            result = JSON.stringify({ switched: request.profile, restart_pending: restartPending || undefined });
+            pushAgentAuthToRemoteHosts("codex_switch", { onlyIfChanged: true }).catch(() => {});
+            maintainCodexUsageSnapshot("account_switch", { force: true }).then(() => sendHeartbeat()).catch(() => {});
+          } catch (err) {
+            error = err instanceof Error ? err.message : "Codex account switch failed";
           }
           break;
         }

@@ -14,9 +14,9 @@
  *      A mismatch prints `refused:other-user` and exits 3 before any write.
  *   2. files: written atomically at 0600 into 0700 dirs; a symlinked path
  *      component or a non-regular existing target is refused. The host's
- *      ~/.codex/auth.json is KEPT when its `last_refresh` is newer than the
- *      bundle's (`kept:codex host-fresher`): a codex session on the host may
- *      have rotated the grant, and overwriting it would kill both copies.
+ *      ~/.codex/auth.json keeps a newer refresh of the same account. When
+ *      both account IDs are known and differ, the sender switched accounts
+ *      and the two refresh times have no bearing on the switch.
  *      A file that exists and that the stamp (step 6) does not record THIS
  *      device as having pushed is the host's own and is KEPT too
  *      (`kept:<path>:host-owned`), the rule step 3 applies to deletes.
@@ -391,8 +391,25 @@ def main():
                     host_ms = iso_ms(cur.get("last_refresh")) if isinstance(cur, dict) else None
                     mine = f.get("last_refresh")
                     if host_ms is not None and isinstance(mine, (int, float)) and host_ms > mine:
-                        kept.append("codex:host-fresher")
-                        continue
+                        # Refresh times only order snapshots of the same grant.
+                        incoming = json.loads(content)
+                        def account_id(blob):
+                            tokens = blob.get("tokens") if isinstance(blob, dict) else None
+                            value = tokens.get("account_id") if isinstance(tokens, dict) else None
+                            return value if isinstance(value, str) else None
+                        old, new = account_id(cur), account_id(incoming)
+                        def member(blob):
+                            try:
+                                payload = blob["tokens"]["id_token"].split(".")[1]
+                                email = json.loads(base64.urlsafe_b64decode(payload + "===")).get("email")
+                                return email if isinstance(email, str) else None
+                            except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+                                return None
+                        before, after = member(cur), member(incoming)
+                        different_member = before and after and before != after
+                        if not old or not new or (old == new and not different_member):
+                            kept.append("codex:host-fresher")
+                            continue
                 write_atomic(dest, content, 0o600)
                 written += 1
                 if rel == "~/.codex/auth.json":

@@ -23,8 +23,8 @@ export type MachineSwitchOutcome = {
 
 export type MachineSwitchFleet = { activeEmail?: string; launchProfile?: string };
 
-const machineSwitchRow = (deviceId: string) => (row: SessionCommandRow) =>
-  row.kind === "switch" && row.device_id === deviceId && !!(row.profile || row.email);
+const machineSwitchRow = (deviceId: string, codex = false) => (row: SessionCommandRow) =>
+  row.kind === "switch" && !!row.profile?.startsWith("codex:") === codex && row.device_id === deviceId && !!(row.profile || row.email);
 
 /** A switch's phase from its row and the machine's reported account. */
 export function machineSwitchStatus(
@@ -48,10 +48,10 @@ export function machineSwitchStatus(
 
 const isPendingPhase = (phase: MachineSwitchPhase) => phase === "waiting" || phase === "slow" || phase === "confirming";
 
-export function useMachineSwitchState(opts: { deviceId?: string } & MachineSwitchFleet) {
+export function useMachineSwitchState(opts: { deviceId?: string; codex?: boolean } & MachineSwitchFleet) {
   const deviceId = opts.deviceId ?? "";
   const fleet: MachineSwitchFleet = { activeEmail: opts.activeEmail, launchProfile: opts.launchProfile };
-  const row = useInboxStore((s) => (deviceId ? latestSessionCommand(s.sessionCommands, machineSwitchRow(deviceId)) : undefined));
+  const row = useInboxStore((s) => (deviceId ? latestSessionCommand(s.sessionCommands, machineSwitchRow(deviceId, opts.codex)) : undefined));
   const settled = !row || !!row.confirmed_at || row.result === DISPATCH_REFUSED || !!row.error;
   const now = useCoarseNow(settled ? 30_000 : 1_000);
   const resolved = machineSwitchStatus(row, fleet, now);
@@ -69,13 +69,17 @@ export function useMachineSwitchState(opts: { deviceId?: string } & MachineSwitc
   /** Queue the switch; `onQueued` runs just before it goes out. "busy": one is already in flight; "already": the machine is on it. */
   const request = async (target: string, email?: string, onQueued?: () => void): Promise<"sent" | "busy" | "already" | "no_device"> => {
     if (!deviceId) return "no_device";
-    const cur = latestSessionCommand(useInboxStore.getState().sessionCommands, machineSwitchRow(deviceId));
+    const cur = latestSessionCommand(useInboxStore.getState().sessionCommands, machineSwitchRow(deviceId, opts.codex));
     if (cur && isPendingPhase(machineSwitchStatus(cur, fleet, Date.now()).phase)) return "busy";
     if (profileIsFleetAccount({ name: target, email }, fleet)) return "already";
     onQueued?.();
     // A refusal settles the row failed; a parked request stays pending until
     // the outbox delivers it.
-    await requestAccountSwitchCommand({ profile: target, device_id: deviceId, continue_blocked: false }, { profile: target, email })
+    const choice = opts.codex
+      ? { codex_switch: { profile: target, from: opts.activeEmail ?? "", to: email ?? "" } }
+      : { profile: target };
+    await requestAccountSwitchCommand({ ...choice, device_id: deviceId, continue_blocked: false },
+      { profile: opts.codex ? "codex:" + target : target, email })
       .catch(() => {});
     return "sent";
   };
