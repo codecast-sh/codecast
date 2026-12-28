@@ -316,21 +316,21 @@ describe("fleet store (sandboxed $HOME)", () => {
     });
 
     /** A Mac logged out of "me", with its leftover activation stamp and its owner's pooled account spent for a day. */
-    const loggedOut = (me: { percent?: number; stamped?: boolean }) => {
+    const loggedOut = (me: { percent?: number; stamped?: boolean; fable?: number }) => {
       const dir = path.join(home, ".codecast");
       const weekly = (percent: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + 86_400_000 } });
       fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "me@x.com", uuid: "u-me", saved_at: 1, login_expired_at: 1 } } }));
       if (me.stamped !== false) fs.writeFileSync(path.join(dir, "cc-active.json"), JSON.stringify({ key: "u-me", since: 1 }));
       fs.writeFileSync(path.join(dir, "cc-usage.json"), JSON.stringify({
-        accounts: { "b@x.com": weekly(100), ...(me.percent !== undefined ? { "u-me": weekly(me.percent) } : {}) },
+        accounts: { "b@x.com": weekly(100), ...(me.percent !== undefined ? { "u-me": { ...weekly(me.percent), ...(me.fable ? { weekly_scoped: { label: "Fable", percent: me.fable, resets_at: now + 86_400_000 } } : {}) } } : {}) },
       }));
       invalidateAccountsCache();
       addCopy("pool-mine", "b@x.com", "account_shares_b", true);
     };
     /** What the blocked banner says of a session stopped there, from the daemon's own heartbeat. */
-    const bannerLane = () => {
+    const bannerLane = (...models: string[]) => {
       const device = { device_id: "mac", label: "Mac", is_remote: false, online: true, ...getAccountsHeartbeatPayload()! } as LaneDevice;
-      return blockedLanes({ sessions: [{ _id: "s", owner_device_id: "mac", pending_api_error_kind: "auth" }], ...sessionMachines([device]), pool: [], now })[0];
+      return blockedLanes({ sessions: (models.length ? models : [undefined]).map((model, i) => ({ _id: `s${i || ""}`, owner_device_id: "mac", pending_api_error_kind: "auth", model })), ...sessionMachines([device]), pool: [], now })[0];
     };
 
     it("a logged-out Mac whose own account has room keeps its sign-in after the daemon's tick", async () => {
@@ -366,6 +366,16 @@ describe("fleet store (sandboxed $HOME)", () => {
       invalidateAccountsCache();
       await maintainFleetStore(now, { teamMachine: false });
       expect(launchProfileName(now)).toBe("pool-mine");
+    });
+
+    it("one model's spent week on the login never leaves the Mac waiting with no sign-in, whatever its sessions run", async () => {
+      loggedOut({ percent: 10, fable: 100 });
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBeUndefined();
+      const fable = "claude-fable-5-2", sonnet = "claude-sonnet-5-6";
+      for (const models of [[], [sonnet], [fable], [sonnet, sonnet, fable]]) {
+        expect([bannerLane(...models).state, bannerLane(...models).signIn?.email]).toEqual(["wait", "me@x.com"]);
+      }
     });
 
     it("a Mac logged out of a spent login starts on its owner's spent account, never on a colleague's with room", async () => {

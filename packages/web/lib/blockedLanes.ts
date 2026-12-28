@@ -216,7 +216,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     const loginOf = (s: S) => (s.pending_api_error_kind === "auth" ? input.loginMachineFor(s) : undefined);
     // The saved login to bring a signed-out machine back on, the one it names first.
     const loginToRevive = (d: LaneDevice) =>
-      signedOutOn(d) ? deadLoginWithRoom([...fleetProfilesOf(d), ...d.profiles], now, models) : undefined;
+      signedOutOn(d) ? deadLoginWithRoom([...fleetProfilesOf(d), ...d.profiles], now) : undefined;
     const signInHelps = (d: LaneDevice) =>
       state === "continue" ? !fleetProfilesOf(d).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d);
     const signInDevice = g.sessions.map(loginOf).find((d) => !!d && signInHelps(d));
