@@ -103,7 +103,8 @@ import {
 } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
 import { reviewVerdictOf } from "./lib/reviewVerdictStamp";
-import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking, type TaskOwnerRef } from "./lib/taskOwner";
+import { boundSessionsOf, claimTaskOwnership, isSessionWorking, recordedChangeSessionOf, reviewerStartMessage, type TaskOwnerRef } from "./lib/taskOwner";
+import { reviewsTask } from "./lib/taskHolder";
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
 import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
@@ -2054,13 +2055,14 @@ export const get = query({
       ...history.flatMap((h) => [h.user_id, ...(h.field === "assignee" ? [h.old_value, h.new_value] : [])]),
     ]);
     const plan = task.plan_id ? await ctx.db.get(task.plan_id) : null;
-    // The session the task's change came from (lib/taskOwner changeSessionOf): a flow run started from a plain
-    // shell takes it as its subject (flows.md FL4).
-    const changeSession = await changeSessionOf(ctx, task, comments);
+    // The session the task's change came from (lib/taskOwner recordedChangeSessionOf): a flow run started from a
+    // plain shell takes it as its subject (flows.md FL4), and a landing counts it as a writer.
+    const change = await recordedChangeSessionOf(ctx, task, comments, history);
+    const changeSession = change?.conv;
     return {
       ...task,
       change_session: changeSession && (await canAccessConversation(ctx, auth.userId, changeSession))
-        ? { short_id: changeSession.short_id ?? String(changeSession._id).slice(0, 7), conversation_id: changeSession._id }
+        ? { short_id: changeSession.short_id ?? String(changeSession._id).slice(0, 7), conversation_id: changeSession._id, ...(change?.reviewer ? { reviewer: true as const } : {}) }
         : null,
       creator_name: assigneeNames[task.user_id],
       history: history.map((h) => ({
@@ -2368,7 +2370,12 @@ export const update = mutation({
       }
       // An explicit start (cast task start). A `changes` verdict also moves
       // to in_progress but must not bind the reviewer to the work it judges.
-      const explicitStart = convMatchesWorkspace && nextStatus === "in_progress" && !args.review_verdict;
+      // Nor does a status set by a session started to review this task: the
+      // status moves, the task stays with its holder and assignee. An explicit
+      // start (`take` sent, true or false) by it is refused.
+      const reviewing = reviewsTask(conv, task._id);
+      if (reviewing && args.take !== undefined) throw new Error(reviewerStartMessage(task));
+      const explicitStart = convMatchesWorkspace && nextStatus === "in_progress" && !args.review_verdict && !reviewing;
       // A session that takes a task assigns it to the role it works for
       // (org-roles-run-work.md R5), so the board shows who owns the work. A
       // task that already names a person stays theirs: the session is
@@ -2456,6 +2463,11 @@ export const update = mutation({
     const actor = await resolveActor(ctx, auth.userId, conv);
     const changedBy: TaskChangeBy = { user_id: actor.user_id, actor_type: actor.kind === "role" ? "agent" : "user", conversation_id: linkedConvId };
     await recordTaskChange(ctx, task._id, changedBy, trackFields, now);
+    // A reviewer setting in progress on a task already there changes nothing to record, yet recordedChangeSessionOf
+    // must know of it when no session holds the task.
+    if (linkedConvId && reviewsTask(conv, task._id) && nextStatus === "in_progress" && task.status === "in_progress" && !args.review_verdict) {
+      await ctx.db.insert("task_history", { task_id: task._id, user_id: changedBy.user_id, actor_type: changedBy.actor_type, action: "updated", field: "status", old_value: "in_progress", new_value: "in_progress", conversation_id: linkedConvId, created_at: now });
+    }
 
     await patchTask(ctx, task, updates);
     if (priorityNote) await insertTaskComment(ctx, task._id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: conv?._id }, auth.userId);

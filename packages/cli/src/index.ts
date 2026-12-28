@@ -12503,6 +12503,7 @@ program
   .option("--local", "Start on this machine even when the load governor would send unattended work to the cloud host")
   .option("--stash", "Each session starts already stashed, out of the inbox. It runs through trigger wakes out of sight and comes back when it asks for you")
   .option("--ship", "Fire and forget a change: the session makes it, ships it through the project's default flow to production and is in no list of yours unless it needs you")
+  .option("--review <task>", "Start the session as the independent reviewer of this task (ct-N): it can never hold the task or count as the change's author, unless it writes code itself. Set only here, at the start")
   .option("--unattended", "Run as an unattended principal: reversible actions proceed, protected decisions go through cast decide, no inline questions (the briefing every line hand gets)")
   .option("--json", "Machine-readable output")
   .action(async (rawPrompts: string[], options: any) => {
@@ -12570,6 +12571,10 @@ program
 
     if (options.ship && options.subagent) {
       console.error("--ship hands the change off for good; a worker reports back to its parent instead. Drop --subagent or --ship");
+      process.exit(1);
+    }
+    if (options.review && options.ship) {
+      console.error("--ship makes a change and --review judges one. Drop --review or --ship");
       process.exit(1);
     }
     if (options.worktree && prompts.length > 1) {
@@ -12702,6 +12707,7 @@ program
           cc_account: options.account,
           parent_session: parentSession,
           spawner_session: spawnerSession,
+          review_for_task: options.review,
           unattended: options.unattended || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           cloud_device_id: cloud.prepared.deviceId,
@@ -12833,6 +12839,7 @@ program
           device: startDevice,
           parent_session: parentSession,
           spawner_session: spawnerSession,
+          review_for_task: options.review,
           unattended: options.unattended || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice } : {}),

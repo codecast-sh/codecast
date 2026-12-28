@@ -164,6 +164,7 @@ export const claimNextReady = internalMutation({
           api_token: args.api_token,
           short_id: task.short_id,
           status: "in_progress",
+          take: false,
           ...(args.conversation_id ? { conversation_id: args.conversation_id } : { assignee: "me" }),
         });
         return {

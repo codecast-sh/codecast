@@ -20,7 +20,8 @@ import { STALE_TASK_WORDS, TASK_EFFORTS } from "@codecast/shared/tasks";
 /** `unclaimed`: the start is nobody's (a subagent's, whose parent session never asked): the task moves, its assignee and binding stay. */
 export function buildTaskStartBody(shortId: string, sessionId: string | null, opts: { take?: boolean; unclaimed?: boolean } = {}): Record<string, any> {
   const body: Record<string, any> = { short_id: shortId, status: "in_progress", ...(opts.unclaimed ? {} : taskClaimant(sessionId)) };
-  if (opts.take) body.take = true;
+  // Always sent: it tells the server this is a start, not a status change, which a reviewer of the task may make.
+  body.take = !!opts.take;
   return body;
 }
 

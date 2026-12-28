@@ -4,6 +4,7 @@ import { workspaceForResource, workspaceKey } from "./access";
 import { checkConversationAccess } from "../privacy";
 import { addConversationToWorkItem } from "../conversationLinks";
 import { claimTaskOwnership } from "./taskOwner";
+import { reviewsTask } from "./taskHolder";
 import { filePlanUnderProject } from "./planFiling";
 import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { performReparentSession } from "../sessionOwnership";
@@ -66,9 +67,9 @@ export async function applyFileSession(ctx: Ctx, userId: Id<"users">, boundary: 
   if (String(conv.active_task_id ?? "") === String(task._id)) return { status: "applied", note: `${named} already works ${task.short_id}` };
   await addConversationToWorkItem(ctx, userId, "task", task, conv._id);
   // A task another live session owns keeps its owner: the filing links the session to it and binds nothing.
-  const bound = await claimTaskOwnership(ctx, conv, task, { take: false }).then(() => true, () => false);
+  const bound = await claimTaskOwnership(ctx, conv, task, { take: false }).then((r) => !r.reviewing, () => false);
   if (bound) await noteOrgChange(ctx, userId, whereOfSession(conv), { kind: "file_session", subject: sessionSubject(conv), before: { task_id: conv.active_task_id ? String(conv.active_task_id) : null }, after: { task_id: String(task._id) }, labels: { [String(task._id)]: task.short_id } });
-  return { status: "applied", note: bound ? `${named} now works ${task.short_id} "${task.title}"` : `${named} is linked to ${task.short_id} "${task.title}", which another live session owns` };
+  return { status: "applied", note: bound ? `${named} now works ${task.short_id} "${task.title}"` : `${named} is linked to ${task.short_id} "${task.title}", which ${reviewsTask(conv, task._id) ? "it was started to review" : "another live session owns"}` };
 }
 
 /** A proposal that only files sessions, every one the caller's own: theirs

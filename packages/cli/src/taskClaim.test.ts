@@ -9,22 +9,23 @@ import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 
 describe("buildTaskStartBody", () => {
   test("a human shell claims by assignee, with no session binding", () => {
-    expect(buildTaskStartBody("ct-1", null)).toEqual({ short_id: "ct-1", status: "in_progress", assignee: "me" });
+    expect(buildTaskStartBody("ct-1", null)).toEqual({ short_id: "ct-1", status: "in_progress", assignee: "me", take: false });
   });
 
   test("an agent session claims by session binding and never self-assigns the owner", () => {
     const body = buildTaskStartBody("ct-1", "sess-1");
-    expect(body).toEqual({ short_id: "ct-1", status: "in_progress", conversation_id: "sess-1" });
+    expect(body).toEqual({ short_id: "ct-1", status: "in_progress", conversation_id: "sess-1", take: false });
     expect("assignee" in body).toBe(false);
   });
 
   test("--take asks the server to move ownership from a working session", () => {
     expect(buildTaskStartBody("ct-1", "sess-1", { take: true })).toMatchObject({ take: true });
-    expect("take" in buildTaskStartBody("ct-1", "sess-1")).toBe(false);
+    // Sent either way: it is what tells a start from a status change (ct-120204).
+    expect(buildTaskStartBody("ct-1", "sess-1").take).toBe(false);
   });
 
   test("a subagent's start is nobody's: no session is bound and no assignee set (ct-101911)", () => {
-    expect(buildTaskStartBody("ct-1", null, { unclaimed: true })).toEqual({ short_id: "ct-1", status: "in_progress" });
+    expect(buildTaskStartBody("ct-1", null, { unclaimed: true })).toEqual({ short_id: "ct-1", status: "in_progress", take: false });
   });
 });
 

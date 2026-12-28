@@ -49,7 +49,8 @@ export async function callingSubject(deps: Pick<FlowDeps, "cliPost">, asker: str
   const row = asker ? await sessionRowOf(asker, deps) : null;
   if (row?.id) return { session: String(row.id).slice(0, 7), conversation: String(row.id) };
   const made = task ? (await deps.cliPost("/cli/work/get", { short_id: task }).catch(() => null))?.change_session : null;
-  return made?.conversation_id ? { session: String(made.short_id), conversation: String(made.conversation_id) } : undefined;
+  // A reviewer named because nobody else is known to have made the change is no session to report to.
+  return made?.conversation_id && !made.reviewer ? { session: String(made.short_id), conversation: String(made.conversation_id) } : undefined;
 }
 
 /**

@@ -410,9 +410,10 @@ export const createSessionFromCli = mutation({
       model: v.optional(v.string()),
       tools: v.optional(v.array(v.string())),
     }))),
-    // The line's review station (the-line.md L3): a task short id. The new
-    // session is stamped review_of_task_id, never org_role_id, and counts
-    // against the caps of the role doing the task's work.
+    // `cast spawn --review` and the line's review station (the-line.md L3): a task short id. The new
+    // session is stamped review_of_task_id. The review station's (`workflow_station`)
+    // counts against the caps of the role doing the task's work; one a
+    // session spawns stays under that session's own limits, like any worker.
     review_for_task: v.optional(v.string()),
     title: v.optional(v.string()),
     // `cast handoff --to` / handoff.start: any ref to a session the caller
@@ -505,7 +506,8 @@ export const createSessionFromCli = mutation({
     // it: whoever started the run asking for the review started the work, so
     // the role's switch leaves it alone and only its status and limits apply.
     const review = args.review_for_task ? await resolveReviewTarget(ctx, userId, args.review_for_task) : null;
-    if (review?.role) await gateRoleCaps(ctx, review.role, { review: true });
+    const chargedRole = args.workflow_station ? review?.role : null;
+    if (chargedRole) await gateRoleCaps(ctx, chargedRole, { review: true });
 
     let cloudPark: { deviceId: string; workspace: CloudWorkspaceMode; checkoutPath: string } | undefined;
     if (args.cloud_workspace === "shared") {
@@ -579,7 +581,7 @@ export const createSessionFromCli = mutation({
     }
     if (review) {
       await ctx.db.patch(conversationId, { review_of_task_id: review.task._id });
-      if (review.role) await countHand(ctx, review.role, conversationId);
+      if (chargedRole) await countHand(ctx, chargedRole, conversationId);
     }
     // A peer (a plain `cast spawn`) takes its spawner's priority as a first guess (lib/priorityLinks inheritLink).
     if (spawner && !subagentFields && !handoffFrom && !review) {

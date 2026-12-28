@@ -1778,7 +1778,8 @@ export default defineSchema({
     pane_recovered_at: v.optional(v.number()),
     pane_refused_at: v.optional(v.number()),
     // The task this session was started to review (the-line.md L3). Stamped
-    // by the spawn route when the line starts its review station; such a
+    // only by the spawn that creates it (`cast spawn --review`, the line's
+    // review station), never later and never copied to a fork or handoff; such a
     // session is never a hand of the task's role, so its approve is the
     // outside verdict the independence rule needs.
     review_of_task_id: v.optional(v.id("tasks")),

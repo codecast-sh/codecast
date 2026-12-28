@@ -16,6 +16,7 @@
 
 import { action, internalAction, internalMutation, internalQuery } from "./functions";
 import { claimTaskOwnership } from "./lib/taskOwner";
+import { reviewsTask } from "./lib/taskHolder";
 import { v } from "convex/values";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -359,7 +360,8 @@ export const start = action({
 export function handoffChildFields(source: any): Record<string, unknown> {
   return {
     handed_off_from_conversation_id: source._id,
-    ...(source.active_task_id ? { active_task_id: source.active_task_id } : {}),
+    // A reviewer hands over no task: its review mark stays with it, so a successor bound to the task would be its author.
+    ...(source.active_task_id && !reviewsTask(source, source.active_task_id) ? { active_task_id: source.active_task_id } : {}),
     ...(source.active_plan_id ? { active_plan_id: source.active_plan_id } : {}),
     ...(source.plan_ids?.length ? { plan_ids: source.plan_ids } : {}),
   };
@@ -379,7 +381,7 @@ export async function applyHandoffLink(
 
   // The board follows the work: the child joins the task's and the plan's
   // session lists the way `cast task start` / `cast plan bind` add a session.
-  if (source.active_task_id) {
+  if (source.active_task_id && !reviewsTask(source, source.active_task_id)) {
     const task = await ctx.db.get(source.active_task_id);
     if (task) {
       await addConversationToWorkItem(ctx, userId, "task", task, child._id);

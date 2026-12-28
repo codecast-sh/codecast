@@ -36,6 +36,11 @@ describe("callingSubject", () => {
     expect(await callingSubject({ cliPost: async () => ({ short_id: "ct-9", change_session: null }) }, undefined, "ct-9")).toBeUndefined();
   });
 
+  test("a reviewer named only because nobody else is known is no session to report to", async () => {
+    const change_session = { short_id: "jx756fb", conversation_id: FULL, reviewer: true };
+    expect(await callingSubject({ cliPost: async () => ({ short_id: "ct-9", change_session }) }, undefined, "ct-9")).toBeUndefined();
+  });
+
   test("a session the server cannot read has none", async () => {
     expect(await callingSubject({ cliPost: async () => ({ sessions: [] }) }, "x")).toBeUndefined();
   });
