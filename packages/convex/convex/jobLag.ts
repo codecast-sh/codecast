@@ -10,15 +10,17 @@ import { v } from "convex/values";
 import { internalAction, internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import { captureServerEvent } from "./analytics";
+import { jobQueueChecksOn } from "./lib/systemConfigRead";
 
 export type JobLag = { seconds: number; waiting: boolean };
 
 const seconds = (ms: number) => Math.max(0, Math.round(ms / 1000));
 
-/** The lag as it stands, asking for the next probe once the last one has started. Null on the first pass. */
+/** The lag as it stands, asking for the next probe once the last one has started. Null on the first pass, and while the checks are switched off. */
 export const take = internalMutation({
   args: {},
   handler: async (ctx): Promise<JobLag | null> => {
+    if (!(await jobQueueChecksOn(ctx))) return null;
     const now = Date.now();
     const last = await ctx.db.query("job_probes").first();
     if (last && last.started_at === undefined) {

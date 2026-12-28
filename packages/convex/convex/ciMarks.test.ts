@@ -6,6 +6,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { MARK_GRACE_MS, MARK_TRIES_MAX } from "./ciStatus";
+import { hashToken } from "./apiTokens";
 
 setDefaultTimeout(120_000);
 
@@ -147,4 +148,23 @@ test("every change of a lease makes its status due, and the post that GitHub tak
   } finally {
     globalThis.setTimeout = realTimeout;
   }
+});
+
+test("staff switch the check and the lateness probe off and on again with no deploy, and nobody else can", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    const boss = await ctx.db.insert("users", { name: "Staff", email: "staff@acme.dev", staff: true });
+    for (const [user_id, token] of [[boss, "staff_clisecret"], [w.host, "member_clisecret"]]) await ctx.db.insert("api_tokens", { user_id, token_hash: await hashToken(token), name: "cli", created_at: T0, last_used_at: T0 });
+  });
+  const turn = (on: boolean, api_token = "staff_clisecret") => w.t.mutation(api.systemConfig.setJobQueueChecks, { on, api_token });
+  await expect(turn(false, "member_clisecret")).rejects.toThrow("Admin access required");
+  w.at(2);
+  expect(await turn(false)).toEqual({ on: false });
+  expect(await w.check()).toEqual({ due: 0, posted: 0 });
+  expect(await w.t.mutation(internal.jobLag.take, {})).toBeNull();
+  expect(await w.t.run(async (ctx: any) => [await ctx.db.query("job_probes").collect(), await ctx.db.system.query("_scheduled_functions").collect()])).toEqual([[], []]);
+  expect(w.sent).toEqual([]);
+  // The status stayed due, so it goes out once the check is back.
+  await turn(true);
+  expect(await w.check()).toEqual({ due: 1, posted: 1 });
 });

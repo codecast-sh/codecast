@@ -2,7 +2,7 @@ import { query, mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { isStaff } from "./lib/staff";
-import { effectiveMinCliVersion, getSystemConfig, highestFloor } from "./lib/systemConfigRead";
+import { effectiveMinCliVersion, getSystemConfig, highestFloor, JOB_QUEUE_CHECKS_KEY } from "./lib/systemConfigRead";
 import { serverStamp } from "./lib/expoPushMessage";
 
 // The readers moved to lib/systemConfigRead so a module that only needs the
@@ -87,6 +87,15 @@ export const setMinDesktopVersion = mutation({
   },
   handler: async (ctx, args) =>
     setSystemConfig(ctx, "min_desktop_version", args.version, args.api_token),
+});
+
+/** Staff only: stops or starts the checks on the queue of scheduled jobs at once, with no deploy (JOB_QUEUE_CHECKS_KEY). */
+export const setJobQueueChecks = mutation({
+  args: { on: v.boolean(), api_token: v.string() },
+  handler: async (ctx, args): Promise<{ on: boolean }> => {
+    await setSystemConfig(ctx, JOB_QUEUE_CHECKS_KEY, args.on ? "on" : "off", args.api_token);
+    return { on: args.on };
+  },
 });
 
 // The API level this deployment serves. The phone app compares it against the
