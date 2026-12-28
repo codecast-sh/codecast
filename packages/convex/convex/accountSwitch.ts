@@ -1,4 +1,4 @@
-import { isClosedSession } from "@codecast/shared/contracts";
+import { isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
 // Claude Code account switching + mass-continue for limit-blocked sessions.
 //
 // The daemon owns the actual swap (the credential lives in the machine's
@@ -1873,7 +1873,17 @@ export const autoSwitchCheck = internalMutation({
     // headroom, straight back into its own spent window (a re-park every
     // cooldown, forever), and could spend a Claude account's week on sessions
     // a Claude switch cannot reach.
-    const codexLimit = limitBlocked.filter((c) => c.agent_type === "codex");
+    const recordsHosts = new Set(online.filter(isRecordsReservation).map(d => d.device_id));
+    const codexLimit = limitBlocked.filter(c => c.agent_type === "codex" && !recordsHosts.has(c.owner_device_id ?? primary.device_id));
+    // A refusal gives the park a new timestamp. Keep the probe spent until
+    // the host has no remaining limit park, even across capped batches.
+    const probed = state.codex_unmetered_hosts ?? [];
+    const stillParked = probed.filter(id => listedAll.uncapped.some(c =>
+      c.owner_device_id === id && c.agent_type === "codex" && onCodexLogin(c) && c.pending_api_error_kind === "limit"));
+    if (stillParked.length !== probed.length) {
+      state = { ...state, codex_unmetered_hosts: stillParked.length ? stillParked : undefined };
+      await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
+    }
     const proposeCodex = async (proposal: typeof state.codex_proposal) => {
       if (JSON.stringify(state.codex_proposal) === JSON.stringify(proposal)) return;
       state = { ...state, codex_proposal: proposal };
@@ -2017,8 +2027,8 @@ export const autoSwitchCheck = internalMutation({
             attempts, allowSwitch: false, continueKey: key,
           });
           if (decision.action === "continue") return resumeCodex(rows, key);
-        } else if (last < parkedAt && now - parkedAt >= AUTO_SWITCH_ATTEMPT_EVIDENCE_MS) {
-          // Older hosts publish no meters. Try one session once per incident.
+        } else if (!stillParked.includes(owner.device_id) && last < parkedAt && now - parkedAt >= AUTO_SWITCH_ATTEMPT_EVIDENCE_MS) {
+          state = { ...state, codex_unmetered_hosts: [...stillParked, owner.device_id] };
           return resumeCodex(rows.slice(0, 1), key);
         }
       }

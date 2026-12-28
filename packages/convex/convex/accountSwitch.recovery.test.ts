@@ -181,6 +181,36 @@ describe("Codex limit parks through the backend handler", () => {
     });
   }
 
+  for (const records of [true, false]) test("an unmetered host probes once per incident unless reserved for records, records=" + records, async () => {
+    const f = codexFixture();
+    f.tables.devices.push({ _id: "devices_host", device_id: "host", is_remote: true, user_id: "users_owner",
+      last_seen: f.now, reserved_for: records ? "records, until further notice" : undefined });
+    const park = { ...f.park(), owner_device_id: "host", pending_api_error_at: f.now - 1800000 };
+    f.tables.conversations.push(park);
+    const original = Date.now;
+    let clock = f.now;
+    try {
+      Date.now = () => clock;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await f.run();
+        expect(f.tables.pending_messages).toHaveLength(!records && attempt === 0 ? 1 : 0);
+        f.tables.pending_messages.length = 0;
+        park.pending_api_error_at = clock + 1000;
+        clock += 20 * 60_000;
+        for (const device of f.tables.devices) device.last_seen = clock;
+      }
+      if (!records) {
+        f.tables.conversations.length = 0;
+        await f.run();
+        f.tables.conversations.push({ ...park, _id: "newpark" });
+        await f.run();
+        expect(f.tables.pending_messages).toHaveLength(1);
+      }
+    } finally {
+      Date.now = original;
+    }
+  });
+
   test("a host without inventory shares one recheck and gets a paced probe", async () => {
     const f = codexFixture();
     f.tables.devices.push({ _id: "devices_host", device_id: "host", is_remote: true, user_id: "users_owner", last_seen: f.now });

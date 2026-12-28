@@ -555,6 +555,7 @@ export const ccAutoSwitchStateValidator = v.object({
   exhausted_at: v.optional(v.number()),
   next_check_at: v.optional(v.number()),
   codex_proposal: v.optional(v.object({ profile: v.string(), from: v.string(), to: v.string(), count: v.number() })),
+  codex_unmetered_hosts: v.optional(v.array(v.string())),
   codex_pending: v.optional(v.object({
     resume: v.optional(v.object({ id: v.id("conversations"), owner: v.string(), parked_at: v.number(), client_id: v.optional(v.string()) })),
     command: v.id("daemon_commands"), at: v.number(), keys: v.array(v.string()), to: v.string(),

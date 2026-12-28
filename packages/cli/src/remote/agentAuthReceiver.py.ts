@@ -407,7 +407,7 @@ def main():
                                 return None
                         before, after = member(cur), member(incoming)
                         different_member = before and after and before != after
-                        if not old or not new or (old == new and not different_member):
+                        if held(dest) or not old or not new or (old == new and not different_member):
                             kept.append("codex:host-fresher")
                             continue
                 write_atomic(dest, content, 0o600)
