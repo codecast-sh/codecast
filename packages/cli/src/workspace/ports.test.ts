@@ -268,6 +268,17 @@ describe("allocatePorts (pool extension)", () => {
     expect(allocation.extendedRange).toBeUndefined();
   });
 
+  test("a machine that keeps 40 workspaces with ports still has room for the next one", async () => {
+    const allocation = await allocatePorts(pooled(), { noProbe: true, reservedPorts: block(0, 40) });
+    expect(allocation.resourceIndex).toBe(40);
+  });
+
+  test("never hands out a port above 65535", async () => {
+    const wide: WorkspaceManifest = { ...sampleManifest(), ports: { web: { base: 60000, range: 1000 } } };
+    const reservedPorts = new Set([60000, 61000, 62000, 63000, 64000, 65000]);
+    await expect(allocatePorts(wide, { noProbe: true, reservedPorts })).rejects.toThrow("indices 0-5 are all taken");
+  });
+
   test("gives up after maxExtensions blocks and names the range it searched", async () => {
     await expect(
       allocatePorts(pooled(), {
