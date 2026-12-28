@@ -12903,7 +12903,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         ? { owner_device_id: opts.cloud_device_id, cloud_placement: "pending" as const, cloud_workspace: opts.cloud_workspace ?? "isolated" }
         : {}),
       // Fire and forget: out of every list from the first frame, as the server stamps it.
-      ...(opts.fire_and_forget ? { fire_and_forget: true, ...fireAndForgetBirthFields(now) } : {}),
+      ...(opts.fire_and_forget ? { fire_and_forget: true, ...fireAndForgetBirthFields(existing?.started_at ?? now) } : {}),
     } as InboxSession;
     nextSession._launchSnapshot = launchSnapshotFromRow(nextSession);
     this.sessions[sessionId] = nextSession;
