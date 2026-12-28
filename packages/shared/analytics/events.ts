@@ -95,6 +95,10 @@ export const CODECAST_EVENTS = defineCatalog({
   weekly_card_share_pressed: { target: { type: "string", values: ["copy", "x", "bluesky", "reddit"] } },
   weekly_card_viewed: {},
 
+  // How late scheduled jobs start (convex jobLag.ts, every two minutes, personless): the last probe's delay, or how
+  // long the one still waiting has waited so far.
+  scheduled_job_lag: { seconds: COUNT, waiting: { type: "boolean" } },
+
   // Install and activation funnel (Convex, identified by users._id).
   setup_token_generated: {},
   cli_authed: { method: { type: "string", values: ["browser", "setup_token"] } },
