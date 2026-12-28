@@ -334,17 +334,33 @@ describe("the header draws the model's row", () => {
     expect(h.q("[data-overflow]")?.textContent).toBe(`+${crowd.length + 2 - BAR_FACES}`);
   });
 
-  test("the row is people only, the count in their rhythm", async () => {
+  test("the count keeps the people's rhythm and one huddle button follows it", async () => {
     // The count keeps the row's own gap (the bar's 4px and 2px of its own is
-    // the 6px between faces). Starting a huddle lives in New, popping the row
-    // out in the palette: no control sits after the roster.
+    // the 6px between faces). Popping the row out lives in the palette, so the
+    // huddle button is the only control after the roster.
     const crowd = Array.from({ length: BAR_FACES + 3 }, (_, i) => entry(`u-${i}`, `Person ${i}`));
     fakeRow = rowOf([me(), entry(ANN, "Ann", { tier: "linked", state: "live-with-me" }), ...crowd], [link(ANN, "call")], liveCard);
     const h = await mount();
     expect(h.q("[data-overflow]")?.className.split(" ")).toContain("ml-0.5");
-    expect(h.all(".people-bar > button:not([data-overflow])").length).toBe(0);
+    const controls = h.all(".people-bar > button:not([data-overflow])");
+    expect(controls.map((el) => el.hasAttribute("data-huddle"))).toEqual([true]);
+    expect(controls[0].className.split(" ")).toContain("ml-1");
     // The door to the stage is not a header control: it rides the call's card.
     expect(h.q(".engagement-card [data-open-call]")).not.toBeNull();
+  });
+
+  test("the huddle button opens the new huddle field", async () => {
+    const h = await mount();
+    await h.fire(h.q("[data-huddle]")!, "click");
+    expect(useInboxStore.getState().createModal).toBe("huddle");
+    useInboxStore.getState().closeCreateModal();
+  });
+
+  test("no huddle button while calls are off", async () => {
+    callsAvailable = false;
+    const h = await mount();
+    expect(h.q(".people-bar")).not.toBeNull();
+    expect(h.q("[data-huddle]")).toBeNull();
   });
 
   test("with nobody on the roster the bar is only its feeder", async () => {
