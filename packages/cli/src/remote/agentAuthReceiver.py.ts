@@ -51,6 +51,11 @@
  *      device, and `files`: path → the device that last wrote it (entries
  *      of other devices survive a push that does not carry their file); a
  *      trust-only bundle does not.
+ * On a held path a push may renew what this device pushed and add what is not
+ * there, and takes nothing away. Besides the deletes of step 3: an AWS pair
+ * another laptop pushed, or one under another profile setting, stays; no env
+ * key is removed, and one with another value keeps it (`kept:<KEY>:env-held`),
+ * because the manifest does not say which device set it.
  * Last line: `applied files=<n> kept=<a,b> deleted=<n> env=<k1,k2> trust=<n>`;
  * a failure that escapes a step still prints every `error:` line collected
  * plus `error:receiver:<why>` before exiting 1, so the laptop can say why.
@@ -431,9 +436,14 @@ def main():
                 absent = [rel for rel in absent if rel not in AWS_FILES]
             else:
                 try:
-                    # No laptop ever pushed it: the host's own, as below.
-                    own = [f["path"] for f in aws if os.path.lexists(home_path(f["path"])) and (not device_id or not owners.get(f["path"]))]
-                    if own:
+                    aws_held = any(held(p) for p in [AWS_PIN] + [home_path(rel) for rel in AWS_FILES])
+                    here = host_pin()
+                    set_there = here is not None or any(os.path.lexists(home_path(rel)) for rel in AWS_FILES)
+                    # No laptop ever pushed it: the host's own, as below. On a held path another laptop's counts too.
+                    own = [f["path"] for f in aws if os.path.lexists(home_path(f["path"])) and (not device_id or (owners.get(f["path"]) != device_id if aws_held else not owners.get(f["path"])))]
+                    if aws_held and set_there and (here["profiles"] if here else None) != mine["profiles"]:
+                        kept.append("~/.aws:other-profiles")
+                    elif own:
                         # The two only change together, so the other one stays as well, and says so.
                         kept.extend("%s:%s" % (f["path"], "host-owned" if f["path"] in own else "pair-kept") for f in aws)
                     elif aws or mine["profiles"] is None:
@@ -521,6 +531,7 @@ def main():
                 wanted = {k: v for k, v in bundle["claudeEnv"].items() if isinstance(k, str) and isinstance(v, str)}
                 settings_path = os.path.join(HOME, ".claude", "settings.json")
                 manifest_path = os.path.join(CODECAST, "mirrored-claude-env.json")
+                env_held = held(settings_path)
                 prior = read_json(manifest_path)
                 if isinstance(prior, dict):
                     prior = prior.get("keys", list(prior.keys()))
@@ -545,24 +556,29 @@ def main():
                         unparseable = True
                 if unparseable:
                     out("settings:unparseable")
+                elif env_held and exists and (text is None or not isinstance(settings.get("env", {}), dict)):
+                    # What is there cannot be merged with, only replaced.
+                    kept.append("~/.claude/settings.json:held")
                 elif exists or wanted or prior:
                     env = settings.get("env")
                     had_env = isinstance(env, dict)
                     env = dict(env) if had_env else {}
                     changed = False
+                    stay = [k for k in env if (env[k] != wanted[k] if k in wanted else k in prior)] if env_held else []
+                    kept.extend("%s:env-held" % k for k in stay)
                     for k in prior:
-                        if k not in wanted and k in env:
+                        if k not in wanted and k in env and k not in stay:
                             del env[k]
                             changed = True
                     for k, v in wanted.items():
-                        if env.get(k) != v:
+                        if env.get(k) != v and k not in stay:
                             env[k] = v
                             changed = True
                     if env or had_env:
                         settings["env"] = env
                     elif "env" in settings:
                         del settings["env"]
-                    mirrored = sorted(k for k in wanted if k in env)
+                    mirrored = sorted(k for k in wanted if k in env and k not in stay)
                     if changed or not exists:
                         indent = 4
                         if text is not None:
@@ -586,7 +602,8 @@ def main():
                         except OSError:
                             pass
                     env_keys = mirrored
-                    write_atomic(manifest_path, json.dumps(mirrored) + "\\n", 0o600)
+                    # A mirrored key that stayed is still listed, so it goes once the hold is lifted.
+                    write_atomic(manifest_path, json.dumps(sorted(mirrored + [k for k in stay if k in prior])) + "\\n", 0o600)
             except Exception as e:
                 errors.append("settings.json:%s" % e)
         # 5. trust
