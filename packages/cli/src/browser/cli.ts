@@ -512,7 +512,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     const sessionKey = me();
     await inReal(async (bridge, conn) => {
       // A sign-in the team saved in the Vault goes into the human's Chrome before the tab loads the site.
-      const signin = await useVaultSignin(url, me, bridgeEndpoint(bridge));
+      const signin = await useVaultSignin(url, bridgeEndpoint(bridge));
       const targets = await listRealTargets(bridge);
       const owned = ownedRealTab(sessionKey);
       let targetId: string;
@@ -626,7 +626,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
           }
         }
         // Then a sign-in the team saved in the Vault, where this browser has none for the site.
-        const signin = await useVaultSignin(url, me);
+        const signin = await useVaultSignin(url);
 
         // Don't reload a page we are already on unless `--reload` is passed.
         const already = await currentUrl(page);

@@ -61,6 +61,7 @@ import {
 } from "./inject.js";
 import { NEEDS_APPROVAL_EXIT, WHY_OPTION, exitForApproval, isNeedsApproval } from "./approval.js";
 import { envFromFiles, readEnvFiles, referencedSecrets, unresolvedRefs } from "./envFile.js";
+import { vaultSession } from "./vaultSession.js";
 import { envToSecret, planProjectRead, preferredWorkspace, projectVault, unfilledGaps, varsBySecret, type VaultGap, type VaultMap } from "./projectMap.js";
 import { refreshDaemonRedaction } from "./redactionSource.js";
 import { refuseNewSecretFlags, renewRequest } from "./renewRequest.js";
@@ -126,8 +127,8 @@ export function terminalIO(tty: boolean = !!process.stdin.isTTY, readStdin: () =
 }
 
 /** The session this command runs in, so the backend can name it in the audit trail. */
-function conversationOf(deps: PublishDeps): { conversation?: string } {
-  const id = deps.detectCurrentSessionId();
+function conversationOf(): { conversation?: string } {
+  const id = vaultSession();
   return id ? { conversation: id } : {};
 }
 
@@ -186,7 +187,7 @@ export function filterSecrets(rows: SecretMeta[], f: { query?: string; kind?: st
  */
 export async function readSecrets(deps: PublishDeps, refs: string[], purpose: SecretReadPurpose, why?: string): Promise<ReadSecret[]> {
   const prefer = await preferredWorkspace(deps);
-  const res = await apiPost(deps, "/cli/vault/read", { refs, purpose, ...(why ? { why } : {}), ...(prefer ? { prefer } : {}), ...conversationOf(deps) });
+  const res = await apiPost(deps, "/cli/vault/read", { refs, purpose, ...(why ? { why } : {}), ...(prefer ? { prefer } : {}), ...conversationOf() });
   if (isNeedsApproval(res)) exitForApproval(res, why);
   await refreshDaemonRedaction();
   return res.secrets;
@@ -764,7 +765,7 @@ function requestAction(deps: PublishDeps) {
     // Every workspace you can read, not only the one the request would land in: a name that already works anywhere needs no ask.
     const before: SecretMeta[] = await apiPost(deps, "/cli/vault/list", {}, { read: true });
     const ready = before.filter((r) => (r.name === name || r.short_id === name) && r.status === "ready");
-    const convo = conversationOf(deps);
+    const convo = conversationOf();
     if (o.renew) return renewRequest(deps, name, o, ready, convo, scopeNamer);
     if (ready.length) {
       const scope = await scopeNamer(deps, ready);

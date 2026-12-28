@@ -289,6 +289,13 @@ export function findAgentAncestor(stopAt?: number | null): { pid: number; bin: s
   return agentAncestor(process.ppid, psAncestryRow, stopAt);
 }
 
+/** The session an agent's own command line names (`--session-id`, `--resume`, `--session`, `-s`), else null. */
+export function sessionIdInArgs(args: string): string | null {
+  const m = args.match(/(?:--resume|--session(?:-id)?|-s)\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
+    || args.match(/(?:--resume|--session(?:-id)?|-s)\s+([a-z0-9_-]{10,})/i);
+  return m ? m[1]! : null;
+}
+
 /** A terminal device path (tmux `#{pane_tty}`) as ps prints it: `tdev`'s
  *  major/minor on macOS, the name under /dev elsewhere. Undefined when the
  *  device is gone. */

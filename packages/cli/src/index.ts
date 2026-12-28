@@ -160,7 +160,7 @@ import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as
 import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
-import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
+import { findAgentAncestor, ownDaemonPids, sessionIdInArgs, snapshotProcessTable } from "./processTable.js";
 import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
@@ -350,11 +350,8 @@ function findCurrentSessionFromProcess(projectRoot: string): string | null {
     // --session-id is how the daemon starts every session (claude --session-id
     // <uuid>), so missing it silently broke resolution for daemon-run sessions
     // and schedules created from them lost their conversation link.
-    const sessionMatch = claudeArgs.match(/(?:--resume|--session(?:-id)?|-s)\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
-      || claudeArgs.match(/(?:--resume|--session(?:-id)?|-s)\s+([a-z0-9_-]{10,})/i);
-    if (sessionMatch) {
-      return sessionMatch[1];
-    }
+    const inArgs = sessionIdInArgs(claudeArgs);
+    if (inArgs) return inArgs;
 
     // Get Claude process start time
     const startTimeResult = execSync(`ps -o lstart= -p ${claudePid}`, {

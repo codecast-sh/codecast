@@ -64,6 +64,7 @@ import { provisionLocalLogins } from "./credentials.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import { authorizesTeardown } from "@codecast/shared/contracts";
 import { auditExplicitLoads, auditLanding, browserJarRead, NAVIGATING_VERBS, refuseNavigation, savedSigninFailedNote, signInHost, signInLandingNote, urlsLoadedBy, vaultJarRefusal, viaFor, webAuthnRefusal } from "./siteGuard.js";
+import { vaultSession } from "../secrets/vaultSession.js";
 import { focusBrowserTabBlocking } from "./focusHttp.js";
 import { emitFailureBlock, engineSource } from "./capture.js";
 import { registerAuditCommand } from "./auditCommand.js";
@@ -721,7 +722,7 @@ function refuseEngineCommand(verb: string, args: string[], o: Ctx, owner: string
     if (deny) die(deny.message, deny.hint);
   }
   const read = isPaneSession(o.session) ? null : browserJarRead(verb, args);
-  const deny = read && vaultJarRefusal(read, read === "page" ? tabUrl(o) : null, detectSessionId?.() ?? null);
+  const deny = read && vaultJarRefusal(read, read === "page" ? tabUrl(o) : null, vaultSession());
   if (deny) die(deny.message, deny.hint);
 }
 
@@ -823,7 +824,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     // none for the site, in whichever Chrome this session drives: the human's
     // own through the bridge, or the agent browser (on a cloud host, the one
     // that applies). The desktop pane is the human's view and gets none.
-    if (url && !pane) vaultSigninInPlace = await useVaultSignin(url, () => detectSessionId?.() ?? null, real ? bridgeEndpoint(await requireRealBridge()) : undefined);
+    if (url && !pane) vaultSigninInPlace = await useVaultSignin(url, real ? bridgeEndpoint(await requireRealBridge()) : undefined);
   } else {
     await ensurePinnedTab(session);
   }
@@ -1068,10 +1069,10 @@ let vaultSigninInPlace: SecretMeta | null = null;
  * either driver (this engine, or cli.ts's built-in one). Returns the sign-in
  * the page opens with, and never fails the open.
  */
-export async function useVaultSignin(url: string, conversation: () => string | null, bridge?: CdpEndpoint): Promise<SecretMeta | null> {
+export async function useVaultSignin(url: string, bridge?: CdpEndpoint): Promise<SecretMeta | null> {
   try {
     const { signInOnOpen } = await import("../secrets/signinBrowser.js");
-    return await signInOnOpen(url, conversation, (line) => console.log(fmt.muted(`  ${line}`)), bridge);
+    return await signInOnOpen(url, vaultSession, (line) => console.log(fmt.muted(`  ${line}`)), bridge);
   } catch {
     return null; // a courtesy, like carryLogins
   }

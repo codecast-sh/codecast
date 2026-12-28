@@ -11,6 +11,7 @@ import { fmt, icons } from "../colors.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { exitForApproval, isNeedsApproval } from "../secrets/approval.js";
 import { loadProjectEnv, type VaultMap } from "../secrets/projectMap.js";
+import { vaultSession } from "../secrets/vaultSession.js";
 import { resolveManifest } from "./resolver.js";
 import {
   checkoutRoot, devServices, ensureService, readRecord, serviceStatus, stopService,
@@ -49,7 +50,7 @@ export function vaultEnv(deps: PublishDeps, map: VaultMap | undefined, say: (lin
   const load = async () => {
     let got: Awaited<ReturnType<typeof loadProjectEnv>>;
     try {
-      got = await loadProjectEnv(deps, map, deps.detectCurrentSessionId() ?? undefined);
+      got = await loadProjectEnv(deps, map, vaultSession() ?? undefined);
     } catch (err) {
       const why = `could not read the [vault] secrets: ${err instanceof Error ? err.message : String(err)}`;
       if (Object.values(map).some((b) => b.required)) throw new Error(why);
