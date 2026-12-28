@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import { CAUSE_WINDOW, LINE_CARD_GATE_NODE, LINE_RUNS_PER_RUNNER, MAX_STARTS_PER_SWEEP, claimSlot, lineCandidates, lineLoadFor, lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
+import { CAUSE_WINDOW, LINE_CARD_GATE_NODE, MAX_STARTS_PER_SWEEP, lineCandidates, lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
+import { LINE_RUNS_PER_RUNNER, claimSlot, lineLoadFor } from "./lib/lineLoad";
 import { HEAD_OF_PEOPLE_HANDLE } from "@codecast/shared/contracts/orgLead";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures } from "./orgLine.testkit";
@@ -236,7 +237,7 @@ describe("orgLine admission (LE6)", () => {
       const first = await lineLoadFor(ctx, role, NOW, loads);
       expect(first.pool?.slots.map((sl) => [sl.device, sl.working])).toEqual([["h1", 3], ["h2", 0]]);
       const afterFirst = runReads;
-      const second = await lineLoadFor(ctx, role, NOW, loads, undefined, ["claude"]);
+      const second = await lineLoadFor(ctx, role, NOW, loads, undefined, { needs: ["claude"] });
       expect(second).not.toBe(first);
       expect(second.pool?.slots.map((sl) => [sl.device, sl.working])).toEqual([["h1", 3], ["h2", 0]]);
       expect(runReads).toBe(afterFirst);
@@ -618,7 +619,7 @@ describe("orgLine admission (LE6)", () => {
         expect(tables.daemon_commands.map((c) => [c.user_id, c.target_device_id])).toEqual([[HOST, "h1"], [HOST, "h1"]]);
         expect(await lineQueueFor(ctx, tables.org_roles[0], NOW)).toMatchObject({ working: 2, runs_cap: 2, waiting: "2 runs working on its machines" });
         // The pool's runs hold nothing on the seat's own machine.
-        const { runnerLoad } = await import("./orgLine");
+        const { runnerLoad } = await import("./lib/lineLoad");
         expect((await runnerLoad(ctx, MATE)).working).toBe(0);
       });
 
