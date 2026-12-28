@@ -38,7 +38,7 @@ import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
 import { isRecordsReservation, machineCopies } from "@codecast/shared/contracts";
-import type { HostLogins } from "../remote/agentAuth.js";
+import { withoutOptInLogins, type HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
 export { AwsCliFailed, instanceNameTag } from "../hosts/providers/aws.js";
@@ -75,6 +75,8 @@ export interface CloudHost {
   /** The job this host's daemon is kept for (devices.reserved_for), as last read
    *  from the server by hostReservations. Automatic host picks skip it. */
   reservedFor?: string;
+  /** When the server last said this machine is open to no team (device_shares). Missing = it is open to one, or nobody has said. */
+  ownerOnlyAt?: number;
   /** When the server last said whether this host is reserved. */
   reservationReadAt?: number;
   /** When the server first answered with no device row for this host: nobody has reserved it, which is not the same as never having asked. */
@@ -165,6 +167,7 @@ export function defaultHostOf(hosts: CloudHost[]): CloudHost {
 interface ReservationRow {
   device_id: string;
   reserved_for?: string;
+  shared_team_ids?: string[];
   cloud_host?: { instance_id: string } | null;
 }
 
@@ -204,15 +207,17 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
     const mine = devices.filter((d) => d.device_id === host.deviceId || d.cloud_host?.instance_id === host.id);
     if (!mine.length) {
       // An empty roster is what a signed-out laptop gets, so it is no answer.
-      if (!devices.length || host.reservationAskedAt) return { host, told: false };
-      record(host.id, { reservationAskedAt: now });
-      return { host: { ...host, reservationAskedAt: now }, told: false };
+      if (!devices.length) return { host, told: false };
+      const reservationAskedAt = host.reservationAskedAt ?? now;
+      if (!host.reservationAskedAt || host.ownerOnlyAt) record(host.id, { reservationAskedAt, ownerOnlyAt: undefined });
+      return { host: { ...host, reservationAskedAt, ownerOnlyAt: undefined }, told: false };
     }
     // A machine with several device rows is kept for its records when any of them says so.
     const labels = mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l);
     const reservedFor = labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0];
-    if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
-    return { host: { ...host, reservedFor, reservationReadAt: now }, told: true };
+    const ownerOnlyAt = mine.every((d) => d.shared_team_ids?.length === 0) ? now : undefined;
+    if (host.reservedFor !== reservedFor || !host.ownerOnlyAt !== !ownerOnlyAt || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, ownerOnlyAt, reservationReadAt: now });
+    return { host: { ...host, reservedFor, ownerOnlyAt, reservationReadAt: now }, told: true };
   });
 }
 
@@ -690,9 +695,16 @@ export function sshReachable(host: RemoteHost, timeoutMs = 4000): Promise<boolea
  * the host's tailnet IP while this laptop sees its node online there
  * (cloud/tailnet.ts), else its public address.
  */
+/** Whether only its owner uses this host. The server's word for it expires, so a machine opened to a team while the server was out of reach does not pass on an old answer. */
+export const ownerOnlyHost = (host: Pick<CloudHost, "shared" | "ownerOnlyAt">, now = Date.now()): boolean => !host.shared && now - (host.ownerOnlyAt ?? 0) < RESERVATION_READ_MS;
+
+/** The host's login setting as a push may use it now: an opt-in login only while the host is its owner's alone. */
+export const loginsTo = (host: CloudHost): HostLogins | undefined => (ownerOnlyHost(host) ? host.logins : withoutOptInLogins(host.logins));
+
 export function toRemoteHost(host: CloudHost): RemoteHost {
   if (!host.address) throw new Error(`host ${host.id} has no address — start it first`);
   const home = isMacHost(host) ? `/Users/${host.user}` : `/home/${host.user}`;
+  const logins = loginsTo(host);
   return {
     address: tailnetDialAddress(host.tailnet) ?? host.address,
     user: host.user,
@@ -700,7 +712,7 @@ export function toRemoteHost(host: CloudHost): RemoteHost {
     remoteBaseDir: `${home}/work`,
     homeDir: home,
     ...(host.proxyCommand ? { proxyCommand: host.proxyCommand } : {}),
-    ...(host.logins ? { logins: host.logins } : {}),
+    ...(logins ? { logins } : {}),
     ...reservationOf(host),
     fromRegistry: true,
   };
