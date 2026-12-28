@@ -48,6 +48,8 @@ async function database(over: Record<string, any[]> = {}) {
     api_tokens: [
       { _id: "tok_1", user_id: USER, token_hash: await hashToken("cast-one") },
       { _id: "tok_2", user_id: OTHER, token_hash: await hashToken("cast-two") },
+      { _id: "tok_3", user_id: USER, token_hash: await hashToken("cast-bound-here"), device_id: HOST },
+      { _id: "tok_4", user_id: USER, token_hash: await hashToken("cast-bound-elsewhere"), device_id: "box-2" },
     ],
     devices: [host()],
     team_memberships: [{ _id: "mem_1", user_id: USER, team_id: TEAM, role: "member" }, { _id: "mem_2", user_id: OTHER, team_id: TEAM, role: "member" }],
@@ -277,8 +279,7 @@ describe("the switch", () => {
     for (const app_push of [undefined, false]) {
       const db = await database({ devices: [host({ app_push })] });
       const reason = await reasonOf(db);
-      expect(reason).toContain("switched off for this machine");
-      expect(reason).toContain(`cast devices set ${HOST.slice(0, 8)} app_push on`);
+      expect(reason).toBe(`push to ${REPO} through the codecast GitHub App is switched off for this machine. Ask the machine's person to switch it on`);
       expect(asked()).toEqual([]);
     }
   });
@@ -339,6 +340,39 @@ describe("the switch", () => {
       .filter((f) => f.endsWith(".ts") && !/\.test\.ts$/.test(f) && readFileSync(join(import.meta.dir, f), "utf8").includes("app_push"));
     expect(files.sort()).toEqual(["cloud.ts", "devices.ts", "lib/hostPushAccess.ts", "schema.ts"]);
   }, 60_000);
+});
+
+describe("the machine is the one its login is bound to", () => {
+  const session = (id: string) => ({ getUserIdentity: async () => ({ subject: `${id}|session` }) });
+  const answer = async (app_push: boolean | undefined, args: Record<string, any>, auth: any = { getUserIdentity: async () => null }): Promise<any> =>
+    hostGitAnswer({ db: await database({ devices: [host({ app_push })] }), auth }, { device_id: HOST, repository: REPO, ...args }, ENTRIES);
+
+  test("a login bound to another machine gets the answer from before, whatever the switch says", async () => {
+    for (const app_push of [true, undefined]) {
+      expect(await answer(app_push, { api_token: "cast-bound-elsewhere" })).not.toHaveProperty("app_push");
+      const db = await database({ devices: [host({ app_push })] });
+      expect(await reasonOf(db, { api_token: "cast-bound-elsewhere" })).toBe(TODAY_BASIC);
+      expect(asked()).toEqual([]);
+    }
+  });
+
+  test("a browser session, alone or beside somebody else's login, gets the answer from before", async () => {
+    for (const app_push of [true, undefined]) {
+      for (const args of [{}, { api_token: "cast-two" }, { api_token: "no-such-login" }]) {
+        const got = await answer(app_push, args, session(USER));
+        expect(got).toMatchObject({ viewer_user_id: USER, viewer_github_token: null, viewer_github_gap: "connect" });
+        expect(got).not.toHaveProperty("app_push");
+      }
+    }
+  });
+
+  test("a login bound to the listed machine, and one bound to none, go on", async () => {
+    for (const api_token of ["cast-bound-here", "cast-one"]) {
+      expect((await answer(true, { api_token })).app_push).toEqual({ on: true, github_id: "77", token: BASIC });
+      expect((await answer(undefined, { api_token })).app_push.on).toBe(false);
+      expect((await login(await database(), { api_token })).answer.password).toBe(PUSH_TOKEN);
+    }
+  });
 });
 
 describe("everyone else gets the answer they got before", () => {
