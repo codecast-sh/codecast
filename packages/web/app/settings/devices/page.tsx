@@ -638,8 +638,8 @@ export default function DevicesSettingsPage() {
   );
   const { waits } = useMachineWaits();
   const { computers, pools, stale, waiting } = useMemo(() => {
-    const split = splitStaleMachines(sorted, Date.now());
     const waited = new Set(waits.map((w) => w.deviceId));
+    const split = splitStaleMachines(sorted, Date.now(), waited);
     return {
       ...machinePools(split.current),
       stale: split.stale,
