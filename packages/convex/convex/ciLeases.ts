@@ -20,7 +20,8 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
-import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, queueHeads, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
+import { LEASE_TTL_MS, MAX_ATTEMPTS, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
+import { leaseExpired, oldest, shownOf, waitingOn } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
@@ -251,9 +252,6 @@ export const hasLandingLease = internalQuery({
 async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> {
   await ctx.scheduler.runAfter(0, internal.ciStatus.postLease, { lease_id: lease });
 }
-
-/** Whether a running lease's holder is gone. */
-export const leaseExpired = (row: Pick<Doc<"ci_leases">, "status" | "heartbeat_at">, now: number) => row.status === "running" && (row.heartbeat_at ?? 0) < now - LEASE_TTL_MS;
 
 const view = (r: Doc<"ci_leases">, now: number) => ({
   id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, fork_pr: r.fork_pr ?? null, asked_run_id: r.asked_run_id ?? null, before: r.before ?? null,
@@ -520,8 +518,10 @@ export const requeueHostLeases = internalMutation({
  * runs the repository lease holder's flow run asked for (its landing commit, a batch's probes), then every other
  * landing, then main runs, each oldest first. The holder's CI is what every run in the lease line waits on, while a
  * waiter's pre-lease CI waits on nothing yet: served oldest first among landings, waiters' requests took the hosts and
- * Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Each kind is read from its own index,
- * so a long main queue cannot hide a landing.
+ * Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Each kind is read on its own, so a long
+ * main queue cannot hide a landing, and main's newest commit always has a place (shownOf). `waiting` counts each kind,
+ * shown or not (`at_least`: more than one read takes), main's as the runs it needs rather than its commits; `more` says
+ * something waits that is not shown.
  */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
@@ -529,26 +529,24 @@ export const pending = query({
     const { team, repository } = await teamOf(ctx, args);
     const now = Date.now();
     const limit = Math.min(args.limit ?? 50, 200);
-    const mine = (r: Doc<"ci_leases">) => r.workspace === teamKey(team);
-    const queuedOf = (ev: Event): Promise<Doc<"ci_leases">[]> => ctx.db.query("ci_leases").withIndex("by_repository_lane_status_event", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "queued").eq("event", ev)).take(limit * 2);
-    const running: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "running")).take(200);
-    const live = running.filter((r) => mine(r) && !leaseExpired(r, now));
-    const dead = running.filter((r) => mine(r) && leaseExpired(r, now));
-    const oldest = (rows: Doc<"ci_leases">[]) => rows.sort((a, b) => a.queued_at - b.queued_at);
+    const line = { workspace: teamKey(team), repository, lane: args.lane };
+    const waiting = await waitingOn(ctx, line, now);
     // The holder's own requests are read from their own index too, so a long line of older landings cannot hide them.
     const holderRun = await leaseHolderRun(ctx, repository, now);
-    const held: Doc<"ci_leases">[] = holderRun
-      ? (await ctx.db.query("ci_leases").withIndex("by_asked_run_status", (q: any) => q.eq("asked_run_id", holderRun).eq("status", "queued")).take(50))
-        .filter((r) => mine(r) && r.repository === repository && r.lane === args.lane && r.event === "pull_request")
-      : [];
-    const others = (await queuedOf("pull_request")).filter((r) => mine(r) && !held.some((h) => h._id === r._id));
-    const dying = dead.filter((r) => r.event === "pull_request");
+    const asked: Doc<"ci_leases">[] = holderRun ? await ctx.db.query("ci_leases").withIndex("by_asked_run_status", (q: any) => q.eq("asked_run_id", holderRun).eq("status", "queued")).take(50) : [];
+    const landings = new Map(waiting.landings.map((r) => [r._id, r]));
+    for (const r of asked) if (r.workspace === line.workspace && r.repository === repository && r.lane === args.lane && r.event === "pull_request") landings.set(r._id, r);
+    const all = oldest([...landings.values()]);
     const isHeld = (r: Doc<"ci_leases">) => !!holderRun && r.asked_run_id === holderRun;
-    const landings = [...oldest([...held, ...dying.filter(isHeld)]), ...oldest([...others, ...dying.filter((r) => !isHeld(r))])];
-    // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
-    const pushes = oldest([...queueHeads((await queuedOf("push")).filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
-    const rows = [...landings, ...pushes].slice(0, limit);
-    return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
+    const rows = shownOf([...all.filter(isHeld), ...all.filter((r) => !isHeld(r))], waiting.pushes, limit);
+    return {
+      repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: waiting.live.map((r) => view(r, now)),
+      waiting: {
+        landing: { count: all.length, at_least: waiting.more.landing },
+        main: { count: waiting.pushes.length, at_least: waiting.more.main },
+        more: waiting.more.landing || waiting.more.main || rows.length < all.length + waiting.pushes.length,
+      },
+    };
   },
 });
 
@@ -572,15 +570,12 @@ export const demand = internalQuery({
     const out = [];
     for (const pool of pools) {
       for (const l of pool.lanes) {
-        const at = (status: "queued" | "running") => ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", pool.repository).eq("lane", l).eq("status", status));
-        const running = (await at("running").take(500)).filter((r) => r.workspace === pool.workspace);
-        const queued = queueHeads((await at("queued").take(500)).filter((r) => r.workspace === pool.workspace), running.filter((r) => !leaseExpired(r, now)));
-        const dead = running.filter((r) => leaseExpired(r, now));
-        const waiting = [...queued, ...dead];
+        const { landings, pushes, live } = await waitingOn(ctx, { workspace: pool.workspace, repository: pool.repository, lane: l }, now);
+        const waiting = [...landings, ...pushes];
         out.push({
-          repository: pool.repository, team_id: pool.team_id ?? null, lane: l, waiting: waiting.length, running: running.length - dead.length,
+          repository: pool.repository, team_id: pool.team_id ?? null, lane: l, waiting: waiting.length, running: live.length,
           oldest_queued_at: waiting.length ? Math.min(...waiting.map((r) => r.queued_at)) : null,
-          busy_hosts: [...new Set(running.filter((r) => !leaseExpired(r, now)).map((r) => r.host).filter(Boolean))],
+          busy_hosts: [...new Set(live.map((r) => r.host).filter(Boolean))],
         });
       }
     }
