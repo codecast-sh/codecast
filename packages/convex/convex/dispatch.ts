@@ -834,8 +834,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (fields.hires_freely !== undefined) await ctx.runMutation!((api as any).orgRoles.setHiresFreely, { role_id: roleId, on: !!fields.hires_freely });
     // Containment: off by default, human only, through its own mutation.
     if (fields.keeps_reports_inside !== undefined) await ctx.runMutation!((api as any).orgRoles.setKeepsReportsInside, { role_id: roleId, on: !!fields.keeps_reports_inside });
+    if (fields.stays_put !== undefined) await ctx.runMutation!((api as any).orgRoles.setStaysPut, { role_id: roleId, on: !!fields.stays_put });
     const rest: Record<string, any> = { ...fields };
-    delete rest.trust; delete rest.starts_on_its_own; delete rest.caps; delete rest.reports_user_ids; delete rest.hires_freely; delete rest.keeps_reports_inside;
+    delete rest.stays_put; delete rest.trust; delete rest.starts_on_its_own; delete rest.caps; delete rest.reports_user_ids; delete rest.hires_freely; delete rest.keeps_reports_inside;
     if (rest.status === "paused" || rest.status === "active") delete rest.status;
     // tenure (S10) and avatar (S13) go through the plain update.
     if (!["name", "handle", "scope", "charter", "status", "tenure", "avatar"].some((k) => rest[k] !== undefined)) return null;
@@ -966,6 +967,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   moveOrgRoleBack: async (ctx, _userId, [roleId]: [string]) => {
     return await ctx.runMutation!((api as any).roleFailover.moveBack, { role_id: roleId });
+  },
+  moveOrgRoleNow: async (ctx, _userId, [roleId, deviceId]: [string, string]) => {
+    return await ctx.runMutation!((api as any).roleFailover.moveNow, { role_id: roleId, device_id: deviceId });
   },
   keepOrgRoleHere: async (ctx, _userId, [roleId]: [string]) => {
     return await ctx.runMutation!((api as any).roleFailover.keepHere, { role_id: roleId });

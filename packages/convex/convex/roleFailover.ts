@@ -10,11 +10,13 @@
 // The owner (the person at the top of the role's reporting chain) gets one
 // line, and the role carries `failover`, which the role page draws with Move
 // back. With no host to move to, the owner gets the line once and nothing
-// moves.
+// moves. A role set to stay on its machine (`stays_put`) is never moved: the
+// same line says what is wrong with the machine and offers Move now.
 //
 // A machine that is up and only slow ("freezing") keeps its sessions: it still
 // delivers, only later, and its own freeze notice (daemonLogs.ts) tells the
-// owner. It is still never picked as a destination.
+// owner, also of a role that stays put. It is still never picked as a
+// destination.
 import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -34,14 +36,16 @@ import { checkConversationAccess } from "./privacy";
 import { findPullableConversation } from "./devices";
 import { allRolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
 import { moveStandingSession, performMoveRole, standingConversationOf } from "./orgRoles";
+import { explainLastMove } from "./lib/roleMoves";
 import { emitNotification } from "./notificationRouter";
 
 export { ROLE_FAILOVER_QUIET_MS };
 
-/** After a move, the same role does not move again for this long: a new host
- *  that is slow to come up must not bounce the session around the fleet. It
- *  counts from `failover_moved_at`, which outlives the line, so it also holds
- *  after a person moved the session back. */
+/** After a move, by the sweep or by a person, the sweep leaves the role alone
+ *  for this long: a new host that is slow to come up must not bounce the
+ *  session around the fleet, and a move back is not undone minutes later. It
+ *  counts from `failover_moved_at` and the newest of `moves`, which both
+ *  outlive the line. */
 export const ROLE_FAILOVER_COOLDOWN_MS = 60 * 60 * 1000;
 
 /** The most roles one sweep reads. */
@@ -158,7 +162,10 @@ async function tellOwner(ctx: any, role: any, anchor: any, ownerId: Id<"users">,
 
 export type FailoverOutcome = { role_id: Id<"org_roles">; handle: string; reason: RoleFailoverReason; moved: boolean; to?: string };
 
-type Trouble = { conv: any; device: Probe | null; reason: RoleFailoverReason; last: RoleFailover | undefined };
+/** What a machine that stays the role's says on its page even with nothing queued: it cannot take work at all. */
+const TOLD_WHILE_IDLE: ReadonlySet<RoleFailoverReason> = new Set(["offline", "below_floor"]);
+
+type Trouble = { conv: any; device: Probe | null; reason: RoleFailoverReason; last: RoleFailover | undefined; idle: boolean };
 type Verdict = { clearLine: boolean; trouble: Trouble | null };
 
 /**
@@ -169,7 +176,7 @@ async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string
   if (role.status !== "active") return { clearLine: false, trouble: null };
   let last: RoleFailover | undefined = role.failover;
   let clearLine = false;
-  const movedAt = Math.max(role.failover_moved_at ?? 0, last?.to ? last.at : 0);
+  const movedAt = Math.max(role.failover_moved_at ?? 0, role.moves?.[0]?.at ?? 0, last?.to ? last.at : 0);
   const conv = await standingConversationOf(ctx, role);
   // A move's line says where the standing session sits. Once the session sits
   // anywhere else (moved by hand, back from a cloud host, by any path) the
@@ -178,7 +185,12 @@ async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string
     clearLine = true;
     last = undefined;
   }
-  if (now - movedAt < ROLE_FAILOVER_COOLDOWN_MS) return { clearLine, trouble: null };
+  // The setting was turned off again: what it held back is judged afresh.
+  if (last?.kept && !role.stays_put) {
+    clearLine = true;
+    last = undefined;
+  }
+  if (!role.stays_put && now - movedAt < ROLE_FAILOVER_COOLDOWN_MS) return { clearLine, trouble: null };
   if (!conv?.owner_device_id || conv.register_only || conv.status !== "active") return { clearLine, trouble: null };
   const roster: Probe[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect();
   const device = roster.find((d) => d.device_id === conv.owner_device_id) ?? null;
@@ -189,8 +201,9 @@ async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string
     // its move-back.
     return { clearLine: clearLine || (!!last && !last.to), trouble: null };
   }
-  if ((await queuedCount(ctx, conv._id)) === 0) return { clearLine, trouble: null };
-  return { clearLine, trouble: { conv, device, reason, last } };
+  const idle = (await queuedCount(ctx, conv._id)) === 0;
+  if (idle && !(role.stays_put && TOLD_WHILE_IDLE.has(reason))) return { clearLine, trouble: null };
+  return { clearLine, trouble: { conv, device, reason, last, idle } };
 }
 
 /** Judge one role's standing session and move it off a host in trouble.
@@ -199,13 +212,15 @@ async function judgeRole(ctx: any, role: any, now: number, minCliVersion: string
 async function performRoleFailover(ctx: any, role: any, now: number, minCliVersion: string | null): Promise<FailoverOutcome | null> {
   const { trouble } = await judgeRole(ctx, role, now, minCliVersion);
   if (!trouble) return null;
-  const { conv, device, reason, last } = trouble;
+  const { conv, device, reason, last, idle } = trouble;
 
   const ownerId = await roleOwnerOf(ctx, role);
   const mayMove = (await userCanAdminRole(ctx, ownerId, role)) && !!(await findPullableConversation(ctx, ownerId, String(conv._id)));
   const host = mayMove ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion }) : null;
   const from = device ? hostOf(device) : { device_id: conv.owner_device_id, label: conv.owner_device_id, user_id: conv.user_id };
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
+
+  if (role.stays_put) return keepInPlace(ctx, role, { now, reason, ownerId, from, last, idle, anchor, next: host ? hostOf(host) : undefined });
 
   const stuck = !host;
   // Said once per stuck host; a host appearing later still moves it.
@@ -214,13 +229,34 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
   const to = host ? hostOf(host) : undefined;
   const stored = { at: now, reason, owner_user_id: ownerId, from, ...(to ? { to } : {}), ...(moved?.cross_user ? { cross_user: true } : {}) };
   await ctx.db.patch(role._id, { failover: stored, ...(to ? { failover_moved_at: now } : {}) });
+  if (host) await explainLastMove(ctx, role._id, reason, { byPerson: false });
   await tellOwner(ctx, role, anchor, ownerId, asFailover(stored));
   return { role_id: role._id, handle: role.handle, reason, moved: !stuck, ...(to ? { to: to.label } : {}) };
+}
+
+/**
+ * A role that stays on its machine: the line says what is wrong with the
+ * machine and where Move now would take it. The owner is told once work
+ * waits, and again only when the machine stops taking work altogether; a
+ * change of anything else rewrites the line in silence.
+ */
+async function keepInPlace(ctx: any, role: any, t: { now: number; reason: RoleFailoverReason; ownerId: Id<"users">; from: ReturnType<typeof hostOf>; last: RoleFailover | undefined; idle: boolean; anchor: any; next?: ReturnType<typeof hostOf> }): Promise<FailoverOutcome | null> {
+  const last = t.last && !t.last.to && t.last.from.device_id === t.from.device_id ? t.last : undefined;
+  const told = !!last && !last.idle;
+  const tell = !t.idle && (!told || (last!.reason !== t.reason && TOLD_WHILE_IDLE.has(t.reason)));
+  // A told line stays told when its queue drains: the next wake is the same trouble.
+  const idle = t.idle && !told;
+  if (!tell && last?.kept && last.reason === t.reason && !!last.idle === idle && last.next?.device_id === t.next?.device_id) return null;
+  const stored = { at: t.now, reason: t.reason, owner_user_id: t.ownerId, from: t.from, kept: true, ...(idle ? { idle } : {}), ...(t.next ? { next: t.next } : {}) };
+  await ctx.db.patch(role._id, { failover: stored });
+  if (tell) await tellOwner(ctx, role, t.anchor, t.ownerId, asFailover(stored));
+  return { role_id: role._id, handle: role.handle, reason: t.reason, moved: false };
 }
 
 /** The stored row as the shared words read it (ids as strings). */
 const asFailover = (row: any): RoleFailover => ({
   ...row,
+  ...(row.next ? { next: { ...row.next, user_id: String(row.next.user_id) } } : {}),
   owner_user_id: String(row.owner_user_id),
   from: { ...row.from, user_id: String(row.from.user_id) },
   ...(row.to ? { to: { ...row.to, user_id: String(row.to.user_id) } } : {}),
@@ -323,6 +359,36 @@ export async function performKeepRoleHere(ctx: any, userId: Id<"users">, args: {
   const { role } = await requireSettleableMove(ctx, userId, args.role_id);
   await ctx.db.patch(role._id, { failover: undefined });
 }
+
+/**
+ * Move now: a person takes a role that stays on its machine to the one its
+ * line names. The setting stays on, so it stays there next; the line becomes
+ * a move's, with Move back. The machine is checked again, by the sweep's own
+ * rules, for the person who presses.
+ */
+export async function performMoveRoleNow(ctx: any, userId: Id<"users">, args: { role_id: string; device_id: string }): Promise<any> {
+  const role = await requireRole(ctx, userId, args.role_id, "admin");
+  const f = role.failover;
+  if (!f?.kept) throw new Error("This role is not waiting on its machine");
+  const conv = await standingConversationOf(ctx, role);
+  const now = Date.now();
+  const named = conv ? (await candidateHosts(ctx, userId, conv)).filter((d) => d.device_id === args.device_id) : [];
+  const host = pickFailoverHost(named, f.from.device_id, { now, minCliVersion: await getSystemConfig(ctx, "min_cli_version") });
+  if (!host) throw new Error(`${f.next?.device_id === args.device_id ? f.next.label : "That machine"} can't take it now`);
+  const moved = await performMoveRole(ctx, userId, { role_id: String(role._id), device_id: host.device_id });
+  await ctx.db.patch(role._id, { failover: { at: now, reason: f.reason, owner_user_id: f.owner_user_id, from: f.from, to: hostOf(host), ...(moved.cross_user ? { cross_user: true } : {}) } });
+  await explainLastMove(ctx, role._id, f.reason, { byPerson: true });
+  return moved;
+}
+
+export const moveNow = mutation({
+  args: { api_token: v.optional(v.string()), role_id: v.string(), device_id: v.string() },
+  handler: async (ctx, { api_token, ...args }) => {
+    const userId = await getAuthenticatedUserId(ctx, api_token);
+    if (!userId) throw new Error("Authentication failed: invalid token or session");
+    return performMoveRoleNow(ctx, userId, args);
+  },
+});
 
 export const keepHere = mutation({
   args: { api_token: v.optional(v.string()), role_id: v.string() },

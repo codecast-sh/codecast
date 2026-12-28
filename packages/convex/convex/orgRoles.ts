@@ -2466,7 +2466,7 @@ export const setTrust = mutation({
 // A role's on/off structure switches: each flip is logged in the
 // role's history like the line's merge step.
 type RoleSwitchArgs = { role_id: string; on: boolean; from_session?: string; api_token?: string; human_decision?: string };
-async function setRoleSwitch(ctx: any, userId: Id<"users">, args: RoleSwitchArgs, field: "hires_freely" | "keeps_reports_inside", what: string): Promise<any> {
+async function setRoleSwitch(ctx: any, userId: Id<"users">, args: RoleSwitchArgs, field: "hires_freely" | "keeps_reports_inside" | "stays_put", what: string): Promise<any> {
   const role = await requireRole(ctx, userId, args.role_id, "admin");
   if (role.status === "retired") throw new Error("That role is retired");
   const was = !!role[field];
@@ -2499,6 +2499,15 @@ export async function performSetKeepsReportsInside(ctx: any, userId: Id<"users">
 export const setKeepsReportsInside = mutation({
   args: roleSwitchArgs,
   handler: async (ctx, { api_token, ...args }) => performSetKeepsReportsInside(ctx, await requireCaller(ctx, api_token), { ...args, api_token }),
+});
+// Stays on its machine (org schema `stays_put`): on, the failover sweep never
+// moves its standing session (roleFailover.ts). Off by default.
+export async function performSetStaysPut(ctx: any, userId: Id<"users">, args: RoleSwitchArgs): Promise<any> {
+  return setRoleSwitch(ctx, userId, args, "stays_put", "Staying on its machine");
+}
+export const setStaysPut = mutation({
+  args: roleSwitchArgs,
+  handler: async (ctx, { api_token, ...args }) => performSetStaysPut(ctx, await requireCaller(ctx, api_token), { ...args, api_token }),
 });
 export const setAuthority = mutation({
   args: {

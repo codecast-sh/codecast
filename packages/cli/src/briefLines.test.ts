@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { authorityLine, briefCharterLines, briefChatLines, briefHandLine, briefInitiativeLines, briefProjectNumberLines, briefServesNumbers, standingSessionLine, wakeLine, patchBriefNarrative } from "./briefLines";
+import { authorityLine, briefCharterLines, briefChatLines, briefHandLine, briefInitiativeLines, briefProjectNumberLines, briefServesNumbers, standingSessionLine, roleMachineLines, wakeLine, patchBriefNarrative } from "./briefLines";
 import { stripAnsi } from "@platform/cli-kit/render";
 
 // The brief's hand line reads the server's BriefHand shape: `state`, not
@@ -120,4 +120,20 @@ describe("briefChatLines", () => {
     expect(briefChatLines({ lines: [] }, "eng")).toEqual(["  chat in the rooms it follows: nothing new"]);
     expect(briefChatLines(null, "eng")).toEqual([]);
   });
+});
+
+test("role show says whether it stays on its machine, what is wrong with that machine, and its last moves", () => {
+  const plain = (lines: string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim());
+  const now = Date.now();
+  expect(plain(roleMachineLines({}, now))).toEqual(["stays on its machine: off"]);
+  const from = { device_id: "a", label: "cloud-1", user_id: "u" };
+  const lines = plain(roleMachineLines({
+    stays_put: true,
+    failover: { at: now, reason: "below_floor", owner_user_id: "u", from, kept: true },
+    moves: [{ at: now, from: { device_id: "b", label: "cloud-2" }, to: from, reason: "freezing" }, { at: now, from, to: from, by: "u" }],
+  }, now));
+  expect(lines[0]).toBe("stays on its machine: on");
+  expect(lines[1]).toBe("waiting: cloud-1 runs a cast version below the floor, and it is set to stay on its machine; no always-on machine can run it");
+  expect(lines[2]).toMatch(/^moved cloud-2 → cloud-1 .*: cloud-2 kept freezing$/);
+  expect(lines[3]).toMatch(/: moved by hand$/);
 });

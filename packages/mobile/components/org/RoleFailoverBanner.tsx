@@ -13,7 +13,7 @@ import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import type { OrgTree } from '@codecast/web/components/org/orgTypes';
 import { canEditRole } from '@codecast/web/lib/scopePage';
 import { ledgerLines, moveRoleBackLedger } from '@codecast/web/components/consequential/roleOnline';
-import { ROLE_FAILOVER_NO_HOST, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords } from '@codecast/shared/contracts/roleFailover';
+import { ROLE_FAILOVER_NO_HOST, ROLE_STAYS_LABEL, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverTag, roleMoveNowBillsUnder } from '@codecast/shared/contracts/roleFailover';
 import { useRoleMoveBack } from '@codecast/web/hooks/useRoleMoveBack';
 import { appAlert } from '@/lib/popups';
 
@@ -32,13 +32,24 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
   const under = roleFailoverBillsUnder(f, meId, nameOf);
   // A role admin, or the account that ran it there (the server's same rule).
   const canMove = !!f.to && (canEditRole(tree, role, meId) || f.from.user_id === meId);
+  // Move now, on a role that stays on its machine: a role admin's.
+  const next = f.kept && !f.to && canEditRole(tree, role, meId) ? f.next : undefined;
   const refusal = back && back !== 'ok' ? moveBackRefusal(f, back, nameOf) : null;
-  const facts = [roleFailoverReasonWords(f.reason), stuck ? ROLE_FAILOVER_NO_HOST : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
+  const facts = [roleFailoverReasonWords(f.reason), f.kept && stuck ? ROLE_STAYS_LABEL.toLowerCase() : null, stuck && !f.next ? ROLE_FAILOVER_NO_HOST : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
   const moveBack = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const go = () => useInboxStore.getState().moveOrgRoleBack(role._id);
     if (!f.cross_user || !f.to) { go(); return; }
     const l = moveRoleBackLedger({ handle: role.handle, name: role.name, here: f.to.label, there: f.from.label, runner: f.from.user_id === meId ? 'you' : nameOf(f.from.user_id) });
+    appAlert(l.name, ledgerLines(l).join('\n'), [{ text: l.keep ?? 'Leave it', style: 'cancel' }, { text: l.confirm, style: 'destructive', onPress: go }]);
+  };
+  const moveNow = () => {
+    if (!next) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const go = () => useInboxStore.getState().moveOrgRoleNow(role._id, next.device_id);
+    const runner = roleMoveNowBillsUnder(f, meId, nameOf);
+    if (!runner) { go(); return; }
+    const l = moveRoleBackLedger({ handle: role.handle, name: role.name, here: f.from.label, there: next.label, runner, now: true });
     appAlert(l.name, ledgerLines(l).join('\n'), [{ text: l.keep ?? 'Leave it', style: 'cancel' }, { text: l.confirm, style: 'destructive', onPress: go }]);
   };
   return (
@@ -47,11 +58,16 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
         <FontAwesome name="exchange" size={12} color={tone} style={{ marginTop: 3 }} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.title} numberOfLines={1}>
-            <Text style={{ color: tone }}>{stuck ? 'Stuck ' : 'Moved '}</Text>
+            <Text style={{ color: tone }}>{`${roleFailoverTag(f)} `}</Text>
             {f.from.label}{f.to ? ` → ${f.to.label}` : ''}
           </Text>
           <Text style={styles.note} numberOfLines={2}>{facts}</Text>
         </View>
+        {next && (
+          <Pressable onPress={moveNow} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-now">
+            <Text style={styles.actText}>Move now</Text>
+          </Pressable>
+        )}
         {canMove && back !== 'not_yours' && (
           <Pressable onPress={moveBack} disabled={back !== 'ok'} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }, back !== 'ok' && { opacity: 0.45 }]} testID="role-failover-back">
             <Text style={styles.actText}>Move back</Text>

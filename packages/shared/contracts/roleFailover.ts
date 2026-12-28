@@ -17,7 +17,35 @@ export type RoleFailover = {
   from: RoleFailoverHost;
   to?: RoleFailoverHost;
   cross_user?: boolean;
+  /** The role is set to stay on its machine (org_roles.stays_put), so nothing moved. */
+  kept?: boolean;
+  /** Kept with nothing queued: the page says so, and the owner is not told until work waits. */
+  idle?: boolean;
+  /** Kept: the machine Move now would take it to. Absent when none can run it. */
+  next?: RoleFailoverHost;
 };
+
+/** One move of a role's standing session, newest first on org_roles.moves.
+ *  `reason` is why the old machine could not serve it; without one a person
+ *  chose the move, and with both a person pressed Move now. */
+export type RoleMove = {
+  at: number;
+  from: { device_id: string; label: string };
+  to: { device_id: string; label: string };
+  reason?: RoleFailoverReason;
+  by?: string;
+};
+
+/** The most moves a role keeps. */
+export const ROLE_MOVES_KEPT = 5;
+
+/** Why a move happened, in a phrase: "cloud-1 kept freezing", "moved by Dana". With no names to hand, "moved by hand". */
+export function roleMoveWhy(m: RoleMove, nameOf: ((userId: string) => string) | null): string {
+  return [m.reason ? `${m.from.label} ${roleFailoverReasonWords(m.reason)}` : null, m.by ? `moved by ${nameOf ? nameOf(m.by) : "hand"}` : null].filter(Boolean).join(", ") || "moved by hand";
+}
+
+/** What the setting is called wherever it shows. */
+export const ROLE_STAYS_LABEL = "Stays on its machine";
 
 /** Quiet this long, with work waiting, a standing session's host is taken
  *  to be down and the session moves. */
@@ -43,7 +71,7 @@ export function roleFailoverReasonWords(reason: RoleFailoverReason): string {
 /** Who it now runs and bills under, for a move that changed the account, from
  *  the reader's side: "you" when the reader is the new runner. Null when the
  *  account did not change. */
-export function roleFailoverBillsUnder(f: RoleFailover, viewerId: string | null, nameOf: (userId: string) => string): string | null {
+export function roleFailoverBillsUnder(f: Pick<RoleFailover, "cross_user" | "to">, viewerId: string | null, nameOf: (userId: string) => string): string | null {
   if (!f.cross_user || !f.to) return null;
   return f.to.user_id === viewerId ? "you" : nameOf(f.to.user_id);
 }
@@ -53,10 +81,26 @@ export function roleFailoverBillsUnder(f: RoleFailover, viewerId: string | null,
  *  machine, a provider profile they lack). */
 export const ROLE_FAILOVER_NO_HOST = "no always-on machine can run it";
 
+/** Why nothing moved, for either kind of line with no `to`. */
+export function roleFailoverHeldWords(f: Pick<RoleFailover, "kept" | "next">): string {
+  return f.kept ? `it is set to stay on its machine${f.next ? "" : `; ${ROLE_FAILOVER_NO_HOST}`}` : ROLE_FAILOVER_NO_HOST;
+}
+
+/** The one word a line opens with: it moved, or how it is held up. */
+export function roleFailoverTag(f: Pick<RoleFailover, "to" | "kept" | "idle">): string {
+  return f.to ? "Moved" : f.idle ? "Can't work" : f.kept ? "Waiting" : "Stuck";
+}
+
+/** Who a Move now runs and bills it under, from the reader's side; null when the account stays the same. */
+export function roleMoveNowBillsUnder(f: RoleFailover, viewerId: string | null, nameOf: (userId: string) => string): string | null {
+  return f.next ? roleFailoverBillsUnder({ to: f.next, cross_user: f.next.user_id !== f.from.user_id }, viewerId, nameOf) : null;
+}
+
 /** The owner's one line. A move names from, to, why, and the account when it
  *  changed; no host names the old one and why nothing moved. */
 export function roleFailoverLine(handle: string, f: RoleFailover, viewerId: string | null, nameOf: (userId: string) => string): string {
   const why = roleFailoverReasonWords(f.reason);
+  if (!f.to && f.kept) return `@${handle} is waiting: ${f.from.label} ${why} with work waiting, and ${roleFailoverHeldWords(f)}.${f.next ? ` Move now on its page takes it to ${f.next.label}.` : ""}`;
   if (!f.to) return `@${handle} is stuck: ${f.from.label} ${why} with work waiting, and ${ROLE_FAILOVER_NO_HOST}.`;
   const under = roleFailoverBillsUnder(f, viewerId, nameOf);
   return `@${handle} moved from ${f.from.label} to ${f.to.label}: ${f.from.label} ${why} with work waiting.${under ? ` It now runs and bills under ${under}.` : ""}`;
