@@ -5,6 +5,7 @@ const kind = v.union(v.literal("agent"), v.literal("browser"), v.literal("simula
 export const resourcePoint = v.object({
   at: v.number(), cpuPercent: v.optional(v.number()), memoryTotal: v.number(), memoryAvailable: v.number(),
   memoryAvailableIsEstimate: v.boolean(), compressedBytes: v.optional(v.number()), swapUsedBytes: v.optional(v.number()),
+  memoryUsableBytes: v.optional(v.number()), swapBytesPerSecond: v.optional(v.number()), diskFreeBytes: v.optional(v.number()),
   pressure: v.union(v.literal("normal"), v.literal("elevated"), v.literal("critical"), v.literal("unknown")),
   load1: v.number(), logicalCpus: v.number(), processCount: v.optional(v.number()), threadCount: v.optional(v.number()),
   diskReadBytesPerSecond: v.optional(v.number()), diskWriteBytesPerSecond: v.optional(v.number()),

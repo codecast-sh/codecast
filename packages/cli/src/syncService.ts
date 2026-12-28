@@ -386,6 +386,11 @@ export class SyncService {
         const { waitingJobs: _jobs, ...bare } = snapshot;
         return this.reportMachineResources(bare);
       }
+      // So are the numbers a run's placement reads: a backend from before them gets the report without them.
+      if (/memoryUsableBytes|swapBytesPerSecond|diskFreeBytes/.test(String(err))) {
+        const { memoryUsableBytes, swapBytesPerSecond, diskFreeBytes, ...older } = snapshot.sample;
+        if ([memoryUsableBytes, swapBytesPerSecond, diskFreeBytes].some((n) => n !== undefined)) return this.reportMachineResources({ ...snapshot, sample: older });
+      }
       // The governor level is enrichment: a backend deployed before it knew
       // the field rejects the whole report (closed validator), so send it bare.
       if (snapshot.sample.governor === undefined || !/governor/.test(String(err))) throw err;

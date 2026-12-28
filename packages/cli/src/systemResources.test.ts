@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { attributeProcesses, collectMachineResources, ioRates, parseLinuxIo, parseLinuxMemory, parseLinuxPowerSource, parseMacIo, parseMacMemory, parseMacPowerSource, summarizeProcesses } from "./systemResources";
+import { attributeProcesses, collectMachineResources, ioRates, parseLinuxIo, parseLinuxMemory, parseLinuxPowerSource, parseLinuxSwapTraffic, parseMacIo, parseMacMemory, parseMacPowerSource, parseMacSwapTraffic, summarizeProcesses, swapRate } from "./systemResources";
 import { sustainedResourcePressure, type ResourcePoint } from "@codecast/shared/contracts";
 
 describe("machine resource attribution", () => {
@@ -43,7 +43,7 @@ describe("machine resource attribution", () => {
   });
   test("Mac page size and OS pressure do not equate low free memory with pressure", () => {
     const vm = "page size of 16384 bytes\nPages free: 1.\nPages inactive: 2.\nPages speculative: 3.\nPages occupied by compressor: 4.";
-    expect(parseMacMemory(vm, "used = 1.50G", "kern.memorystatus_vm_pressure_level: 1", 1e9)).toEqual({ memoryAvailable: 98304, compressedBytes: 65536, swapUsedBytes: 1.5 * 1024 ** 3, pressure: "normal" });
+    expect(parseMacMemory(vm, "used = 1.50G", "kern.memorystatus_vm_pressure_level: 1", 1e9)).toEqual({ memoryAvailable: 98304, memoryUsableBytes: 98304, compressedBytes: 65536, swapUsedBytes: 1.5 * 1024 ** 3, pressure: "normal" });
     expect(parseMacMemory("", "", "", 1e9)).toEqual({ pressure: "unknown" });
     expect(parseLinuxMemory("MemAvailable: 200 kB\nSwapTotal: 100 kB\nSwapFree: 40 kB")).toEqual({ memoryAvailable: 204800, swapUsedBytes: 61440, pressure: "unknown" });
     const psi = (full: number, some = full) => `some avg10=0 avg60=${some} avg300=0 total=1\nfull avg10=0 avg60=${full} avg300=0 total=1`;
@@ -159,4 +159,50 @@ describe("power source", () => {
   test("a server with only mains listed is on mains", () => {
     expect(parseLinuxPowerSource([{ type: "Mains", online: "1" }])).toBe(false);
   });
+});
+
+// Recorded text: a Linux host's /proc/vmstat and /proc/meminfo, and a Mac's vm_stat.
+const VMSTAT = "pgpgin 912345678\npgpgout 712345678\npswpin 2195842\npswpout 4928307\npgalloc_dma 0\n";
+const VM_STAT = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     7821.
+Pages active:                                1512345.
+Pages inactive:                              1479206.
+Pages speculative:                               678.
+Pages purgeable:                                   8.
+"Translation faults":                     9876543210.
+File-backed pages:                            966961.
+Anonymous pages:                             1994891.
+Pages occupied by compressor:                 812345.
+Decompressions:                            512345678.
+Compressions:                              712345678.
+Pageins:                                    98765432.
+Pageouts:                                     123456.
+Swapins:                                     4100000.
+Swapouts:                                    5200000.
+`;
+
+test("a Mac says how much memory it can give without swapping, beside the estimate that counts every inactive page", () => {
+  const total = 128 * 1024 ** 3;
+  const memory = parseMacMemory(VM_STAT, "vm.swapusage: total = 26624.00M  used = 25164.38M  free = 1459.62M", "kern.memorystatus_vm_pressure_level: 1", total);
+  expect(memory.memoryAvailable).toBe((7821 + 1479206 + 678) * 16384);
+  expect(memory.memoryUsableBytes).toBe((7821 + 678 + 8 + 966961) * 16384);
+  expect(parseLinuxMemory("MemTotal: 16000000 kB\nMemAvailable: 7340032 kB\nSwapTotal: 2097148 kB\nSwapFree: 0 kB").memoryAvailable).toBe(7 * 1024 ** 3);
+});
+
+test("swap traffic is what went in and out, not page faults, compressions or how full swap is", () => {
+  expect(parseLinuxSwapTraffic(VMSTAT)).toBe((2195842 + 4928307) * 4096);
+  expect(parseLinuxSwapTraffic(VMSTAT, 65536)).toBe((2195842 + 4928307) * 65536);
+  expect(parseMacSwapTraffic(VM_STAT)).toBe(9_300_000 * 16384);
+  expect(parseLinuxSwapTraffic("pgpgin 1\n")).toBeUndefined();
+  expect(parseMacSwapTraffic("")).toBeUndefined();
+});
+
+test("a swap rate needs two readings; the first one, a reboot and a long gap have none, never 0", () => {
+  const at = (s: number, bytes: number) => ({ at: s * 1000, bytes });
+  expect(swapRate(at(0, 1000), at(30, 31_000))).toBe(1000);
+  expect(swapRate(at(0, 1000), at(30, 1000))).toBe(0);
+  expect(swapRate(undefined, at(30, 1000))).toBeUndefined();
+  expect(swapRate(at(0, 5000), at(30, 1000))).toBeUndefined();
+  expect(swapRate(at(0, 1000), at(300, 2000))).toBeUndefined();
+  expect(swapRate(at(30, 1000), at(30, 2000))).toBeUndefined();
 });

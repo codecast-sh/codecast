@@ -9,6 +9,7 @@ import { execFileAsync } from "./proc.js";
 import type { ProcessInfo } from "./resourceMonitor.js";
 import type { SyncService } from "./syncService.js";
 import { waitingJobs, writeRanks } from "./checkCapacity.js";
+import { parseVmStat } from "./watcherMemory.js";
 import { RESOURCE_PROCESS_LIMIT, type MachineResourceSnapshot, type ResourceGroup, type ResourceKind, type ResourceProcess } from "@codecast/shared/contracts";
 
 export function resourceKind(command: string): ResourceKind {
@@ -115,10 +116,13 @@ export function parseMacMemory(vm: string, swap: string, pressure: string, total
   const pages = (label: string) => Number(vm.match(new RegExp(`^${label}:\\s+(\\d+)`, "m"))?.[1]);
   const free = pages("Pages free") + pages("Pages inactive") + pages("Pages speculative");
   const compressed = pages("Pages occupied by compressor");
+  // memoryAvailable counts every inactive page; this leaves out those that would first be compressed or swapped.
+  const usable = parseVmStat(vm);
   const used = swap.match(/used\s*=\s*([\d.]+)([MG])/);
   const level = Number(pressure.trim().split(/\s+/).pop());
   return {
     ...(size > 0 && Number.isFinite(free) ? { memoryAvailable: Math.min(total, free * size) } : {}),
+    ...(usable !== null ? { memoryUsableBytes: Math.min(total, usable) } : {}),
     ...(size > 0 && Number.isFinite(compressed) ? { compressedBytes: compressed * size } : {}),
     ...(used ? { swapUsedBytes: Number(used[1]) * (used[2] === "G" ? 1024 ** 3 : 1024 ** 2) } : {}),
     pressure: level === 1 ? "normal" as const : level === 2 ? "elevated" as const : level === 4 ? "critical" as const : "unknown" as const,
@@ -136,6 +140,34 @@ export function parseLinuxMemory(text: string, psi = "") {
   };
 }
 
+/** Bytes moved to and from swap since boot: Linux's /proc/vmstat, in pages of `pageSize`. */
+export function parseLinuxSwapTraffic(vmstat: string, pageSize = 4096): number | undefined {
+  const pages = (key: string) => Number(vmstat.match(new RegExp(`^${key} (\\d+)`, "m"))?.[1]);
+  const total = pages("pswpin") + pages("pswpout");
+  return Number.isFinite(total) ? total * pageSize : undefined;
+}
+
+/**
+ * The same from macOS's `vm_stat`: "Swapins" and "Swapouts" count pages moved between the compressor and the disk (xnu
+ * vm_compressor_backing_store.c), so this is disk traffic as on Linux, though each page holds compressed memory. Its
+ * "Compressions" and "Pageins" are not swap.
+ */
+export function parseMacSwapTraffic(vm: string): number | undefined {
+  const size = Number(vm.match(/page size of (\d+) bytes/)?.[1]);
+  const pages = (label: string) => Number(vm.match(new RegExp(`^"?${label}"?:\\s+(\\d+)`, "m"))?.[1]);
+  const total = (pages("Swapins") + pages("Swapouts")) * size;
+  return Number.isFinite(total) ? total : undefined;
+}
+
+type SwapReading = { at: number; bytes: number };
+
+/** Bytes a second between two readings; undefined (not known, never 0) with none before, one too old, or counters that went back. */
+export function swapRate(before: SwapReading | undefined, after: SwapReading): number | undefined {
+  const elapsed = before ? after.at - before.at : 0;
+  if (!before || elapsed <= 0 || elapsed > 120_000 || after.bytes < before.bytes) return undefined;
+  return Math.round((after.bytes - before.bytes) * 1000 / elapsed);
+}
+
 /**
  * Linux memory pressure from PSI (/proc/pressure/memory): the share of the
  * last minute that every task (`full`) or some task (`some`) stalled waiting
@@ -151,6 +183,7 @@ export function parseLinuxPressure(psi: string): "normal" | "elevated" | "critic
 
 let previousCpu: { idle: number; total: number } | undefined;
 type IoCounters = { diskRead?: number; diskWrite?: number; received?: number; sent?: number };
+let previousSwap: SwapReading | undefined;
 let previousIo: { at: number; counters: IoCounters } | undefined;
 
 export function parseMacIo(disk: string, network: string): IoCounters {
@@ -222,6 +255,28 @@ function cpuPercent(): number | undefined {
   previousCpu = value;
   const total = old ? value.total - old.total : 0;
   return old && total > 0 ? Math.round(Math.max(0, Math.min(100, 100 * (1 - (value.idle - old.idle) / total)))) : undefined;
+}
+
+let linuxPageSize: Promise<number> | undefined;
+const pageSizeOnLinux = () => (linuxPageSize ??= execFileAsync("getconf", ["PAGESIZE"], { timeout: 3000 }).then((r) => Number(r.stdout) || 4096, () => 4096));
+
+/** Free space on the disk that holds this machine's home, where its checkouts and worktrees are; undefined when it cannot be read. */
+async function readDiskFree(): Promise<number | undefined> {
+  const s = await resourceProbe("statfs", () => fs.statfs(os.homedir()), 3000).catch(() => undefined);
+  return s ? s.bavail * s.bsize : undefined;
+}
+
+/** Swap traffic since boot, or undefined when the counters cannot be read. */
+async function readSwapTraffic(): Promise<number | undefined> {
+  if (process.platform === "linux") {
+    const text = await resourceProbe("vmstat", () => fs.readFile("/proc/vmstat", "utf8"), 3000);
+    return text ? parseLinuxSwapTraffic(text, await pageSizeOnLinux()) : undefined;
+  }
+  if (process.platform === "darwin") {
+    const out = await resourceProbe("vm_stat_swap", () => execFileAsync("vm_stat", [], { timeout: 3000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 }), 3000);
+    return out ? parseMacSwapTraffic(out.stdout) : undefined;
+  }
+  return undefined;
 }
 
 async function readMemory(total: number) {
@@ -312,12 +367,17 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
   const ioAt = Date.now();
   const rates = previousIo ? ioRates(previousIo.counters, counters, ioAt - previousIo.at) : {};
   previousIo = { at: ioAt, counters };
+  const [diskFree, swapBytes] = await Promise.all([readDiskFree(), readSwapTraffic()]);
+  const swapNow = swapBytes === undefined ? undefined : { at: Date.now(), bytes: swapBytes };
+  const swapPerSecond = swapNow && swapRate(previousSwap, swapNow);
+  previousSwap = swapNow;
   return {
     version: 1, deviceId, platform: process.platform,
     sample: {
       ...memory,
       load1: os.loadavg()[0], logicalCpus: os.cpus().length, ...(snapshot ? { processCount: snapshot.size } : {}),
       ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates,
+      ...(diskFree === undefined ? {} : { diskFreeBytes: diskFree }), ...(swapPerSecond === undefined ? {} : { swapBytesPerSecond: swapPerSecond }),
     },
     ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), simulatorHolders())))),
     collectionDurationMs: Math.round(performance.now() - startedMono),

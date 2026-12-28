@@ -33,6 +33,12 @@ export interface ResourcePoint {
   memoryAvailableIsEstimate: boolean;
   compressedBytes?: number;
   swapUsedBytes?: number;
+  /** Memory the machine can hand out without compressing or swapping anything, where memoryAvailable is only an estimate (macOS). */
+  memoryUsableBytes?: number;
+  /** Swap traffic since the last sample, in plus out. Absent when there is no rate: the first sample, or counters that went back at a reboot. */
+  swapBytesPerSecond?: number;
+  /** Free space on the disk the machine works on. */
+  diskFreeBytes?: number;
   pressure: ResourcePressure;
   load1: number;
   logicalCpus: number;
