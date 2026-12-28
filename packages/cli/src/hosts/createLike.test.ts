@@ -39,6 +39,8 @@ test("a copy joins the pool of the host it copies, and AWS alone names it when t
   const none = () => ({});
   expect(await nextHostName("linux", at, { deviceId: "a", name: "cast-cloud-x" }, { devices, aws: none })).toBe("union-line-7");
   expect(await nextHostName("linux", at, { deviceId: "c", name: "build-box" }, { devices, aws: none })).toBe("codecast-worker-1");
+  expect(await nextHostName("mac", at, { deviceId: "a", name: "union-line-3", platform: "linux" }, { devices, aws: none })).toBe("codecast-mac-1");
+  expect(await nextHostName("linux", at, { deviceId: "a", name: "union-line-3", platform: "linux" }, { devices, aws: none })).toBe("union-line-7");
   const down = async () => { throw new Error("unreachable"); };
   expect(await nextHostName("linux", at, { deviceId: "a", name: "union-line-3" }, { devices: down, aws: () => ({ Reservations: [{ Instances: [{ Tags: [{ Key: "Name", Value: "union-line-3" }] }] }] }) })).toBe("union-line-4");
 });
