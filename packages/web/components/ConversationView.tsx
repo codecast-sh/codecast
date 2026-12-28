@@ -15,7 +15,7 @@ import { knownPullRequestIds, madeInTranscript, transcriptGitOutcomes } from "..
 import { useConversationCommits, useConversationPullRequests, useSyncConversationCommits, useSyncConversationPullRequestLinks, useSyncConversationPullRequests } from "../hooks/useSyncTimeline";
 import { BranchCodeLink } from "./repo/RepositoryLinks";
 import { captureException } from "@sentry/react";
-import { RefreshCw as PaletteRestart, OctagonX as PaletteStop, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, GitBranch as PaletteBranch, Rows3 as PaletteRows } from "lucide-react";
+import { RefreshCw as PaletteRestart, OctagonX as PaletteStop, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, PinOff, GitBranch as PaletteBranch, Rows3 as PaletteRows } from "lucide-react";
 import { usePaletteSessionCommands } from "../lib/paletteSessionCommands";
 import Link from "next/link";
 import { dragCarriesPane } from "../lib/stage";
@@ -179,10 +179,13 @@ import { askSideQuestion } from "../lib/askSideQuestion";
 import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
 import { HeaderPinMenuItem } from "./anchor/AnchorPanel";
-import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
+import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Users, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
 import { openInEditor } from "../lib/filesPane";
+import { sessionVerbAccess } from "../lib/sessionVerbAccess";
+import { isSessionPinned } from "../lib/sessionPins";
+import { isHeaderPinned, toggleHeaderPin } from "../lib/headerPins";
 import { openForwardToChat } from "../lib/forwardToChat";
-import { useCallsAvailable, useTeamFeature } from "../lib/teamFeatures";
+import { useCallsAvailable, useTeamFeature, useWorkspaceFeature } from "../lib/teamFeatures";
 import { CursorPopover, useContextMenu } from "./ui/context-menu";
 import { IdentityFace, SessionMark } from "./identity";
 import { CharacterPicker } from "./identity/CharacterPicker";
@@ -684,6 +687,12 @@ const ConversationViewInner = (
 
   const { user: currentUser } = useCurrentUser();
   const effectiveIsOwner = isOwner;
+  const headerPinsOn = useWorkspaceFeature("org");
+  const headerPinned = useInboxStore((s) => !!conversation?._id && isHeaderPinned(s, "session", String(conversation._id)));
+  const huddleWithSession = () => { const roomKey = sessionRoomKey(String(conversation!._id)); void import("../lib/calls/huddleStart").then((m) => m.requestHuddleStart({ roomKey, hint: "Talk to this session — what you say reaches the agent as you speak" })); };
+  // Its name, a pin and a label are any teammate's to set, not only its owner's.
+  const canAnnotate = !guest && !!conversation && (isOwner || sessionVerbAccess(null, conversation as any, currentUser?._id ? String(currentUser._id) : null).annotate);
+  const sessionPinned = useInboxStore((s) => !!conversation?._id && isSessionPinned(s, String(conversation._id)));
   // The session's own questions (AskUserQuestion, plan approval) are answered
   // by the runner's daemon: their controls are live only for the people the
   // server lets command it (commandsSession), never for a team viewer.
@@ -3765,12 +3774,30 @@ const ConversationViewInner = (
   // A share guest has no machine for a resume command to run on, and the hosted assistant has no process at all.
   const hasLocalAgent = !guest && !!conversation?.session_id && !cloudAgentActions.cloud && !isHostedAgentType(conversation?.agent_type);
   const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canForceStop, requestForceStop, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, title: truncatedTitle || "This session", owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
+  const knownPrIdsRaw = useMemo(
+    () => knownPullRequestIds(codeRepository, messages as any, [...pullRequests, ...linkedPullRequests], transcriptOutcomes.prRefs),
+    [codeRepository, messages, pullRequests, linkedPullRequests, transcriptOutcomes],
+  );
+  // Same members, same set: a streamed message that named no new pull request
+  // keeps the context value, so every markdown block below does not re-render.
+  const knownPrIdsRef = useRef(knownPrIdsRaw);
+  if (knownPrIdsRef.current !== knownPrIdsRaw && (knownPrIdsRef.current.size !== knownPrIdsRaw.size || [...knownPrIdsRaw].some((id) => !knownPrIdsRef.current.has(id)))) {
+    knownPrIdsRef.current = knownPrIdsRaw;
+  }
+  const { globalToolResultMap, globalImageMap, globalFileMap, filePathBase, filePathCtx } = useToolResultMaps({ conversation, codeRepository, pullRequestIds: knownPrIdsRef.current, foreign: !effectiveIsOwner || guest });
   usePaletteSessionCommands(conversation?._id, [
     { key: "view_stop", label: "Stop turn", icon: PaletteStop, available: headerTurnRunning, run: stopTurnFromHeader },
     { key: "view_force_stop", label: "Force stop…", icon: PaletteStop, available: canForceStop, run: requestForceStop },
     ...cloudAgentActions.palette,
     { key: "view_restart", label: "Restart session", icon: PaletteRestart, available: !!isOwner && hasLocalAgent, run: handleRestartSession },
     { key: "view_profile_pin", label: conversation?.profile_pinned_at ? "Unpin from public profile" : "Pin to public profile", icon: PalettePin, available: !!isOwner, run: togglePublicProfilePin },
+    { key: "view_header_pin", label: headerPinned ? "Unpin from header" : "Pin to header", icon: headerPinned ? PinOff : PalettePin, available: headerPinsOn && !guest, run: () => toggleHeaderPin("session", String(conversation!._id)) },
+    { key: "view_huddle", label: "Huddle with this session", icon: Headphones, available: !guest && callsAvailable, run: huddleWithSession },
+    { key: "view_owners", label: "Owners…", icon: Users, available: !guest && ownersModel, run: () => setOwnersSheetOpen(true) },
+    { key: "view_editor", label: "Open project in editor", icon: FolderTree, available: !guest && !!filePathBase, run: () => openInEditor({ path: filePathBase!, ctx: filePathCtx }) },
+    { key: "view_handed_from", label: "Open the session this was handed off from", icon: ArrowRightLeft, available: !guest && !!handedOffFrom, run: () => navigateToSession(handedOffFrom!.conversation_id) },
+    { key: "view_handed_to", label: "Open the session this continued in", icon: ArrowRightLeft, available: !guest && !!handedOffTo, run: () => navigateToSession(handedOffTo!.conversation_id) },
+    { key: "view_forked_from", label: "Open the session this was forked from", icon: PaletteBranch, available: !guest && !!conversation?.forked_from_details, run: () => navigateToSession(conversation!.forked_from_details!.conversation_id) },
     { key: "view_copy_all", label: "Copy all messages", icon: PaletteCopy, run: handleCopyAll },
     { key: "view_resume_claude", label: "Copy Claude resume command", icon: PaletteCopy, available: hasLocalAgent, run: () => { void handleCopyResumeCommand("claude"); } },
     { key: "view_resume_codex", label: "Copy Codex resume command", icon: PaletteCopy, available: hasLocalAgent, run: () => { void handleCopyResumeCommand("codex"); } },
@@ -3786,17 +3813,6 @@ const ConversationViewInner = (
     { key: "view_branches", label: "Branch map", icon: PaletteBranch, shortcutAction: "conv.toggleTree", available: !!isOwner, run: toggleMap },
     { key: "view_density", label: "Cycle message density", icon: PaletteRows, shortcutAction: "conv.cycleDensity", run: () => setDensity(DENSITY_OPTIONS[(DENSITY_OPTIONS.findIndex(o => o.value === density) + 1) % DENSITY_OPTIONS.length].value) },
   ]);
-  const knownPrIdsRaw = useMemo(
-    () => knownPullRequestIds(codeRepository, messages as any, [...pullRequests, ...linkedPullRequests], transcriptOutcomes.prRefs),
-    [codeRepository, messages, pullRequests, linkedPullRequests, transcriptOutcomes],
-  );
-  // Same members, same set: a streamed message that named no new pull request
-  // keeps the context value, so every markdown block below does not re-render.
-  const knownPrIdsRef = useRef(knownPrIdsRaw);
-  if (knownPrIdsRef.current !== knownPrIdsRaw && (knownPrIdsRef.current.size !== knownPrIdsRaw.size || [...knownPrIdsRaw].some((id) => !knownPrIdsRef.current.has(id)))) {
-    knownPrIdsRef.current = knownPrIdsRaw;
-  }
-  const { globalToolResultMap, globalImageMap, globalFileMap, filePathBase, filePathCtx } = useToolResultMaps({ conversation, codeRepository, pullRequestIds: knownPrIdsRef.current, foreign: !effectiveIsOwner || guest });
   // What this transcript is nested in, plus itself: the bound a reveal band
   // in it checks before showing a conversation (lib/revealHost).
   const revealAncestry = useRevealAncestryWith(conversation?._id ?? "");
@@ -4619,7 +4635,7 @@ const ConversationViewInner = (
                   ? <SessionIdentityLine row={identityRow} title={truncatedTitle} className="max-w-full align-bottom" />
                   : truncatedTitle}
                 tooltip={conversation?.messages?.[0]?.content ? cleanContent(conversation.messages[0].content)?.slice(0, 200) ?? undefined : undefined}
-                onDoubleClick={() => { if (isOwner) useInboxStore.setState({ renamingSessionId: conversation!._id }); }}
+                onRename={canAnnotate ? () => useInboxStore.setState({ renamingSessionId: conversation!._id }) : undefined}
               />
             )}
         titlePills={conversation && !guest && <>
@@ -4996,12 +5012,19 @@ const ConversationViewInner = (
                     )}
                     {/* The header shows a huddle only while one is live; starting one lives here. */}
                     {!guest && callsAvailable && conversation?._id && (
-                      <DropdownMenuItem onSelect={() => { const roomKey = sessionRoomKey(String(conversation._id)); void import("../lib/calls/huddleStart").then((m) => m.requestHuddleStart({ roomKey, hint: "Talk to this session — what you say reaches the agent as you speak" })); }}>
+                      <DropdownMenuItem onSelect={huddleWithSession}>
                         <Headphones className="w-3 h-3 mr-1.5" />
                         Huddle with this session
                       </DropdownMenuItem>
                     )}
-                    {isOwner && (
+                    {canAnnotate && (
+                      <DropdownMenuItem onSelect={() => toggleSessionsLikeFirst([String(conversation._id)], "pin")}>
+                        {sessionPinned ? <PinOff className="w-3 h-3 mr-1.5" /> : <PalettePin className="w-3 h-3 mr-1.5" />}
+                        {sessionPinned ? "Unpin session" : "Pin session"}
+                        <MenuKeyCaps action="session.pin" />
+                      </DropdownMenuItem>
+                    )}
+                    {canAnnotate && (
                       <DropdownMenuItem onSelect={() => setTimeout(() => useInboxStore.getState().openSessionRename(conversation))}>
                         <svg className="w-3 h-3 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
