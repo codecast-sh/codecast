@@ -56,9 +56,35 @@ describe("blockedWaitOf / runAskOf", () => {
     expect(blockedWaitOf(run({ status: "failed" }))).toBeNull();
     expect(blockedWaitOf(run({ waiting_on_session: { node_id: "brief", conversation_id: "conv1", since: 1 } }))).toBeNull();
   });
+  test("run cards share one decision-table scan and follow replacement rows", () => {
+    let reads = 0;
+    const d1 = row({ _id: "d1", created_at: 1_950_000 });
+    const d2 = row({ _id: "d2", conversation_id: "conv2", created_at: 1_950_000 });
+    const rows = { get d1() { reads++; return d1; }, get d2() { reads++; return d2; } };
+    for (let i = 0; i < 20; i++) expect(runAskOf(run(), rows, ME)?.id).toBe("d1");
+    expect(reads).toBe(2);
+    expect(runAskOf(run(), { d1: { ...d1, status: "answered", resolved_at: 2_100_000 } }, ME)?.open).toBe(false);
+    expect(runAskOf(run(), { d1: { ...d1, conversation_id: "conv2" } }, ME)).toBeNull();
+  });
   test("reads the store's rows for that wait", () => {
     const rows = { d1: row({ _id: "d1", created_at: 1_950_000 }), d0: row({ _id: "d0", created_at: 500 }) };
     expect(runAskOf(run(), rows, ME)).toMatchObject({ id: "d1", open: true, mine: true });
     expect(runAskOf(run({ status: "completed" }), rows, ME)).toBeNull();
   });
+});
+
+test("repeated blocked-wait reads reuse unchanged node history", () => {
+  let reads = 0;
+  const nodes = Array.from({ length: 200 }, (_, i) => ({
+    get node_id() { reads++; return i === 199 ? "review" : "build"; },
+    started_at: i,
+  }));
+  const run = { status: "running", waiting_on_session: { node_id: "review", conversation_id: "conv1", since: 250, blocked: true }, node_statuses: nodes };
+  expect(blockedWaitOf(run)?.after).toBe(199);
+  reads = 0;
+  for (let i = 0; i < 20; i++) expect(blockedWaitOf(run)?.after).toBe(199);
+  expect(reads).toBe(0);
+  expect(blockedWaitOf({ ...run, node_statuses: [...nodes, { node_id: "review", started_at: 300 }] })?.after).toBe(300);
+  expect(blockedWaitOf({ ...run, status: "completed" })).toBeNull();
+  expect(blockedWaitOf({ ...run, waiting_on_session: { ...run.waiting_on_session, node_id: "build" } })?.after).toBe(198);
 });
