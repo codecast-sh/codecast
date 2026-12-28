@@ -105,7 +105,7 @@
       {
         "line": 9,
         "role": "assistant",
-        "content": "What I found:\n- An unanswered payment is tried again after five minutes, as asked.\n- pay/retry.ts:14 calls the bank without the payment's key. The first charge uses it, pay/charge.ts:40. When the bank took the first charge and only its answer was lost, the retry charges the customer again; I saw two charges in the bank simulator.\n- It needs a lost answer after a charge that went through. The logs show 3 of those in the last 90,000 payments.\n- 22 tests pass; none covers a lost answer.",
+        "content": "What I found:\n- An unanswered payment is tried again after five minutes, as asked.\n- pay/retry.ts:14 calls the bank without the payment's key. The first charge uses it, pay/charge.ts:40. When the bank took the first charge and only its answer was lost, the retry charges the customer again; I saw two charges in the bank simulator.\n- It needs a lost answer after a charge that went through. The logs show 3 of those in the last 90,000 payments.\n- 22 tests pass; none covers a lost answer.\n- `cast route --dry` suggests @billing for the pay folder.",
         "timestamp": 1798400092000
       }
     ],

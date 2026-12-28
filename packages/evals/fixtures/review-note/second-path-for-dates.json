@@ -105,7 +105,7 @@
       {
         "line": 9,
         "role": "assistant",
-        "content": "What I found:\n- For a meeting in December the time is right in Berlin and New York.\n- meetings/time.ts:3-9 has its own table of fixed offsets. lib/dates.ts:22 already has `formatInZone`, which the calendar page uses. The new table ignores summer time: a July meeting in New York shows 11:00 where the calendar shows 12:00. Any zone missing from the table shows UTC.\n- The 11 tests pass; all use dates in December.",
+        "content": "What I found:\n- For a meeting in December the time is right in Berlin and New York.\n- meetings/time.ts:3-9 has its own table of fixed offsets. lib/dates.ts:22 already has `formatInZone`, which the calendar page uses. The new table ignores summer time: a July meeting in New York shows 11:00 where the calendar shows 12:00. Any zone missing from the table shows UTC.\n- The 11 tests pass; all use dates in December.\n- `cast route --dry` suggests @calendar for the meetings folder.",
         "timestamp": 1798400092000
       }
     ],

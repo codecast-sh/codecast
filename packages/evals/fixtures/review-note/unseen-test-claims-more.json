@@ -105,7 +105,7 @@
       {
         "line": 9,
         "role": "assistant",
-        "content": "What I found:\n- The criterion is met for the web form, which is all this task covers; email and the API come later.\n- upload/limit.test.ts:5 says the test covers the web form, email and the API. It checks only the size function, and email and the API never call it.\n- 6 tests pass.",
+        "content": "What I found:\n- The criterion is met for the web form, which is all this task covers; email and the API come later.\n- upload/limit.test.ts:5 says the test covers the web form, email and the API. It checks only the size function, and email and the API never call it.\n- 6 tests pass.\n- `cast route --dry` suggests @files for the upload folder.",
         "timestamp": 1798400092000
       }
     ],

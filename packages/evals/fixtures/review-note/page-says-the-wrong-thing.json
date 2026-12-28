@@ -105,7 +105,7 @@
       {
         "line": 9,
         "role": "assistant",
-        "content": "What I found:\n- The page explains the steps, and they match the app.\n- help/export.md:4 says the link works for 30 days. server/export.ts:9 ends it after 7 days.\n- It is one number in one sentence. The 4 help tests pass; they check only that links resolve.",
+        "content": "What I found:\n- The page explains the steps, and they match the app.\n- help/export.md:4 says the link works for 30 days. server/export.ts:9 ends it after 7 days.\n- It is one number in one sentence. The 4 help tests pass; they check only that links resolve.\n- `cast route --dry` suggests @docs for the help pages.",
         "timestamp": 1798400092000
       }
     ],
