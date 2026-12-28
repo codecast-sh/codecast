@@ -60,7 +60,7 @@ export async function askMachine(
     return { kind: "none" };
   }
   const deadline = Date.now() + waitMs;
-  while (wanted() && Date.now() < deadline) {
+  while (Date.now() < deadline) {
     await sleep(POLL_MS);
     if (!wanted()) break;
     let row: Awaited<ReturnType<typeof convex.query<typeof api.users.getCommandResult>>> | null = null;

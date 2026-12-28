@@ -31,7 +31,7 @@ const listingOf = (home: string, path: string, names: string[]) => ({ home, path
 let asked: { name: string; args: any }[] = [];
 /** What each machine's daemon answers, by the path asked: B through the backend, A through the loopback. */
 const disk: Record<Dev, Record<string, any>> = {
-  "dev-a": { "/home/a/src": listingOf("/home/a", "/home/a/src", ["only-on-a"]) },
+  "dev-a": { "/home/a/src": listingOf("/home/a", "/home/a/src", ["only-on-a"]), "/home/a/other": listingOf("/home/a", "/home/a/other", ["second-on-a"]) },
   "dev-b": { "/home/b": listingOf("/home/b", "/home/b", ["src", "other"]), "/home/b/src": listingOf("/home/b", "/home/b/src", ["only-on-b"]), "/home/b/other": listingOf("/home/b", "/home/b/other", ["second"]) },
 };
 let remoteMode: "answer" | "silent" | "old" | "offline" = "answer";
@@ -61,6 +61,10 @@ const mutations = () => asked.filter((a) => a.name === "users:requestBrowseFolde
 
 const realFetch = globalThis.fetch;
 let loopbackHits: string[] = [];
+/** The loopback machine's home as the picker is told it, which another machine's "~" must never use. */
+let probeHome: string | undefined;
+/** Milliseconds the loopback holds back its answer for a path. */
+let loopbackDelay: Record<string, number> = {};
 beforeEach(() => {
   endpoint = null;
   discoveries = 0;
@@ -68,6 +72,8 @@ beforeEach(() => {
   commands.clear();
   seq = 0;
   loopbackHits = [];
+  probeHome = undefined;
+  loopbackDelay = {};
   remoteMode = "answer";
   answerDelayPolls = 0;
   resetRemoteFolders();
@@ -76,6 +82,7 @@ beforeEach(() => {
     const u = new URL(url);
     loopbackHits.push(u.pathname + u.search);
     const path = u.searchParams.get("path") ?? "";
+    if (loopbackDelay[path]) await new Promise((r) => setTimeout(r, loopbackDelay[path]));
     if (u.pathname === "/fs/find") return new Response(JSON.stringify({ home: "/home/a", dirs: [{ name: "found-on-a", path: "/home/a/found-on-a", repo: false }] }));
     return new Response(JSON.stringify(disk["dev-a"][path] ?? { home: "/home/a", path, exists: false, dirs: [] }));
   }) as any;
@@ -90,7 +97,7 @@ async function mount(initial: { query: string; device: string | null; search?: s
   const root = createRoot(container);
   let props = { ...initial, search: initial.search ?? null };
   function Probe() {
-    const list = useDirListing(convex, props.query, undefined, undefined, { enabled: true, deviceId: props.device });
+    const list = useDirListing(convex, props.query, probeHome, undefined, { enabled: true, deviceId: props.device });
     const found = useDirSearch(convex, props.search, { enabled: props.search !== null, deviceId: props.device });
     return createElement("div", { "data-state": JSON.stringify({ names: list.listing?.dirs.map((d) => d.name) ?? null, home: list.home, unreachable: !!list.unreachable, asking: !!list.asking, found: found ? { q: found.query, names: found.dirs.map((d) => d.name), unavailable: !!found.unavailable, unreachable: !!found.unreachable } : null }) });
   }
@@ -244,5 +251,41 @@ test("a picker with no routed machine never asks the backend", async () => {
   await settle(1_300);
   expect(mutations()).toEqual([]);
   expect(state(m)).toMatchObject({ unreachable: true });
+  await act(async () => m.root.unmount());
+});
+
+test("another machine's ~ is its own, never the home the loopback machine has", async () => {
+  endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
+  probeHome = "/home/a";
+  const m = await mount({ query: "~/", device: "dev-b" });
+  await settle(1_000);
+  expect(mutations()[0].args).toMatchObject({ device_id: "dev-b", path: "~" });
+  await act(async () => m.root.unmount());
+});
+
+test("once a machine has said its home, ~ is spelled out with it and the answer is kept under both spellings", async () => {
+  endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
+  const m = await mount({ query: "~/", device: "dev-b" });
+  await until(() => state(m).names);
+  await settle(700);
+  expect(mutations()).toHaveLength(1);
+  await m.set({ query: "~/src/" });
+  await until(() => mutations().length > 1);
+  expect(mutations()[1].args).toMatchObject({ path: "/home/b/src" });
+  await until(() => state(m).names?.[0] === "only-on-b");
+  expect(state(m)).toMatchObject({ names: ["only-on-b"] });
+  await act(async () => m.root.unmount());
+});
+
+test("a slow answer for text that was replaced never draws over the newer listing", async () => {
+  endpoint = { port: 4001, token: "t", deviceId: "dev-a", tmux: true };
+  loopbackDelay = { "/home/a/src": 600 };
+  const m = await mount({ query: "/home/a/src/", device: "dev-a" });
+  await until(() => loopbackHits.length > 0);
+  await m.set({ query: "/home/a/other/" });
+  await until(() => state(m).names?.[0] === "second-on-a");
+  expect(state(m)).toMatchObject({ names: ["second-on-a"] });
+  await settle(900);
+  expect(state(m)).toMatchObject({ names: ["second-on-a"] });
   await act(async () => m.root.unmount());
 });

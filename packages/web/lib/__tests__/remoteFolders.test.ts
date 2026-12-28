@@ -79,4 +79,9 @@ describe("askMachine", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(calls.filter((c) => c.name === "users:getCommandResult").length).toBe(polls);
   });
+  test("nothing is read once nobody wants the answer", async () => {
+    const { client, calls } = fake({ rows: [{ executed_at: 1, result: ANSWER }] });
+    expect(await askMachine(client, "dev-b", { op: "find", q: "a" }, () => false, 3_000)).toEqual({ kind: "none" });
+    expect(calls.filter((c) => c.name === "users:getCommandResult")).toHaveLength(0);
+  });
 });
