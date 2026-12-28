@@ -35,6 +35,7 @@ const NOT_A_STORE_WRITE: Record<string, [number, string]> = {
   "components/decisions/DecisionCard.tsx": [1, "the passkey check before an approval"],
   "components/projects/ProjectIconSheet.tsx": [1, "the photo library and the upload"],
   "components/session/NewSessionSheet.tsx": [1, "the create threw before it reached the store (watchSessionCreate has the rest)"],
+  "components/settings/PhonePage.tsx": [1, "copying the number or pairing text to the clipboard"],
   "components/settings/SettingsPages.tsx": [2, "deleting the account and the team's invite code are Convex calls of their own"],
   "lib/screenRecordingSend.ts": [3, "the photo library, and the recording's own mutations and upload"],
   "lib/serverSwitch.ts": [3, "reading the phone's own server list, and saving to it when switching and when removing"],

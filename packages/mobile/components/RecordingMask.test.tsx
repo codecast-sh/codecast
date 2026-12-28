@@ -59,3 +59,10 @@ test('a new reader of closed pictures on the phone has to come through here', ()
     .filter((file) => !file.includes('.test.') && /\buseClosedPictures?\(/.test(source(file)));
   expect(readers.sort()).toEqual(['app/picture/[token].tsx', 'components/CastCanvas.tsx', 'components/MarkdownMedia.tsx']);
 });
+
+test('the pairing number and one-time text stay out of session recordings', () => {
+  const page = source('components/settings/PhonePage.tsx');
+  const masked = page.match(/<RecordingMask>([\s\S]*?)<\/RecordingMask>/)?.[1];
+  expect(masked).toContain('label={formatHandle(line)}');
+  expect(masked).toContain('label={body}');
+});

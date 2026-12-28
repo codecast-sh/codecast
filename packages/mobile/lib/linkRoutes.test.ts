@@ -250,6 +250,18 @@ describe('redirectSystemPath (+native-intent)', () => {
       .toBe('/share/doc/1a221088-1fc3-48c8-a814-71119676adf0');
   });
 
+  test('text pairing links open the native settings panel on launch and while running', () => {
+    const { android } = require('../app.json').expo;
+    const links = android.intentFilters.find((filter: { autoVerify?: boolean }) => filter.autoVerify);
+    for (const host of ['codecast.sh', 'www.codecast.sh']) {
+      expect(links.data).toContainEqual({ scheme: 'https', host, path: '/settings/phone' });
+      for (const initial of [true, false]) {
+        expect(redirectSystemPath({ path: `https://${host}/settings/phone`, initial })).toBe('/settings/phone');
+      }
+    }
+    expect(redirectSystemPath({ path: 'codecast://settings/phone', initial: true })).toBe('/settings/phone');
+  });
+
   test('the app scheme speaks the same vocabulary', () => {
     expect(redirectSystemPath({ path: 'codecast://tasks/ct-4102', initial: false })).toBe('/task/ct-4102');
     expect(redirectSystemPath({ path: 'https://codecast.sh/priorities/pri-60', initial: false })).toBe('/priority/pri-60');
