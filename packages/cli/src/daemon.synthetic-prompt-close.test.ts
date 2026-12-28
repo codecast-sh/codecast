@@ -4,12 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as interactivePrompt from "./interactivePrompt.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
-import { keepSyntheticPrompts, LedgerMap } from "./syntheticPromptLedger.js";
-import {
-  closeSyntheticPrompt,
-  nextSyntheticPromptUuid,
-  syntheticPromptTestSeam,
-} from "./daemon.js";
+import { closedSyntheticPrompts, keepSyntheticPrompts, lastEmittedSyntheticPrompt, LedgerMap, nextSyntheticPromptUuid, retireGonePrompt } from "./syntheticPromptLedger.js";
+import { closeSyntheticPrompt } from "./daemon.js";
 
 // Regression coverage for the eternal open question (2026-08-21, "Product
 // aggregation super page"): a scraped TUI menu (a /model confirmation) has no
@@ -31,13 +27,13 @@ function stubSync(calls: Added[]) {
 }
 
 beforeEach(() => {
-  syntheticPromptTestSeam.lastEmittedSyntheticPrompt.clear();
-  syntheticPromptTestSeam.closedSyntheticPrompts.clear();
+  lastEmittedSyntheticPrompt.clear();
+  closedSyntheticPrompts.clear();
 });
 
 describe("closeSyntheticPrompt", () => {
   test("syncs a tool_result for the emitted card and clears the re-emit record", async () => {
-    syntheticPromptTestSeam.lastEmittedSyntheticPrompt.set(SID, UUID);
+    lastEmittedSyntheticPrompt.set(SID, UUID);
     const calls: Added[] = [];
     await closeSyntheticPrompt(SID, CONV, stubSync(calls), "Closed in the terminal");
 
@@ -46,8 +42,8 @@ describe("closeSyntheticPrompt", () => {
     expect(calls[0].conversationId).toBe(CONV);
     expect(msg.messageUuid).toBe(`${UUID}-closed`);
     expect(msg.toolResults).toEqual([{ toolUseId: UUID, content: "Closed in the terminal" }]);
-    expect(syntheticPromptTestSeam.lastEmittedSyntheticPrompt.has(SID)).toBe(false);
-    expect(syntheticPromptTestSeam.closedSyntheticPrompts.get(UUID)).toBe(1);
+    expect(lastEmittedSyntheticPrompt.has(SID)).toBe(false);
+    expect(closedSyntheticPrompts.get(UUID)).toBe(1);
   });
 
   test("is a no-op with nothing synthetic on record", async () => {
@@ -57,25 +53,25 @@ describe("closeSyntheticPrompt", () => {
   });
 
   test("never closes a limit banner (no tool_use to resolve)", async () => {
-    syntheticPromptTestSeam.lastEmittedSyntheticPrompt.set(SID, `limit-dialog-${SID}-abc-123`);
+    lastEmittedSyntheticPrompt.set(SID, `limit-dialog-${SID}-abc-123`);
     const calls: Added[] = [];
     await closeSyntheticPrompt(SID, CONV, stubSync(calls), "whatever");
     expect(calls.length).toBe(0);
     // The record survives so the limit banner's own re-emit suppression keeps working.
-    expect(syntheticPromptTestSeam.lastEmittedSyntheticPrompt.has(SID)).toBe(true);
+    expect(lastEmittedSyntheticPrompt.has(SID)).toBe(true);
   });
 
   test("closing a suffixed re-emit counts against the base uuid", async () => {
-    syntheticPromptTestSeam.closedSyntheticPrompts.set(UUID, 1);
-    syntheticPromptTestSeam.lastEmittedSyntheticPrompt.set(SID, `${UUID}-r1`);
+    closedSyntheticPrompts.set(UUID, 1);
+    lastEmittedSyntheticPrompt.set(SID, `${UUID}-r1`);
     const calls: Added[] = [];
     await closeSyntheticPrompt(SID, CONV, stubSync(calls), "Answered from the app: Yes");
     expect(calls[0].messages[0].toolResults[0].toolUseId).toBe(`${UUID}-r1`);
-    expect(syntheticPromptTestSeam.closedSyntheticPrompts.get(UUID)).toBe(2);
+    expect(closedSyntheticPrompts.get(UUID)).toBe(2);
   });
 
   test("a failed sync does not throw out of the caller", async () => {
-    syntheticPromptTestSeam.lastEmittedSyntheticPrompt.set(SID, UUID);
+    lastEmittedSyntheticPrompt.set(SID, UUID);
     const failing = { addMessages: async () => { throw new Error("offline"); } } as any;
     await closeSyntheticPrompt(SID, CONV, failing, "Closed in the terminal");
   });
@@ -87,21 +83,19 @@ describe("nextSyntheticPromptUuid", () => {
   });
 
   test("re-detecting a menu closed before mints a fresh id, so the new card is not born answered", () => {
-    syntheticPromptTestSeam.closedSyntheticPrompts.set(UUID, 1);
+    closedSyntheticPrompts.set(UUID, 1);
     expect(nextSyntheticPromptUuid(UUID)).toBe(`${UUID}-r1`);
-    syntheticPromptTestSeam.closedSyntheticPrompts.set(UUID, 2);
+    closedSyntheticPrompts.set(UUID, 2);
     expect(nextSyntheticPromptUuid(UUID)).toBe(`${UUID}-r2`);
   });
 });
 
 describe("a card its daemon did not live to close", () => {
-  const { lastEmittedSyntheticPrompt, closedSyntheticPrompts } = syntheticPromptTestSeam;
-
   // The heartbeat's own check, run whole over a scripted terminal: the daemon
   // has just started, so nothing is pending and only the kept record is left.
   const source = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
-    ["heartbeatHealthCheck", "checkForInteractivePrompt", "retireGonePrompt"].map((name) => functionBlock(source, name).text.replace(/^export /, "")).join("\n"),
+    ["heartbeatHealthCheck", "checkForInteractivePrompt"].map((name) => functionBlock(source, name).text.replace(/^export /, "")).join("\n"),
   );
   const TRUST = "Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No, exit\nEnter to confirm · Esc to cancel";
   const QUESTION = "Ship the change?\n❯ 1. Deploy\n  2. Deny\nEnter to select · Esc to cancel";
@@ -124,7 +118,7 @@ describe("a card its daemon did not live to close", () => {
         return { stdout: args[0] === "capture-pane" ? screen : "" };
       },
       syncServiceRef: stubSync(calls), readConversationCache: () => ({ [SID]: CONV }),
-      pendingInteractivePrompts: pending, lastEmittedSyntheticPrompt, syntheticPromptGoneAt: new Map(), closeSyntheticPrompt,
+      pendingInteractivePrompts: pending, lastEmittedSyntheticPrompt, retireGonePrompt, closeSyntheticPrompt,
       findSessionFile: () => null, primeOpenTaskScan: async () => {}, reconcileStatusFromPane: () => {},
       isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, isClaudeAutoDefaultOffer: () => false, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
       usageLimitMenuBanner: () => null, spendLimitDialogBanner: () => null, permissionRecordPending: new Map(),
