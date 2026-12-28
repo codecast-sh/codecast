@@ -10,6 +10,7 @@ import {
   fleetBearer,
   fleetLoginDead,
   maintainFleetStore,
+  moveFleetToFallback,
   setLaunchProfile,
   fleetStoreDir,
   invalidateAccountsCache,
@@ -38,6 +39,7 @@ import { removePoolProfile } from "./ccPool.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
 import { resumePinFor } from "../../convex/convex/ccAccountsShared";
+import { blockedLanes, loginMachine, type LaneDevice } from "../../web/lib/blockedLanes";
 
 // The fleet store (see "Fleet store" in ccAccounts.ts) against a sandboxed
 // $HOME with the file-backed store, so nothing touches the real keychain.
@@ -213,10 +215,10 @@ describe("fleet store (sandboxed $HOME)", () => {
 
   describe("a cloud host drawing on the pool", () => {
     const POOL = "sk-ant-oat01-" + "p".repeat(90);
-    const addCopy = (name: string, email: string, shareId: string) => {
+    const addCopy = (name: string, email: string, shareId: string, own?: boolean) => {
       writeAccountToken(name, POOL);
       const index = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-accounts.json"), "utf-8"));
-      index.profiles[name] = { email, saved_at: 1, pool_share_id: shareId };
+      index.profiles[name] = { email, saved_at: 1, pool_share_id: shareId, ...(own !== undefined ? { pool_own: own } : {}) };
       fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify(index));
       invalidateAccountsCache();
     };
@@ -267,6 +269,141 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
       expect(readFleetState()).toBeNull();
       expect(launchProfileName(now)).toBeUndefined();
+    });
+
+    it("a signed-out Mac starts on its owner's own pooled account, never on a colleague's", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain("from its owner's pool");
+      expect(launchProfileName(now)).toBe("pool-mine");
+      expect(getAccountsHeartbeatPayload()).toMatchObject({ fleet_store: true, launch_profile: "pool-mine" });
+    });
+
+    it("the stub /logout leaves, or a credential with no Claude login in it, is a signed-out Mac", async () => {
+      fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+      for (const left of [login("", 0), { mcpOAuth: { server: { accessToken: "x" } } }]) {
+        fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+        fs.rmSync(path.join(home, ".codecast", "cc-launch.json"), { force: true });
+        invalidateAccountsCache();
+        addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+        const blob: any = left;
+        if (blob.claudeAiOauth) blob.claudeAiOauth.refreshToken = "";
+        fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify(blob));
+        expect(await maintainFleetStore(now, { teamMachine: false })).toContain("from its owner's pool");
+      }
+    });
+
+    it("a signed-out Mac whose owner's account is refused never moves onto a colleague's", async () => {
+      const refuse = () => {
+        const file = path.join(home, ".codecast", "cc-accounts.json");
+        const index = JSON.parse(fs.readFileSync(file, "utf-8"));
+        index.profiles["pool-mine"].access_refused_at = now;
+        fs.writeFileSync(file, JSON.stringify(index));
+        invalidateAccountsCache();
+      };
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      await maintainFleetStore(now, { teamMachine: false });
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      refuse();
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBe("pool-mine");
+      addCopy("pool-mine-2", "c@x.com", "account_shares_c", true);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain("refuses subscription access");
+      expect(launchProfileName(now)).toBe("pool-mine-2");
+    });
+
+    /** A Mac logged out of "me", with its leftover activation stamp and its owner's pooled account spent for a day. */
+    const loggedOut = (me: { percent?: number; stamped?: boolean; fable?: number }) => {
+      const dir = path.join(home, ".codecast");
+      const weekly = (percent: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + 86_400_000 } });
+      fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "me@x.com", uuid: "u-me", saved_at: 1, login_expired_at: 1 } } }));
+      if (me.stamped !== false) fs.writeFileSync(path.join(dir, "cc-active.json"), JSON.stringify({ key: "u-me", since: 1 }));
+      fs.writeFileSync(path.join(dir, "cc-usage.json"), JSON.stringify({
+        accounts: { "b@x.com": weekly(100), ...(me.percent !== undefined ? { "u-me": { ...weekly(me.percent), ...(me.fable ? { weekly_scoped: { label: "Fable", percent: me.fable, resets_at: now + 86_400_000 } } : {}) } } : {}) },
+      }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+    };
+    /** What the blocked banner says of a session stopped there, from the daemon's own heartbeat. */
+    const bannerLane = (...models: string[]) => {
+      const device = { device_id: "mac", label: "Mac", is_remote: false, online: true, ...getAccountsHeartbeatPayload()! } as LaneDevice;
+      return blockedLanes({ sessions: (models.length ? models : [undefined]).map((model, i) => ({ _id: `s${i || ""}`, owner_device_id: "mac", pending_api_error_kind: "auth", model })), executorFor: () => device, loginMachineFor: loginMachine([device]), pool: [], now })[0];
+    };
+
+    it("a logged-out Mac whose own account has room keeps its sign-in after the daemon's tick", async () => {
+      for (const me of [{ percent: 10 }, {}, { percent: 10, stamped: false }]) {
+        fs.rmSync(path.join(home, ".codecast", "cc-active.json"), { force: true });
+        loggedOut(me);
+        for (const tick of [0, 1, 2]) {
+          if (tick) await maintainFleetStore(now, { teamMachine: false });
+          expect([bannerLane().state, bannerLane().resumesOn, bannerLane().signIn?.sessionIds]).toEqual(["wait", "b@x.com", ["s"]]);
+        }
+        expect(launchProfileName(now)).toBeUndefined();
+      }
+      // Claude's config still names another saved login, dead and spent: the daemon waits, so the banner must ask.
+      const index = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-accounts.json"), "utf-8"));
+      const usage = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "cc-usage.json"), "utf-8"));
+      const configFile = path.join(home, ".claude.json");
+      for (const [reserved, waits] of [[undefined, true], ["reviews", false]] as const) {
+        index.profiles.x = { email: "x@x.com", uuid: "u-x", saved_at: 1, login_expired_at: 1 };
+        index.profiles.me.reserved_for = reserved;
+        usage.accounts["u-x"] = usage.accounts["b@x.com"];
+        fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify(index));
+        fs.writeFileSync(path.join(home, ".codecast", "cc-usage.json"), JSON.stringify(usage));
+        fs.writeFileSync(configFile, JSON.stringify({ oauthAccount: { emailAddress: "x@x.com", accountUuid: "u-x" } }));
+        invalidateAccountsCache();
+        expect(getAccountsHeartbeatPayload()?.active_email).toBe("x@x.com");
+        await maintainFleetStore(now, { teamMachine: false });
+        expect([launchProfileName(now), bannerLane().signIn?.email]).toEqual(waits ? [undefined, "me@x.com"] : ["pool-mine", undefined]);
+      }
+      fs.rmSync(configFile);
+      fs.rmSync(path.join(home, ".codecast", "cc-launch.json"), { force: true });
+      // Once the pooled account has room again the Mac starts on it by itself.
+      fs.rmSync(path.join(home, ".codecast", "cc-usage.json"));
+      invalidateAccountsCache();
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBe("pool-mine");
+    });
+
+    it("one model's spent week on the login never leaves the Mac waiting with no sign-in, whatever its sessions run", async () => {
+      loggedOut({ percent: 10, fable: 100 });
+      await maintainFleetStore(now, { teamMachine: false });
+      expect(launchProfileName(now)).toBeUndefined();
+      const fable = "claude-fable-5-2", sonnet = "claude-sonnet-5-6";
+      for (const models of [[], [sonnet], [fable], [sonnet, sonnet, fable]]) {
+        expect([bannerLane(...models).state, bannerLane(...models).signIn?.email]).toEqual(["wait", "me@x.com"]);
+      }
+    });
+
+    it("a Mac logged out of a spent login starts on its owner's spent account, never on a colleague's with room", async () => {
+      loggedOut({ percent: 100 });
+      addCopy("pool-colleague", "a@x.com", "account_shares_a", false);
+      expect(await maintainFleetStore(now, { teamMachine: false })).toContain('"me" is signed out');
+      expect(launchProfileName(now)).toBe("pool-mine");
+      expect(bannerLane().signIn).toBeUndefined();
+    });
+
+    it("a dead login hands over to the pool's copy of the same account", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: { me: { email: "b@x.com", saved_at: 1, login_expired_at: 1 } } }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      setLaunchProfile("me", undefined, now);
+      expect((await moveFleetToFallback("me", now, { ownOnly: true }))?.profile).toBe("pool-mine");
+    });
+
+    it("a Mac signed into its own login stays on it whatever copies it holds", async () => {
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-mine", "b@x.com", "account_shares_b", true);
+      fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify(login("access-own", now + 6 * 3_600_000)));
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      expect(readFleetState()).toBeNull();
     });
 
     it("never keeps one of its own profiles as the launch account", () => {
