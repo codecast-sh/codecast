@@ -32,9 +32,11 @@ import * as fs from "node:fs";
 import { execFileAsync } from "./proc.js";
 import { isClaudeCommand, killProcessTree, snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 
-/** Three hours. A session's shadow daemon starts small and grows with time;
- *  the ones that starved the Macs were 20 to 35 hours old. */
-export const MAX_AGE_MS = 3 * 60 * 60_000;
+/** One hour. A session's shadow daemon starts small and grows with time, and
+ *  on a Mac with many sessions over a hundred stood idle under a limit of
+ *  three hours. Two sessions on one checkout each keep their own: stopping one
+ *  only makes its Claude start another and scan the checkout again. */
+export const MAX_AGE_MS = 60 * 60_000;
 
 /** The shadow directories live under a folder of exactly this name. */
 const SHADOW_SEGMENT = "/bash-edit-diff/";
