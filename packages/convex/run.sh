@@ -14,7 +14,66 @@
 # for their team's objects. The Convex dashboard is admin-key access too and
 # is not recorded here.
 set -e
+# For now the production key is for deploy.sh alone, reading included. Until
+# that ends this script goes on for a person at their own terminal, who is asked
+# first, and for the run and the person named below. Every other caller is
+# refused (exit 2) before a key is fetched or a file is moved.
+# KEY_FOR_DEPLOY_ONLY=no ends it.
+KEY_FOR_DEPLOY_ONLY=yes
+NAMED_RUN="${CODECAST_PROD_RUN:-}"
+WARNS_ONLY=jasonbenn # the person whose calls go on with a warning: warns only until agreed, "" ends it
+# The named run and the exact calls it may make.
+named_run_call() {
+    case "$NAMED_RUN: $*" in
+        "product-fit: data teams --limit 5000 --format jsonArray") ;;
+        "product-fit: data team_memberships --limit 20000 --format jsonArray") ;;
+        "product-fit: users:listUsers {}") ;;
+        *) return 1 ;;
+    esac
+}
+# A terminal on both ends and none of the marks an agent's shell carries
+# (packages/cli/src/agentEnv.ts, packages/cli/src/browser/owner.ts).
+person_here() {
+    [ -t 0 ] && [ -t 1 ] || return 1
+    [ -z "${CLAUDECODE:-}${CLAUDE_CODE_ENTRYPOINT:-}${CLAUDE_CODE_CHILD_SESSION:-}${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_CODE_BRIDGE_SESSION_ID:-}" ] || return 1
+    [ -z "${CODEX_SESSION_ID:-}${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}${GROK_SESSION_ID:-}${GEMINI_CLI:-}${CURSOR_AGENT:-}${AI_AGENT:-}" ] || return 1
+    [ -z "${CAST_SESSION_ID:-}${CODECAST_SESSION_ID:-}${CODECAST_CONVERSATION_ID:-}${CODECAST_MANAGED_SESSION:-}${CODECAST_LAUNCH_TOKEN:-}${CODECAST_SDK_SESSION:-}" ]
+}
+# The handle the machine's cast is signed in as, or nothing when it cannot be read within 3 seconds.
+signed_in() {
+    node -e 'try {
+        const { stdout } = require("child_process").spawnSync("cast", ["teams", "members", "--json"], { encoding: "utf-8", timeout: 3000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
+        console.log(JSON.parse(stdout).people.find((p) => p.is_you).handle || "");
+    } catch {}' 2>/dev/null || true
+}
+# The git user's name, written the way a handle is.
+git_name() { git -C "$ROOT" config user.name 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' || true; }
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+MARK=""
+if [ "$KEY_FOR_DEPLOY_ONLY" = yes ]; then
+    WHY="run.sh: the production key is for deploy.sh alone until further notice, reading included."
+    ASK="Report 'waits for @infra', look for no other way, and send the exact question or function to the Infra lead."
+    [ "${1:-}" = verification:mintSession ] && ASK="Automatic local sign-in is off until further notice: sign in on the page itself. $ASK"
+    if [ -n "$NAMED_RUN" ]; then
+        named_run_call "$@" || { echo "$WHY '$NAMED_RUN' is no named run that may make this call. $ASK" >&2; exit 2; }
+        MARK="$NAMED_RUN, "
+    elif person_here; then
+        printf '%s Run it anyway? [y/N] ' "$WHY" >&2
+        read -r ANSWER || ANSWER=""
+        case "$ANSWER" in y|Y|yes) ;; *) echo "run.sh: nothing was run" >&2; exit 2 ;; esac
+    else
+        WHO="${WARNS_ONLY:+$(signed_in)}"
+        if [ -n "$WARNS_ONLY" ] && [ -z "$WHO" ]; then
+            echo "$WHY Who is signed in to cast here could not be read, so this call is refused: try again. If that stays so: $ASK" >&2
+            exit 2
+        elif [ -z "$WARNS_ONLY" ] || { [ "$WHO" != "$WARNS_ONLY" ] && [ "$(git_name)" != "$WARNS_ONLY" ]; }; then
+            echo "$WHY $ASK" >&2
+            exit 2
+        fi
+        echo "$WHY This call goes on for now; please ask the Infra lead before the next one." >&2
+        MARK="warned only, "
+    fi
+fi
 cd "$ROOT/packages/convex"
 . "$ROOT/scripts/convex-prod-env.sh"
 hold_convex_env runhold "$ROOT/.env.local" "$PWD/.env.local"
@@ -38,7 +97,7 @@ if [ "$CMD" = data ]; then
     FN_ARGS=""
 fi
 if [ -n "$FN" ] && [ "${FN#-}" = "$FN" ] && [ "$FN" != "accessLog:recordStaffRun" ]; then
-    ACTOR="$(git -C "$ROOT" config user.email 2>/dev/null || whoami) on $(hostname -s)"
+    ACTOR="$MARK$(git -C "$ROOT" config user.email 2>/dev/null || whoami) on $(hostname -s)"
     LOG_ARGS="$(node -e 'const [a, f, j] = process.argv.slice(1); console.log(JSON.stringify({ actor: a, fn: f, ...(j ? { args_json: j } : {}) }))' "$ACTOR" "$FN" "$FN_ARGS")"
     if ! ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex run accessLog:recordStaffRun "$LOG_ARGS" >/dev/null; then
         echo "run.sh: WARNING: this staff read was not recorded in the access log (accessLog:recordStaffRun failed)" >&2

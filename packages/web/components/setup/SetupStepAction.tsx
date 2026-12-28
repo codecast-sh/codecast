@@ -44,7 +44,10 @@ const STEP_CTA: Record<SetupStep["key"], string> = {
   desktop: "Download",
 };
 
-export function SetupStepAction({ step, team, look = "row", onAct }: Props) {
+export function SetupStepAction({ step, team: activeTeam, look = "row", onAct }: Props) {
+  // The step names its team when that is not the one the person works in.
+  const stepTeam = useInboxStore((s) => (step.teamId ? (s.teams || []).find((t: any) => t && String(t._id) === step.teamId) : undefined));
+  const team = stepTeam ?? activeTeam;
   const label = STEP_CTA[step.key];
   const size = "xs" as const;
   const variant = look === "strip" ? ("cyan" as const) : ("outline" as const);

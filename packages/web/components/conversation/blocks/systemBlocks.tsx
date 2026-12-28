@@ -809,7 +809,6 @@ export function SessionMessageBlock({ from, name, body, timestamp, variant = "se
       title={isTeammate ? "From teammate" : isAgentReport ? "Report from" : "Message from"}
       accent={isTeammate ? agentBorderMap[color || "blue"] || agentBorderMap.blue : isAgentReport ? "border-sol-violet/40" : "border-sol-cyan/40"}
       timestamp={timestamp}
-      opens="message"
       searchText={body}
       defaultOpen={defaultOpen}
       head={<>

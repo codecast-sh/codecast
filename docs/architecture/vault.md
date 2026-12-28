@@ -161,11 +161,13 @@ inherit this.
   `CONNECTION_SECRETS_KEY`, HKDF info `codecast-secret-v1:<workspace>`. The
   workspace in the info binds a ciphertext to its workspace: a row copied or
   re-keyed into another workspace fails to decrypt rather than leaking.
-- Queries return metadata only. Values leave the backend through three
-  actions, each writing an event first: `reveal` (a signed-in person, for one
+- Queries return metadata only. Values leave the backend three
+  ways, each writing an event first: `reveal` (a signed-in person, for one
   secret; a passkey for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
-  session) and `redactionValues` (an api token, the daemon's redaction feed:
-  a `redaction_sync` the first time each value reaches each user, not a use).
+  session) and the daemon's redaction feed (an api token), which
+  `redactionPlan` plans as references, writing a `redaction_sync` the first
+  time each value reaches each user (not a use), and `redactionPart` opens a
+  part at a time, asking again for each batch whether the user still holds it.
 - Values never sync into the web store, IndexedDB, or a transcript. The web
   reveals into component state for the copy or the eye toggle and drops it.
 - The daemon pulls the values of the secrets its user can read (version
@@ -355,20 +357,11 @@ so a purged or restored neighbour never widens it, to its rotation, and its
 reached before. `recordRedactionSync` judges every
 row again before a value leaves.
 
-**Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
-records, once per session and person, everyone other than the session's runner
-(`conversation.user_id`) whose message entered it (`enqueuePendingMessage`). A
-session's outside input also counts the sessions it came from
-(`parent_conversation_id`, `forked_from`, `spawned_by_conversation_id`,
-`handed_off_from_conversation_id`, eight at most), their runners and what they
-recorded. A message from another session brings that session's people, copied
-into the receiving session at the send (`recordOutsideInput`), so a read walks
-only its own lineage. An agent read of a
-restricted secret from a session holding input from someone without use on it
-files the Ask first card, whose body names those people (never as who asked), and an
-approval covers only the people it named. Who approves any read card needs use
-on every secret it covers and is never a person it names. The boundary for a
-secret that must survive a hostile message is Ask first with a passkey.
+**Teammates' instructions.** Text from someone without use on a restricted
+secret never makes a session's read ask: whoever runs the session has use, and
+that is enough (Ashot, 2026-12-28; the card it used to file asked often and
+decided nothing). A secret that must not be read without a person's yes is
+marked Ask first; with a passkey on it, that holds against a hostile message.
 
 **Asking for access.** A read of a secret its caller cannot use says who
 manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
@@ -602,8 +595,8 @@ decision ids and the dormant line. The CLI prints both on stderr and exits 3
 command. The card's words are `shared/contracts/keyAccessCard.ts`. The title
 asks to allow the key and quotes the session's `--why`, or says it gave
 none. The body leads with the risk, since a collapsed card shows only its first
-lines, then Approve, Deny, the whole reason when the title could not hold it, who has text in the session without
-use of the key, and the names and `sec-N` ids. The reason is an agent's text,
+lines, then Approve, Deny, the whole reason when the title could not hold it,
+and the names and `sec-N` ids. The reason is an agent's text,
 maybe steered: `plainClaim` keeps it on one line inside quotes it cannot close,
 without markup, cut to a length, and `redactSecrets` runs over it first. What
 the key opens is its record's note, which people without use may not see, so it
@@ -845,16 +838,9 @@ use it.
 - Approving an Ask first decision from the phone or the desktop app takes the
   hand-off through `/confirm`, a browser round trip per approval.
 
-- Access is a tripwire against a teammate's message, not a boundary: an
-  agent that unsets its session variable or names another of its person's
-  sessions reads without the outside-input card; a session started without its
-  parent link, a lineage longer than eight sessions, and system relays that
-  carry a teammate's words under the owner's id (`tellRole`, decision
-  handoffs) or what an agent reads by itself (a task, a doc, a PR comment) are
-  not counted. A session give stands when someone without access writes into
-  the session after it (nobody there could approve a re-ask), and the Vault's
-  own ready and declined lines record no input. Ask first with a passkey is the
-  boundary.
+- Access does not guard against a teammate's message: an agent reads whatever
+  its person may use, whoever's words are in the session. Ask first with a
+  passkey is the boundary.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape
   redaction. A server-side known-value pass at ingest would close it.

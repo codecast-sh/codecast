@@ -11,6 +11,7 @@ import * as net from "node:net";
 import * as crypto from "node:crypto";
 import { spawnScoped, type MemoryReport } from "../memoryScope.js";
 import { execFileAsync } from "../proc.js";
+import { dropRecordFile, mayDelete } from "../workspace/recordHold.js";
 import { LAUNCHD_LABEL_ENV, startLaunchdJobAsync, stopLaunchdJob } from "../launchdJob.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic, type SdkHostPaths } from "./paths.js";
 import type { SdkLaunchSpec } from "./options.js";
@@ -293,8 +294,9 @@ export async function launchSdkHost(spec: SdkLaunchSpec, opts: LaunchHostOptions
   const dir = opts.dir ?? sdkHostDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const paths = sdkHostPaths(spec.sessionId, dir);
+  if (!mayDelete(paths.spec)) dropRecordFile(paths.spec, "claude-sdk"); // the write would replace the last launch's
   writeFileAtomic(paths.spec, JSON.stringify(spec));
-  fs.rmSync(paths.state, { force: true });
+  dropRecordFile(paths.state, "claude-sdk");
   const argv = hostArgv(opts.castArgv, paths.spec, opts.shellPrefix);
   // A label of its own per launch: the unload a dying host sends for its own job must never
   // reach the host that replaces it under the same session id.
@@ -362,11 +364,12 @@ export async function attachSdkHost(sessionId: string, dir?: string, waitMs = 60
   }
 }
 
-/** Remove what a dead host left behind (state, spec, plist, socket); `withLog` also its log, once the session is forgotten. */
+/** Remove what a dead host left behind (state, spec, plist, socket); `withLog` also its log, once the session is forgotten. A held machine keeps the state and spec aside and the log in place. */
 export function cleanupDeadHost(sessionId: string, dir?: string, withLog = false): void {
   const p = sdkHostPaths(sessionId, dir);
   // A host killed outright never unloaded its own job; its state names the job's label.
   const label = readHostState(sessionId, dir)?.launchdLabel;
   if (label) stopLaunchdJob(label);
-  for (const f of [p.state, p.spec, p.plist, p.socket, ...(withLog ? [p.log] : [])]) fs.rmSync(f, { force: true });
+  for (const f of [p.state, p.spec]) dropRecordFile(f, "claude-sdk");
+  for (const f of [p.plist, p.socket, ...(withLog && mayDelete(p.log) ? [p.log] : [])]) fs.rmSync(f, { force: true });
 }

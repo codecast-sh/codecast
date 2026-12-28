@@ -1,7 +1,8 @@
 import { c, fmt, UNVERIFIABLE_MARK } from "./colors.js";
 import { computeCumulativeFiles, type CumulativeChange } from "@codecast/shared/diff";
 import { structuredPayloadSummary, structuredPayloadKeysFromRaw, toolSummary } from "@codecast/shared/render";
-import { agentDisplayName, threadStateHeadline, parseThreadStateStatus, sessionLivenessVerdict } from "@codecast/shared/contracts";
+import { SETTLE_NEED_WORD, type SettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { agentDisplayName, threadStateAskRow, threadStateHeadline, threadStateRows, parseThreadStateStatus, sessionLivenessVerdict } from "@codecast/shared/contracts";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 import {
   parseToolInput,
@@ -909,6 +910,8 @@ interface MonitorSession {
   is_live: boolean;
   awaiting_input: boolean;
   idle_summary: string | null;
+  /** What it needs from the person, as the settle classifier read it. Absent from older servers. */
+  settle_ask?: SettleAsk | null;
   /** The agent's own pinned "where this stands" line (cast state), when set. */
   thread_state?: string | null;
   /** Declared tri-state of that line: "working" | "blocked" | "done". */
@@ -1100,8 +1103,14 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
     const under = s.activity?.words?.replace(/\s+/g, " ").trim();
     if (under) lines.push(`   ${s.activity?.flavor === "stalled" ? c.yellow : c.dim}↳ ${under.slice(0, 86)}${c.reset}`);
 
+    // Waiting on the person, the line is what it needs of them, as on the inbox card.
+    const waiting = s.work_state === "needs_input" && !s.with_owner;
+    const needs = waiting ? threadStateAskRow(threadStateRows(s.thread_state || ""))?.text || s.settle_ask?.text : null;
     const pinned = threadStateHeadline(s.thread_state || "");
-    if (pinned) {
+    if (needs) {
+      const word = s.settle_ask?.need ? `${SETTLE_NEED_WORD[s.settle_ask.need]}: ` : "";
+      lines.push(`   ${c.yellow}▪${c.reset} ${`${word}${needs}`.replace(/\s+/g, " ").slice(0, 160)}`);
+    } else if (pinned) {
       // Marker color = the agent's declared status: cyan working, yellow
       // blocked (ball in the human's court), green done, blue dormant.
       const status = parseThreadStateStatus(s.thread_state_status);

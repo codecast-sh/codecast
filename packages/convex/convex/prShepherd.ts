@@ -178,13 +178,15 @@ export async function refreshConversationPrStatus(
     title: chosen.title,
     state: chosen.shepherd_state ?? foldShepherdState(chosen),
     at: Date.now(),
+    team_id: chosen.team_id,
   };
   const current = conversation.pr_status;
   const same =
     current &&
     String(current.pr_id) === String(next.pr_id) &&
     current.state === next.state &&
-    current.title === next.title;
+    current.title === next.title &&
+    String(current.team_id) === String(next.team_id);
   if (same) return;
 
   await ctx.db.patch(conversationId, { pr_status: next });

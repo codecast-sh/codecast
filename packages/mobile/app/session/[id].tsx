@@ -76,8 +76,8 @@ import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
 import { useJumpLanding } from '@/hooks/useJumpLanding';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import { usePendingMessageStatus, usePendingPermissions } from '@codecast/web/hooks/useSyncPendingPermissions';
-import { pendingMessageHoldReason } from '@codecast/web/lib/pendingBanner';
-import { HeldSendRow } from '@/components/HeldSendRow';
+import { seedComposer } from '@codecast/web/lib/composerPrefill';
+import { PendingMessageStatusRow } from '@/components/session/PendingMessageStatusRow';
 import { TerminalOfferBar } from '@/components/terminal/TerminalOfferBar';
 import { terminalAvailable } from '@/components/terminal/PaneTerminal';
 import { useConversationCommits, useConversationPullRequests, useSyncConversationCommits, useSyncConversationPullRequests } from '@codecast/web/hooks/useSyncTimeline';
@@ -970,24 +970,22 @@ function SkillBlockCard({ name, description, path }: { name?: string; descriptio
 const SESSION_INTENT_LABEL: Record<string, string> = { inform: 'FYI', done: 'Done' };
 
 // A machine's message as a small row (web's QuietRow): who it is from and when,
-// a summary of what was sent, and a labelled control. A tap opens the whole
+// a summary of what was sent, and a disclosure chevron. A tap opens the whole
 // thing under it.
-function QuietRow({ icon, accent, head, gist, opens, timestamp, testID, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; opens: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
+function QuietRow({ icon, accent, head, gist, timestamp, testID, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
   const Theme = useTheme();
   const [open, setOpen] = useState(false);
+  const hasTimestamp = timestamp != null && timestamp > 0;
   return (
     <RNView testID={testID} style={styles.quietRow}>
       <Pressable onPress={() => setOpen(!open)} style={styles.quietRowPress} accessibilityRole="button" accessibilityState={{ expanded: open }}>
         <RNView style={styles.quietRowHead}>
           {icon && <Feather name={icon} size={12} color={Theme.textDim} />}
           <RNView style={{ flexShrink: 1, minWidth: 0 }}>{head}</RNView>
-          {timestamp != null && timestamp > 0 && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
+          {hasTimestamp && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
+          <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textDim} style={hasTimestamp ? undefined : { marginLeft: 'auto' }} />
         </RNView>
         {!!gist && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
-        <RNView style={styles.quietRowToggle}>
-          <RNText style={styles.quietRowToggleText}>{open ? 'Hide' : 'Show'} {opens}</RNText>
-          <Feather name={open ? 'chevron-up' : 'chevron-down'} size={12} color={Theme.textMuted} />
-        </RNView>
       </Pressable>
       {open && <RNView style={[styles.quietRowBody, { borderLeftColor: accent + '66' }]}>{children}</RNView>}
     </RNView>
@@ -1025,7 +1023,6 @@ function SessionMessageBlock({ from, name, body, timestamp, variant, intent, mes
       icon={isAgentReport ? 'cpu' : 'corner-down-right'}
       accent={isAgentReport ? Theme.violet : Theme.cyan}
       timestamp={timestamp}
-      opens="message"
       gist={gist}
       head={hasRealSender
         // Resolves the sender's title server-side and taps through to the session, as web's pill does.
@@ -1118,7 +1115,7 @@ function ScheduledTaskBlock({ content: rawContent, timestamp, messageId, convers
     : frame?.change?.line ?? frame?.focus;
   const written = useMessageGist(prompt, about || frame?.role ? undefined : messageId, conversationId);
   return (
-    <QuietRow icon={frame?.trigger ? undefined : 'zap'} accent={Theme.orange} timestamp={timestamp} opens="prompt" gist={about ?? written}
+    <QuietRow icon={frame?.trigger ? undefined : 'zap'} accent={Theme.orange} timestamp={timestamp} gist={about ?? written}
       head={<RNText style={styles.quietRowName} numberOfLines={1}>{frame?.trigger ? <EntityPill shortId={frame.trigger} fallback={title} /> : title}</RNText>}>
       {frame?.role && (
         <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]} numberOfLines={1}>
@@ -2492,6 +2489,16 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     }, 300);
     return () => clearTimeout(draftTimerRef.current);
   }, [message, conversationId, sendingRef]);
+
+  const prefillReq = useInboxStore((s) => s.composerPrefill);
+  useEffect(() => {
+    if (!prefillReq || prefillReq.convId !== String(conversationId)) return;
+    useInboxStore.getState().setComposerPrefill(null);
+    const next = seedComposer(draftRef.current, selectedImages.length > 0, prefillReq);
+    if (next === null) return;
+    setMessage(next);
+    inputRef.current?.focus();
+  }, [prefillReq, conversationId, selectedImages.length, setMessage, inputRef]);
 
   // Web heals a resent-copy draft once the message window has loaded; the
   // seed-time check often runs against an empty store on a cold visit.
@@ -3877,8 +3884,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const agentStatusNow = useManagedSessionFields(conversation?._id ? String(conversation._id) : null)?.agent_status;
   // Mid-turn, or parked on a permission card that answers itself: a waiting
   // send is expected there, not stuck.
-  // A send waiting on a turn in progress: it goes in at the agent's next step,
-  // as the web bubble says (pendingBannerState "in_turn").
   const agentMidTurn = !!agentStatusNow && MID_TURN_AGENT_STATUSES.has(agentStatusNow);
   const agentBusy = agentMidTurn;
   const openTerminal = useCallback(() => {
@@ -4464,17 +4469,14 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     // queued/stuck after a grace; a "Sending" chip made a landed send
     // look like it was still waiting. Queued (agent busy/offline) and
     // failed stay labeled because those are the states that need a verb.
-    const isQueued = !!item._isQueued;
-    const isFailed = item._isFailed;
-    const isPending = item._isOptimistic || isQueued;
-    const holdReason = isPending ? pendingMessageHoldReason(item._clientId ?? item._id, conversationPending) : undefined;
+    const isPending = !!item._isOptimistic || !!item._isQueued;
     const run = toolRuns.get(item._id);
     return (
       <RNView style={[
         isSearchDimmed ? { opacity: 0.25 } : undefined,
         (isCurrentSearchMatch || isHighlighted) && styles.searchHighlight,
         shareSelectionMode && { paddingLeft: 28 },
-        isFailed ? { opacity: 0.55 } : isPending ? { opacity: 0.8 } : undefined,
+        item._isFailed ? { opacity: 0.55 } : isPending ? { opacity: 0.8 } : undefined,
       ]}>
         {shareSelectionMode && (
           <Pressable
@@ -4521,29 +4523,16 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             />
           </RNView>
         ) : null}
-        {holdReason ? <HeldSendRow reason={holdReason} /> : null}
-        {isPending && !holdReason && !hosted && agentMidTurn ? (
-          <RNView style={styles.pendingStatusRow}>
-            <RNText style={styles.pendingStatusText}>Queued · goes in at the agent's next step</RNText>
-          </RNView>
-        ) : isQueued && !holdReason && (
-          <RNView style={styles.pendingStatusRow}>
-            <RNText style={styles.pendingStatusText}>{hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}</RNText>
-          </RNView>
-        )}
-        {isFailed && (
-          <RNView style={styles.pendingStatusRow}>
-            <FontAwesome name="exclamation-circle" size={11} color={Theme.red} />
-            <RNText style={[styles.pendingStatusText, { color: Theme.red }]}>
-              Failed to send
-            </RNText>
-            {item._clientId ? (
-              <Pressable onPress={() => retryFailedSend(item._clientId!, item.content ?? '')} hitSlop={8} accessibilityRole="button">
-                <RNText style={[styles.pendingStatusText, { color: hosted ? Theme.text : Theme.cyan, fontWeight: '600' }]}>Try again</RNText>
-              </Pressable>
-            ) : null}
-          </RNView>
-        )}
+        <PendingMessageStatusRow
+          conversationId={id}
+          item={item}
+          conversationPending={conversationPending}
+          hosted={hosted}
+          agentMidTurn={agentMidTurn}
+          linkDown={linkDown}
+          retryFailedSend={retryFailedSend}
+          showToast={showToast}
+        />
       </RNView>
     );
   };
@@ -6251,20 +6240,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontSize: 11,
     color: Theme.textMuted0,
   },
-  pendingStatusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    alignSelf: 'flex-end',
-    paddingHorizontal: 16,
-    paddingTop: 2,
-    paddingBottom: 4,
-  },
-  pendingStatusText: {
-    fontSize: 10,
-    color: Theme.textDim,
-    fontStyle: 'italic',
-  },
   selectionCheckbox: {
     position: 'absolute',
     left: 0,
@@ -6394,16 +6369,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontSize: 14,
     lineHeight: 19,
     color: Theme.text,
-  },
-  quietRowToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    marginTop: 1,
-  },
-  quietRowToggleText: {
-    fontSize: 12,
-    color: Theme.textMuted,
   },
   quietRowBody: {
     marginHorizontal: 10,

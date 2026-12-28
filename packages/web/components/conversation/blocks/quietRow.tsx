@@ -1,10 +1,10 @@
 // What a machine put into the conversation (a message from another session, a
 // trigger firing, a role's wake), as a small row: a glyph, who it is from, a
-// summary of what was sent, when, and a labelled control that opens the whole
+// summary of what was sent, when, and a disclosure chevron that opens the whole
 // thing in place. It is quieter than a turn, but the summary is there to be
 // read, so it takes the text's own ink and as many lines as it needs.
 import { useContext, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { parseSearchTerms } from "@codecast/shared/search";
 import { HighlightContext } from "../../HighlightContext";
 import { splitAtEntityRefs } from "@codecast/shared/entities";
@@ -19,7 +19,6 @@ export function QuietRow({
   family,
   accent = "border-sol-border",
   title,
-  opens,
   searchText,
   defaultOpen = false,
   attrs,
@@ -35,8 +34,6 @@ export function QuietRow({
   accent?: string;
   /** What the glyph means, for a hover and a screen reader. */
   title: string;
-  /** What a press opens, as the control names it: "message", "prompt". */
-  opens: string;
   /** The text the closed row hides. A search that matches it opens the row, so the match has a mark to land on. */
   searchText?: string;
   defaultOpen?: boolean;
@@ -51,6 +48,7 @@ export function QuietRow({
   const open = pressed && (!found || pressed.query === query) ? pressed.open : defaultOpen || found;
   const relativeTime = useRelativeTime();
   const toggle = () => setPressed({ open: !open, query });
+  const hasTimestamp = timestamp != null && timestamp > 0;
   return (
     <div className="mb-0.5" data-cc-row={family} data-quiet-row data-open={open || undefined} {...attrs}>
       <div
@@ -68,12 +66,15 @@ export function QuietRow({
       >
         <span data-cc-row-icon role="img" aria-label={title} title={title} className="shrink-0 pt-[3px] text-sol-text-dim [&_svg]:h-3.5 [&_svg]:w-3.5">{icon}</span>
         {head}
-        {timestamp != null && timestamp > 0 && (
+        {hasTimestamp && (
           <span data-cc-row-meta className="ml-auto shrink-0 text-meta leading-5 text-sol-text-dim" title={formatFullTimestamp(timestamp)}>{relativeTime(timestamp)}</span>
         )}
-        <span data-quiet-row-toggle className="inline-flex shrink-0 items-center gap-1 rounded border border-sol-border px-1.5 text-meta leading-[18px] text-sol-text-muted group-hover/quiet:text-sol-text">
-          {open ? "Hide" : "Show"} {opens}
-          <ChevronDown className={`h-3 w-3 transition-transform ${open ? "rotate-180" : ""}`} />
+        <span
+          data-quiet-row-toggle
+          aria-hidden="true"
+          className={`${hasTimestamp ? "" : "ml-auto "}inline-flex h-5 shrink-0 items-center text-sol-text-dim/75 transition-colors group-hover/quiet:text-sol-text-muted`}
+        >
+          <ChevronRight className={`h-4 w-4 transition-transform ${open ? "rotate-90" : ""}`} />
         </span>
       </div>
       {open && (

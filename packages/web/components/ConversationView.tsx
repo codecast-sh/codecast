@@ -76,6 +76,7 @@ import { deriveHostedRunningPhrase, deriveRunningPhrase, shouldShowIdleGap, work
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { quoteSelectionIntoReply } from "../lib/quoteSelection";
 import { enterReviewNearCenter } from "../lib/reviewNav";
+import { OverviewEdge } from "./overview/OverviewEdge";
 import { SelectionQuoteToolbar } from "./SelectionQuoteToolbar";
 import { ReviewComposerContext } from "./reviewContext";
 import { ReviewScrollIndicators } from "./ReviewNavigation";
@@ -190,7 +191,8 @@ import { useConversationIdentityRow } from "../hooks/useLiveIdentityRow";
 import { SessionIdentityLine } from "./identity/SessionIdentityLine";
 import { buildMentionItems } from "../hooks/useMentionQuery";
 import { ECHO_SKEW_MS, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
-import { provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { firstMessageOnItsWay, provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { untitledSessionName } from "../lib/sessionCard";
 import { sessionStartupState, SESSION_STARTING_GRACE_MS } from "../lib/sessionLifecycle";
 import { messageRowKey, uniqueRowKeys } from "../lib/messageRowKey";
 import { messageAgentTypes, sameMessageAuthor } from "../lib/messageAuthors";
@@ -320,7 +322,7 @@ function recordVirtHeight(key: string, size: number) {
 // that adds a hook here keeps the fiber and crashes on the shifted hook slot
 // ("Should have a queue"). The dev sizing happens inside the body instead.
 const ConversationViewInner = (
-  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
+  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hostsOverview = false, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
   devRenderCount("ConversationView2");
   const renderStart = performance.now();
   // Clean mode is the seat's own setting (anchors.clean_chat): the page asks
@@ -732,6 +734,9 @@ const ConversationViewInner = (
   // scroll affordances left so nothing hides under the panel.
   // A host that docks the rail itself makes room for it outside this view.
   const commentRailW = useInboxStore((s) => (conversation && hostsCommentRail ? s.commentRailWidth[conversation._id] ?? 0 : 0));
+  // The overview takes the same edge when the comments do not hold it.
+  const [overviewW, setOverviewW] = useState(0);
+  const rightRailW = commentRailW || overviewW;
   // Pipe this conversation's comment thread into the inbox cache once; the dock
   // and the inline per-message threads all read from the store.
   useConversationCommentsSync(conversation?._id?.toString());
@@ -1098,14 +1103,17 @@ const ConversationViewInner = (
   // heartbeat churn never re-renders this.
   const rowLastUser = useInboxStore((s) => s.sessions[pendingConvId]?.last_user_message ?? null);
   const rowStartedAt = useInboxStore((s) => s.sessions[pendingConvId]?.started_at ?? null);
+  const rowHasPending = useInboxStore((s) => !!s.sessions[pendingConvId]?.has_pending);
+  const firstSendOnItsWay = firstMessageOnItsWay(conversation && { message_count: conversation.message_count, has_pending: rowHasPending });
   const provisionalUserRow = useMemo(
     () => provisionalLastUserRow(pendingConvId, conversation ? {
       last_user_message: rowLastUser,
       message_count: conversation.message_count,
       started_at: rowStartedAt,
+      has_pending: rowHasPending,
       fork_status: conversation.fork_status,
     } : null, messages.length),
-    [pendingConvId, rowLastUser, rowStartedAt, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
+    [pendingConvId, rowLastUser, rowStartedAt, rowHasPending, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
   );
   // Slack-style "New" divider anchor: "seen up to" advances only when you leave
   // a session, so it holds steady for the whole visit. Everything strictly after
@@ -3576,7 +3584,7 @@ const ConversationViewInner = (
   // "New Session".
   const title = isHostedAgentType(conversation?.agent_type)
     ? hostedTitle(conversation as any, null, () => firstUserPromptOf(messages)) || conversationTitle(null)
-    : cleanTitle(conversation?.title || "New Session");
+    : cleanTitle(conversation?.title || untitledSessionName({}, firstUserPromptOf(messages)) || "New Session");
   const truncatedTitle = title.length > 60 ? title.slice(0, 57) + "..." : title;
   const latestMessageTimestamp = useMemo(() => {
     for (let i = timeline.length - 1; i >= 0; i--) {
@@ -4461,7 +4469,7 @@ const ConversationViewInner = (
   // project chips above it, the launch pickers in its foot and the project's
   // recent sessions below; NewSessionView fills the two slots by portal.
   const newSessionPage = !!conversation && timeline.length === 0 && !(leadNode && !leadPinned) && effectiveIsOwner && showMessageInput
-    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !runLogEnded;
+    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !firstSendOnItsWay && !runLogEnded;
   const [newSessionFootSlot, setNewSessionFootSlot] = useState<HTMLElement | null>(null);
   const [newSessionBelowSlot, setNewSessionBelowSlot] = useState<HTMLElement | null>(null);
   // The new-session page's send gate: a request to a role, or Ship it (hooks/useNewSessionGate).
@@ -4531,7 +4539,7 @@ const ConversationViewInner = (
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
-    <main ref={transcriptRef} data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+    <main ref={transcriptRef} data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={rightRailW ? { paddingRight: rightRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {isDragging && !isHostedAgentType(conversation?.agent_type) && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">
@@ -5348,7 +5356,7 @@ const ConversationViewInner = (
             {conversation && (
               summaryOnly ? (
                 <SummaryOnlyState conversation={conversation as any} />
-              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0) ? (
+              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0 || firstSendOnItsWay) ? (
                 <MessagesUnavailableState
                   messageCount={conversation.message_count ?? 0}
                   forkStatus={conversation.fork_status}
@@ -5724,7 +5732,7 @@ const ConversationViewInner = (
       )}
 
       {timeline.length > 0 && (
-        <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: commentRailW ? `translateX(-${commentRailW}px)` : undefined, transition: "transform 160ms ease" }}>
+        <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: rightRailW ? `translateX(-${rightRailW}px)` : undefined, transition: "transform 160ms ease" }}>
           <div className="flex flex-col gap-2">
             <JumpEdgeButton
               edge="top"
@@ -5881,6 +5889,9 @@ const ConversationViewInner = (
         {(rows) => <CharacterPicker rows={rows as any} onDone={headerCharacterPicker.close} />}
       </CursorPopover>
       <SelectionQuoteToolbar conversationId={conversation?._id ?? ""} />
+      {conversation && hostsOverview && (
+        <OverviewEdge conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} onWidth={setOverviewW} />
+      )}
       {conversation && hostsCommentRail && (
         <Suspense fallback={null}>
           <CommentDock conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} />

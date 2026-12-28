@@ -129,8 +129,9 @@ describe("a note with a custom mark", () => {
     const spaced = await read(p(run("  *   The price  ")), parts);
     expect(marks(spaced)).toEqual(["*"]);
     expect(lines(spaced.blocks)).toEqual(["<fn>   The price  "]);
-    // A mark alone, or with only blank after it, leaves no text.
-    expect(lines((await read(p(run("* ")), parts)).blocks)).toEqual(["<fn>"]);
+    // A mark alone leaves no text, and the space after it stays for the words that follow in another run.
+    expect(lines((await read(p(run("*")), parts)).blocks)).toEqual(["<fn>"]);
+    expect(lines((await read(p(run("* "), r("claims")), parts)).blocks)).toEqual(["<fn> claims"]);
   });
 
   test("a rest that follows in a second text of the same run is text too", async () => {
@@ -161,6 +162,44 @@ describe("a note with a custom mark", () => {
     // Symbols with no letter after them are a word of their own: `*(a)` and `#1` are marks.
     expect(marks(await read(p(run("*(a) and text")), parts))).toEqual(["*(a)"]);
     expect(marks(await read(p(run("#1")), parts))).toEqual(["#1"]);
+    // A star or a dagger before a figure is the mark, and the figure is text.
+    const figure = await read(p(run("*500 dollars")), parts);
+    expect(marks(figure)).toEqual(["*"]);
+    expect(lines(figure.blocks)).toEqual(["<fn>500 dollars"]);
+  });
+
+  test("a raised star or dagger keeps its number, so two notes marked *1 and *2 are told apart", async () => {
+    const styles = `<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style><w:style w:type="character" w:styleId="NoteMark"><w:name w:val="Note Mark"/><w:basedOn w:val="FootnoteReference"/></w:style>`;
+    const looks = [`<w:vertAlign w:val="superscript"/>`, `<w:rStyle w:val="FootnoteReference"/>`, `<w:rStyle w:val="NoteMark"/>`];
+    for (const look of looks) {
+      const rPr = `<w:rPr>${look}</w:rPr>`;
+      const ref = (id: number) => `<w:footnoteReference w:customMarkFollows="1" w:id="${id}"/>`;
+      const own = (id: number, mark: string) => `<w:r>${rPr}${ref(id)}<w:t>${mark}</w:t></w:r>`;
+      const next = (id: number, mark: string) => `<w:r>${rPr}${ref(id)}</w:r><w:r>${rPr}<w:t>${mark}</w:t></w:r>`;
+      for (const place of [own, next]) {
+        for (const [one, two] of [["*1", "*2"], ["\u20201", "\u20202"], ["*1)", "*2)"], ["\u20201.", "\u20202."], ["*1a", "*1b"], ["*1-1", "*1-2"]]) {
+          const data = await read(p(r("Price"), place(2, one), r(" and cost"), place(3, two)), { ...parts, styles });
+          expect(marks(data)).toEqual([one, two]);
+          expect(data.notes.map((n) => n.label)).toEqual([one, two]);
+          expect(lines(data.blocks)).toEqual(["Price<fn> and cost<fn>"]);
+        }
+      }
+    }
+    // Not raised, the figure may be the sentence's: it stays on the page as text.
+    const plain = await read(p(r("Price"), custom("footnote", 2, "*1")), parts);
+    expect(marks(plain)).toEqual(["*"]);
+    expect(lines(plain.blocks)).toEqual(["Price<fn>1"]);
+  });
+
+  test("a symbol in the next run is the mark only when it is a mark's symbol: a check mark there is text", async () => {
+    const ref = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`;
+    const sym = (font: string, char: string) => `<w:r><w:sym w:font="${font}" w:char="${char}"/></w:r>`;
+    const dagger = await read(p(r("a"), ref, sym("Arial", "2020"), r("b")), parts);
+    expect(marks(dagger)).toEqual(["\u2020"]);
+    expect(lines(dagger.blocks)).toEqual(["a<fn>b"]);
+    const check = await read(p(r("a"), ref, sym("Wingdings", "F0FC"), r("b")), parts);
+    expect(marks(check)).toEqual(["*"]);
+    expect(lines(check.blocks)).toEqual(["a<fn>\u2713b"]);
   });
 
   test("the characters of the mark and the text are spent from the document once: a document of them stops where one of plain text does", async () => {
@@ -190,12 +229,24 @@ describe("a note with a custom mark", () => {
     expect(lines(next.blocks)).toEqual(["a<fn> and moreb"]);
     expect(next.notes.map((n) => n.label)).toEqual(["\u2020"]);
     // Only the next run is waited for: the one after it is text, and the reference keeps its star.
-    const far = await read(p(ref, r("x"), r("y")), parts);
+    const raised = (text: string) => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>${text}</w:t></w:r>`;
+    const far = await read(p(ref, raised("x"), raised("y")), parts);
     expect(marks(far)).toEqual(["x"]);
     expect(lines(far.blocks)).toEqual(["<fn>y"]);
     const none = await read(p(ref, `<w:r><w:rPr><w:b/></w:rPr></w:r>`, r("later")), parts);
     expect(marks(none)).toEqual(["*"]);
     expect(lines(none.blocks)).toEqual(["<fn>later"]);
+  });
+
+  test("a mark that never comes: the next run's words go on with the sentence, on the page they are on", async () => {
+    const ref = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`;
+    const price = await read(p(r("Price"), ref, `<w:r><w:t xml:space="preserve"> 500 dollars</w:t></w:r>`), parts);
+    expect(marks(price)).toEqual(["*"]);
+    expect(lines(price.blocks)).toEqual(["Price<fn> 500 dollars"]);
+    // A raised word or a symbol after the page break is that page's text too.
+    const turned = await read(p(r("Price"), ref, `<w:r><w:br w:type="page"/><w:t>\u2020 500</w:t></w:r>`), parts);
+    expect(marks(turned)).toEqual(["*"]);
+    expect(lines(turned.blocks).join("|")).toContain("\u2020 500");
   });
 
   test("the flag is an on and off value: true and on are on", async () => {

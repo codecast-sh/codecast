@@ -15,6 +15,7 @@
  * State lives under the CLI directory (never in the repo), keyed by checkout.
  */
 
+import { dropRecordFile } from "./recordHold.js";
 import { spawnScoped } from "../memoryScope.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -426,6 +427,7 @@ export async function ensureService(svc: DevService, opts: StartOptions): Promis
   const log = path.join(devStateDir(opts.checkout), `${svc.name}.log`);
   fs.mkdirSync(path.dirname(log), { recursive: true });
   // The last run's output (a crash banner, the daemon's stop line) survives one restart.
+  dropRecordFile(`${log}.prev`, "logs");
   try { fs.renameSync(log, `${log}.prev`); } catch { /* no earlier log */ }
   const fd = fs.openSync(log, "w");
   const command = svc.spec.start!;

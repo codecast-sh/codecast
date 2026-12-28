@@ -415,7 +415,8 @@ describe("cast flow merge: before-merge steps", () => {
       // Why, in the line the station ends on: who has it, and how long the server went without hearing from this one.
       expect(r.line).toMatch(/so it was stopped \(landing B holds it; the server last answered a renewal \d+s ago/);
       expect(Date.now() - started).toBeLessThan(30_000);
-      expect(() => process.kill(-group, 0)).toThrow();
+      // Linux answers for a killed child until it is reaped, which can be just after the step closed.
+      await pollUntil(() => { try { process.kill(-group, 0); return false; } catch { return true; } }, "the step's group to be gone");
       expect(s.merged()).toBe(false);
     } finally { s.done(); }
   }, T);

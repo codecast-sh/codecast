@@ -146,6 +146,27 @@ describe("matcher", () => {
     expect(redactKnownValues(once)).toBe(once);
   });
 
+  test("a value that stands in any name's marker is not looked for, and another with the same encoded form keeps its own name", () => {
+    const m = buildMatcher([{ value: "billing_key9", name: "OTHER" }, { value: "opaque-Pw-7731xyz", name: "acme_billing_key9_live" }, { value: "a+b/c-Q7731", name: "FIRST", vault: true }]);
+    expect(redactWithMatcher("billing_key9 opaque-Pw-7731xyz a%2Bb%2Fc-Q7731", m)).toBe("billing_key9 [redacted:known:acme_billing_key9_live] [redacted:known:FIRST]");
+    expect(m.size).toBe(2);
+  });
+
+  test("loading grows with the number of values, not with its square", () => {
+    const load = (n: number) => {
+      const many = Array.from({ length: n }, (_, i) => ({ name: `demo${i}`, value: `made-up-${i}-Start-55qz71`, vault: true as const }));
+      // The fastest of a few: a busy machine slows some of them down, never speeds one up.
+      return Math.min(...Array.from({ length: 4 }, () => {
+        const t0 = performance.now();
+        expect(buildMatcher(many).size).toBe(n);
+        return performance.now() - t0;
+      }));
+    };
+    load(5_000); // warm up
+    // Four times the values: about 4 times the time, and about 16 when each value is searched for on its own.
+    expect(load(20_000) / load(5_000)).toBeLessThan(10);
+  }, 60_000);
+
   test("pass-through when no store is active", () => {
     expect(redactKnownValues("opaque-Pw-7731xyz")).toBe("opaque-Pw-7731xyz");
   });
@@ -375,12 +396,11 @@ describe("vault values", () => {
 
       const waiting = Array.from({ length: 20 }, () => store.refreshVault());
       held = [{ name: "prod-db", value: "rotated-Db-Pw-000111" }];
-      const rebuild = spyOn(store, "rebuild");
+      const installs = spyOn(store as any, "install");
       land(true);
       await Promise.all(waiting);
-      const matchers = new Set(rebuild.mock.results.map((r) => r.value));
-      expect(matchers.size).toBe(1);
-      expect(matchers.has(first)).toBe(false);
+      expect(installs).toHaveBeenCalledTimes(1);
+      expect(store.rebuild()).not.toBe(first);
       expect(redactKnownValues("opaque-Db-Pw-7731xyz rotated-Db-Pw-000111")).toBe("opaque-Db-Pw-7731xyz [redacted:known:prod-db]");
 
       // A new name for the same value is a change too: the marker carries it.
@@ -423,18 +443,19 @@ describe("one build per change of the Vault", () => {
       if (server.fail) throw new Error("offline");
       return Response.json(url.endsWith("/redaction-version") ? { version: answer.version } : answer);
     }) as unknown as typeof globalThis.fetch;
-    // Each distinct matcher a rebuild left installed is one build.
-    const matchers = new Set<unknown>();
+    // Each installed matcher is one build.
+    let builds = 0;
     const during: { of: (() => void) | null } = { of: null };
     const store = new KnownValueStore({
       ...emptyHome(),
       env: () => { during.of?.(); return {}; },
       vault: vaultRedactionSource({ endpoint: () => ({ siteUrl: "https://b.test", apiToken: "t" }), fetch }),
     });
-    const rebuild = store.rebuild.bind(store);
-    store.rebuild = () => { const m = rebuild(); matchers.add(m); return m; };
+    const inner = store as any;
+    const install = inner.install.bind(store);
+    inner.install = (...args: unknown[]) => { builds++; install(...args); };
     const change = (...secrets: number[]) => { server.version++; server.secrets = secrets; };
-    return { server, store, change, release, during, builds: () => matchers.size, reset: () => matchers.clear() };
+    return { server, store, change, release, during, builds: () => builds, reset: () => { builds = 0; } };
   };
 
   test("twenty callers, one change: one build, and each resolves with the new value in force", async () => {

@@ -136,7 +136,7 @@ Two things start it, side by side.
   the shared confirm flow), or `cast line deploy --go`. Always available,
   whatever the trigger, and counted against nothing.
 - **The line's role**, when the profile says `trigger = "role"` and
-  `role = "<handle>"` (Union's Release Captain, `@release`). Every ten minutes
+  `role = "<handle>"` (a team's Release Captain, `@release`). Every ten minutes
   `deploys.autoDeploy` (crons.ts) reads the roles that hold a live deploy
   grant and their teams' projects whose profile names them. For each, the
   role asks for a deploy (`trigger: role`, `started_by` the role) when fixes
@@ -148,6 +148,18 @@ Two things start it, side by side.
   role's `counters.deploys` and tells the role one line in its standing
   session. It runs on the machine that publishes the profile, as that
   profile's publisher.
+
+Codecast and Union use no role here. Whatever reaches main on either deploys
+itself, by its targets' own policy (DP10), and no agent role or session gives a
+go, a slot, an order or a freeze (Ashot, 2026-12-27). Only CI and checks in
+code, the change flow's one independent review, a yes a written rule reserves
+for a person, or a production pause a person ordered or a rollback brought
+(DP17, DP19) stops a change. The session whose change broke main or a deploy
+fixes it. When it does not, or none is named, `@eng` on codecast and `@ops` on
+Union answer for it with a fix forward or a revert. A rollback needs the
+pause permission (DP17): a session of someone who holds it may roll back its
+own change's regression, and any other session fixes forward or reverts and
+brings the need for a rollback to someone who holds it.
 
 What lets the role deploy is a person's act: the role's `deploy` authority
 grant (org-hire.md H4: id `deploy`, kind `publish`, a `per_day` limit and an
@@ -912,7 +924,7 @@ A pause (`deploy_pauses`, one standing per repository) stops every send to
 the repository's targets: `deployTargets.request` refuses a deploy or a
 redeploy while one stands, and auto targets wait. It records who paused, why
 and when, and what ends it: nothing, when the person who paused or the
-Release Captain lifts it, or a commit green on main (a rollback's, DP18).
+team's Release Captain lifts it, or a commit green on main (a rollback's, DP19).
 A lifted pause is kept as the record (`lifted_at`, `lifted_by`), and the
 lift runs the auto-deploy check at once, so what the pause held goes out then.
 
@@ -932,8 +944,15 @@ Pausing, lifting and rolling back are a permission of their own, separate
 from any deploy grant: team admins (founders) hold it, a member holds it
 once an admin grants it (`team_memberships.production_pause`, `cast line
 deploy grant <person>`), and a role holds it with the `production-pause`
-authority grant (the Release Captain) when the call comes from its session.
-Lifting is for whoever paused, or the Release Captain.
+authority grant (the team's Release Captain) when the call comes from its
+session. Lifting is for whoever paused, or the team's Release Captain.
+
+On codecast and Union no role holds that grant, and a pause is a person's
+decision. An agent sets and lifts one only as part of something a person
+approved, such as a planned restart; a session of someone who holds the
+permission does it as that person. An agent that sees a danger puts the stop
+in code or brings the fact to a person. A rollback's pause (DP19) comes with
+the rollback and lifts itself.
 
 `cast line deploy status|pause|lift` (`--json` for scripts; deploy.sh reads
 it before it sends) and the Deploys page. `deployTargets.view` returns
@@ -1028,8 +1047,10 @@ order it:
 2. reads what it takes off production, the commits on main after the
    commit it puts back up to the live one, and whether any carries a
    migration (a path under `migrations/` or `drizzle/`);
-3. files the commit that will end it to the Release Captain (the role
-   holding the pause authority, `@release` first) as a task: a revert of
+3. files the commit that will end it as a task, to the team's Release Captain
+   (the role holding the pause authority, `@release` first) or unassigned when
+   the team has none, as on codecast and Union, where whoever rolls back
+   assigns it to `@eng` or `@ops`. The task is a revert of
    each commit, or a fix forward when a migration rules the revert out (or
    the range could not be read whole: unknown, or more commits than codecast
    reads at once);
@@ -1046,12 +1067,12 @@ webhook of each passing CI run checks, and a sweep every five minutes is the
 backstop. When main has more commits since the rollback than codecast reads at
 once and the task's commit is not among them, the pause stays and its
 reminder says the ending commit could not be found, so its lifter lifts it by
-hand. Whoever paused, or the Release Captain, can lift it sooner.
+hand. Whoever paused, or the team's Release Captain, can lift it sooner.
 
 A standing pause reminds whoever lifts it every four hours, on weekdays
 from 9:00 to 18:00 in the team's zone only: a rollback's reminds the
-Release Captain of its task, any other the one who paused
-(`production_paused`).
+team's Release Captain of its task, any other, and a rollback's in a team
+without one, the one who paused (`production_paused`).
 
 ## DP20. A CLI release makes the team's machines update
 
@@ -1081,8 +1102,9 @@ A CLI release forces nothing when it goes live: the floor moves only to a
 release that has been live 8h with no rollback (sd-4745), so a bad build
 never reaches every daemon. Codecast's `cli` target has no `finish`. Once a
 release has soaked above the workspace's floor, `cast release sweep` lists it
-(`soaked`), which wakes the Release Captain's hourly check, and the captain
-runs `cast force-update <version> --deploy dp-N` (releaseFinish.ts). Forcing restarts every daemon, so it is
+(`soaked`), which wakes the hourly check of a team's Release Captain, and the
+captain runs `cast force-update <version> --deploy dp-N` (releaseFinish.ts). In
+a team without one, codecast included, a team admin runs it. Forcing restarts every daemon, so it is
 worth it only when the daemon changed: the command compares the daemon build id
 (daemonBuildIdCompute) of the tree at the deploy's sha with the one at the
 release the team's machines were last forced onto: the live deploy of the

@@ -64,7 +64,7 @@ Someone without access sees the secret's name, a lock, and who has it, nothing m
 
 Restricting a secret doesn't take back copies people already had. When someone who loses access had used the value, the secret shows **Old value out** until you **Rotate** it.
 
-If a teammate without access sends a message into your session and your agent then needs a restricted secret, it asks you first, as **Ask first** does. For a secret that must never be read without a yes, turn on Ask first and Passkey as well.
+Your agents can use any restricted secret you can, without asking you each time, even when a teammate without access has written in the session. For a secret that must never be read without a yes, turn on Ask first and Passkey as well.
 
 ## When an agent asks for a credential
 

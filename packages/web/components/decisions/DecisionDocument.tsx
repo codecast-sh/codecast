@@ -26,13 +26,18 @@ import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep"
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { HandoffNote } from "./DecisionParties";
 import { ChangeCardHeadline, ChangeCardVerdictBar, ChangeCardView } from "./ChangeCardView";
-import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
+import { KEYS_ONLY, TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { PriorityCardDecision } from "./PriorityCardDecision";
 import { ShareControl } from "../ShareControl";
 import { decisionWaitLabel, ladderRecommenders, waitsOnViewer } from "../../lib/decisionLinks";
 import { DecisionAnswerPanel, DecisionAnswerRecord, restatesCard, useDecisionAnswering, useDecisionPage } from "./DecisionAnswering";
 import "./decisions.css";
 import { Button } from "../ui/button";
+import { KeyCap } from "../KeyCap";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useTabActive } from "../../hooks/usePagePresence";
+import { hasOpenModal } from "../../shortcuts";
+import { keyBelongsElsewhere } from "../../shortcuts/keyOwnership";
 
 // The decision document page (docs/architecture/decisions-as-documents.md
 // D4). Reads the store: the live row from sessionDecisions (optimistic
@@ -273,6 +278,17 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
   const refs = (q: (typeof waiting)[number]) => q.decisionId ? [q.shortId, q.decisionId] : [`s:${q.conversationId}`];
   const queued = (listNext && waiting.find((q) => refs(q).some((r) => r?.toLowerCase() === listNext))) || waiting[0];
   const next = queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
+  const active = useTabActive();
+  useWatchEffect(() => {
+    if (!active || !next) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== "n" && e.key !== "N") || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented || hasOpenModal() || keyBelongsElsewhere(e.target)) return;
+      e.preventDefault();
+      step.go(next);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, next, step]);
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>
@@ -280,7 +296,7 @@ function DecisionNext({ decisionId, step, openSession }: { decisionId: string; s
         <MessagesSquare />Open the session
       </Button>}
       <Button type="button" variant="blue" size="sm" className="ml-auto" disabled={!next} onClick={() => step.go(next)} data-decision-next-decision>
-        {next ? <>Next decision<ArrowRight /></> : "No decisions waiting"}
+        {next ? <>Next decision<span className={KEYS_ONLY}><KeyCap size="xs" tone="onAccent">N</KeyCap></span><ArrowRight /></> : "No decisions waiting"}
       </Button>
     </div>
   );

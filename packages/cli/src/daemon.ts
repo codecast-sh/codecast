@@ -24,7 +24,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend, userRetriedAt, consumeUserRetryDedup } from "./pendingPromptHold.js";
 import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
@@ -74,6 +74,7 @@ import { antigravityTranscriptTailCanceled, openAntigravityBackgroundTasks, prim
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
+import { resolveAgentPid } from "./paneAgent.js";
 import type { SwitchContinueQueue, SwitchPark } from "./switchContinues.js";
 import { governor, sampleLoad, describeLoad, readGovernorState, writeGovernorState, SAMPLE_INTERVAL_MS as GOVERNOR_SAMPLE_INTERVAL_MS } from "./loadGovernor.js";
 import { REVIVE_CANDIDATE_STATUSES, REVIVE_MAX_PER_PASS, recentRevives, isStationHandOpening, stationHandsFirst, REVIVE_MESSAGE, lastSignOfLifeMs, midWorkReviveDecision, priorRevives, recordRevive, unrecordRevive, reviveClientId, statusFileExpired } from "./midWorkRevive.js";
@@ -139,7 +140,7 @@ import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot }
 import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
 import { hashPath } from "./hash.js";
-import { repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
+import { originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
@@ -328,7 +329,7 @@ import { startShadowFsmonitorReaper } from "./shadowFsmonitorReap.js";
 import { blankStartRefusal, forgetRemakeFailure, isolatedResumeCwd, isolatedWorktree, remakeFailure } from "./isolatedStart.js";
 import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
-import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
+import { decideEscape, interruptKeysForClient, turnLooksActive } from "./escapeInterrupt.js";
 import { markSynced, markExamined, updateSyncRecord, getSyncRecord, findUnsyncedFilesAsync, endsMidLine, type SyncRecord } from "./syncLedger.js";
 import { ensureGrokFolderTrusted } from "./grokFolderTrust.js";
 import { SyncService, AuthExpiredError, isAuthError, withTimeout, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
@@ -368,6 +369,7 @@ import { restartWaitsForSends } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
 import { isManagedInstall } from "./managedInstall.js";
 import { startLogRotation } from "./logRotation.js";
+import { dropRecordFile, dropRecordFileAsync, mayDelete, numberLog } from "./workspace/recordHold.js";
 import { readInventoryAsync, toInvocableList } from "./capabilities/inventory.js";
 import {
   isTranscriptFileInSyncScope,
@@ -6093,7 +6095,7 @@ async function sendHeartbeat(): Promise<void> {
         host_readiness: isRemoteDevice() ? await hostReadinessNext() : undefined,
         // The line checkouts this machine offers (config.json `line`), sent
         // only when they change; the server places line runs by them (lineSlots.ts).
-        line_slots: (lineSlotsReporter ??= new (await import("./lineSlots.js")).LineSlotsReporter(log)).next(config),
+        line_slots: await (lineSlotsReporter ??= new (await import("./lineSlots.js")).LineSlotsReporter(log)).next(config),
         // Time since the last keyboard/mouse event anywhere on this machine
         // (macOS only; omitted elsewhere). Sent as a DURATION so the server can
         // anchor it to its own clock — daemon clock skew can't fake presence.
@@ -6552,7 +6554,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
       if (onSdk()) { await claudeSdkBackend!.interrupt(conversationId); return; }
       const { tmuxTarget: pane } = await resolveSessionCommandPane(conversationId, sessionId, agent);
       if (pane) {
-        await tmuxExec(["send-keys", "-t", pane, "Escape", "Escape"]);
+        await tmuxExec(["send-keys", "-t", pane, ...interruptKeysForClient(agent)]);
         observeSessionInput(sessionId, { kind: "escape" });
       }
     },
@@ -8326,10 +8328,11 @@ async function executeRemoteCommand(
           break;
         }
         if (tmuxTarget) {
-          await tmuxExec(["send-keys", "-t", tmuxTarget, "Escape", "Escape"]);
+          const keys = interruptKeysForClient(agentType);
+          await tmuxExec(["send-keys", "-t", tmuxTarget, ...keys]);
           observeSessionInput(sessionId, { kind: "escape" });
           result = "escape_sent";
-          log(`[REMOTE] Sent double Escape to session ${sessionId.slice(0, 8)} via tmux ${tmuxTarget} (pane=${paneState ?? "unread"} hook=${hookStatus ?? "unknown"})`);
+          log(`[REMOTE] Sent ${keys.length === 1 ? "Escape" : `${keys.length}x Escape`} to session ${sessionId.slice(0, 8)} via tmux ${tmuxTarget} (pane=${paneState ?? "unread"} hook=${hookStatus ?? "unknown"})`);
         } else {
           // A SIGINT reaching claude at its prompt EXITS the process (observed
           // 2026-08-28: pid 41092 died on an escape sent to an idle session), so
@@ -10497,7 +10500,7 @@ async function executeRemoteCommand(
     error = err instanceof Error ? err.message : String(err);
   }
 
-  if (command === "start_session" && result && !error) (await import("./accountStartHold.js")).recordAccountStart(JSON.parse(commandArgs || "{}").conversation_id, null); // up: a saved start is spent
+  if (command === "start_session" && result && !error) result = (await import("./accountStartHold.js")).startUp(commandArgs, result);
 
   // The outcome, beside the "Executing command" line. Bodies are logged only
   // for session lifecycle commands: other results can carry tokens.
@@ -15530,7 +15533,7 @@ export async function indexHookClaims(
     try {
       const mtimeMs = (await fs.promises.stat(full)).mtimeMs;
       if (mtimeMs < pruneMs) {
-        await fs.promises.unlink(full).then(() => { pruned++; }, () => {});
+        await dropRecordFileAsync(full, "session-registry").then(() => { pruned++; }, () => {});
         return;
       }
       if (mtimeMs < cutoffMs) return;
@@ -15730,7 +15733,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
         if (isDaemonGuessForSubagent(reg, findSessionJsonlPath(sessionId))) {
           // The daemon's own guess for a subagent, which could only have named
           // its parent's pid (isSubagentTranscriptPath). Not this session's process.
-          try { fs.unlinkSync(registryFile); } catch {}
+          try { dropRecordFile(registryFile, "session-registry"); } catch {}
         } else if ((await psOne("comm=", pid, psDefaultWait)).stdout.trim()) {
           // Alive and a claude-like process.
           const foreign = agentType !== "codex" && await foreignProcessVerdict(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined);
@@ -15739,7 +15742,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           } else if (foreign) {
             // The pid lives on but runs another session now (a reused pid, or an
             // in-process switch): this registration is stale, not this session's.
-            if (foreign === "confirmed") try { fs.unlinkSync(registryFile); } catch {}
+            if (foreign === "confirmed") try { dropRecordFile(registryFile, "session-registry"); } catch {}
           } else {
           const result = { pid, tty, sessionId, termProgram };
           cacheSessionProcess(sessionId, result);
@@ -15751,7 +15754,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           // which terminal last ran the session; the delivery path reads it
           // before resuming (handHostGrace.ts).
           rememberDeadClaim(sessionId, reg);
-          try { fs.unlinkSync(registryFile); } catch {}
+          try { dropRecordFile(registryFile, "session-registry"); } catch {}
         }
       }
     } catch {}
@@ -18834,7 +18837,7 @@ export async function awaitTmuxComposerPayload(
 }
 
 type TmuxInjectionOptions = {
-  readTranscript?: () => Promise<string>; delivery?: TmuxDeliveryIdentity; journal?: TmuxDeliveryJournal; echoes?: DeliveryEchoLedger; gateBudgetMs?: number; receiptSettleMs?: number;
+  readTranscript?: () => Promise<string>; delivery?: TmuxDeliveryIdentity; journal?: TmuxDeliveryJournal; echoes?: DeliveryEchoLedger; gateBudgetMs?: number; receiptSettleMs?: number; userRetriedAt?: number; fromPlainText?: boolean;
   /** Probe for an agent getting no CPU; tests stand in for a starved one. */
   agentStarved?: (target: string) => Promise<boolean>;
 };
@@ -18903,6 +18906,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // prepareInjectedContent. Applies to poll free-text answers too: those are
   // usually one line, but nothing stops a user from writing several.
   const bracketed = clientAcceptsBracketedPaste(agentType);
+  // Settle menu answers without blocking the pane lock (like tellContextKept).
+  const settleMenuAnswer = () => { if (opts?.delivery && syncServiceRef) void syncServiceRef.updateMessageStatus({ messageId: opts.delivery.messageId, status: "delivered", deliveredAt: Date.now() }).catch(logConvexFailure); };
   const poll = parsePollMessage(content);
   if (poll) {
     // Poll keys only mean anything against a live menu. A stale card click (the
@@ -18943,12 +18948,12 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return injectViaTmuxInner(target, named ?? declineText, agentType, opts);
     }
     // Antigravity's menu takes the words itself, in its write-in row. Escape there answers "skipped" and starts a turn.
-    if (await leaveTmuxWriteIn(target, words, agentType)) return;
+    if (await leaveTmuxWriteIn(target, words, agentType)) return settleMenuAnswer();
     const written = words ?? labelToWriteIn(liveMenu, poll);
     if (written && writeInKey(liveMenu)) {
       await answerInWriteInField(tmuxFieldIo(target, agentType), liveMenu, written);
       log(`Injected poll free-text answer (write-in row) via tmux to ${target}`);
-      return;
+      return settleMenuAnswer();
     }
     if (declineText !== null) {
       await tmuxExec(["send-keys", "-t", target, "Escape"]);
@@ -18956,9 +18961,12 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       if (declineText) {
         await deliverIntoPane(target, declineText, bracketed, agentType);
         await new Promise(resolve => setTimeout(resolve, 150));
+        if (opts?.delivery) (opts.echoes ?? deliveryEchoLedger()).expect({ ...opts.delivery, payload: declineText });
         await tmuxExec(["send-keys", "-t", target, "Enter"]);
       }
       log(`Injected poll free-text answer (declined menu) via tmux to ${target}`);
+      // Plain-text rows echo as a user turn (registered above): leave them for echo settlement so an unsubmitted Enter stays unconfirmed.
+      if (!declineText || !opts?.fromPlainText) settleMenuAnswer();
       return;
     }
 
@@ -19020,7 +19028,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // Not waited for: the pane is locked here, and a slow server would hold the next message to it.
     if (kept) void tellContextKept(syncServiceRef && ownLines(syncServiceRef), opts?.delivery?.conversationId, kept, log);
     log(`Injected poll response via tmux to ${target}`);
-    return;
+    return settleMenuAnswer();
   }
   // Newlines survive when this client's TUI brackets the paste (`paste-buffer
   // -p` only emits the markers for a program that asked for the mode) — see
@@ -19036,7 +19044,10 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // no session stamp has no transcript to find, so it skips straight to the
   // receipt check below.
   const finished = receipt && syncServiceRef ? await pendingMessageFinished(syncServiceRef, receipt.messageId) : false;
-  if (receipt && !finished && receipt.phase !== "paste" && receiptSettled(receipt, opts?.receiptSettleMs)) {
+  const retriedAt = opts?.userRetriedAt ?? userRetriedAt(opts?.delivery?.messageId);
+  // Honor each server user_retried_at stamp at most once (receipt journal), never via local clocks.
+  const unhonoredRetry = !!receiptJournal && retriedAt !== undefined && !receiptJournal.hasHonoredRetry(opts!.delivery!.messageId, retriedAt);
+  if (receipt && !finished && receipt.phase !== "paste" && (receiptSettled(receipt, opts?.receiptSettleMs) || unhonoredRetry)) {
     let transcript: string;
     try {
       if (opts?.readTranscript) transcript = await opts.readTranscript();
@@ -19053,11 +19064,16 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // daemon from before the ledger, or before a restart lost nothing, pairs the same way.
     echoes!.expect({ ...opts!.delivery!, payload: sanitized, submittedAt: receipt.pasteAt });
     if (echoes!.echoed(receipt.messageId) || transcriptEchoes(echoes!, { ...opts!.delivery!, payload: sanitized }, agentType ?? "claude", transcript)) {
+      if (unhonoredRetry) receiptJournal!.markRetryHonored(receipt.messageId, retriedAt!);
       receiptJournal!.begin(opts!.delivery!, receipt.generation, sanitized);
       receiptJournal!.advance(receipt.messageId, "verified");
       if (syncServiceRef) await syncServiceRef.updateMessageStatus({ messageId: receipt.messageId, status: "delivered", deliveredAt: Date.now() });
       return;
     }
+  }
+  if (unhonoredRetry && !finished) {
+    receiptJournal!.markRetryHonored(opts!.delivery!.messageId, retriedAt!);
+    if (receipt) { receiptJournal!.release(opts!.delivery!.messageId); echoes!.forget(opts!.delivery!.messageId); }
   }
   const delivery = opts?.delivery ? await prepareTmuxDelivery(
     target, opts.delivery, tmuxExec,
@@ -19104,14 +19120,14 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // A person's message answers an open question menu (typedMenuReply); a machine's waits for one.
   // Only a menu the paste guard would hold on (assertPromptAbsent's reading) is answered.
   const answers = !pastDialog && ["claude", "antigravity"].includes(agentType ?? "claude") && !isMachineDeliveredMessage(content) && !isLateResend(opts?.delivery?.messageId);
-  if (answers && agentType === "antigravity" && await leaveTmuxWriteIn(target, withoutDeliveryId(content).trim(), agentType)) return;
+  if (answers && agentType === "antigravity" && await leaveTmuxWriteIn(target, withoutDeliveryId(content).trim(), agentType)) return settleMenuAnswer();
   const menuPane = answers ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
   const held = menuPane && !isClaudeOnboardingScreen(menuPane) ? parseInteractivePrompt(menuPane, true) : null;
   const menu = held && (parseInteractivePrompt(menuPane) ?? held);
   const reply = menu && !promptIsOwnText(menu, sanitized) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
   if (reply) {
     log(`Answering "${menu!.question}" in ${target} with the person's message`);
-    return injectViaTmuxInner(target, reply, agentType, opts);
+    return injectViaTmuxInner(target, reply, agentType, { ...opts, fromPlainText: true });
   }
   const ready = await ensureTmuxReady(target, agentType, (pane) => assertPromptAbsent(pane, sanitized, pastDialog), captureLines, pastDialog);
   // A slash command typed into a running turn never runs: Claude Code queues
@@ -22283,14 +22299,13 @@ async function reportCheckoutsAfterSweep(outcomes: import("./land/levelSweep.js"
   const token = getAuthToken();
   if (!siteUrl || !token || !outcomes.length) return;
   const { reportCheckouts } = await import("./land/checkoutReport.js");
-  const { readLocalGitContext } = await import("./prCommand.js");
   const post = async (urlPath: string, body: Record<string, unknown>) => {
     const resp = await fetch(`${siteUrl}${urlPath}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: token, ...body }) });
     const data = await resp.json().catch(() => null);
     if (!resp.ok || data?.error) throw new Error(data?.error ?? `${urlPath} answered ${resp.status}`);
     return data;
   };
-  await reportCheckouts(outcomes, { post, sendBrief, deviceId: deviceId(), repositoryOf: (root) => readLocalGitContext(root).repository ?? null, log }).catch((e) => log(`[LEVEL] checkout report: ${(e as Error)?.message ?? e}`));
+  await reportCheckouts(outcomes, { post, sendBrief, deviceId: deviceId(), repositoryOf: originRepositoryOf, log }).catch((e) => log(`[LEVEL] checkout report: ${(e as Error)?.message ?? e}`));
 }
 // Each one walks a whole checkout. Two leave the disk room for the prompt and
 // turn snapshots that other checkouts take while the sweep runs.
@@ -22316,8 +22331,11 @@ const WIP_SNAPSHOT_MAX_PUSHES_PER_PASS = 8;
  * every sibling's entry at once, so the throttle never engaged. The commit
  * bounds the known-value scan to what the next push adds. */
 const lastPushedWip = new Map<string, { tree: string; sha: string }>();
-/** checkout path -> the files and secret names holding its push back, so the log says it once per change. */
+/** checkout path -> why its push stays here, so the log says it once per change. */
 const wipHeldBack = new Map<string, string>();
+const holdBack = (cwd: string, label: string, why: string): void => {
+  if (wipHeldBack.get(cwd) !== why) wipHeldBack.set(cwd, why), log(`[WIP] not pushing ${label}: ${why}`);
+};
 /** checkout path -> why we stopped trying. A repo the user can read but not push
  * (a cloned public repo, revoked access) never becomes pushable by waiting, so one
  * permanent failure retires it rather than failing every pass forever. */
@@ -22565,10 +22583,10 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         return;
       }
       // An earlier snapshot holding a file that is ignored now must not go out behind this one.
-      const snap = await snapshotToPush(t.cwd, taken);
+      const snap = await snapshotToPush(t.cwd, taken, { remote, refused: (why) => holdBack(t.cwd, label, why) });
       if (!snap) return;
       if (snap.sha !== taken.sha) {
-        log(`[WIP] ${label}: new snapshot chain, an earlier one held an .env file or a file git now ignores (or git could not tell)`);
+        log(`[WIP] ${label}: new snapshot chain, an earlier one held a file snapshots leave out or git now ignores (or git could not tell)`);
         await record(snap);
       }
       // A known secret value (a Vault value written to a file git does not
@@ -22578,8 +22596,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       const leaks = await knownValuesInPush(t.cwd, snap.sha, last ? [snap.base, last.sha] : [snap.base], knownValueNames);
       if (leaks.length) {
         const where = leaks.map((l) => `${l.path} (${l.names.map((n) => n || "unnamed").join(", ")})`).join(", ");
-        if (wipHeldBack.get(t.cwd) !== where) log(`[WIP] not pushing ${label}: known secret values in ${where}. Move them to a gitignored file or the Vault; the snapshot chain keeps them until it restarts`);
-        wipHeldBack.set(t.cwd, where);
+        holdBack(t.cwd, label, `known secret values in ${where}. Move them to a gitignored file or the Vault; the snapshot chain keeps them until it restarts`);
         return;
       }
       wipHeldBack.delete(t.cwd);
@@ -23050,7 +23067,9 @@ function reaperLog(message: string, mirror = true): void {
   try {
     // Nothing rotates this file, and the per-pass summary appends every ~5 min
     // forever — keep the tail, drop the oldest half once it gets large.
-    if (fs.statSync(REAPER_LOG_FILE).size > REAPER_LOG_MAX_BYTES) {
+    // A held host keeps all of it, in numbered copies.
+    if (fs.statSync(REAPER_LOG_FILE).size > REAPER_LOG_MAX_BYTES && !mayDelete(REAPER_LOG_FILE)) numberLog(REAPER_LOG_FILE);
+    else if (fs.statSync(REAPER_LOG_FILE).size > REAPER_LOG_MAX_BYTES) {
       const kept = fs.readFileSync(REAPER_LOG_FILE, "utf8").slice(-REAPER_LOG_MAX_BYTES / 2);
       fs.writeFileSync(REAPER_LOG_FILE, kept.slice(kept.indexOf("\n") + 1));
     }
@@ -23678,8 +23697,20 @@ const hibernationEvidenceJobs = new Map<string, Promise<string | null>>();
 const abandonedEvidenceJobs = new Set<Promise<string | null>>();
 const HIBERNATE_ABANDONED_EVIDENCE_MAX = 4 * HIBERNATE_MAX_PER_PASS;
 const HIBERNATION_ATTEMPT_TIMEOUT_MS = 15_000;
-export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): void {
-  if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return;
+/** Whether the status was taken: false for one from before the session's park. */
+export function publishHookStatus(sync: SyncService, conversationId: string, sessionId: string, data: HookStatusData, statusChanged: boolean, modeChanged = false, settleKindChanged = false): boolean {
+  if (deferHibernationHookStop(sessionId, data.status, () => publishHookStatus(sync, conversationId, sessionId, data, statusChanged, modeChanged, settleKindChanged))) return true;
+  // A parked session has no process, so a record from before its park is a replay (a spool or status file read again at
+  // boot), never a wake: the session stays hibernated. Published, it put an old "dormant" over the park the boot had
+  // just restored, and a run took the hand's old pin for its answer (ct-120442).
+  const parkedAt = hibernatedSessions.parkedAt(sessionId);
+  if (parkedAt !== undefined && data.ts * 1000 <= parkedAt) {
+    pendingOpenTaskReports.delete(sessionId);
+    log(`Hook status ${data.status} for session ${sessionId.slice(0, 8)} is older than its park: still hibernated`);
+    return false;
+  }
+  // A newer one wakes it, also when it says what the last record before the park said.
+  if (parkedAt !== undefined && lastSentAgentStatus.get(sessionId) === "hibernated") statusChanged = true;
   // settleKindChanged: the KIND of the settle can move while its status does
   // not — a boundary idle followed by a real idle, or two turns of a
   // background-task session that both settle as "waiting". Both must reach the
@@ -23695,6 +23726,7 @@ export function publishHookStatus(sync: SyncService, conversationId: string, ses
       void sync.markSessionCompleted(conversationId).catch(logConvexFailure);
     }
   }
+  return true;
 }
 const HIBERNATION_PANE_FORMAT = "#{session_id}|#{pane_id}|#{pane_pid}|#{session_name}|#{session_attached}|#{@codecast_session_id}|#{@codecast_conversation_id}|#{pane_dead}";
 
@@ -23713,31 +23745,6 @@ export function takeTargetRefusal(sessionId: string): string | null {
   const reason = lastTargetRefusal.get(sessionId) ?? null;
   lastTargetRefusal.delete(sessionId);
   return reason;
-}
-
-/**
- * The process in this pane that IS the agent, or null when nothing there
- * proves it. Either the pane's own process names the session on its command
- * line, or the pane holds exactly one other process and that one names it —
- * the shape the daemon creates, since it starts an agent inside a login shell.
- *
- * Exactly one is the point. A pane running a second thing is a pane somebody
- * is using, and the park kills the whole pane, so anything ambiguous refuses.
- */
-export function resolveAgentPid(
-  procs: ProcRow[],
-  panePid: number,
-  paneCommand: string,
-  sessionId: string,
-): number | null {
-  if (argvSessionId(paneCommand) === sessionId) return panePid;
-  // The shell's own children, not its whole tree: the agent's MCP servers and
-  // tool shells are the agent's, and counting them refused every pane whose
-  // agent had started one (2026-10-01: all six legacy panes the fleet
-  // migration picked, and the hibernation pass's argv-session-mismatch skips).
-  const under = descendantRows(procs, panePid).filter((p) => p.ppid === panePid);
-  if (under.length !== 1) return null;
-  return argvSessionId(under[0].command) === sessionId ? under[0].pid : null;
 }
 
 export async function inspectHibernationTarget(sessionId: string, tmux: string, conversationId: string, registryDir?: string): Promise<HibernationTarget | null> {
@@ -30740,6 +30747,7 @@ const WARM_POOL_RECENCY_WINDOW_MS = 15 * 60 * 1000;
  */
 export async function sweepStatusLineStamps(cutoff: number): Promise<void> {
   const dir = path.join(defaultConfigDir(), STATUSLINE_STAMP_DIR);
+  if (!mayDelete(dir)) return;
   let names: string[];
   try {
     names = await fs.promises.readdir(dir);
@@ -31000,7 +31008,7 @@ function requestTurnClaimRecovery(): Promise<void> {
 }
 
 function forgetStatusFile(sessionId: string): void {
-  if (isSafeStatusSessionId(sessionId)) void fs.promises.unlink(path.join(AGENT_STATUS_DIR, `${sessionId}.json`)).catch(() => {});
+  if (isSafeStatusSessionId(sessionId)) void dropRecordFileAsync(path.join(AGENT_STATUS_DIR, `${sessionId}.json`), "agent-status").catch(() => {});
 }
 
 function makeTurnClaimRecovery(syncService: SyncService): TurnClaimRecovery {
@@ -31257,7 +31265,7 @@ function startWatchdog(
           const predatesBoot = data.ts * 1000 < MACHINE_BOOTED_AT;
           if (!paneStaleEnough(data.status, ageMs, predatesBoot)) continue;
           const convId = deps.conversationCache[sessionId];
-          if (!convId) { await fs.promises.unlink(filePath).catch(() => {}); continue; }
+          if (!convId) { await dropRecordFileAsync(filePath, "agent-status").catch(() => {}); continue; }
           // A turn that was still open is the turn claim's to settle or resume
           // (turnClaims.ts). A status from before the ledger existed opens it.
           // A claim released since (a kill, a restart) refuses it: then the
@@ -31298,7 +31306,7 @@ function startWatchdog(
             const outcome = await reviveMidWorkSession(deps.syncService, sessionId, convId, data.status, ageMs, now, revivesThisPass);
             if (outcome === "revived") revivesThisPass++;
             if (outcome !== "declined") {
-              if (outcome === "revived") await fs.promises.unlink(filePath).catch(() => {});
+              if (outcome === "revived") await dropRecordFileAsync(filePath, "agent-status").catch(() => {});
               continue;
             }
           }
@@ -31869,6 +31877,7 @@ async function main(): Promise<void> {
     checkDiskVersionMismatch().catch(() => {});
     checkSourceChanged().catch(() => {});
     sweepHostDiskIfDue().catch(() => {});
+    import("./workspace/heldRoom.js").then((m) => m.reportHeldRoom((line) => log(line, "warn"))).catch(() => {});
     ensureWatchdogSupervised().catch(() => {});
   }, HEALTH_REPORT_INTERVAL_MS);
   // The source this daemon booted on, read before anything can change it.
@@ -32922,8 +32931,8 @@ async function main(): Promise<void> {
         recentSessionInjections.delete(convId);
       }
 
-      publishHookStatus(syncService, convId, sessionId, data, statusChanged, !!modeChanged, settleKindChanged);
-      if (statusChanged || modeChanged || settleKindChanged) {
+      const taken = publishHookStatus(syncService, convId, sessionId, data, statusChanged, !!modeChanged, settleKindChanged);
+      if (taken && (statusChanged || modeChanged || settleKindChanged)) {
         log(`Hook status: ${data.status}${data.permission_mode ? ` mode=${data.permission_mode}` : ''} for session ${sessionId.slice(0, 8)}`);
       }
 
@@ -32931,7 +32940,7 @@ async function main(): Promise<void> {
       // published; the completion itself belongs to publishHookStatus, behind
       // the hibernation defer.
       if (data.status === "stopped" && statusChanged && filePath) {
-        try { fs.unlinkSync(filePath); } catch {}
+        try { dropRecordFile(filePath, "agent-status"); } catch {}
       }
 
       if (data.status === "permission_blocked" && !permissionRecordPending.has(sessionId) && !permissionSettling.has(sessionId)) {
@@ -33481,7 +33490,7 @@ async function main(): Promise<void> {
         // An unfinished turn's file is the watchdog's to settle (midWorkRevive.ts).
         const paneLive = !panes || panes.has(resumeSessionCache.get(f.sessionId) ?? "");
         if (!statusFileExpired(f.data?.status, f.mtimeMs, now, ttlMs, paneLive)) continue;
-        await fs.promises.unlink(f.filePath).catch(() => {});
+        await dropRecordFileAsync(f.filePath, "agent-status").catch(() => {});
         lastHookStatus.delete(f.sessionId);
         awaitingAskUserQuestion.delete(f.sessionId);
         preAskUserQuestionStatus.delete(f.sessionId);
@@ -34557,7 +34566,9 @@ async function main(): Promise<void> {
         // Exception: compaction recovery bypass allows re-delivery of messages dropped during CC compaction.
         const isCompactionRecovery = compactionRedeliveryBypass.delete(msg._id);
         const lastInjected = injectedMessageTs.get(msg._id);
-        if (lastInjected && (Date.now() - lastInjected.ts) < injectionDedupWindowMs(lastInjected) && !isCompactionRecovery) {
+        const isUserRetry = consumeUserRetryDedup(msg._id, typeof msg.user_retried_at === "number" ? msg.user_retried_at : undefined);
+        if (isUserRetry) injectedMessageTs.delete(msg._id);
+        if (lastInjected && !isUserRetry && (Date.now() - lastInjected.ts) < injectionDedupWindowMs(lastInjected) && !isCompactionRecovery) {
           logDelivery(`DEDUP: msg=${msg._id.slice(0, 8)} injected ${Math.round((Date.now() - lastInjected.ts) / 1000)}s ago${lastInjected.confirmed ? "" : " (unconfirmed)"}, updating status only`);
           try {
             await syncService.updateMessageStatus({ messageId: msg._id, status: "injected", ...(lastInjected.pasted ? { pasteVerified: true } : {}) });
@@ -34646,10 +34657,9 @@ async function main(): Promise<void> {
             // up. sendAgentStatus updates lastSentAgentStatus so heartbeats
             // carry the new status instead of stomping it; the pane
             // reconcile corrects the rare case where the submit didn't take.
-            // Presumed, not observed: the server must not read this report as
-            // proof the paste landed (activeStatusAcksInjected) — the pending
-            // row stays "injected" until the JSONL echo or a hook-reported
-            // turn acks it, so a paste whose Enter never took is re-pended.
+            // Presumed, not observed: the pending row stays "injected" until
+            // its transcript echo settles it (messages.settleEchoedPending),
+            // so a paste whose Enter never took is detected by the healer.
             //
             // The report is owed to a DELIVERED submit only. verifyTmuxSubmitAfterPaste
             // files its verdict under the pane's session id; a stalled window or a
@@ -34669,8 +34679,8 @@ async function main(): Promise<void> {
             }
             // Restamp ts but keep the confirmed flag: markInjectedBestEffort registered the
             // entry pre-paste and may have already confirmed the status write. The paste
-            // was seen and submitted, so the entry is now vouchable and the server row
-            // gets its paste_verified stamp (a status ack may terminalize it from here).
+            // was seen and submitted, so the server row gets its paste_verified stamp
+            // (so the healer fails it visibly as unconfirmed if no echo arrives).
             injectedMessageTs.set(msg._id, {
               ts: Date.now(),
               conversationId: msg.conversation_id,

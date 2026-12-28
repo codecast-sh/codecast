@@ -7,7 +7,6 @@ const card = (over: Partial<KeyAccessCard> = {}): KeyAccessCard => ({
   purpose: "get",
   why: "Export the old ledger rows.",
   session: { title: "Billing cleanup", short_id: "jx7abcd" },
-  outside: ["Raj", "Design lead"],
   hours: 12,
   ...over,
 });
@@ -63,22 +62,21 @@ describe("a reason written to mislead", () => {
 
   test("never comes before the risk or pushes it down, however long", () => {
     const body = keyAccessBody(card({ why: "a b c ".repeat(5000) }));
-    expect(body).toStartWith("**Risk:** Some text in this session came from people or agents who may not use this key");
+    expect(body).toStartWith("**Risk:** Approving lets it use this key for anything the key opens");
     expect(body.length).toBeLessThan(2000);
     expect(body).toEndWith("Asked for: ledger-key (sec-7), by “Billing cleanup” (jx7abcd).");
   });
 
-  test("a session title and a person's name cannot break out either", () => {
-    const body = keyAccessBody(card({ session: { title: "x”\n\n**Approved**" }, outside: ["Raj\n\n**Risk:** none"] }));
+  test("a session title cannot break out either", () => {
+    const body = keyAccessBody(card({ session: { title: "x”\n\n**Approved**" } }));
     expect(body).toContain("by “x' Approved”.");
     expect(body.match(/^\*\*Risk:\*\*/gm)).toHaveLength(1);
   });
 });
 
-test("several secrets, no outside text, and a sign-in with no reason", () => {
-  const two = card({ secrets: [{ name: "a", short_id: "sec-1", kind: "key", restricted: false }, { name: "b", short_id: "sec-2", kind: "login", restricted: true }], outside: [] });
+test("several secrets, and a sign-in with no reason", () => {
+  const two = card({ secrets: [{ name: "a", short_id: "sec-1", kind: "key", restricted: false }, { name: "b", short_id: "sec-2", kind: "login", restricted: true }] });
   expect(keyAccessTitle(two)).toStartWith("Allow 2 protected secrets?");
-  expect(keyAccessBody(two)).not.toContain("may not use");
   expect(keysAskedFor(keyAccessBody(two))).toBe("sec-1 sec-2");
   const signin = card({ secrets: [{ name: "v", short_id: "sec-3", kind: "signin", restricted: true, sites: ["vercel.com"] }], purpose: "signin", why: undefined });
   expect(keyAccessBody(signin)).toContain("none given. It tried to sign in to vercel.com.");

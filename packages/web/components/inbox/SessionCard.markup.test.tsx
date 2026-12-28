@@ -256,3 +256,19 @@ describe("one status dot, whatever unresponsive flag the row stored", () => {
     });
   }
 });
+
+describe("a classic card under Needs You", () => {
+  const ask = { settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Pick who pays the new price" } } as Partial<InboxSession>;
+  const pin = { thread_state: "Checkout is ready except for one price", thread_state_status: "blocked", thread_state_at: NOW - MIN, thread_state_msg_count: 12 } as Partial<InboxSession>;
+
+  test("leads with the need word and gives the ask two lines", () => {
+    const html = render({ _id: "c-ask", ...pin, ...ask }, { sectionStatus: "blocked" });
+    expect(html).toMatch(/data-sv-need[^>]*>Decision<\/span><span class="[^"]*line-clamp-2[^"]*">Pick who pays the new price</);
+  });
+
+  test("says neither in another section", () => {
+    const html = render({ _id: "c-ask-done", ...pin, ...ask, thread_state_status: "working" } as Partial<InboxSession>, { sectionStatus: "working" });
+    expect(html).not.toContain("data-sv-need");
+    expect(html).not.toContain("Pick who pays the new price");
+  });
+});

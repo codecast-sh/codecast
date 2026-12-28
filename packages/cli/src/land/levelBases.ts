@@ -92,9 +92,9 @@ export async function recordLevelBases(root: string, gitDir: string, frozen: str
 /**
  * Level a shared checkout onto `target` with its record (recordedBases), spending it once level: the sweep and `cast
  * land level` both level through this. HEAD and the record are read under the level's own lock, so a level that waited
- * for another never merges from a base that one has spent.
+ * for another never merges from a base that one has spent. `saved` is levelCheckout's.
  */
-export async function levelWithRecord(cwd: string, target: string, opts: { dryRun?: boolean } = {}): Promise<LevelResult> {
+export async function levelWithRecord(cwd: string, target: string, opts: { dryRun?: boolean; saved?: Map<string, string | null> } = {}): Promise<LevelResult> {
   return withLevelLock(cwd, async (root, gitDir) => {
     const [head, to] = await Promise.all([git(root, ["rev-parse", "HEAD"]), git(root, ["rev-parse", `${target}^{commit}`])]);
     const result = await levelLocked(root, target, { ...opts, worktreeBase: await recordedBases(root, gitDir, head, to) });

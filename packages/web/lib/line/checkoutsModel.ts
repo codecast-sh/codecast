@@ -101,8 +101,8 @@ export function levelWords(level: CheckoutLevel, now: number, titleOf: (conversa
   const calm = { since: null, told: null, toldBrief: null, stuckFor: null, heading: null, files: [] as string[] };
   if (level.state === "level") return { ...calm, tone: "ok", words: level.levelled_at ? `level with main, levelled ${spanWords(now - level.levelled_at)} ago` : "level with main", reason: null };
   if (level.state === "off") return { ...calm, tone: "off", words: `not kept level: ${level.reason}`, reason: level.reason };
-  // The daemon tells the writer once the same files have refused for LEVEL_STUCK_FILE_MS; before that nobody is owed word.
-  // Each writer hears of its own files; the files nobody wrote become one finding.
+  // The daemon acts once a file has refused for LEVEL_STUCK_FILE_MS: it asks a writer who is still around about its own
+  // files, and with nobody around it saves the edits and takes main's version, telling nobody then. Before that nobody is owed word.
   const asked = toldOf(level);
   const sessions = asked.filter((t): t is Extract<CheckoutTold, { to: "session" }> => t.to === "session");
   const finding = asked.some((t) => t.to === "finding");
@@ -111,7 +111,7 @@ export function levelWords(level: CheckoutLevel, now: number, titleOf: (conversa
         ...(sessions.length === 1 ? [`told ${titleOf(sessions[0].conversation_id)?.trim() || "the session that wrote them"}`] : sessions.length ? [`told ${sessions.length} writers`] : []),
         ...(finding ? ["filed a finding"] : []),
       ].join(", ")
-    : now - level.since >= LEVEL_STUCK_FILE_MS ? "nobody told yet" : `will tell its writers at ${Math.round(LEVEL_STUCK_FILE_MS / 60_000)}m`;
+    : now - level.since >= LEVEL_STUCK_FILE_MS ? "nobody told yet" : `asks or sets aside at ${Math.round(LEVEL_STUCK_FILE_MS / 60_000)}m`;
   const more = level.files.length > 1 ? ` +${level.files.length - 1}` : "";
   const toldBrief = sessions.length ? (sessions.length === 1 ? "told its writer" : `told ${sessions.length} writers`) : told;
   const stuckFor = spanWords(now - level.since);

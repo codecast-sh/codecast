@@ -92,6 +92,7 @@ import { vaultAccessTables } from "./vaultAccessSchema";
 import { secretValueTables } from "./secretValuesSchema";
 import { accessLogTables } from "./accessLogSchema";
 import { sessionRecapTables } from "./sessionRecapsSchema";
+import { sessionNarrativeTables } from "./sessionNarrativesSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
 import { messageGistTables } from "./messageGistsSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
@@ -203,6 +204,7 @@ export default defineSchema({
   ...passkeyTables,
   ...accessLogTables,
   ...sessionRecapTables,
+  ...sessionNarrativeTables,
   ...teamReadKeyTables,
   ...messageGistTables,
   ...dataDeletionTables,
@@ -703,6 +705,13 @@ export default defineSchema({
     // The team was already over the free capacity when seat billing first
     // judged it: it keeps adding seats without a plan.
     grandfathered_at: v.optional(v.number()),
+    // Staff override (teamBilling.setFreeCapacity): raises this team's Starter
+    // free seat capacity above STARTER_FREE_CAPACITY (members + pending
+    // invites), up to MAX_FREE_CAPACITY_OVERRIDE. Overrides the default cap
+    // and a lapsed plan up to this many seats; cleared with null.
+    free_capacity: v.optional(v.number()),
+    free_capacity_set_by: v.optional(v.id("users")),
+    free_capacity_set_at: v.optional(v.number()),
   })
     .index("by_team", ["team_id"])
     .index("by_customer", ["stripe_customer_id"]),
@@ -1292,6 +1301,9 @@ export default defineSchema({
     // done) always outranks the classifier.
     settle_verdict: v.optional(v.string()),
     settle_verdict_at: v.optional(v.number()),
+    // What a needs_input verdict asks of the person (shared settleAsk), written
+    // and replaced with the verdict, so it is current exactly when that is.
+    settle_ask: v.optional(v.object({ need: v.optional(v.union(v.literal("decision"), v.literal("answer"), v.literal("access"), v.literal("step"))), text: v.string() })),
     // Retired with the automatic ask suggestions; kept for the rows that hold them.
     ask_observer_last_text_at: v.optional(v.number()),
     ask_observer_claimed_at: v.optional(v.number()),
@@ -1631,6 +1643,8 @@ export default defineSchema({
       title: v.optional(v.string()),
       state: v.string(),
       at: v.number(),
+      // The pull request's team, which decides who reads it (lib/access).
+      team_id: v.optional(v.id("teams")),
     })),
     // Harness /loop state, folded from the message stream at ingest (see
     // loopState.ts): the agent scheduled its own wakeup (ScheduleWakeup) or is
@@ -2329,6 +2343,9 @@ export default defineSchema({
   // query may read it.
   log_prune_state: defineTable({
     cursor: v.number(),
+    // Accounts the sweep has stepped over because their logs are being kept, each with the timestamp of its oldest kept
+    // line: once an account is off the list, the purge starts again from there and then drops the entry.
+    kept: v.optional(v.array(v.object({ user_id: v.id("users"), from: v.number() }))),
     updated_at: v.number(),
   }),
 
@@ -2658,8 +2675,9 @@ export default defineSchema({
     // Optional only for backward compat with rows created before this field existed (backfilled
     // to from_user_id, which they're equal to); enqueuePendingMessage always sets it on new rows.
     owner_user_id: v.optional(v.id("users")),
-    // The device that delivers this row as it was queued: its conversation's owner_device_id, or "none" for an unowned
-    // conversation (pendingMessageWrites.ts). A daemon reads its own rows through it before any other device's, since
+    // The device that delivers this row: its conversation's owner_device_id, or "none" for an unowned conversation.
+    // Stamped as it is queued (pendingMessageWrites.ts) and again when the conversation changes device or the row is
+    // carried to another one (lib/queueWait.ts). A daemon reads its own rows through it before any other device's, since
     // the account's 500 oldest rows read whole let one device's stuck backlog hide every other device's messages
     // (Dec 1). A hint for the read only: the live conversation decides who delivers. Unset on rows from before it.
     target_device_id: v.optional(v.string()),
@@ -2733,16 +2751,17 @@ export default defineSchema({
     quiet: v.optional(v.boolean()),
     delivered_at: v.optional(v.number()),
     // The transcript message this row's echo produced. Stamped when the echo
-    // adopts the row (content rewrite, client_id, images, from_user_id). Lets a
-    // row terminalized early by the status ack still be adopted by its late
-    // echo, while guaranteeing each row is adopted at most once — an identical
-    // later send can never re-match an already-echoed row.
+    // adopts the row (content rewrite, client_id, images, from_user_id),
+    // guaranteeing each row is adopted at most once — an identical later send
+    // can never re-match an already-echoed row.
     echo_message_id: v.optional(v.id("messages")),
     retry_count: v.number(),
     // Stamped by the daemon once it has SEEN its paste in the composer and the
-    // Enter accepted. "injected" alone is the pre-paste mark; a status ack may
-    // terminalize only a row that carries this stamp (a pre-paste mark acked by
-    // an unrelated working report lost a cast send on 2026-09-08).
+    // Enter accepted. "injected" alone is the pre-paste mark; paste_verified_at
+    // distinguishes a paste that reached the pane (so the healer fails it as
+    // unconfirmed rather than re-pasting blindly, and a later echoed send can
+    // flag it bypassed) from an attempt that died before pasting. Real delivery
+    // is settled only by the transcript echo (never by an agent status report).
     paste_verified_at: v.optional(v.number()),
     // When the stuck-message healer re-pended this row for a session with no
     // live process, so the daemon would resume it. Set once: a row is revived
@@ -2781,6 +2800,10 @@ export default defineSchema({
     // The person chose "Send anyway" on a held message: the next delivery
     // types it past the dialog check, once.
     delivery_force: v.optional(v.boolean()),
+    // When a person explicitly clicked Resend on an unconfirmed row: lets the
+    // daemon bypass local dedup and reconcile/release a stale receipt against
+    // the transcript (honored once per stamp, never stamped on still-pending rows).
+    user_retried_at: v.optional(v.number()),
     // Explicit risk-bearing resend provenance. The original delivery remains
     // terminal abandoned-ambiguous; content is copied into a new logical
     // delivery with a new client/delivery id and sequence.

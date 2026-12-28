@@ -73,7 +73,7 @@ export async function fileAccessAsk(
   if (session) {
     // Addressed to the people who answer it, never the asker: a card the asker's own inbox never sees.
     const asked = await askCore(ctx as any, { userId: asker }, {
-      session_id: session.session_id,
+      session_id: String(session._id),
       question: `${displayName(await ctx.db.get(asker))} asks to use ${row.name}`,
       options: ACCESS_ASK_OPTIONS.map((label) => ({ label })),
       context_md: `Why: ${why}\n\n${GIVE_FOR_SESSION} lets ${session.short_id ?? "this session"} and the sessions it starts read ${row.name} for at most 12 hours. To give it for good, add them in its Access section on the Vault page.`,
@@ -202,7 +202,7 @@ export async function settleAccessAsk(
 async function tell(ctx: Ctx, sessions: Id<"conversations">[], from: Id<"users">, content: string, clientId: string) {
   for (const id of sessions) {
     const conversation = await ctx.db.get(id);
-    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval", server_notice: true });
+    if (conversation) await enqueuePendingMessage(ctx as any, conversation, from, { content, client_id: `${clientId}:${String(id)}`, human: true, wake_cause: "approval" });
   }
 }
 

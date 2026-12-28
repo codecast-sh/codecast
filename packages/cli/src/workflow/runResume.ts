@@ -9,6 +9,7 @@ import { isCarriedOutcome } from "@codecast/shared/contracts/stationOutcome";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { dropRecordFile } from "../workspace/recordHold.js";
 import { codecastPath } from "../codecastDir.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
@@ -80,7 +81,7 @@ export async function startRunPane(
 ): Promise<void> {
   const log = runnerLaunchLog(opts.runId);
   fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
-  fs.rmSync(log, { force: true });
+  dropRecordFile(log, "logs");
   await tmux(["new-session", "-d", ...(opts.sizeArgs ?? []), "-s", opts.session, "-c", opts.cwd, ...runPaneCommand(opts.cast, opts.runId, { log, path: opts.path, automatic: opts.automatic })]);
 }
 

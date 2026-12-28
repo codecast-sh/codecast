@@ -55,7 +55,9 @@ type Turn = NonNullable<Doc<"recovery_passes">["turns"]>[number];
 // An independent check can retry a skipped send. The follow-ups it books
 // share a start time so a row that cannot move yields to the next batch.
 // A queued command needs stronger evidence, even after its TTL has elapsed.
-export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, claude?: Account, codex?: Account) {
+// `heldSince`: when the person picked the account the fleet is on. The turns
+// since then outlive their park, so a session it refuses again is known.
+export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, claude?: Account, codex?: Account, heldSince?: number) {
   const turns = new Map(pass?.turns?.map((t) => [t.id, t]));
   const accountFor = (c: Park) => c.agent_type === "codex" ? codex : claude;
   const eligible = (c: Park, started?: number) => {
@@ -84,6 +86,11 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
   }
   // A staged release checks only whether this probe already sent the row.
   const waiting = (c: Park, since: number) => (turns.get(c._id)?.at ?? -1) < since || blockedAt(c) > since;
+  /** Continued under the person's hold already: parked again, it was refused. */
+  const triedUnderHold = (c: Park) => {
+    const t = turns.get(c._id);
+    return heldSince !== undefined && !!t && !t.skipped && t.at >= heldSince;
+  };
   const recoveredModel = (c: Park, family: string) => {
     const t = turns.get(c._id);
     return !!t?.reset_at && t.at >= blockedAt(c) && t.reset_at <= now &&
@@ -93,7 +100,7 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
     if (!pass || !considered.length) return;
     const stopped = new Set(blocked.map((c) => c._id));
     const sent = new Set(delivery.sentIds);
-    for (const id of turns.keys()) if (!stopped.has(id)) turns.delete(id);
+    for (const [id, t] of turns) if (!stopped.has(id) && (heldSince === undefined || t.at < heldSince)) turns.delete(id);
     for (const c of considered) {
       const account = target ?? accountFor(c);
       const turn: Turn = {
@@ -107,7 +114,7 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
     }
     await ctx.db.patch(pass._id, { turns: [...turns.values()] });
   }
-  return { candidates, waiting, recoveredModel, record };
+  return { candidates, waiting, triedUnderHold, recoveredModel, record };
 }
 
 /**

@@ -12,7 +12,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../test-helpers/offlineConvex";
 import { VaultRequestCard } from "../conversation/blocks/VaultRequestCard";
 import VaultFence from "../secrets/VaultFence";
-import { SigninRequestFill } from "../secrets/SaveSignin";
+import { SigninAutofill, SigninRequestFill } from "../secrets/SaveSignin";
 
 // Filling a Vault request from the conversation: the store turns ready
 // on Save while the editor keeps the draft and shows the reason on
@@ -401,4 +401,180 @@ test("a refused request and a laptop that never picks it up each say why", async
   await settle();
   expect(t.text()).toContain("mbp never picked it up");
   await t.unmount();
+});
+
+test("sign-in press shows live stages without flickering, offers Stop only while checking, and surfaces server drops", async () => {
+  useInboxStore.setState({
+    machineRoster: [
+      { device_id: "dev-1", label: "macOS - MacBook-Pro-182", display_name: "MacBook Pro", online: true, is_remote: false, last_seen: 2 },
+      { device_id: "dev-2", label: "macOS - MacBook-Pro-9", display_name: "MacBook Pro", online: true, is_remote: false, last_seen: 1 },
+    ],
+  } as any);
+  const fake = fakeConvex();
+  const t = await mount(<SigninRequestFill row={signinRow()} />, fake.client);
+  try {
+    // Disambiguates identical display names and clears Modern's wrapper padding so no yellow edge is unclickable.
+    expect(t.text()).toContain("From my Chrome on MacBook Pro (MacBook-Pro-182)");
+    expect(t.q("[data-vault-signin-button]")!.className).toContain("modern:px-0");
+
+    // 1. Sending stage right on press, with Stop available while checking (read-only) and no redundant progress note.
+    await pressChrome(t);
+    expect(t.q("[data-vault-signin-button]")?.getAttribute("data-vault-signin-stage")).toBe("sending");
+    expect(t.text()).toContain("Waiting for MacBook Pro (MacBook-Pro-182)");
+    expect(t.q("[data-vault-signin-progress]")).toBeNull();
+    expect(t.q("[data-vault-signin-stop]")).not.toBeNull();
+
+    // 2. Queued stage once command_id lands, even before getCommandResult resolves (must not flicker to Reading Chrome).
+    await act(async () => fake.calls[0]!.answer({ command_id: "cmd-stage", label: "macOS - MacBook-Pro-182" }));
+    expect(t.q("[data-vault-signin-button]")?.getAttribute("data-vault-signin-stage")).toBe("queued");
+    expect(t.text()).toContain("Waiting for MacBook Pro (MacBook-Pro-182)");
+    expect(t.text()).not.toContain("Reading Chrome");
+
+    // 3. Working stage once the daemon claims the command.
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-stage" }, { claimed_at: 1234 }));
+    expect(t.q("[data-vault-signin-button]")?.getAttribute("data-vault-signin-stage")).toBe("working");
+    expect(t.text()).toContain("Reading Chrome on MacBook Pro (MacBook-Pro-182)");
+
+    // 4. Stop aborts checking immediately and drops any late answer.
+    await act(async () => (t.q("[data-vault-signin-stop]") as HTMLButtonElement).click());
+    expect(t.q("[data-vault-signin-button]")!.getAttribute("data-vault-signin-button")).toBe("idle");
+    expect(t.q("[data-vault-signin-button]")?.getAttribute("data-vault-signin-stage")).toBeNull();
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-stage" }, { result: JSON.stringify({ host: "vercel.com", cookies: 4 }) }));
+    await settle();
+    expect(t.q("[data-switch-review]")).toBeNull();
+
+    // 5. A missing command_id or null getCommandResult fails visibly instead of spinning forever.
+    await pressChrome(t);
+    await act(async () => fake.calls[1]!.answer({}));
+    await settle();
+    expect(t.q("[data-vault-signin-state]")?.getAttribute("data-vault-signin-state")).toBe("failed");
+    expect(t.text()).toContain("Could not reach MacBook Pro (MacBook-Pro-182)");
+
+    await pressChrome(t);
+    await act(async () => fake.calls[2]!.answer({ command_id: "cmd-null", label: "macOS - MacBook-Pro-182" }));
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-null" }, null));
+    await settle();
+    expect(t.q("[data-vault-signin-state]")?.getAttribute("data-vault-signin-state")).toBe("failed");
+    expect(t.text()).toContain("Lost touch with MacBook Pro (MacBook-Pro-182)");
+
+    // 6. Once confirmed and saving, Stop is NOT offered because the save still runs on the laptop.
+    await pressChrome(t);
+    await act(async () => fake.calls[3]!.answer({ command_id: "cmd-ok", label: "macOS - MacBook-Pro-182" }));
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-ok" }, { claimed_at: 1, result: JSON.stringify({ host: "vercel.com", cookies: 3 }) }));
+    await settle();
+    await act(async () => (t.q("[data-switch-confirm]") as HTMLButtonElement).click());
+    expect(t.q("[data-vault-signin-button]")!.getAttribute("data-vault-signin-button")).toBe("saving");
+    expect(t.q("[data-vault-signin-stop]")).toBeNull();
+    await act(async () => fake.calls[4]!.answer({ command_id: "cmd-save-ok", label: "macOS - MacBook-Pro-182" }));
+    await act(async () => fake.setResult("users:getCommandResult", { command_id: "cmd-save-ok" }, { claimed_at: 2, result: JSON.stringify({ short_id: "sec-903", name: "zz-vercel-signin", host: "vercel.com", cookies: 3, action: "filled" }) }));
+    await settle();
+    expect(t.q("[data-vault-signin-state]")?.getAttribute("data-vault-signin-state")).toBe("saved");
+  } finally {
+    await t.unmount();
+  }
+});
+
+test("a sign-in request card stays mounted when the row turns ready mid-save and settles on the command result (team and personal)", async () => {
+  for (const kind of ["team", "personal"] as const) {
+    const sRow = signinRow(
+      kind === "team"
+        ? { _id: "secret_fill_2", short_id: "sec-902", requested_from_conversation: "conv_asker" }
+        : { _id: "secret_fill_p", short_id: "sec-904", workspace: `user:${USER}`, team_id: undefined, requested_from_conversation: "conv_asker" },
+    );
+    useInboxStore.getState().stageSecret(sRow);
+    const fake = fakeConvex();
+    const t = await mount(<VaultRequestCard name="zz-vercel-signin" kind="signin" output={`Asked for zz-vercel-signin (${sRow.short_id})`} isError={false} />, fake.client);
+    try {
+      await pressChrome(t);
+      await act(async () => fake.calls[0]!.answer({ command_id: `cmd-card-check-${kind}`, label: "mbp" }));
+      await act(async () => fake.setResult("users:getCommandResult", { command_id: `cmd-card-check-${kind}` }, { claimed_at: 1, result: JSON.stringify({ host: "vercel.com", cookies: 2 }) }));
+      await settle();
+      if (kind === "team") {
+        await act(async () => (t.q("[data-switch-confirm]") as HTMLButtonElement).click());
+      } else {
+        // Personal requests save directly with no share review.
+        expect(t.q("[data-switch-review]")).toBeNull();
+      }
+      await act(async () => fake.calls[1]!.answer({ command_id: `cmd-card-save-${kind}`, label: "mbp" }));
+      await act(async () => fake.setResult("users:getCommandResult", { command_id: `cmd-card-save-${kind}` }, { claimed_at: 2 }));
+      expect(t.text()).toContain("Saving from mbp");
+      // Decline stays hidden while saving for both team and personal requests.
+      expect(t.q("[data-vault-request-decline]")).toBeNull();
+
+      // The server writes the secret and pushes status=ready BEFORE getCommandResult finishes: the card must stay mounted.
+      await act(async () => useInboxStore.getState().stageSecret({ ...sRow, status: "ready" }));
+      expect(t.q("[data-vault-signin-button]")!.getAttribute("data-vault-signin-button")).toBe("saving");
+      expect(t.text()).toContain("Saving from mbp");
+
+      // Once the command reports saved, the card releases its hold and shows Ready.
+      await act(async () => fake.setResult("users:getCommandResult", { command_id: `cmd-card-save-${kind}` }, { claimed_at: 2, result: JSON.stringify({ short_id: sRow.short_id, name: "zz-vercel-signin", host: "vercel.com", cookies: 2, action: "filled" }) }));
+      await settle();
+      expect(t.q("[data-vault-signin-button]")).toBeNull();
+      expect(t.text()).toContain("Ready");
+    } finally {
+      await t.unmount();
+    }
+  }
+});
+
+test("ValueEditor holds the request on sign-in save (team and personal) and never guesses delivered", async () => {
+  const { ValueEditor } = await import("../secrets/ValueForm");
+  for (const kind of ["team", "personal"] as const) {
+    const sRow = signinRow(
+      kind === "team"
+        ? { _id: "secret_fill_3", short_id: "sec-903", requested_from_conversation: "conv_asker" }
+        : { _id: "secret_fill_3p", short_id: "sec-905", workspace: `user:${USER}`, team_id: undefined, requested_from_conversation: "conv_asker" },
+    );
+    const fake = fakeConvex();
+    const events: unknown[] = [];
+    const t = await mount(
+      <ValueEditor
+        row={sRow}
+        mode="fulfill"
+        onStart={() => events.push("start")}
+        onFilling={(v) => events.push(["filling", v])}
+        onDone={(res) => events.push(["done", res])}
+      />,
+      fake.client,
+    );
+    try {
+      await pressChrome(t);
+      await act(async () => fake.calls[0]!.answer({ command_id: `cmd-ve-check-${kind}`, label: "mbp" }));
+      await act(async () => fake.setResult("users:getCommandResult", { command_id: `cmd-ve-check-${kind}` }, { claimed_at: 1, result: JSON.stringify({ host: "vercel.com", cookies: 2 }) }));
+      await settle();
+      if (kind === "team") {
+        await act(async () => (t.q("[data-switch-confirm]") as HTMLButtonElement).click());
+      }
+      expect(events).toEqual(["start", ["filling", true]]);
+      await act(async () => fake.calls[1]!.answer({ command_id: `cmd-ve-save-${kind}`, label: "mbp" }));
+      await act(async () => fake.setResult("users:getCommandResult", { command_id: `cmd-ve-save-${kind}` }, { claimed_at: 2, result: JSON.stringify({ short_id: sRow.short_id, name: "zz-vercel-signin", host: "vercel.com", cookies: 2, action: "filled" }) }));
+      await settle();
+      expect(events).toEqual(["start", ["filling", true], ["filling", false], ["done", {}]]);
+    } finally {
+      await t.unmount();
+    }
+  }
+});
+
+test("SigninAutofill tells apart two laptops sharing a display name and grants the picked device_id", async () => {
+  useInboxStore.setState({
+    machineRoster: [
+      { device_id: "mbp-a", label: "macOS - MacBook-Pro-182", display_name: "MacBook Pro", online: true, is_remote: false, last_seen: 2 },
+      { device_id: "mbp-b", label: "macOS - MacBook-Pro-9", display_name: "MacBook Pro", online: true, is_remote: false, last_seen: 1 },
+    ],
+  } as any);
+  const fake = fakeConvex();
+  const t = await mount(<SigninAutofill team={{ id: TEAM, name: "Acme" }} asked={2} />, fake.client);
+  try {
+    await act(async () => (t.q("[data-vault-signin-autofill] button") as HTMLButtonElement).click());
+    const review = t.q("[data-switch-review]")!;
+    const second = [...review.querySelectorAll("button")].find((b) => b.textContent === "MacBook Pro (MacBook-Pro-9)");
+    expect(second).toBeDefined();
+    await act(async () => (second as HTMLButtonElement).click());
+    await act(async () => (t.q("[data-switch-confirm]") as HTMLButtonElement).click());
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.args).toEqual({ team_id: TEAM, device_id: "mbp-b" });
+  } finally {
+    await t.unmount();
+  }
 });

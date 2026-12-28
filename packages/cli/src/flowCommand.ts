@@ -27,8 +27,9 @@ import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, libraryForWrite, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
-import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
-import { checkFlowStart, runLiveVia, workspaceTree } from "./flowStartChecks.js";
+import { boundOpenTask, branchSessions, callingSubject, changeTaskDescription, changeTitleOf, pendingStart, spawnerArgs, taskChange, writersOf } from "./flowRunSubject.js";
+import { checkFlowStart, workspaceTree } from "./flowStartChecks.js";
+import { runLiveVia } from "./workflow/liveRuns.js";
 import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
 export interface FlowDeps {
@@ -468,7 +469,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // One pass through a flow per checkout at a time: a second would freeze, brief and land the same files again.
       if (opts.checkout) {
         const { claimCheckoutRun } = await import("./workflow/checkoutRunHold.js");
-        await claimCheckoutRun(checkoutGitDir, runLiveVia(deps)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
+        await claimCheckoutRun(checkoutGitDir, runLiveVia(deps.cliPost)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
       }
       // The branch is this run's alone before anything moves or checks it out, and before a task is made for a run
       // that would be refused (workflow/runBranch.ts, ct-98893). A task not made yet has no branch or tree of its own.
@@ -482,7 +483,11 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         if (freed) console.error(dim(`  ${freed}`));
       }
       if (!task) {
-        const made = await cast(["task", "create", changeTitle, "-d", `A change run through the ${found.label} flow (${found.slug}).`, "--found-during", "none"], top);
+        // Commits the change carries from the checkout ship under this task too, so their writers are named with it.
+        const carried = writersOf(preview?.unpushed ?? pass?.unpushed ?? []);
+        const writers = branch ? await branchSessions(top, branch).catch(() => [])
+          : [...new Set([...(preview ? [preview.session] : pass?.groups.flatMap((g) => g.session?.id ?? []) ?? []), ...carried])];
+        const made = await cast(["task", "create", changeTitle, "-d", changeTaskDescription(found, writers, !!branch), "--found-during", "none"], top);
         task = (made.out + made.err).match(/\bct-\d+\b/)?.[0];
         if (!task) { console.error(`Could not make the task for this change: ${(made.err || made.out).trim()}`); process.exit(1); }
         // Kept until a run starts on it: whatever stops this start from here on leaves it for the retry.
@@ -573,6 +578,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const runId = started.out.match(/"run_id"\s*:\s*"([^"]+)"/)?.[1];
       if (started.code !== 0 || !runId) { console.error((started.err || started.out).trim()); process.exit(1); }
       if (startFile) pendingStart.forget(startFile);
+      // Another run of this session's asks by it whether this one still holds its files (claimedByOtherRuns).
+      if (change && changeFile) (await import("./workflow/flowChangeFile.js")).writePlacedChange(runDir, { ...change, run: runId });
       if (opts.checkout) {
         try {
           (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, task);

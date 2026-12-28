@@ -30,7 +30,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
 import { ownDevice } from "./lib/startQueue";
-import { accountSpawnProblem } from "./ccAccountsShared";
+import { accountSpawnProblem } from "./lib/spawnAccount";
 import { poolMasks } from "./lib/poolLogins";
 
 async function getAuthenticatedUserId(

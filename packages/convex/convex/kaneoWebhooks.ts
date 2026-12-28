@@ -16,6 +16,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import { action, internalAction, internalMutation, internalQuery } from "./functions";
+import { taskForIssue } from "./lib/issueTasks";
 import { HEALTH_STAMP_MS, applyRemoteInner, stampInboundHealth, type SourceDoc } from "./issueSync";
 import { scrubEndpoint } from "./lib/issueEndpoint";
 import { adapterFor } from "./lib/issueProviders";
@@ -125,16 +126,14 @@ export const pruneDeliveries = internalMutation({
 /**
  * The task a Kaneo id stands for, as the issue we hold, marked as gone (what a
  * deleted or moved task is applied as: Kaneo can no longer say), with the
- * source that holds it and the workspace that source is in. Null when we hold
- * no such task.
+ * source that holds it and the workspace that source is in. Null when the asking
+ * source's workspace holds no such task.
  */
 export const heldTask = internalQuery({
-  args: { task_id: v.string() },
+  args: { source_id: v.id("issue_sync_sources"), task_id: v.string() },
   handler: async (ctx, args): Promise<{ source_id?: string; workspace?: string; issue: NormalizedIssue } | null> => {
-    const task = await ctx.db
-      .query("tasks")
-      .withIndex("by_external", (q) => q.eq("external.provider", "kaneo").eq("external.id", args.task_id))
-      .first();
+    const asking = await ctx.db.get(args.source_id);
+    const task = asking && (await taskForIssue(ctx, asking, "kaneo", args.task_id));
     const ext = task?.external;
     if (!task || !ext) return null;
     const source = ext.source_id ? await ctx.db.get(ext.source_id) : null;
@@ -164,10 +163,8 @@ export const heldBySource = internalQuery({
 export const markGone = internalMutation({
   args: { source_id: v.id("issue_sync_sources"), task_id: v.string(), project_id: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ applied?: true; skipped?: string }> => {
-    const task = await ctx.db
-      .query("tasks")
-      .withIndex("by_external", (q) => q.eq("external.provider", "kaneo").eq("external.id", args.task_id))
-      .first();
+    const holder = await ctx.db.get(args.source_id);
+    const task = holder && (await taskForIssue(ctx, holder, "kaneo", args.task_id));
     const ext = task?.external;
     if (!task || !ext) return { skipped: "no_task" };
     if (ext.gone || ext.source_id !== args.source_id || ext.project_id !== args.project_id) return { skipped: "changed" };
@@ -209,7 +206,7 @@ export const onKaneoDelivery = internalAction({
       const raw: any = look.found === "task" ? look.raw : null;
       const projectOf = (task: any): string | undefined => (typeof task?.projectId === "string" && task.projectId !== "" ? task.projectId : undefined);
       const elsewhere = !!raw && !!projectOf(raw) && projectOf(raw) !== source.external_id;
-      const held: { source_id?: string; workspace?: string; issue: NormalizedIssue } | null = await ctx.runQuery(refs().heldTask, { task_id: args.task_id });
+      const held: { source_id?: string; workspace?: string; issue: NormalizedIssue } | null = await ctx.runQuery(refs().heldTask, { source_id: source._id, task_id: args.task_id });
       // A task held under another source is that source's, whatever the delivery says.
       if (held && held.source_id !== String(source._id)) {
         // Kaneo tells only the project a task moved to, never the one it left. So when this

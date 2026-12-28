@@ -27,8 +27,10 @@ import {
   getAccountsHeartbeatPayload,
   switchFleetTo,
   startAccountProblem,
+  heldStartArgs,
   assertOwnTokenName,
 } from "./ccAccounts.js";
+import { recordAccountStart, refuseAccountStart, refusedStart, releaseAccountStart } from "./accountStartHold.js";
 import { launchedOnCurrentFleet, paneOnCurrentFleet } from "./ccLiveGate.js";
 import { hostArgv } from "./claudeSdk/client.js";
 import { fleetStoreStamp } from "./accountCopyResume.js";
@@ -363,6 +365,60 @@ describe("fleet store (sandboxed $HOME)", () => {
         await putFleetOn("pool-b", now);
         expect(asked("pool-a")).toBe('account "pool-a" is a pooled copy, and this machine runs on "pool-b" now. Start without --account, or move the machine first: cast accounts use pool-a');
         expect(asked("pool-b")).toBeNull();
+      });
+
+      it("held for its account, starts on what the store carries now, and still waits for a login of the machine's own", async () => {
+        const start = (cc_account: string) => ({ conversation_id: "c1", model: "opus", cc_account, cc_account_required: true });
+        // Nothing on the store: there is no account to start on.
+        expect(heldStartArgs(start("pool-a"))).toEqual({ problem: expect.stringContaining("carries none now") });
+        await putFleetOn("pool-b", now);
+        const onStore = (cc_account_left: string) => ({ args: { conversation_id: "c1", model: "opus", cc_account_left } });
+        expect(heldStartArgs(start("pool-a"))).toEqual(onStore("pool-a"));
+        // The laptop's name for an account this machine saved as a pooled copy ("mike" for "pool-mike-2").
+        expect(heldStartArgs(start("mike"))).toEqual(onStore("mike"));
+        expect(heldStartArgs(start("pool-b"))).toEqual({ args: start("pool-b") });
+        fs.rmSync(path.join(home, ".codecast", "cc-accounts", "lapsing.json"));
+        invalidateAccountsCache();
+        expect(heldStartArgs(start("lapsing"))).toEqual({ problem: expect.stringContaining('account "lapsing" has no launch credential') });
+      });
+
+      it("runs a start refused here on the store's account, but not one saved before refusals were dated", async () => {
+        await putFleetOn("pool-b", now);
+        const ran: string[] = [];
+        const daemon = {
+          readConfig: () => ({}) as any, forgetProcessedCommand: () => {}, primedClaims: new Map(), started: () => ran.length > 0,
+          executeCommandBatch: async (cmds: Array<{ args?: string }>) => { ran.push(...cmds.map((c) => c.args!)); },
+        };
+        const args = (conversation_id: string) => ({ conversation_id, model: "opus", cc_account: "pool-a", cc_account_required: true });
+        recordAccountStart("held-old", { id: "cmd-old", args: JSON.stringify(args("held-old")) });
+        await expect(releaseAccountStart("held-old", null, daemon)).rejects.toThrow("pool-a");
+        expect(ran).toEqual([]);
+        expect(refusedStart("held-old")?.id).toBe("cmd-old");
+        expect(refuseAccountStart("cmd-new", args("held-new"), "held-new", null, () => {})).toContain("Not started");
+        expect(await releaseAccountStart("held-new", null, daemon)).toBe(true);
+        expect(ran.map((a) => JSON.parse(a))).toEqual([{ conversation_id: "held-new", model: "opus", cc_account_left: "pool-a" }]);
+        expect(refusedStart("held-new")).toBeNull();
+      });
+
+      it("keeps a run pinned by its trigger waiting for its account when the store has moved on, and names it to nobody", async () => {
+        await putFleetOn("pool-b", now);
+        const ran: string[] = [];
+        const said: string[] = [];
+        const sync = { setSessionError: async (_id: string, error: string) => { said.push(error); } };
+        const daemon = {
+          readConfig: () => ({}) as any, forgetProcessedCommand: () => {}, primedClaims: new Map(), started: () => ran.length > 0,
+          executeCommandBatch: async (cmds: Array<{ args?: string }>) => { ran.push(...cmds.map((c) => c.args!)); },
+        };
+        const args = { conversation_id: "held-pin", model: "opus", cc_account: "pool-a", cc_account_required: true, cc_pin_fixed: true };
+        refuseAccountStart("cmd-pin", args, "held-pin", sync, () => {});
+        await expect(releaseAccountStart("held-pin", sync, daemon)).rejects.toThrow("the account this trigger is pinned to");
+        expect(ran).toEqual([]);
+        expect(refusedStart("held-pin")).toMatchObject({ id: "cmd-pin", args: JSON.stringify(args) });
+        expect(said.join(" ")).not.toContain("pool-a");
+        // Its own account is back on the store: the start runs, on that account.
+        await putFleetOn("pool-a", now);
+        expect(await releaseAccountStart("held-pin", sync, daemon)).toBe(true);
+        expect(ran.map((a) => JSON.parse(a))).toEqual([args]);
       });
 
       it("restarts on the store when the store carries another copy, and says so", async () => {

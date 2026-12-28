@@ -14,13 +14,15 @@ import { Check, ChevronDown, ExternalLink, Laptop, Loader2 } from "lucide-react"
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { SECRET_NAME_RE, keepsOwnLogin, signinName, signinSite, type SecretMeta } from "@codecast/shared/contracts/secrets";
+import { listedDeviceNames } from "@codecast/shared/contracts";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 import { useInboxStore } from "../../store/inboxStore";
+import { useT } from "../../hooks/useI18n";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { localDeviceIdOf } from "../../hooks/useLocalDeviceId";
-import { useDevices, type Device } from "../DeviceBadge";
+import { useDevices, deviceDisplayName, type Device } from "../DeviceBadge";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ConsequentialSwitch, SwitchReview } from "../consequential/ConsequentialSwitch";
@@ -41,6 +43,13 @@ import { useVaultGroups } from "../../hooks/useSyncSecrets";
 
 type Team = { id: string; name: string } | null;
 type Saved = { short_id: string; name: string; host: string; cookies: number; action: "created" | "rotated" | "filled"; account_hint?: string };
+
+/** Disambiguated human name for a laptop inside a list (hostname or short id only when display names collide). */
+function formatListedName(names: Map<string, { name: string; host?: string }>, d: Device): string {
+  const n = names.get(d.device_id);
+  if (!n) return deviceDisplayName(d);
+  return n.host ? `${n.name} (${n.host})` : n.name;
+}
 
 /** The command a person runs in their own terminal to save it from their Chrome there (agents are refused this read). */
 function terminalLine(host: string, name: string, team: Team): string {
@@ -83,14 +92,17 @@ function sampleAnswer(sample: SampleVault, check: boolean, args: { site: string;
   return JSON.stringify(check ? { host: args.site, cookies: 2, account_hint: "sample@example.test" } : sample.saveSignin(args));
 }
 
+type CommandStage = "sending" | "queued" | "working";
+
 /** One `requestSigninCapture` command on a laptop and its answer: a check (counts the cookies) or a save. A sample Vault answers it itself. */
 function useLaptopCommand<T>(check: boolean) {
+  const t = useT();
   const request = useMutation(api.secrets.requestSigninCapture);
   const sample = useSampleVault();
   // `id` is null from the press until the server has queued the command.
   const [sent, setSent] = useState<{ id: Id<"daemon_commands"> | null; laptop: string; at: number; answer?: string } | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
-  const { data: live } = useQueryNoThrow(api.users.getCommandResult, sent?.id && !sent.answer ? { command_id: sent.id } : "skip");
+  const { data: live, error: liveError } = useQueryNoThrow(api.users.getCommandResult, sent?.id && !sent.answer ? { command_id: sent.id } : "skip");
   const data = sent?.answer ? { result: sent.answer, error: undefined, claimed_at: Date.now() } : live;
   // Which press is current: an answer to one that was reset or pressed over is dropped.
   const press = useRef(0);
@@ -99,12 +111,13 @@ function useLaptopCommand<T>(check: boolean) {
     setRefused(null);
     setSent(null);
   };
-  const start = async (args: { site: string; name: string; device: Device; team: Team; only?: OnlyPick[] }) => {
+  const start = async (args: { site: string; name: string; device: Device; laptopName?: string; team: Team; only?: OnlyPick[] }) => {
     reset();
-    if (sample) return setSent({ id: "sample" as Id<"daemon_commands">, laptop: args.device.label, at: Date.now(), answer: sampleAnswer(sample, check, args) });
+    const laptopName = args.laptopName || deviceDisplayName(args.device);
+    if (sample) return setSent({ id: "sample" as Id<"daemon_commands">, laptop: laptopName, at: Date.now(), answer: sampleAnswer(sample, check, args) });
     const mine = press.current;
     const at = Date.now();
-    setSent({ id: null, laptop: args.device.label, at });
+    setSent({ id: null, laptop: laptopName, at });
     const res: any = await request({
       site: args.site,
       name: args.name || undefined,
@@ -119,11 +132,21 @@ function useLaptopCommand<T>(check: boolean) {
       setSent(null);
       return setRefused(res.error);
     }
-    setSent({ id: res.command_id, laptop: res.label ?? args.device.label, at });
+    if (!res?.command_id) {
+      setSent(null);
+      return setRefused(
+        check
+          ? t("Could not reach {laptop} to check Chrome: try again", { laptop: laptopName })
+          : t("Could not reach {laptop} to save the sign-in: try again", { laptop: laptopName }),
+      );
+    }
+    setSent({ id: res.command_id, laptop: laptopName, at });
   };
   let result: T | null = null;
   let failed = refused;
-  if (sent && data?.error) failed = captureFailure(data.error, sent.laptop);
+  if (sent && !sent.answer && sent.id && liveError) failed = vaultFailure(liveError).error;
+  else if (sent && !sent.answer && sent.id && data === null) failed = t("Lost touch with {laptop}: try again", { laptop: sent.laptop });
+  else if (sent && data?.error) failed = captureFailure(data.error, sent.laptop);
   else if (sent && data?.result) {
     try {
       result = JSON.parse(data.result);
@@ -132,8 +155,16 @@ function useLaptopCommand<T>(check: boolean) {
     }
   }
   const waiting = !!sent && !result && !failed ? sent.laptop : null;
-  // Waiting has two stages a person can tell apart: the laptop has not picked it up yet (claimed_at null), or it is working on it.
-  const progress = waiting && sent ? { since: sent.at, unpicked: !sent.id || data?.claimed_at === null } : null;
+  // Waiting has three stages a person can tell apart: sending to the server (id null),
+  // queued waiting for the laptop to pick it up (claimed_at null or query still loading), or working on it.
+  const stage: CommandStage | null = !waiting || !sent
+    ? null
+    : !sent.id
+      ? "sending"
+      : data?.claimed_at == null
+        ? "queued"
+        : "working";
+  const progress = waiting && sent && stage ? { since: sent.at, unpicked: stage !== "working", stage } : null;
   return { start, reset, waiting, progress, result, failed };
 }
 
@@ -144,7 +175,7 @@ function useLaptopCommand<T>(check: boolean) {
  * confirms a share that was never possible. `review` is the share review,
  * for the caller to show in place of its own dialog.
  */
-function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: { host: string; name: string; team: Team; onSaved?: (s: Saved) => void; only?: OnlyPick[]; replacing?: SecretMeta }) {
+function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, replacing }: { host: string; name: string; team: Team; onSaving?: (saving: boolean) => void; onSaved?: (s: Saved) => void; only?: OnlyPick[]; replacing?: SecretMeta }) {
   // Saving over a sign-in keeps its access (changing that is its Access section's job), so the confirm counts who has it now.
   const only: OnlyPick[] | undefined = replacing
     ? replacing.access && replacing.access.team === "none"
@@ -153,6 +184,7 @@ function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: {
     : chosen;
   const devices = useDevices();
   const laptops = useLaptops(useSampleVault() ? SAMPLE_LAPTOPS : devices.onlineLocals);
+  const laptopNames = useMemo(() => listedDeviceNames(laptops), [laptops]);
   const teamPeople = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const groups = useVaultGroups(team?.id);
@@ -169,16 +201,27 @@ function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: {
   // Mid-press it holds even if that laptop misses a heartbeat; at rest an offline one gives way.
   const running = !!check.waiting || !!save.waiting || (!!found && !save.result && !save.failed);
   const device = laptops.find((d) => d.device_id === picked?.device_id) ?? (running && picked ? picked : laptops[0] ?? null);
+  const laptopName = device ? formatListedName(laptopNames, device) : "";
   const blocked = !host ? "Name the site" : keepsOwnLogin(host) ? "Google keeps its own login" : !SECRET_NAME_RE.test(name) ? "Fix the name" : null;
+  // Tell the enclosing request card before the write flips the row ready, so the card stays mounted until the outcome arrives.
+  const savingRef = useRef(false);
+  const setSaving = (next: boolean) => {
+    if (savingRef.current === next) return;
+    savingRef.current = next;
+    onSaving?.(next);
+  };
   const go = () => {
     setReviewing(false);
-    if (device) void save.start({ site: host, name, device, team, only: replacing ? undefined : only });
+    if (!device) return;
+    setSaving(true);
+    void save.start({ site: host, name, device, laptopName, team, only: replacing ? undefined : only });
   };
   const press = () => {
     if (!device || blocked) return;
     setPicked(device);
+    setSaving(false);
     save.reset();
-    void check.start({ site: host, name, device, team });
+    void check.start({ site: host, name, device, laptopName, team });
   };
   // What was checked is for this site, laptop and place only.
   const restart = () => {
@@ -200,9 +243,6 @@ function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: {
   useWatchEffect(() => {
     if (found) team ? setReviewing(true) : go();
   }, [foundSig]);
-  useWatchEffect(() => {
-    if (save.result) onSaved?.(save.result);
-  }, [save.result?.short_id]);
   const state: "idle" | "checking" | "signed-out" | "saving" | "saved" | "failed" = save.result
     ? "saved"
     : save.waiting
@@ -214,15 +254,30 @@ function useSigninWays({ host, name, team, onSaved, only: chosen, replacing }: {
           : check.result && !found
             ? "signed-out"
             : "idle";
+  // Release the card hold only when the save itself finishes or fails — not on
+  // intermediate states (a personal request calls go() from the found effect in
+  // the same commit where state is still "idle" before "saving" renders).
+  useWatchEffect(() => {
+    if (save.result || save.failed) setSaving(false);
+  }, [save.result, save.failed]);
+  useWatchEffect(() => {
+    if (save.result) onSaved?.(save.result);
+  }, [save.result?.short_id]);
+  // Only a read-only check can be stopped locally; a queued save still runs on the laptop, so keep showing its outcome.
+  const stopCheck = () => {
+    if (state !== "checking") return;
+    check.reset();
+    setReviewing(false);
+  };
   const review =
     reviewing && team && device && found ? (
       <SwitchReview
-        ledger={shareSigninLedger({ host, team: team.name, people, laptop: device.label, cookies: found.cookies, account_hint: found.account_hint, only: only?.map((p) => p.name) })}
+        ledger={shareSigninLedger({ host, team: team.name, people, laptop: laptopName, cookies: found.cookies, account_hint: found.account_hint, only: only?.map((p) => p.name) })}
         onClose={() => (setReviewing(false), check.reset())}
         onConfirm={go}
       />
     ) : null;
-  return { host, name, team, laptops, device, pick, blocked, press, state, progress: save.progress ?? check.progress, checkedProfile: check.result?.profile, failed: save.failed ?? check.failed, saved: save.result, review };
+  return { host, name, team, laptops, laptopNames, laptopName, device, pick, blocked, press, stopCheck, state, progress: save.progress ?? check.progress, checkedProfile: check.result?.profile, failed: save.failed ?? check.failed, saved: save.result, review };
 }
 
 export type SigninWaysState = ReturnType<typeof useSigninWays>;
@@ -235,6 +290,7 @@ function Elapsed({ since }: { since: number }) {
 
 /** The laptop button; its face is the state: waiting for the laptop, reading Chrome, saving, or not signed in (Check again, and Open the site). */
 export function ChromeButton({ ways: w }: { ways: SigninWaysState }) {
+  const t = useT();
   if (!w.device) {
     return (
       <span className="inline-flex h-8 items-center gap-1.5 rounded-md border border-dashed border-sol-border px-3 text-[12px] text-sol-text-dim" data-vault-signin-no-laptop>
@@ -242,17 +298,18 @@ export function ChromeButton({ ways: w }: { ways: SigninWaysState }) {
       </span>
     );
   }
+  const laptopName = w.laptopName;
   const busy = w.state === "checking" || w.state === "saving";
   const signedOut = w.state === "signed-out";
   const label = busy
     ? w.progress?.unpicked
-      ? `Waiting for ${w.device.label}`
+      ? `Waiting for ${laptopName}`
       : w.state === "checking"
-        ? `Reading Chrome on ${w.device.label}`
-        : `Saving from ${w.device.label}`
+        ? `Reading Chrome on ${laptopName}`
+        : `Saving from ${laptopName}`
     : signedOut
       ? "Check again"
-      : `From my Chrome on ${w.device.label}`;
+      : `From my Chrome on ${laptopName}`;
   return (
     <div className="flex min-w-0 items-center gap-2">
       {signedOut && (
@@ -266,41 +323,95 @@ export function ChromeButton({ ways: w }: { ways: SigninWaysState }) {
           Open <span className="modern:font-mono">{w.host}</span> <ExternalLink size={12} className="text-sol-text-dim" />
         </a>
       )}
-      <div className={cn(buttonVariants({ variant: signedOut ? "outline" : "yellow", size: "sm" }), "min-w-0 items-stretch gap-0 overflow-hidden p-0")} data-vault-signin-button={w.state}>
+      <div
+        className={cn(
+          buttonVariants({ variant: busy || signedOut ? "outline" : "yellow", size: "sm" }),
+          "min-w-0 items-stretch gap-0 overflow-hidden p-0 modern:px-0",
+          busy && "border-sol-yellow/60 bg-sol-yellow/10 text-sol-text hover:bg-sol-yellow/10 hover:text-sol-text",
+        )}
+        data-vault-signin-button={w.state}
+        data-vault-signin-stage={w.progress?.stage}
+      >
         <button
           type="button"
           disabled={!!w.blocked || busy}
           onClick={w.press}
-          className="inline-flex min-w-0 items-center gap-1.5 px-3 text-[12.5px] font-semibold hover:brightness-110 disabled:cursor-not-allowed disabled:bg-sol-border disabled:text-sol-text-dim"
+          className={cn(
+            "inline-flex flex-1 min-w-0 items-center gap-1.5 px-3 text-[12.5px] font-semibold transition-colors",
+            busy
+              ? "cursor-wait text-sol-text"
+              : "cursor-pointer hover:brightness-110 active:brightness-95 disabled:cursor-not-allowed disabled:bg-sol-border disabled:text-sol-text-dim",
+          )}
           data-vault-signin-chrome
         >
-          {busy ? <Loader2 size={13} className="shrink-0 animate-spin" /> : <Laptop size={13} className="shrink-0" />}
+          {busy ? <Loader2 size={13} className="shrink-0 animate-spin text-sol-yellow" /> : <Laptop size={13} className="shrink-0" />}
           <span className="truncate">{label}</span>
           {busy && w.progress ? <Elapsed since={w.progress.since} /> : null}
         </button>
-        {w.laptops.length > 1 && (
+        {w.laptops.length > 1 && !busy && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" aria-label="Pick a laptop" disabled={busy} className={`border-l px-1.5 hover:brightness-110 ${signedOut ? "border-sol-border" : "border-sol-bg/25"}`}>
+              <button
+                type="button"
+                aria-label="Pick a laptop"
+                className={cn(
+                  "inline-flex shrink-0 cursor-pointer items-center justify-center border-l px-2 hover:brightness-110 active:brightness-95",
+                  signedOut ? "border-sol-border" : "border-sol-bg/25",
+                )}
+              >
                 <ChevronDown size={13} />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {w.laptops.map((d) => (
-                <DropdownMenuItem key={d.device_id} onSelect={() => w.pick(d)}>
-                  <Laptop size={13} />
-                  {d.label}
-                </DropdownMenuItem>
-              ))}
+              {w.laptops.map((d) => {
+                const n = w.laptopNames.get(d.device_id);
+                return (
+                  <DropdownMenuItem key={d.device_id} onSelect={() => w.pick(d)}>
+                    <Laptop size={13} />
+                    <span>{n?.name ?? deviceDisplayName(d)}</span>
+                    {n?.host ? <span className="ml-1 text-sol-text-dim">{n.host}</span> : null}
+                  </DropdownMenuItem>
+                );
+              })}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
       </div>
+      {w.state === "checking" && (
+        <button
+          type="button"
+          onClick={w.stopCheck}
+          aria-label={t("Stop checking")}
+          className="inline-flex h-7 shrink-0 items-center rounded-md px-2 text-[12px] text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text"
+          data-vault-signin-stop
+        >
+          {t("Stop")}
+        </button>
+      )}
     </div>
   );
 }
 
-/** What the press ended in, when the button cannot say it: saved (a link to it) or why not. */
+/** Extra hint under the button only when the wait needs one the button face cannot say (slow laptop or macOS Keychain prompt). */
+function ProgressNote({ laptop, progress }: { laptop: string; progress: { since: number; unpicked: boolean; stage: CommandStage } }) {
+  const t = useT();
+  const now = useCoarseNow(1000);
+  const sec = Math.max(0, Math.floor((now - progress.since) / 1000));
+  const slow = progress.unpicked && sec >= 10;
+  const keychain = !progress.unpicked && sec >= 4;
+  if (!slow && !keychain) return null;
+  const text = slow
+    ? t("Still waiting for {laptop}: make sure it's awake and codecast is running", { laptop })
+    : t("If macOS asks for Keychain access on {laptop}, click Always Allow", { laptop });
+  return (
+    <div className={cn("flex min-w-0 items-center gap-1.5 text-[12px]", slow ? "text-sol-orange" : "text-sol-text-muted")} role="status" aria-live="polite" data-vault-signin-progress={slow ? "slow" : "keychain"}>
+      <span className={cn("size-1.5 shrink-0 rounded-full", slow ? "bg-sol-orange" : "bg-sol-yellow")} />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+    </div>
+  );
+}
+
+/** What the press is doing or ended in, when the button alone cannot say it: slow/Keychain hint, saved (a link to it), or why not. */
 function Outcome({ ways: w }: { ways: SigninWaysState }) {
   if (w.saved) {
     return (
@@ -312,18 +423,21 @@ function Outcome({ ways: w }: { ways: SigninWaysState }) {
       </div>
     );
   }
+  if ((w.state === "checking" || w.state === "saving") && w.progress && w.device) {
+    return <ProgressNote laptop={w.laptopName} progress={w.progress} />;
+  }
   if (w.state === "signed-out" && w.device) {
     return (
       <div className="flex min-w-0 items-center gap-1.5 text-[12px]" data-vault-signin-state="signed-out">
         <span className="size-1.5 shrink-0 rounded-full bg-sol-red" />
         <span className="shrink-0 text-sol-red">Not signed in to <span className="modern:font-mono">{w.host}</span></span>
         <span className="truncate text-sol-text-muted">
-          · Chrome{w.checkedProfile ? `, profile ${w.checkedProfile}` : ""}, on {w.device.label}
+          · Chrome{w.checkedProfile ? `, profile ${w.checkedProfile}` : ""}, on {w.laptopName}
         </span>
       </div>
     );
   }
-  if (w.state === "failed") return <div className="text-[12px] text-sol-red" data-vault-signin-state="failed">{w.failed}</div>;
+  if (w.state === "failed") return <div className="text-[12px] text-sol-red" role="alert" data-vault-signin-state="failed">{w.failed}</div>;
   if (w.blocked && w.host) return <div className="text-meta text-sol-text-dim">{w.blocked}</div>;
   return null;
 }
@@ -390,11 +504,12 @@ export function SaveSigninDialog({ scope, rows, onClose, onSaved }: { scope: Vau
 }
 
 /** A sign-in request's fill: the laptop button, aimed at the request's own name, site and workspace. */
-export function SigninRequestFill({ row }: { row: SecretMeta }) {
+export function SigninRequestFill({ row, onSaving, onSaved }: { row: SecretMeta; onSaving?: (saving: boolean) => void; onSaved?: (s: Saved) => void }) {
   const teamName = useInboxStore((s) => (s.teams ?? []).find((t: any) => String(t._id) === row.team_id)?.name ?? "the team");
   const [siteText, setSiteText] = useState(row.sites?.[0] ?? "");
+  const site = row.sites?.[0] ?? siteText;
   // The cookies land under the request's access (its proposal), so the confirm counts who that is.
-  const ways = useSigninWays({ host: (signinSite(siteText) ?? ""), name: row.name, team: row.team_id ? { id: row.team_id, name: teamName } : null, replacing: row });
+  const ways = useSigninWays({ host: (signinSite(site) ?? ""), name: row.name, team: row.team_id ? { id: row.team_id, name: teamName } : null, replacing: row, onSaving, onSaved });
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-vault-signin-request={row.name}>
       {!row.sites?.length && (
@@ -425,12 +540,16 @@ export function SigninAutofill({ team, asked }: { team: Team; asked: number }) {
   const where = team ? { team_id: team.id as Id<"teams"> } : { personal: true };
   const { data: grant } = useQueryNoThrow(api.signinAutofill.mine, where);
   const set = useMutation(api.signinAutofill.set);
-  const [picked, setPicked] = useState<string | null>(null);
+  const [pickedId, setPickedId] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const laptops = useLaptops(onlineLocals);
-  const laptop = laptops.find((d) => d.label === picked) ?? laptops[0] ?? null;
+  const laptopNames = useMemo(() => listedDeviceNames(laptops), [laptops]);
+  const allDeviceNames = useMemo(() => listedDeviceNames(devices), [devices]);
+  const optionToId = useMemo(() => new Map(laptops.map((d) => [formatListedName(laptopNames, d), d.device_id])), [laptops, laptopNames]);
+  const laptop = laptops.find((d) => d.device_id === pickedId) ?? laptops[0] ?? null;
   const on = !!grant;
-  const onLabel = devices.find((d) => d.device_id === grant?.device_id)?.label ?? "a laptop";
+  const onDevice = devices.find((d) => d.device_id === grant?.device_id);
+  const onLabel = onDevice ? formatListedName(allDeviceNames, onDevice) : "a laptop";
   const turn = async (device_id?: string) => {
     setFailed(null);
     const res: any = await set({ ...where, ...(device_id ? { device_id } : {}) }).catch(vaultFailure);
@@ -442,8 +561,8 @@ export function SigninAutofill({ team, asked }: { team: Team; asked: number }) {
       {failed && <span className="truncate text-sol-red">{failed}</span>}
       <ConsequentialSwitch
         on={on}
-        ledger={signinAutofillLedger({ team: team?.name ?? null, people, laptop: laptop?.label ?? "", laptops: laptops.map((d) => d.label), asked })}
-        onPick={setPicked}
+        ledger={signinAutofillLedger({ team: team?.name ?? null, people, laptop: laptop ? formatListedName(laptopNames, laptop) : "", laptops: laptops.map((d) => formatListedName(laptopNames, d)), asked })}
+        onPick={(opt) => setPickedId(optionToId.get(opt) ?? null)}
         onTurnOn={() => laptop && void turn(laptop.device_id)}
         onTurnOff={() => void turn()}
         trigger={({ on, press }) => (

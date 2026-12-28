@@ -129,6 +129,11 @@ export type OrgLogEffects = {
   /** Sessions that left a role for their owners (a retire, or a takeover
    *  going back), each with where it was, so the inverse files it again. */
   sessions_released?: Array<{ conversation_id: string; short_id: string; before?: OrgSessionParent }>;
+  /** One page of a change too large for one transaction (a retire's release).
+   *  Its undo takes the page back in a transaction of its own. */
+  paged?: boolean;
+  /** How many of an undone page's sessions could not go back, and stayed. */
+  sessions_kept?: number;
   /** Scope a lead or an initiative's owner gained. */
   scope_gained?: { role_id: string; handle: string; project_ids: string[]; plan_ids: string[] };
   /** Routines a seat started, or a retire stopped. */
@@ -309,7 +314,7 @@ export function movedFields(before: OrgLogFields, after: OrgLogFields): { before
 const effectCount = (e: OrgLogEffects): number =>
   (e.takeover?.sessions.length ?? 0) + (e.tasks_handed?.length ?? 0) + (e.children_moved?.length ?? 0) + (e.sessions_released?.length ?? 0)
   + (e.scope_gained ? e.scope_gained.project_ids.length + e.scope_gained.plan_ids.length : 0)
-  + (e.routines_started?.length ?? 0) + (e.routines_stopped?.length ?? 0) + (e.tasks_closed?.length ?? 0) + (e.rows_moved?.length ?? 0) + (e.seat ? 1 : 0);
+  + (e.routines_started?.length ?? 0) + (e.routines_stopped?.length ?? 0) + (e.tasks_closed?.length ?? 0) + (e.rows_moved?.length ?? 0) + (e.seat ? 1 : 0) + (e.sessions_kept ?? 0);
 
 /** Did the row change anything? A row that moved no field and had no effect is never written. */
 export function rowChangedSomething(row: { before: OrgLogFields; after: OrgLogFields; effects: OrgLogEffects }): boolean {
@@ -608,6 +613,7 @@ export function orgLogEffectLines(row: OrgLogRow): string[] {
   if (e.tasks_handed?.length) out.push(back ? `${n(e.tasks_handed.length, "task")} come back to it` : `${n(e.tasks_handed.length, "open task")} handed up to ${andList([...new Set(e.tasks_handed.map((t) => nameOf(row, t.to, t.to)))])}`);
   if (e.children_moved?.length) out.push(`${n(e.children_moved.length, "role")} ${back ? "report to it again" : "moved up to its parent"}`);
   if (e.sessions_released?.length) out.push(`${n(e.sessions_released.length, "session")} ${back ? "filed under it again" : "went back to their owners"}`);
+  if (e.sessions_kept) out.push(`${n(e.sessions_kept, "session")} could not go back and stayed where ${e.sessions_kept === 1 ? "it was" : "they were"}`);
   if (e.routines_started?.length) out.push(`${n(e.routines_started.length, "routine")} ${back ? "stopped" : "started"}`);
   if (e.routines_stopped?.length) out.push(`${n(e.routines_stopped.length, "routine")} ${back ? "started again" : "stopped"}`);
   if (e.tasks_closed?.length) out.push(`${n(e.tasks_closed.length, "open task")} ${back ? "reopened" : "dropped with it"}`);

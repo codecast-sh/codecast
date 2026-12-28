@@ -13,6 +13,7 @@ const ERRORS: Record<string, string> = {
   bad_state: "The link from Slack had expired or was altered. Start again from the page you came from.",
   wrong_user: "This install was started by a different codecast account. Sign in as that account and try again.",
   not_admin: "Only a team admin can connect Slack for the team.",
+  not_a_member: "You are no longer a member of that team.",
   no_anchor: "Seat the workspace's agent first, then connect Slack.",
   workspace_taken: "That Slack workspace is already connected to a different codecast team.",
   not_configured: "Slack is not configured on this server.",

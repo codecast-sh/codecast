@@ -311,17 +311,33 @@ function readRunBody(st: St, rs: RunState): void {
 
 /** The longest mark a note may carry of its own. */
 const MARK_MAX = 10;
+/** The symbols of a mark a word is glued to. */
 const GLUED_MARK = new RegExp(`^\\s*([*\u2020\u2021\u00a7\u00b6#]{1,${MARK_MAX}})(?=\\p{L})`, "u");
+/** A star or a dagger before a figure in text that is not raised, where the figure is the sentence's. Raised, `*1)` is one mark; `#1` and `\u00a75` always are. */
+const BEFORE_FIGURE = new RegExp(`^\\s*([*\u2020\u2021]{1,${MARK_MAX}})(?=\\p{N})`, "u");
 const WORD_MARK = new RegExp(`^\\s*(\\S{1,${MARK_MAX}})(?!\\S)`);
+const SYMBOL_MARK = /^[*\u2020\u2021\u00a7\u00b6#]+$/;
 
 /**
  * The mark a note carries of its own, taken from the head of the text that follows its reference: a short word (`*`, `Appendix-9`), or the
- * symbols a word is glued to (`*The price`). Everything after it is text. A first word that is longer is no mark: the note keeps its
- * star, and all of the text stays.
+ * symbols that a word, or a figure the look `eff` does not raise, is glued to (`*The price`, `*500`). Everything after it is text. A first
+ * word that is longer is no mark: the note keeps its star, and all of the text stays.
  */
-function splitMark(text: string): { mark: string; rest: string } {
-  const own = GLUED_MARK.exec(text) ?? WORD_MARK.exec(text);
+function splitMark(text: string, eff: RProps): { mark: string; rest: string } {
+  const own = GLUED_MARK.exec(text) ?? (eff.v === "sup" ? null : BEFORE_FIGURE.exec(text)) ?? WORD_MARK.exec(text);
   return own ? { mark: own[1], rest: text.slice(own[0].length) } : { mark: "", rest: text };
+}
+
+/**
+ * Whether the note still waits for its mark when a run in the look `eff` offers one. In the reference's own run whatever comes is the
+ * mark. In the next run only what looks like a mark is one, raised text or a mark symbol: a file may say that a mark follows and hold
+ * none, and the next words are then the sentence going on.
+ */
+function takesMark(st: St, mark: string, eff: RProps): boolean {
+  if (!st.pending) return false;
+  if (st.pending.age === 0 || eff.v === "sup" || SYMBOL_MARK.test(mark)) return true;
+  st.pending = undefined;
+  return false;
 }
 
 /** Gives the note waiting for its mark the mark, and spends the characters of it from the document. */
@@ -449,10 +465,12 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       const text = keep(ctx, preserve ? raw : trimXml(raw));
       // The text after a reference that carries its own mark begins with the mark.
       if (st.pending) {
-        const { mark, rest } = splitMark(text);
-        markNote(st, mark);
-        if (/\S/.test(rest)) addText(st, rest, rs.eff);
-        return;
+        const { mark, rest } = splitMark(text, rs.eff);
+        if (takesMark(st, mark, rs.eff)) {
+          markNote(st, mark);
+          if (mark || /\S/.test(rest)) addText(st, rest, rs.eff);
+          return;
+        }
       }
       addText(st, text, rs.eff);
       return;
@@ -470,7 +488,11 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
     case "w:br": {
       if (!show()) return;
       const type = sc.attr("w:type");
-      if (type === "page") breakPage(st);
+      // A mark sits beside its reference, never on the next page.
+      if (type === "page") {
+        st.pending = undefined;
+        breakPage(st);
+      }
       else addText(st, "\n", rs.eff);
       return;
     }
@@ -513,7 +535,7 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       if (show()) {
         const symbol = symbolText(sc.attr("w:font"), sc.attr("w:char"));
         // A symbol after a reference that carries its own mark is the mark.
-        if (st.pending) markNote(st, symbol);
+        if (takesMark(st, symbol, rs.eff)) markNote(st, symbol);
         else addText(st, symbol, rs.eff);
       }
       return;

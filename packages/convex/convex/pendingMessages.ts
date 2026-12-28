@@ -1,6 +1,5 @@
 import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
-import { recordOutsideInput } from "./lib/outsideInput";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
@@ -385,7 +384,6 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
-    server_notice?: boolean; // The Vault's own fixed line (ready, declined): it records nobody's input (lib/outsideInput.ts).
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -443,8 +441,6 @@ export async function enqueuePendingMessage(
   // A Run on a `cast decide --run` card reaches the session only from the server, with the output (lib/commandRuns.ts).
   const runRefusal = await clientRunAnswerRefusal(ctx, fields.content, fields.client_id);
   if (runRefusal) throw new Error(runRefusal);
-  // Someone else's words or another session's work entered it: the Vault's tripwire reads this (lib/secretReadGate.ts).
-  if (!fields.server_notice) await recordOutsideInput(ctx, conversation, fromUserId, fields.from_conversation_id);
   if (fields.client_id) {
     const existing = await ctx.db.query("pending_messages")
       .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();
@@ -1308,8 +1304,10 @@ export const updateMessageStatus = mutation({
       v.literal("undeliverable")
     ),
     delivered_at: v.optional(v.number()),
-    // The daemon saw its paste in the composer and the Enter accepted. Only a
-    // row stamped this way may be terminalized by an observed working status.
+    // The daemon saw its paste in the composer and the Enter accepted. Marks
+    // that delivery happened (so the healer fails it as unconfirmed rather than
+    // silently re-pasting, and a later echoed send can flag it bypassed); real
+    // delivery is settled only by the transcript echo.
     paste_verified: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
     device_id: v.optional(v.string()),
@@ -1380,7 +1378,15 @@ export async function retryPendingMessageForUser(
   if ((message.kill_generation ?? 0) < (conversation.pending_kill_generation ?? 0)) {
     throw new Error("This message was stopped when the session was killed");
   }
-  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) await wakeHostedConversation(ctx, conversation, "message");
+  const wasUnconfirmed = isUnconfirmedRow(message);
+  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) {
+    // Only stamp user_retried_at when the row was failed as unconfirmed:
+    // retrying a still-pending row (whose "injected" write may merely have been
+    // lost while it sits in the agent's type-ahead) must keep the daemon's
+    // local dedup and receipt guard intact.
+    if (wasUnconfirmed) await ctx.db.patch(message._id, { user_retried_at: Date.now() });
+    await wakeHostedConversation(ctx, conversation, "message");
+  }
   await ctx.db.patch(conversationId, { has_pending_messages: true });
   return "pending";
 }
@@ -2092,6 +2098,34 @@ async function failUnconfirmed(ctx: { db: any }, msg: any): Promise<void> {
   await clearHasPendingIfQuiet(ctx, msg.conversation_id);
   // A session that sent it is told, so it can check before sending again.
   if (msg.from_conversation_id) await notifyStuckSend(ctx, msg, "unconfirmed");
+}
+
+// When a newer send echoes into the transcript while an earlier paste-verified
+// "injected" row for the same conversation still has no echo, that earlier row
+// was bypassed (e.g. dropped on an interrupt). Fail it visibly as unconfirmed
+// right away instead of leaving it looking queued while the new turn runs.
+// Non-terminal: if a late echo does arrive later, settleEchoedPending still
+// promotes it cleanly to "delivered".
+export async function failBypassedInjectedMessages(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  maxEchoedCreatedAt: number,
+): Promise<number> {
+  const injected = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("status", "injected")
+    )
+    .collect();
+  let failed = 0;
+  for (const row of injected) {
+    if (isFencedPendingMessage(row) || isControlMessage(row.content) || row.echo_message_id) continue;
+    if (typeof row.paste_verified_at !== "number") continue;
+    if (row.paste_verified_at >= maxEchoedCreatedAt) continue;
+    await failUnconfirmed(ctx, row);
+    failed++;
+  }
+  return failed;
 }
 
 // A session with no live process never becomes ready on its own. The daemon resumes a dead

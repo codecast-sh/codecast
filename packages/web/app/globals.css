@@ -3586,6 +3586,65 @@ diffs-container {
 .cc-railx-title { font-size: var(--fs-meta); font-weight: 600; letter-spacing: 0.04em; color: var(--sol-text-muted); }
 .cc-railx-count { font-size: var(--fs-mark); font-variant-numeric: tabular-nums; color: var(--sol-text-dim); }
 
+/* The session overview (components/overview): the status large, then the steps
+   on a line that runs from the first ask to the last. */
+.cc-overview { background: var(--sol-bg); box-shadow: none; }
+.cc-overview[data-overview="over"] { z-index: 35; box-shadow: -18px 0 40px -20px rgba(0, 0, 0, 0.5); }
+.cc-overview .cc-panel__actions { margin-left: auto; }
+.cc-overview-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px 18px 40px; }
+.cc-overview button { text-align: left; }
+.cc-overview-state { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 18px; }
+.cc-overview-status { font-size: var(--fs-body); }
+.cc-overview-status > * { font-weight: 600; }
+.cc-overview-dim { font-size: var(--fs-mark); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.cc-overview-dim[data-updating] { animation: cc-overview-breathe 1.6s ease-in-out infinite; }
+.cc-overview-headline {
+  display: block; margin-top: 12px; font-size: calc(var(--fs-title) + 3px); line-height: 1.28; font-weight: 600;
+  letter-spacing: -0.015em; color: var(--sol-text); text-wrap: pretty;
+}
+.cc-overview-detail { margin: 10px 0 0; font-size: var(--fs-ui); line-height: 1.5; color: var(--sol-text-muted); text-wrap: pretty; }
+.cc-overview-needs {
+  display: flex; gap: 8px; width: 100%; margin-top: 14px; padding: 9px 11px; border-radius: 8px;
+  font-size: var(--fs-ui); line-height: 1.45; font-weight: 500; color: var(--sol-text);
+  background: color-mix(in srgb, var(--sol-yellow) 13%, transparent);
+}
+.cc-overview-needs svg { width: 14px; height: 14px; margin-top: 3px; flex-shrink: 0; color: var(--sol-class-yellow); }
+.cc-overview-waiting { list-style: none; margin: 14px 0 0; padding: 11px; border-radius: 8px; display: flex; flex-direction: column; gap: 12px; background: color-mix(in srgb, var(--sol-yellow) 13%, transparent); }
+.cc-overview-goal { margin-top: 20px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--sol-border) 60%, transparent); }
+.cc-overview-goal h3 { margin: 0 0 3px; font-size: var(--fs-meta); font-weight: 500; color: var(--sol-text-dim); }
+.cc-overview-goal p { margin: 0; font-size: var(--fs-body); line-height: 1.45; color: var(--sol-text); text-wrap: pretty; }
+.cc-overview-steps { list-style: none; margin: 20px 0 0; padding: 0; }
+.cc-overview-step { position: relative; padding: 0 0 18px 26px; }
+.cc-overview-step::before { content: ""; position: absolute; left: 7px; top: 20px; bottom: -2px; width: 1px; background: color-mix(in srgb, var(--sol-border) 85%, transparent); }
+.cc-overview-step[data-end="gap"]::before { top: 0; background: none; border-left: 1px dashed var(--sol-border); }
+.cc-overview-step:last-child { padding-bottom: 0; }
+.cc-overview-step:last-child::before { display: none; }
+.cc-overview-mark {
+  position: absolute; left: 0; top: 1px; width: 15px; height: 15px; border-radius: 50%;
+  display: grid; place-items: center; border: 1.5px solid var(--sol-text-dim); color: var(--sol-bg);
+}
+.cc-overview-mark svg { width: 10px; height: 10px; stroke-width: 3.5; }
+.cc-overview-step[data-end="done"] .cc-overview-mark { background: var(--sol-class-cyan); border-color: var(--sol-class-cyan); }
+/* Replaced: a small quiet dot, a place the story passed through. */
+.cc-overview-step[data-end="replaced"] .cc-overview-mark { width: 7px; height: 7px; left: 4px; top: 5px; border: 0; background: var(--sol-text-dim); }
+.cc-overview-step[data-end="open"] .cc-overview-mark { border-width: 2px; border-color: var(--sol-class-green); }
+.cc-overview-step[data-end="new"] .cc-overview-mark { border-style: dashed; border-color: var(--sol-class-green); }
+.cc-overview-when { display: block; margin-bottom: 1px; font-size: var(--fs-mark); line-height: 16px; font-weight: 400; color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.cc-overview-ask { display: block; width: 100%; font-size: var(--fs-ui); line-height: 1.45; font-weight: 600; color: var(--sol-text); text-wrap: pretty; }
+.cc-overview-step[data-end="replaced"] .cc-overview-ask { font-weight: 500; color: var(--sol-text-muted); }
+.cc-overview-outcome { display: block; width: 100%; margin-top: 3px; font-size: var(--fs-ui); line-height: 1.5; color: var(--sol-text-muted); text-wrap: pretty; }
+.cc-overview :is(.cc-overview-headline, .cc-overview-ask, .cc-overview-outcome):hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.cc-overview .cc-overview-ask:hover .cc-overview-when { text-decoration: none; }
+.cc-overview button:focus-visible { outline: 2px solid var(--sol-cyan); outline-offset: 3px; border-radius: 4px; }
+.cc-overview-image { display: block; margin-top: 8px; border-radius: 7px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent); }
+.cc-overview-image img { display: block; max-height: 110px; width: auto; max-width: 100%; object-fit: cover; object-position: top left; }
+.cc-overview-goal .cc-overview-steps { margin-top: 12px; }
+.cc-overview-step[data-end="asked"] .cc-overview-mark { width: 7px; height: 7px; left: 4px; top: 5px; border: 0; background: var(--sol-text-dim); }
+.cc-overview-step[data-end="asked"] .cc-overview-ask { font-weight: 500; }
+.cc-overview-reading { margin: 18px 0 0; }
+@keyframes cc-overview-breathe { 50% { opacity: 0.65; } }
+@media (prefers-reduced-motion: reduce) { .cc-overview-dim { animation: none; } }
+
 /* Anchored threads, one row each: where, opening words, size, resolve. */
 .cc-railx-threads {
   flex-shrink: 0; max-height: 38%; overflow-y: auto;
@@ -7903,8 +7962,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 }
 
 /* A message from another session or a trigger firing (quietRow.tsx): a summary
-   to read and a labelled control, so it keeps its own outline and may take a
-   second line. The control stands for the chevron. */
+   to read and a disclosure chevron, so it keeps its own outline and may take a
+   second line. */
 .modern-style [data-sv-feed] [data-quiet-row] { margin: 4px 0; }
 .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] {
   align-items: flex-start;

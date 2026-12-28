@@ -10,7 +10,7 @@ import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { tellAskerRefused } from "./decisionReaders";
-import { readersAtWork } from "./lib/cardReaders";
+import { outlivesStation } from "./lib/closeAside";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { createStackCore } from "./decisionStacks";
@@ -334,7 +334,7 @@ export async function pauseAtGateCore(
     // session): ask as that session's owner, or askCore refuses it as not ours.
     const askAs = { userId: asker.user_id as Id<"users"> };
     const ask = (card?: ChangeCard) => askCore(ctx, askAs, {
-      session_id: asker.session_id,
+      session_id: String(asker._id),
       question,
       context_md: body || undefined,
       options: args.choices.map((c) => ({ label: stripGateKey(c.label), ...(c.description ? { description: c.description } : {}) })),
@@ -466,9 +466,9 @@ export async function cancelCore(ctx: Ctx, run: any, now = Date.now(), reason = 
 // inbox with its transcript, and a send restarts it. A runner that is
 // restarted or dies (SIGTERM, SIGHUP, a crash) reports nothing, so the hand
 // it was waiting on keeps working for the runner that resumes the run
-// (runResume.ts). The run's worktree outlives the hand (lineTrialBranch.ts), and so do the readers of its open card,
-// which the gate waits for. Hands are the node sessions nested under the run's own session (runner spawnHand);
-// `nodeIds` limits the stop to those stations.
+// (runResume.ts). The run's worktree outlives the hand (lineTrialBranch.ts), and so do the sessions it started that have
+// a process of their own, the readers its gate waits for among them (outlivesStation). Hands are the node sessions
+// nested under the run's own session (runner spawnHand); `nodeIds` limits the stop to those stations.
 const isRunHand = (conv: { parent_conversation_id?: unknown }, run: { primary_conversation_id?: unknown }): boolean =>
   String(conv.parent_conversation_id ?? "") === String(run.primary_conversation_id);
 
@@ -479,7 +479,7 @@ export async function stopStationHands(ctx: Ctx, run: any, nodeIds?: string[]): 
     if (!node.session_id || (nodeIds && !nodeIds.includes(node.node_id))) continue;
     const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || conv.inbox_killed_at || !isRunHand(conv, run)) continue;
-    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true, by: { run_id: String(run._id) }, spare: await readersAtWork(ctx, conv._id) });
+    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true, by: { run_id: String(run._id) }, spare: await outlivesStation(ctx, conv) });
     stopped++;
   }
   return stopped;

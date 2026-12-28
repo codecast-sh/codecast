@@ -5,9 +5,9 @@
 // attempt failed. It never rejects: the answer says which. One open at a time.
 //
 // The life of an open is FileViewerMachine, driven by FileViewerOpen on the main
-// thread. cancel stops an open that has not been shown: from the moment the viewer
-// is handed to UIKit the person alone closes it (Done, a swipe down), and a card
-// that scrolls away or unmounts does not take the document with it. With the app
+// thread. cancel stops an open until UIKit says the viewer is shown, also while it is
+// on its way up. From then on the person alone closes it (Done, a swipe down), and a
+// card that scrolls away or unmounts does not take the document with it. With the app
 // lock on, an open belongs to the count of background trips at the tap (presence,
 // epoch): a different count at any step ends the open or takes the viewer down.
 

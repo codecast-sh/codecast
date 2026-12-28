@@ -79,7 +79,8 @@ import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
-import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit, stopSparedReaders } from "./lib/cardReaders";
+import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
+import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
@@ -1132,6 +1133,8 @@ async function closeStackIfDone(ctx: Ctx, stackId: Id<"decision_stacks"> | undef
 // ── Ask ───────────────────────────────────────────────────────────────────────
 
 export type AskArgs = {
+  /** The asking session, by any ref. Server code that holds the conversation passes its _id: a session id can sit on two
+   *  conversations and is then refused (ambiguousCallerRef). */
   session_id: string;
   question: string;
   options: Array<{ label: string; description?: string; body_md?: string; evidence?: { label: string; url: string }[]; cost?: string; risk?: string; page_slug?: string; route?: string }>;
@@ -1357,6 +1360,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
+    if (checked && await runOfStation(ctx, conversation)) await stopReplacedReaders(ctx, existing);
     const open_pages = await bindCardPages(ctx, existing._id);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
@@ -1621,6 +1625,7 @@ export const edit = mutation({
       ...joined,
       updated_at: now,
     });
+    if (reread && await runOfStation(ctx, await ctx.db.get(row.conversation_id))) await stopReplacedReaders(ctx, row);
     const open_pages = await bindCardPages(ctx, row._id);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
@@ -1976,8 +1981,8 @@ async function callerHop(
   sessionId: string | undefined,
 ): Promise<{ role: Doc<"org_roles">; hopIndex: number } | { error: string }> {
   if (!sessionId) return { error: "A role acts from its session: pass --session or run inside one" };
-  const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
-  if (!conversation) return { error: "Session not found" };
+  const { conversation, error } = await writingSessionOfRef(ctx, sessionId, auth.userId);
+  if (!conversation) return { error: error ?? "Session not found" };
   if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };
   const role = await roleOfConversation(ctx, conversation);
   if (!role) return { error: "This session speaks for no role; only a role on the ladder may recommend" };
@@ -2063,8 +2068,8 @@ async function answererFor(
   forHuman = false,
 ): Promise<AnsweredBy | { error: string }> {
   if (sessionId) {
-    const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
-    if (!conversation) return { error: "Session not found" };
+    const { conversation, error } = await writingSessionOfRef(ctx, sessionId, auth.userId);
+    if (!conversation) return { error: error ?? "Session not found" };
     if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };
     if (forHuman) {
       const person = await ctx.db.get(auth.userId);

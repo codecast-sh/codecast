@@ -200,8 +200,9 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
     const seat = { angle, conversation_id: started.conversationId };
     if (at >= 0) seats[at] = seat;
     else seats.push(seat);
+    // Seated as it starts: when the next start is refused, this one is still known for a reader.
+    await ctx.db.patch(card._id, { readers: [...seats] });
   }
-  await ctx.db.patch(card._id, { readers: seats });
 }
 
 async function stopReading(ctx: any, reader: Conv): Promise<void> {
@@ -209,10 +210,13 @@ async function stopReading(ctx: any, reader: Conv): Promise<void> {
   await killConversation(ctx, reader.user_id, { conversation_id: reader._id, mark_completed: true }, { cause: "reader_done", keepWorkspace: true });
 }
 
-/** Stops a reader that gave its verdict on a card whose asker is gone (readVerdictCore). */
+/** Stops a reader with nothing left to read: it gave its verdict and its asker is gone (readVerdictCore), or its card
+ *  was resolved or became a new version (lib/closeAside). `unless_seated_on`: it goes on while it reads that card. */
 export const stopReader = internalMutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), unless_seated_on: v.optional(v.id("session_decisions")) },
   handler: async (ctx, args): Promise<void> => {
+    const card = args.unless_seated_on ? await ctx.db.get(args.unless_seated_on) : null;
+    if (card?.readers?.some((r) => r.conversation_id === args.conversation_id)) return;
     const reader = await ctx.db.get(args.conversation_id);
     if (reader) await stopReading(ctx, reader);
   },

@@ -12,7 +12,7 @@ import {
   AUTO_SWITCH_ATTEMPT_EVIDENCE_MS,
 } from "./ccAccountsShared";
 import { withLineHostRefused } from "./lineHostAccounts.testkit";
-import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, fleetHostFollowsSwitch, holdsManualTarget, MANUAL_TARGET_HOLD_MS, SWITCH_AHEAD_COOLDOWN_MS } from "./ccSwitchAhead";
+import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, fleetHostFollowsSwitch, holdsManualTarget, MANUAL_SWITCH_FLIGHT_MS, MANUAL_TARGET_HOLD_MS, SWITCH_AHEAD_COOLDOWN_MS } from "./ccSwitchAhead";
 
 withLineHostRefused("refused@example.com");
 
@@ -220,7 +220,9 @@ describe("a manual switch holds the fleet on the account the person picked", () 
     expect(awaitsManualTarget(flight)).toBe(true);
     expect(holdsManualTarget({ ...flight, usage: usage(99) })).toBe(false);
     expect(awaitsManualTarget({ ...flight, fleetEmail: "fleet@x.com" })).toBe(false);
-    expect(awaitsManualTarget({ ...flight, lastActionAt: now - MANUAL_TARGET_HOLD_MS - 1 })).toBe(false);
+    // Past the time its command lives, the machine was moved again or never moved.
+    expect(awaitsManualTarget({ ...flight, lastActionAt: now - MANUAL_SWITCH_FLIGHT_MS })).toBe(true);
+    expect(awaitsManualTarget({ ...flight, lastActionAt: now - MANUAL_SWITCH_FLIGHT_MS - 1 })).toBe(false);
     expect(awaitsManualTarget({ ...flight, lastAction: "ahead:other" })).toBe(false);
   });
 });

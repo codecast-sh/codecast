@@ -79,9 +79,12 @@ DIRTY="$(git -C "$ROOT" status --porcelain -- packages/convex/convex packages/sh
 # What this push changes on prod (scripts/prod-diff.ts, read-only): every
 # function, route, index and table prod has that this tree lacks is gone
 # after the push, so each is printed with the recorded push that put it
-# there. It warns and never refuses: the marker below carries the list, and
-# the server tells whoever's uncommitted push it was. Prod unreadable, the
-# push goes ahead without it.
+# there. It warns: the marker below carries the list, and the server tells
+# whoever's uncommitted push it was. Prod unreadable, the push goes ahead
+# without it. One drop refuses, the held list of the shared folders
+# (scripts/held-list.ts), and so does a prod that cannot be read when this tree
+# lacks that list. The diff also fails over a tree that does not load, so then
+# prod is asked about that list by itself. A refusal takes the file with it, so nobody records a push.
 # Under `cast ship checkout` the ship names the file (CAST_PUSH_CHANGES_FILE),
 # reads it after this step and puts it on the deploy it records.
 if [ -n "${CAST_PUSH_CHANGES_FILE:-}" ]; then
@@ -90,11 +93,24 @@ else
     CHANGES="$(mktemp "${TMPDIR:-/tmp}/convex-push-changes.XXXXXX" 2>/dev/null)" || CHANGES=""
     OWN_CHANGES="$CHANGES"
 fi
+refuse_held_list() {
+    [ -z "${CAST_PUSH_CHANGES_FILE:-}" ] || rm -f "$CAST_PUSH_CHANGES_FILE"
+    echo "REFUSING to deploy: the check that keeps the held list on prod did not pass (above). Nothing was pushed." >&2
+    exit 1
+}
+# Asks prod as it is now; only a tree without the list has to.
+ask_prod_for_held_list() {
+    bun scripts/held-list.ts --tree >/dev/null 2>&1 && return 0
+    ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/held-list.ts --now || refuse_held_list
+}
 if [ -z "$CHANGES" ] || ! ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bun scripts/prod-diff.ts --out "$CHANGES"; then
+    ask_prod_for_held_list
     echo "warning: could not read what this push changes on prod; pushing without that check" >&2
     # The ship still records where the push came from; with no lists in it, nobody reads it as "dropped nothing".
     if [ -n "${CAST_PUSH_CHANGES_FILE:-}" ]; then echo '{}' > "$CAST_PUSH_CHANGES_FILE"; elif [ -n "$CHANGES" ]; then rm -f "$CHANGES"; fi
     CHANGES=""
+else
+    bun scripts/held-list.ts --changes "$CHANGES" || refuse_held_list
 fi
 
 # The whole-program typecheck goes through `cast check convex`, whose watchers
@@ -118,6 +134,8 @@ fi
 # The typecheck can wait a long time for its turn, and main moves meanwhile:
 # the tree that was fresh above may now delete what landed since.
 require_fresh
+# So may prod: another machine's deploy may have put the held list there since the diff above.
+ask_prod_for_held_list
 
 ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
 restore_convex_env

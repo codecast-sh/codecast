@@ -11,7 +11,8 @@ import type { Scheduler } from "convex/server";
 import { internal } from "../_generated/api";
 import { Doc, Id } from "../_generated/dataModel";
 import { findConversationBySessionReference } from "../conversationSessionLookup";
-import { canOwnerOrTeamAccess, isTeamMember, teamVisibleConvTeam } from "../privacy";
+import { type AccessLevel, canOwnerOrTeamAccess, checkConversationAccess, getOwnerMembership, isExpiredTemporary, isTeamMember, teamReadLevelSync, teamVisibleConvTeam, type TeamReadLevel } from "../privacy";
+import { effectiveMembershipVisibility } from "../teamVisibility";
 import { forbidden, notFound } from "./auth";
 import { restampPagesLinkedTo } from "./pageWorkspace";
 import {
@@ -117,6 +118,69 @@ export async function canAccessPullRequest(
   pullRequest: { team_id: Id<"teams"> },
 ): Promise<boolean> {
   return await isTeamMember(ctx, userId, pullRequest.team_id);
+}
+
+// Who reads the pull request a session carries (conversations.pr_status, written by prShepherd). The line belongs to
+// the pull request, so its rule is canAccessPullRequest, asked for each reader. Every place that hands the field on
+// asks here; prStatusReaders.guard.test.ts fails on one that does not.
+type StoredPrStatus = NonNullable<Doc<"conversations">["pr_status"]>;
+export type ReadPrStatus = Omit<StoredPrStatus, "team_id">;
+type PrStatusSession = { user_id: unknown; pr_status?: StoredPrStatus | null };
+type InTeam = (team: Id<"teams">) => boolean | Promise<boolean>;
+
+const prLine = ({ team_id: _team, ...rest }: StoredPrStatus): ReadPrStatus => rest;
+
+/** A status written before it held its team goes to the session's own person alone (prStatusTeamBackfill fills the team in). */
+const ownPrOnly = (status: StoredPrStatus, viewer: unknown, person: unknown) => (!status.team_id && viewer != null && String(viewer) === String(person) ? prLine(status) : null);
+
+/** The session's pull request as this viewer may read it, else null. `inTeam` answers for a caller that already knows. */
+export async function prStatusFor(ctx: { db: any }, viewer: Id<"users"> | null, session: PrStatusSession, inTeam?: InTeam): Promise<ReadPrStatus | null> {
+  const status = session.pr_status;
+  if (!status || !viewer) return null;
+  if (!status.team_id) return ownPrOnly(status, viewer, session.user_id);
+  const reads = inTeam ? await inTeam(status.team_id) : await canAccessPullRequest(ctx, viewer, { team_id: status.team_id });
+  return reads ? prLine(status) : null;
+}
+
+/** The same rule for a pull request known only by its name, as a workflow run records it. A team holds every pull request
+ *  of a repository it is connected to, so this asks for the repository, once for many of its pull requests. One no team
+ *  holds stays with `person`, whose run it is. */
+export async function readsPullRequestsOf(ctx: { db: any }, viewer: Id<"users">, repository: string, person: unknown): Promise<boolean> {
+  const memberships: Doc<"team_memberships">[] = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", viewer)).collect();
+  for (const m of memberships) {
+    if (await ctx.db.query("pull_requests").withIndex("by_team_repository", (q: any) => q.eq("team_id", m.team_id).eq("repository", repository)).first()) return true;
+  }
+  return String(viewer) === String(person) && !(await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", repository)).first());
+}
+
+/** For the conversation page: null, never absent, so an open tab drops one it held. A link's answer has no such field (lib/shareLinkFields). */
+export async function prStatusOverlay(ctx: { db: any }, viewer: Id<"users"> | null, access: AccessLevel, session: PrStatusSession): Promise<{ pr_status?: ReadPrStatus | null }> {
+  return access === "owner" || access === "team" ? { pr_status: await prStatusFor(ctx, viewer, session) } : {};
+}
+
+const prStatusMemos = new WeakMap<object, Map<string, Promise<boolean>>>();
+
+/** Lays it on an inbox row that carries the field. `getDoc` is the call's memo, so a list asks once for each team. */
+export async function stampPrStatus(row: any, session: PrStatusSession, viewer: Id<"users">, getDoc: { ctx?: { db: any } }): Promise<void> {
+  if (!("pr_status" in row)) return;
+  const ctx = getDoc.ctx;
+  const asked = prStatusMemos.get(getDoc) ?? new Map<string, Promise<boolean>>();
+  prStatusMemos.set(getDoc, asked);
+  row.pr_status = await prStatusFor(ctx!, viewer, session, async (team) => {
+    if (!ctx) return false;
+    const key = `${viewer}|${team}`;
+    if (!asked.has(key)) asked.set(key, canAccessPullRequest(ctx, viewer, { team_id: team }));
+    return await asked.get(key)!;
+  });
+}
+
+/** A sync log change of a session, as this viewer reads it: a status they may not read clears the one their copy holds. */
+export function prStatusCargo<C extends { patch?: Record<string, any>; unset?: string[] }>(cargo: C, viewer: { userId: string; heldKeys: ReadonlySet<string> } | undefined, person: unknown): C {
+  const status: StoredPrStatus | undefined = cargo.patch?.pr_status;
+  if (!status) return cargo;
+  const { pr_status: _status, ...patch } = cargo.patch!;
+  const shown = !status.team_id ? ownPrOnly(status, viewer?.userId, person) : viewer?.heldKeys.has(`team:${status.team_id}`) ? prLine(status) : null;
+  return shown ? { ...cargo, patch: { ...patch, pr_status: shown } } : { ...cargo, patch, unset: [...(cargo.unset ?? []), "pr_status"] };
 }
 
 /**
@@ -493,6 +557,61 @@ export async function canAccessConversation(
   },
 ): Promise<boolean> {
   return await canOwnerOrTeamAccess(ctx, userId, conversation);
+}
+
+/** The most sessions of other people one listing checks: each can cost several reads. */
+export const CHECKED_CHILDREN_LIMIT = 500;
+
+/**
+ * The sessions nested under one its reader has open, as that reader is shown
+ * them: those that open for them, and those with a link of their own (the rule
+ * isSharedChildOf in conversations.ts follows). `children` come newest first;
+ * past the limit, other people's older ones are left out.
+ */
+export async function childrenForReader(ctx: AccessCtx, viewerId: Id<"users"> | null, children: Doc<"conversations">[]): Promise<Doc<"conversations">[]> {
+  const opens = viewerId ? conversationAccessMemo(ctx, viewerId) : null;
+  let checked = 0;
+  const shown = await Promise.all(children.map(async (c) => {
+    if (c.share_token) return !isExpiredTemporary(c);
+    if (!opens || (String(c.user_id) !== String(viewerId) && ++checked > CHECKED_CHILDREN_LIMIT)) return false;
+    return opens(c);
+  }));
+  return children.filter((_, i) => shown[i]);
+}
+
+type AccessConversation = Parameters<typeof checkConversationAccess>[2];
+
+// What a viewer's teams let them read of many conversations in one call
+// (teamReadLevel for a member, "none" for anyone else): reads the viewer's
+// membership once per team and each runner's once per team.
+export function teamReadLevelMemo(ctx: AccessCtx, viewerId: Id<"users">): (conversation: AccessConversation) => Promise<TeamReadLevel> {
+  const member = new Map<string, Promise<boolean>>();
+  const runner = new Map<string, ReturnType<typeof getOwnerMembership>>();
+  return async (conversation) => {
+    if (!conversation.team_id || isExpiredTemporary(conversation as { temporary_expired_at?: number })) return "none";
+    const team = String(conversation.team_id);
+    let isMember = member.get(team);
+    if (!isMember) member.set(team, (isMember = isTeamMember(ctx, viewerId, conversation.team_id)));
+    if (!(await isMember)) return "none";
+    const key = `${conversation.user_id}:${team}`;
+    let membership = runner.get(key);
+    if (!membership) runner.set(key, (membership = getOwnerMembership(ctx, conversation.user_id, conversation.team_id)));
+    return teamReadLevelSync(conversation as any, effectiveMembershipVisibility(await membership, conversation.started_at));
+  };
+}
+
+// checkConversationAccess(viewer, conv) !== "denied" for many conversations
+// in one call (the inbox scan's escalated window): the team-content grant,
+// the common one, goes through teamReadLevelMemo; a conversation it does not
+// cover goes through checkConversationAccess itself, so the answer is always
+// that one.
+export function conversationAccessMemo(ctx: AccessCtx, viewerId: Id<"users">, teamLevel = teamReadLevelMemo(ctx, viewerId)): (conversation: AccessConversation) => Promise<boolean> {
+  return async (conversation) => {
+    if (isExpiredTemporary(conversation as { temporary_expired_at?: number })) return false;
+    if (conversation.user_id.toString() === viewerId.toString()) return true;
+    if ((await teamLevel(conversation)) === "content") return true;
+    return (await checkConversationAccess(ctx, viewerId, conversation)) !== "denied";
+  };
 }
 
 // A CLI call names "this session" by its agent session uuid. The row's stored

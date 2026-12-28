@@ -117,6 +117,34 @@ restart when a tmux server is in it, leaving the new bundle installed and the
 old daemon running; `--force` restarts anyway. Tell whoever is working on the
 host before you pass it.
 
+### What starting work does to a host's cast
+
+Placing, waking or moving a session onto a host this machine registered checks
+the host's cast first (`castForPrepare` in `hosts/updateHost.ts`). A host at or
+ahead of this machine's version is left alone. For one behind it, the host's
+own automatic updates setting decides:
+
+- **Off, or unreadable:** nothing is installed or restarted. The start goes on
+  when the host has at least the version a start needs (`START_NEEDS_CAST`,
+  1.1.674, the oldest the home mirror sends to). Below that it is refused, with
+  the version there, the one needed and who can update it.
+- **On, with work running there:** nothing is installed either, and the same
+  minimum applies. Installing is what restarts the daemon: nearly every cast
+  command on the host moves an older daemon onto the installed cast at once.
+  Work is a flow run, landing, deploy, release gate or `cast run` job, or a
+  message waiting to be delivered (`hosts/startRestart.ts`); a check that fails
+  counts as work. A gate that runs as a script of its own, outside cast, is not
+  seen. The next start that finds the host quiet updates it.
+- **On, and quiet:** the host gets this machine's version and its daemon
+  restarts onto it. If work began during the install, the start leaves the
+  restart alone and says that the daemon moves over soon by itself.
+
+The host's `~/.codecast/daemon.log` names the machine and session before
+anything is installed (`host_start_update`), again when this path restarts the
+daemon (`host_start_restart`), and when running work kept an update off
+(`host_start_update_held`). `cast hosts update` does none of this: it is a
+person's own request.
+
 ## Verified on the existing AWS host
 
 The existing 12GiB volume was expanded to 32GiB, without creating an instance. One three-prompt invocation created these real Codecast installations:
@@ -287,7 +315,7 @@ Claude Code already tells an agent when a file it has read changes on disk, and 
 
 A cloud host has two ways to push, and it prefers the one nobody has to grant.
 
-**The GitHub App installation token.** Codecast's GitHub App is already installed on the repositories these sessions work in, so the host can borrow that installation instead of holding a key. The host's `~/.gitconfig` points github.com's credential helper at `cast git-credential` (with `credential.useHttpPath` on, without which git names no repository), and git runs it on every fetch and every push. The helper reads the request on stdin, asks `cloud.hostGitCredential` for `owner/name`, and prints `username=x-access-token`, `password=<installation token>` and `password_expiry_utc`. The server authenticates the caller's api token, checks the calling device is an `is_remote` device of theirs, resolves the installation their team or their person holds for that repository (`githubApp.installationForRepo`, the same rule issue sync uses), mints through `getInstallationToken` (`lib/githubAppToken.ts`) and its shared cache, and refuses unless the minted token's `contents` permission is `write`. A TEAM's installation covers every repository the team installed the app on, which is wider than one member's own access, so minting from one first asks GitHub, with that person's own OAuth credential, whether they may push to the repository (`viewerCanPush` reads `permissions.push` on the repository); a person with no linked GitHub account, or without push, is refused and falls through to the device key. A person's own installation is their own access and is minted at once. The token lives an hour, and is never written to disk: it goes to git's stdin protocol and the process exits. A refusal is silence — no output, exit 1 — so git falls through to the next helper; `cast git-credential --why get` prints the reason for a human asking on purpose.
+**The GitHub App installation token.** Codecast's GitHub App is already installed on the repositories these sessions work in, so the host can borrow that installation instead of holding a key. The host's `~/.gitconfig` points github.com's credential helper at `cast git-credential` (with `credential.useHttpPath` on, without which git names no repository), and git runs it on every fetch and every push. The helper reads the request on stdin, asks `cloud.hostGitCredential` for `owner/name`, and prints `username=x-access-token`, `password=<installation token>` and `password_expiry_utc`. The server authenticates the caller's api token, checks the calling device is an `is_remote` device of theirs, resolves the installation their team or their person holds for that repository (`githubApp.installationForRepo`, the same rule issue sync uses), mints through `getInstallationToken` (`lib/githubAppToken.ts`) and its shared cache, and refuses unless the minted token's `contents` permission is `write`. Only an installation on the person's own GitHub account is minted from at once, because every repository there is theirs. Any other installation, a team's or a person's own on an organization, covers more than one person's access, so minting from one first asks GitHub, with that person's own OAuth credential, whether they may push to the repository (`viewerCanPush` reads `permissions.push` on the repository). When that credential cannot ask, an installation the person made on an organization answers with the App's token instead (`installationSaysCanPush`, which also checks that the GitHub account is the linked one). A person with no linked GitHub account, or without push, is refused and falls through to the device key. The token lives an hour, and is never written to disk: it goes to git's stdin protocol and the process exits. A refusal is silence — no output, exit 1 — so git falls through to the next helper; `cast git-credential --why get` prints the reason for a human asking on purpose.
 
 **What the token reaches.** The mint asks GitHub for that one repository and for push access only, so a token read off the host authenticates a push to the repository git was working in, not to every repository the installation covers. An App without write access cannot yield one at all, because GitHub refuses a scoped mint asking for a permission the installation does not hold. What this does not narrow: anything on the host that can read the api token can ask for any repository the owner's installations cover, one repository at a time. Scoped tokens are cached in their own `github_installation_tokens` rows, one per installation and repository, so they never answer for the installation-wide token the server's own work uses.
 

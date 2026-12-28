@@ -1,7 +1,10 @@
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+
+// Beside a file that starts twenty commands at once, one start takes over bun's 5 seconds; each command has 20 of its own.
+setDefaultTimeout(30_000);
 
 const root = join(import.meta.dir, '../../..');
 const MAC = 'a1b2c3d4-0000-4000-8000-000000000001';

@@ -19,6 +19,7 @@ import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
 import { accountNamesOf, livePoolMasks, namesPooledCopy, pooledNamesIn, readsSessionAccount, SESSION_ACCOUNT_FIELDS, sessionAccountNames, sessionErrorFor, type PoolMasks } from "./lib/poolLogins";
 import type { Id } from "./_generated/dataModel";
+import { prStatusCargo } from "./lib/access";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
 export type SyncScopeKey = string; // "user:<id>" | "team:<id>"
@@ -685,11 +686,12 @@ export function projectAction(
   // A start error that names the account reads as a fixed text to a reader who may not read the account.
   const patch = hide && !mayReadAccount && typeof shown?.session_error === "string" ? { ...shown, session_error: sessionErrorFor(shown.session_error, false, sessionAccountNames(row.patch)) } : shown;
   const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;
+  const read = row.entity_type === "conversations" ? prStatusCargo({ patch, unset }, viewer, row.access_owner) : { patch, unset };
   return {
     ...base,
     op: "upsert",
-    ...(patch !== undefined ? { patch } : {}),
-    ...(unset?.length ? { unset } : {}),
+    ...(read.patch !== undefined ? { patch: read.patch } : {}),
+    ...(read.unset?.length ? { unset: read.unset } : {}),
     ...(row.full ? { full: true } : {}),
     ...(row.partial ? { partial: true } : {}),
     ...(row.omitted ? { omitted: row.omitted } : {}),

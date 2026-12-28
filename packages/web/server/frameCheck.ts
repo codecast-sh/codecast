@@ -11,7 +11,10 @@
 // dev server (vite.config.ts), so both answer the same.
 
 import { lookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
+import { internalAddressRefusal, internalHostRefusal, isIpLiteral } from "../../shared/contracts/internalHost";
 
 export type FramingVerdict = "allows" | "refuses" | "unknown";
 
@@ -61,31 +64,52 @@ function sourceMatches(src: string, page: URL, app: URL): boolean {
   return true;
 }
 
-function privateAddress(ip: string): boolean {
-  if (isIP(ip) === 6) {
-    const v = ip.toLowerCase();
-    if (v.startsWith("::ffff:")) return privateAddress(v.slice(7));
-    return v === "::" || v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe80");
-  }
-  const [a, b] = ip.split(".").map(Number);
-  return (
-    a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224
-  );
+type Resolve = (host: string) => Promise<string[]>;
+const systemResolve: Resolve = async (host) => (await lookup(host, { all: true })).map((a) => a.address);
+
+/** The addresses to connect to for a public http(s) host, IPv4 first, or null. The check must
+ *  never become a way to probe the server's own network, so every address the
+ *  name has must be public, by the rules all our server fetches share. */
+export async function publicAddresses(url: URL, resolve: Resolve = systemResolve): Promise<string[] | null> {
+  if (internalHostRefusal(url.href)) return null;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIpLiteral(host)) return [host];
+  const addrs = await resolve(host).catch(() => []);
+  if (addrs.length === 0 || addrs.some((a) => internalAddressRefusal(a))) return null;
+  return addrs.sort((a, b) => isIP(a) - isIP(b));
 }
 
-/** Only public http(s) hosts: the check must never become a way to probe the
- *  server's own network. */
-async function publicHost(url: URL): Promise<boolean> {
-  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host)) return !privateAddress(host);
-  try {
-    const addrs = await lookup(host, { all: true });
-    return addrs.length > 0 && addrs.every((a) => !privateAddress(a.address));
-  } catch {
-    return false;
-  }
+const FRAME_HEADERS = {
+  "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+  accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+  "sec-fetch-dest": "iframe",
+  "sec-fetch-mode": "navigate",
+};
+
+/** The status and headers `url` answers with when asked at `addresses`. The name
+ *  is not resolved a second time, so only an address that was checked is
+ *  connected to. The body is never read. */
+export function headersAt(url: URL, addresses: string[]): Promise<{ status: number; headers: Headers }> {
+  return new Promise((resolve, reject) => {
+    const found = addresses.map((address) => ({ address, family: isIP(address) }));
+    const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, {
+      agent: false,
+      headers: FRAME_HEADERS,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      lookup: (_host: string, opts: any, done: any) => (opts?.all ? done(null, found) : done(null, found[0].address, found[0].family)),
+    }, (res) => {
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(res.headers)) {
+        for (const v of Array.isArray(value) ? value : [value]) if (v !== undefined) headers.append(name, v);
+      }
+      resolve({ status: res.statusCode ?? 0, headers });
+      res.destroy();
+    });
+    req.on("error", reject);
+    // A 101 answer closes the request with neither a response nor an error.
+    req.on("close", () => reject(new Error("closed without an answer")));
+    req.end();
+  });
 }
 
 /** Fetches `url` as a frame would (following redirects by hand, so each hop
@@ -99,26 +123,21 @@ export async function checkFraming(url: string, appOrigin: string): Promise<Fram
     return "unknown";
   }
   for (let hop = 0; hop < MAX_HOPS; hop++) {
-    if (!(await publicHost(current))) return "unknown";
-    let res: Response;
+    const addresses = await publicAddresses(current);
+    if (!addresses) return "unknown";
+    let res: { status: number; headers: Headers };
     try {
-      res = await fetch(current, {
-        redirect: "manual",
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: {
-          "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-          accept: "text/html,application/xhtml+xml,*/*;q=0.8",
-          "sec-fetch-dest": "iframe",
-          "sec-fetch-mode": "navigate",
-        },
-      });
+      res = await headersAt(current, addresses);
     } catch {
       return "unknown";
     }
-    void res.body?.cancel().catch(() => {});
     const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
     if (next) {
-      current = new URL(next, current);
+      try {
+        current = new URL(next, current);
+      } catch {
+        return "unknown";
+      }
       continue;
     }
     return framingVerdict(res.headers, current.href, appOrigin);

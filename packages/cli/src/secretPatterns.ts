@@ -10,6 +10,13 @@ export const PRIVATE_KEY_RE = /^\s*-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/m;
 export { VENDOR_TOKEN_RE };
 const CREDENTIAL_FILE_NAMES = ["auth.json", ".credentials.json", "oauth_creds.json", "google_accounts.json", "hosts.yml", ".netrc", ".npmrc", ".pgpass", "pass.txt", "passwords.txt", "passwords.csv"];
 
+/** Keys, token files and stores by name, `*` within one name: what the mirror, a cloud start (cloud/mirror/discovery.ts) and a snapshot (snapshotFiles.ts) leave where it is. */
+export const CREDENTIAL_NAME_PATTERNS: readonly string[] = [
+  ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".pgpass", ".git-credentials", ".credentials.json", "auth.json", "oauth_creds.json", "hosts.yml",
+  ".env*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",
+  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk", "credentials*.json", "auth.json.*", "pass.txt", "passwords.txt", "passwords.csv", "*.1password",
+];
+
 /** A path named like a credential store: .env files, keys, token files. */
 export function isCredentialFilePath(rel: string): boolean {
   return /(?:^|\/)\.env(?:\.[^/]*)?$/.test(rel)

@@ -85,7 +85,6 @@ function RoleWakeBlock({ frame, timestamp, unanswered = false }: { frame: Schedu
       title="Trigger"
       accent="border-sol-violet/40"
       timestamp={timestamp}
-      opens="prompt"
       searchText={[w?.state, c?.line, prompt].filter(Boolean).join("\n")}
       head={<>
         <TriggerName frame={frame} title={frame.title} />
@@ -205,7 +204,6 @@ export function ScheduledTaskBlock({ content: rawContent, timestamp, hosted = fa
       // Orange is a trigger's colour wherever it appears (its pill, /triggers).
       accent="border-sol-orange/40"
       timestamp={timestamp}
-      opens="prompt"
       searchText={[waiting?.state, prompt, spawned?.contextSummary, spawned?.previousRun?.summary].filter(Boolean).join("\n")}
       head={<>
         <TriggerName frame={frame} title={title} />

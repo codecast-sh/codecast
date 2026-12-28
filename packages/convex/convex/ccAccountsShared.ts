@@ -321,23 +321,6 @@ export function activeTokenProfile(accounts: FleetAccounts | undefined | null, n
   return fleet.email ? tokenBackedProfile(accounts, { email: fleet.email }, now) : undefined;
 }
 
-/** Why `cast spawn --account <name>` cannot launch on a machine with this
- *  inventory, or null. Says nothing when the inventory cannot settle it (none
- *  reported, or a pool host); the machine's daemon refuses those itself. */
-export function accountSpawnProblem(accounts: FleetAccounts | undefined | null, name: string, now: number): string | null {
-  if (!accounts || accounts.fleet_store) return null;
-  const profile = accounts.profiles.find((p) => p.name === name);
-  if (!profile) {
-    const byEmail = accounts.profiles.find((p) => p.email?.toLowerCase() === name.toLowerCase());
-    if (byEmail) return `--account takes a profile name, not an email: that account is saved there as "${byEmail.name}"`;
-    const saved = accounts.profiles.map((p) => p.name).join(", ") || "none";
-    return `no saved account named "${name}" (saved there: ${saved}). Sign into it on that machine, then run: cast accounts save <name>`;
-  }
-  if (profile.pool_share_id || profile.token || profileHasSetupToken(profile, now)) return null;
-  if (name === accounts.launch_profile || (profile.email && profile.email === accounts.active_email)) return null;
-  return `account "${name}" has no launch credential there. Sign into it again on that machine from Settings, or run: cast accounts token ${name}`;
-}
-
 type ContinueDevice = {
   is_remote?: boolean;
   cc_accounts?: Parameters<typeof activeTokenProfile>[0];

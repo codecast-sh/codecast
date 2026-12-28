@@ -20,10 +20,11 @@ import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfi
 import type { JobOs } from "@codecast/shared/contracts/ciWorkflow";
 import type { RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
 import { LocalExecutor, setSetupTimeout, sh, SlotExecutor } from "./executor.js";
-import { admissionRefusal, ciSlotCount, ciSlotDir, describeReadings, holdCiSlot, hostNote, hostReadings, markAvoid, requeueInfra, sampleResources, setAside, thresholdsOf, withHostNote, type RunResources } from "./host.js";
+import { admissionRefusal, clearResults, ciSlotCount, ciSlotDir, describeReadings, holdCiSlot, hostNote, hostReadings, markAvoid, requeueInfra, sampleResources, setAside, thresholdsOf, withHostNote, type RunResources } from "./host.js";
 import { Masker } from "./mask.js";
 import { runCommit, type RunInput } from "./run.js";
 import { entryArgv } from "../bunIsolation.js";
+import { mayDelete } from "../workspace/recordHold.js";
 
 export type RunOptions = {
   repo?: string;
@@ -225,7 +226,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   try {
   // A sha run again here (a retry, a lease taken back) starts from an empty verdict directory: job logs append, and
   // the last run's lines would read as this run's failures.
-  for (const stale of ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json"]) rmSync(path.join(out, stale), { recursive: true, force: true });
+  clearResults(out);
   mkdirSync(path.join(out, "jobs"), { recursive: true });
   // A pool host's landing run holds the secrets, so its sha must be the repository's own, or a fork's the server cleared. A
   // refusal is final: the lease finishes as refused, so the asker reads why instead of watching it retried into infra.
@@ -276,7 +277,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     masker.addAll(merged);
     const executor = new LocalExecutor(config);
     const r = await runCommit({ ...base_, secrets: merged, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
-    if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
+    if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); if (mayDelete(out)) rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
     verdict = r.verdict;
   } else {
     // The inner half's job, root-only: its vault values never touch argv, a log or a file anyone else reads.

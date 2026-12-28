@@ -27,7 +27,17 @@ export type SetupStep = {
    *  press here can finish says more: where to finish it. */
   state: string;
   done: boolean;
+  /** The team a team step is about: where it was done, else where to do it. */
+  teamId?: string;
 };
+
+/** How many features are on, and how many were turned off on purpose. */
+export type SetupFeatureCount = { on: number; declined: number; total: number };
+
+/** Every feature has an answer: one turned off on purpose is not left to do. */
+function featuresAnswered(c: SetupFeatureCount): boolean {
+  return c.total > 0 && c.on + c.declined >= c.total;
+}
 
 export type SetupTeamFacts = {
   _id: string;
@@ -38,15 +48,18 @@ export type SetupTeamFacts = {
   sharesFull: boolean;
   isAdmin: boolean;
   /** Team features on, of those a new team starts with. */
-  features: { on: number; total: number };
+  features: SetupFeatureCount;
 };
 
 export type SetupFacts = {
   connected: boolean;
-  /** The team the person works in now; null when they are on none. */
-  team: SetupTeamFacts | null;
-  agentFeatures: { on: number; total: number };
+  /** Every team the person is on, the one they work in now first. */
+  teams: SetupTeamFacts[];
+  agentFeatures: SetupFeatureCount;
+  /** On this device. */
   notifications: PermissionReadiness;
+  /** The desktop app, on some machine, has been allowed to notify them. */
+  notifiedElsewhere: boolean;
   /** The desktop app is offered on this device and has never been used. */
   desktopOffered: boolean;
 };
@@ -54,52 +67,61 @@ export type SetupFacts = {
 export function setupSteps(f: SetupFacts): SetupStep[] {
   const steps: SetupStep[] = [];
   steps.push({ key: "connect", label: "Connect your computer", state: f.connected ? "Connected" : "Not connected", done: f.connected });
-  const t = f.team;
-  steps.push({ key: "team", label: "Start or join a team", state: t ? t.name : "Solo", done: !!t });
-  const members = t?.member_count ?? 1;
-  steps.push({
-    key: "invite",
-    label: "Invite a teammate",
-    state: !t ? "Needs a team" : members <= 1 ? "Just you" : `${members} people`,
-    done: members >= 2,
-  });
-  const repos = t?.shared_project_count ?? 0;
-  steps.push({
-    key: "share_repo",
-    label: "Share a repo with the team",
-    state: !t ? "Needs a team" : repos === 0 ? "None shared" : `${repos} shared`,
-    done: repos >= 1,
-  });
-  steps.push({
-    key: "share_full",
-    label: "Show teammates whole sessions",
-    state: !t ? "Needs a team" : members <= 1 ? "Needs a teammate" : t.sharesFull ? "Full" : "Partial",
-    done: !!t?.sharesFull && members >= 2,
-  });
+
+  // A team step is about the person, not the workspace they are in: done on
+  // any of their teams is done. Undone, it acts on the first team that can take it.
+  const teamStep = (
+    key: SetupStepKey,
+    label: string,
+    done: (t: SetupTeamFacts) => boolean,
+    state: (t: SetupTeamFacts) => string,
+    canTake: (t: SetupTeamFacts) => boolean = () => true,
+  ) => {
+    const finished = f.teams.find(done);
+    const t = finished ?? f.teams.find(canTake) ?? f.teams[0];
+    steps.push({ key, label, state: t ? state(t) : "Needs a team", done: !!finished, teamId: t?._id });
+  };
+  const members = (t: SetupTeamFacts) => t.member_count ?? 1;
+  const repos = (t: SetupTeamFacts) => t.shared_project_count ?? 0;
+
+  steps.push({ key: "team", label: "Start or join a team", state: f.teams[0]?.name ?? "Solo", done: f.teams.length > 0 });
+  teamStep("invite", "Invite a teammate", (t) => members(t) >= 2, (t) => (members(t) <= 1 ? "Just you" : `${members(t)} people`));
+  teamStep("share_repo", "Share a repo with the team", (t) => repos(t) >= 1, (t) => (repos(t) === 0 ? "None shared" : `${repos(t)} shared`));
+  teamStep(
+    "share_full",
+    "Show teammates whole sessions",
+    (t) => t.sharesFull && members(t) >= 2,
+    (t) => (members(t) <= 1 ? "Needs a teammate" : t.sharesFull ? "Full" : "Partial"),
+    (t) => members(t) >= 2,
+  );
   steps.push({
     key: "agents",
     label: "Turn on agent features",
     state: `${f.agentFeatures.on} of ${f.agentFeatures.total} on`,
-    done: f.agentFeatures.total > 0 && f.agentFeatures.on >= f.agentFeatures.total,
+    done: featuresAnswered(f.agentFeatures),
   });
   if (f.notifications !== "n/a" && f.notifications !== "unknown") {
+    const here = f.notifications === "granted";
     steps.push({
       key: "notifications",
       label: "Get notified when agents need you",
       // Blocked in a browser, no press can turn them on: the row carries the remedy.
-      state: f.notifications === "granted"
+      state: here
         ? "On"
-        : (!isPermissionActionable(f.notifications) && permissionHint("notifications", f.notifications)) || "Off",
-      done: f.notifications === "granted",
+        : f.notifiedElsewhere
+          ? "On in the Mac app"
+          : (!isPermissionActionable(f.notifications) && permissionHint("notifications", f.notifications)) || "Off",
+      done: here || f.notifiedElsewhere,
     });
   }
-  if (t?.isAdmin) {
-    steps.push({
-      key: "team_features",
-      label: "Turn on team features",
-      state: `${t.features.on} of ${t.features.total} on`,
-      done: t.features.on >= t.features.total,
-    });
+  if (f.teams.some((t) => t.isAdmin)) {
+    teamStep(
+      "team_features",
+      "Turn on team features",
+      (t) => t.isAdmin && featuresAnswered(t.features),
+      (t) => `${t.features.on} of ${t.features.total} on`,
+      (t) => t.isAdmin,
+    );
   }
   if (f.desktopOffered) {
     steps.push({ key: "desktop", label: "Install the Mac app", state: "Browser", done: false });
@@ -165,5 +187,27 @@ export function pickSetupNudge(steps: SetupStep[], dismissed: DismissBag, now = 
   return null;
 }
 
-/** The sidebar meter hides for a week when closed, then comes back. */
+/** Hiding the sidebar meter once held for a week; a press from then still runs out. */
 export const METER_SNOOZE_MS = 7 * DAY;
+
+export function meterHidden(dismissed: DismissBag, now = Date.now()): boolean {
+  if (dismissed?.setup_meter_dismissed) return true;
+  const at = Number(dismissed?.setup_meter ?? 0);
+  return at > 0 && now - at < METER_SNOOZE_MS;
+}
+
+/** Each Mac's desktop app keeps its own answer, so two Macs that differ never
+ *  overwrite each other; notified is any of them saying yes. */
+const MAC_NOTIFIES = "mac_notifies_";
+export function macNotifiesKey(deviceId: string) {
+  return `mac_notifies_${deviceId}` as const;
+}
+export function notifiedOnAnyMac(dismissed: DismissBag): boolean {
+  return Object.entries(dismissed ?? {}).some(([k, v]) => k.startsWith(MAC_NOTIFIES) && v === true);
+}
+/** What this Mac should store about its own grant, or null when nothing changed. */
+export function macNotifiesWrite(dismissed: DismissBag, deviceId: string | null, readiness: PermissionReadiness): boolean | null {
+  if (!deviceId || (readiness !== "granted" && readiness !== "off")) return null;
+  const on = readiness === "granted";
+  return on === (dismissed?.[macNotifiesKey(deviceId)] === true) ? null : on;
+}
