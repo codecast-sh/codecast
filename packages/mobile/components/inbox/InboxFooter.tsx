@@ -53,8 +53,8 @@ export function InboxFooter({ triggers, unreadTriggers, stashed, closed, heldKil
     <View>
       <View style={styles.row}>
         {cell('triggers', 'Triggers', triggers.length, unreadTriggers > 0 ? <Text style={styles.cellNew}>{`  ${unreadTriggers} new`}</Text> : null)}
-        {cell('stashed', 'Stashed', stashed.length)}
-        {cell('closed', 'Closed', closed.length)}
+        {cell('stashed', 'Hidden', stashed.length)}
+        {cell('closed', 'Archive', closed.length)}
       </View>
       {shown && open === 'triggers' && <TriggerRows rows={triggers} />}
       {shown && open === 'stashed' && (
@@ -71,7 +71,7 @@ export function InboxFooter({ triggers, unreadTriggers, stashed, closed, heldKil
             />
           ))}
           <TouchableOpacity onPress={onKillAllStashed} style={styles.killAll} activeOpacity={0.7} accessibilityRole="button">
-            <Text style={styles.killAllText}>Kill all stashed</Text>
+            <Text style={styles.killAllText}>Finish all hidden sessions</Text>
           </TouchableOpacity>
         </View>
       )}

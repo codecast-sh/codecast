@@ -38,10 +38,6 @@ export function useTriggerKillNotice({ feed = true }: { feed?: boolean } = {}) {
   // transition re-arms the stamped triggers authoritatively.
   const noticeCanceled = useCallback((armed: TaskRow[], advice: PendingCloseAdvice | null) => {
     if (!armed.length) return;
-    const revive = () => {
-      const { triggerAction } = useInboxStore.getState();
-      for (const t of armed) triggerAction(t._id, "reactivate");
-    };
     const line = armed.length === 1
       ? `Also canceled trigger "${taskDisplayTitle(armed[0])}"`
       : `Also canceled ${armed.length} triggers bound to this session`;
@@ -53,19 +49,8 @@ export function useTriggerKillNotice({ feed = true }: { feed?: boolean } = {}) {
       line,
       {
         id,
-        description: "Its next fire would have revived the session you just killed. Restoring the session re-arms it.",
+        description: "Restoring the session re-arms its triggers.",
         duration: 10000,
-        action: {
-          label: armed.length === 1 ? "Keep trigger" : "Keep triggers",
-          onClick: () => {
-            revive();
-            toast.success(
-              armed.length === 1
-                ? "Trigger re-armed — it will revive this session on its next fire"
-                : `${armed.length} triggers re-armed`,
-            );
-          },
-        },
       },
     );
   }, []);

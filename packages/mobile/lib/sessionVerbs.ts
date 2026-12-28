@@ -1,4 +1,5 @@
 import { closeEffect } from '@codecast/shared/contracts/closeKind';
+import type { InboxSession } from "@codecast/web/store/inboxStore";
 import type { CloseRow } from '@codecast/web/lib/sessionClose';
 import { closeFactsInStore, type CloseStore } from '@codecast/web/lib/closeFactsInStore';
 import type { TaskRow } from '@codecast/web/components/triggerTasks';
@@ -21,8 +22,8 @@ export type KillReview = { title: string; message: string; keep: string; confirm
 
 /** The confirm a Kill of this row asks first, or null when it cancels nothing
  *  (no turn in progress, no armed trigger, no queued message). */
-export function killReview(row: Row, tasks: TaskRow[]): KillReview | null {
-  const l = killReviewOf([row as any], tasks);
+export function killReview(row: Row, tasks: TaskRow[], rows?: Record<string, InboxSession>): KillReview | null {
+  const l = killReviewOf([row as any], tasks, Date.now(), rows);
   if (!l) return null;
   const lines = l.rows.map((r) => `${r.k}: ${r.v}${r.list?.length ? ` (${r.list.join(', ')})` : ''}`);
   return { title: `${l.name}: ${l.subject}`, message: lines.join('\n'), keep: l.keep ?? 'Keep it', confirm: l.confirm };
@@ -35,9 +36,9 @@ export function killReview(row: Row, tasks: TaskRow[]): KillReview | null {
 export function reviewedKill(
   row: Row,
   tasks: TaskRow[],
-  io: { hold: (id: string) => void; ask: (review: KillReview, confirm: () => void) => void },
+  io: { sessions?: Record<string, InboxSession>; hold: (id: string) => void; ask: (review: KillReview, confirm: () => void) => void },
 ): void {
-  const review = killReview(row, tasks);
+  const review = killReview(row, tasks, io.sessions);
   if (!review) { io.hold(row._id); return; }
   io.ask(review, () => io.hold(row._id));
 }
