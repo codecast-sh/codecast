@@ -22,8 +22,9 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   // Older tabs may still send these actions.
   setAskObserverEnabled: async () => undefined,
   dismissObserverSuggestion: async () => ({ ok: false }),
-  // Settings › Phone (store phoneSettingsSlice). Pairing returns the 6-digit
-  // code to the pressing window and nowhere else.
+  // Only the requesting window gets the token or legacy code.
+  startPhoneTokenPairing: async (ctx) => ctx.runMutation!(api.channels.linqInbound.startTokenPairing, {}),
+  cancelPhoneTokenPairing: async (ctx, _userId, [pairing_id]: [string]) => ctx.runMutation!(api.channels.linqInbound.cancelTokenPairing, { pairing_id }),
   startPhonePairing: async (ctx, _userId, [handle]: [string]) => ctx.runMutation!(api.channels.linqInbound.startPairing, { handle }),
   unpairPhone: async (ctx) => ctx.runMutation!(api.channels.linqInbound.unpair, {}),
   setPhoneTextKinds: async (ctx, _userId, [kinds]: [PhoneKinds]) =>
