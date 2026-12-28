@@ -152,9 +152,12 @@ Two things start it, side by side.
 Codecast and Union use no role here. Whatever reaches main on either deploys
 itself, by its targets' own policy (DP10), and no agent role or session gives a
 go, a slot, an order or a freeze (Ashot, 2026-12-27). Only CI and checks in
-code, the change flow's one independent review, or a yes a written rule
-reserves for a person stops a change. Red main and failed deploys go to `@eng`
-on codecast and `@ops` on Union, who fix forward, revert or roll back.
+code, the change flow's one independent review, a yes a written rule reserves
+for a person, or a production pause a person ordered or a rollback brought
+(DP17, DP19) stops a change. The session whose change broke main or a deploy
+fixes it. When it does not, or none is named, `@eng` on codecast and `@ops` on
+Union answer for it with a fix forward or a revert. A person who holds the
+pause permission orders a rollback.
 
 What lets the role deploy is a person's act: the role's `deploy` authority
 grant (org-hire.md H4: id `deploy`, kind `publish`, a `per_day` limit and an
@@ -942,10 +945,12 @@ deploy grant <person>`), and a role holds it with the `production-pause`
 authority grant (the team's Release Captain) when the call comes from its
 session. Lifting is for whoever paused, or the team's Release Captain.
 
-On codecast and Union only a person pauses production, and that person lifts
-it. No agent role pauses it: an agent that sees a danger puts the stop in code
-or brings the fact to a person. A rollback's pause (DP19) comes with the
-rollback and lifts itself.
+On codecast and Union no role holds that grant, and a pause is a person's
+decision. An agent sets and lifts one only as part of something a person
+approved, such as a planned restart; a session of someone who holds the
+permission does it as that person. An agent that sees a danger puts the stop
+in code or brings the fact to a person. A rollback's pause (DP19) comes with
+the rollback and lifts itself.
 
 `cast line deploy status|pause|lift` (`--json` for scripts; deploy.sh reads
 it before it sends) and the Deploys page. `deployTargets.view` returns
@@ -1042,8 +1047,8 @@ order it:
    migration (a path under `migrations/` or `drizzle/`);
 3. files the commit that will end it as a task, to the team's Release Captain
    (the role holding the pause authority, `@release` first) or unassigned when
-   the team has none, as on codecast and Union, where `@eng` and `@ops` take
-   it. The task is a revert of
+   the team has none, as on codecast and Union, where whoever rolls back
+   assigns it to `@eng` or `@ops`. The task is a revert of
    each commit, or a fix forward when a migration rules the revert out (or
    the range could not be read whole: unknown, or more commits than codecast
    reads at once);
