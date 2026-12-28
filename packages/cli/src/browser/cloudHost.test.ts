@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { withReservation } from "../remote/recordsHost";
 import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
 
 let dir: string, prev: string | undefined;
@@ -178,6 +179,52 @@ describe("hostsOpenToRuns: a run cast places by itself", () => {
     await open(async () => [row("d1", "i-1"), row("d2", "i-2", "evals")]);
     expect(await open(offline)).toEqual(["i-1"]);
     expect((await hostReservations(offline, Date.now() + 11 * 60_000)).map((r) => r.told)).toEqual([false, true]);
+  });
+});
+
+describe("an opt-in login and a machine other people can use", () => {
+  test("it rides only onto a host the server says is open to no team", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    patchHost("i-1", { address: "1.1.1.1", logins: on });
+    const row = (shared_team_ids?: string[]) => async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, ...(shared_team_ids ? { shared_team_ids } : {}) }];
+    const sent = () => toRemoteHost(readHosts().find((h) => h.id === "i-1")!).logins;
+    expect(sent()).toEqual({ off: ["aws"] });
+    await hostReservations(row());
+    expect(sent()).toEqual({ off: ["aws"] });
+    await hostReservations(row([]));
+    expect(sent()).toEqual(on);
+    await hostReservations(row(["team"]));
+    expect(sent()).toEqual({ off: ["aws"] });
+    await hostReservations(row([]));
+    patchHost("i-1", { shared: true });
+    expect(sent()).toEqual({ off: ["aws"] });
+  });
+
+  test("the server's word expires, and a host it no longer lists has none", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    patchHost("i-1", { address: "1.1.1.1", logins: on });
+    const row = async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, shared_team_ids: [] }];
+    const offline = async () => { throw new Error("offline"); };
+    const sent = async (rows: Parameters<typeof hostReservations>[0]) => toRemoteHost((await hostReservations(rows)).find((r) => r.host.id === "i-1")!.host).logins;
+    expect(await sent(row)).toEqual(on);
+    expect(await sent(offline)).toEqual(on);
+    patchHost("i-1", { ownerOnlyAt: Date.now() - 11 * 60_000 });
+    expect(await sent(offline)).toEqual({ off: ["aws"] });
+    expect(await sent(row)).toEqual(on);
+    expect(await sent(async () => [{ device_id: "someone-else", shared_team_ids: [] }])).toEqual({ off: ["aws"] });
+    expect(toRemoteHost(readHosts().find((h) => h.id === "i-1")!).logins).toEqual({ off: ["aws"] });
+  });
+
+  test("a push that reads the reservation again decides the login again", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    patchHost("i-1", { address: "1.1.1.1", logins: on });
+    const row = (teams: string[]) => async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, shared_team_ids: teams }];
+    await hostReservations(row([]));
+    const before = toRemoteHost(readHosts().find((h) => h.id === "i-1")!);
+    expect(before.logins).toEqual(on);
+    const opened = await withReservation(before, row(["team"]));
+    expect(opened.logins).toEqual({ off: ["aws"] });
+    expect((await withReservation(opened, row([]))).logins).toEqual(on);
   });
 });
 
