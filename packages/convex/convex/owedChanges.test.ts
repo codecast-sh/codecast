@@ -87,6 +87,20 @@ describe("a stopped change stays owed", () => {
     expect(await w.get(run)).toMatchObject({ status: "failed", owed: { step: "blocked", why: "Waits for ct-9" } });
   });
 
+  test("a run that stopped before this existed is never picked up, not even once its task's date has passed (ct-118709)", async () => {
+    const w = await world();
+    const run = await w.newRun({ status: "failed", fail_reason: "Cancelled by user (session jx70000): superseded", updated_at: Date.now() - 86_400_000 });
+    const before = await w.get(run);
+    for (const at of [Date.now() + 3_600_000, Date.now() - 1000]) {
+      await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { waits: [{ kind: "time", at, created_at: 1 }] }));
+      expect(await w.t.mutation(internal.owedChanges.sweep, {})).toBe(0);
+      expect(await w.t.mutation(internal.owedChanges.look, { run_id: run })).toBe("gone");
+      await w.settle();
+    }
+    expect(await w.get(run)).toEqual(before);
+    expect(await w.messages()).toHaveLength(0);
+  });
+
   test("a newer change run settles it; a later review on the task does not", async () => {
     const w = await world({ reserved_for: "records" });
     const run = await w.newRun();
