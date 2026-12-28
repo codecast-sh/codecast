@@ -86,6 +86,16 @@ export function compileIsolationArgs(argv: string[]): string[] {
 }
 
 /**
+ * No lookup from the build folder. ws, bundled through convex, asks for the optional native helpers bufferutil and
+ * utf-8-validate, and the bundled lookup for them starts from the folder the binary was built in, listing every folder
+ * on the way on each start: minutes on a Mac whose temp folder is full. A compiled cast needs neither, and ws skips the
+ * lookup when these are set, so they are compiled in as constants. Not set in the environment, which every process
+ * cast starts would inherit. In the node dist ws stays external (EXTERNAL_WS) and reads its own process.env, so they
+ * change nothing there.
+ */
+export const WS_NATIVE_DEFINES = ["--define", 'process.env.WS_NO_BUFFER_UTIL="1"', "--define", 'process.env.WS_NO_UTF_8_VALIDATE="1"'];
+
+/**
  * Files the CLI starts as a `new Worker`. Bun bundles a worker only when the
  * build names it as an entrypoint; otherwise the compiled binary has no such
  * module and the worker dies with `ModuleNotFound resolving
@@ -343,7 +353,7 @@ if (import.meta.main) {
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
     const shared = [
       ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")),
-      ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS,
+      ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, ...WS_NATIVE_DEFINES,
       "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine(),
     ];
     for (const invocation of invocations) {
