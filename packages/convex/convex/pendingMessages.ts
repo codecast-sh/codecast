@@ -30,7 +30,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { composerChannel, isSwitchResumeSend, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -392,6 +392,9 @@ export async function enqueuePendingMessage(
     channel?: "composer";
     // With channel: what the person typed in the box (composerChannel).
     typed_text?: string;
+    // Codecast's own "continue" after an account limit. Never a caller's word: set
+    // where the server sends it, or once the server has traced it (pendingMessageWrites.ts).
+    codecast_resume?: boolean;
     // A note the session reads on its NEXT turn, never a turn of its own: the
     // row is parked as "held" (the daemon and the retry cron read "pending"
     // only) and nothing about the conversation moves, so a session whose
@@ -549,6 +552,7 @@ export async function enqueuePendingMessage(
     human: fields.human,
     channel: fields.channel,
     typedText: fields.typed_text,
+    codecastResume: fields.codecast_resume,
     createdAt: Date.now(),
     quiet: fields.quiet,
     delivery: fenced ?? undefined,
@@ -712,6 +716,7 @@ export const sendMessageToSession = mutation({
       client_id: args.client_id,
       origin: args.origin,
       human: args.human === true && args.origin !== "scheduler",
+      codecast_resume: await isSwitchResumeSend(ctx, authUserId, conversation._id, args),
     });
   },
 });
@@ -1496,6 +1501,7 @@ export async function mergeQueuedForUser(
     // The joint message carries both rows' words, so neither person's typed mark stands (lib/messageProvenance).
     channel: undefined,
     typed_text: undefined,
+    codecast_resume: undefined,
   });
   await ctx.db.patch(absorb._id, { status: "cancelled" as const, merged_into: keep._id });
   return "merged";
