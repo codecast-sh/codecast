@@ -33,10 +33,10 @@ import {
   readLaunchRecord,
   removeAccountToken,
   storeCredentialFile,
-  useFileStore,
   writeAccountToken,
   writeProfileIndex,
 } from "./ccAccounts.js";
+import { useFileStore } from "./ccKeychain.js";
 import { decryptProviderKeyPayload, encryptProviderKey } from "./providerKeyCrypto.js";
 import { execFileAsync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
