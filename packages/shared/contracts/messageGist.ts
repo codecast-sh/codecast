@@ -7,12 +7,14 @@ import { plainAgentLine } from "./plainText";
 import { parseScheduledTask } from "./roleCard";
 import { withoutStashedRunNote } from "./triggerLifecycle";
 
-/** The most words a summary may run to: about three lines of the row. The evals hold it. */
-export const GIST_MAX_WORDS = 35;
-/** What the prompt asks for. The model runs up to a third over what it is asked. */
-export const GIST_WORDS = 24;
-/** Two lines of the row in characters, for a message shown in its own words. */
-export const GIST_CHARS = 180;
+/** The most words a summary may run to: under two lines of the row. The evals hold it. */
+export const GIST_MAX_WORDS = 21;
+/** What the prompt asks for. The model often runs half over what it is asked. */
+export const GIST_WORDS = 12;
+/** A line and a half of the row in characters, for a message shown in its own words. */
+export const GIST_CHARS = 130;
+/** Raised when summaries are to be written afresh: one kept under another version is replaced the next time its row is read. */
+export const GIST_VERSION = 2;
 
 /** What was sent, out of the envelope it arrived in and without the text codecast adds for the agent: what a summary is written from. */
 export function gistSource(content: string): string {

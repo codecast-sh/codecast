@@ -3,6 +3,7 @@ import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { ChangesProvider } from '@codecast/web/components/changes/ChangesContext';
 import { sessionRepository } from '@codecast/web/lib/repoNavigation';
 import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from '@codecast/web/lib/sessionControl';
+import type { AgentMachine } from '@codecast/web/lib/installedAgents';
 import { forkSessionAsAgent, sessionRowFor, switchSessionAgent } from '@codecast/web/lib/sessionAgentActions';
 import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
@@ -985,7 +986,7 @@ function QuietRow({ icon, accent, head, gist, timestamp, testID, children }: { /
           {hasTimestamp && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
           <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textDim} style={hasTimestamp ? undefined : { marginLeft: 'auto' }} />
         </RNView>
-        {!!gist && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
+        {!!gist && !open && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
       </Pressable>
       {open && <RNView style={[styles.quietRowBody, { borderLeftColor: accent + '66' }]}>{children}</RNView>}
     </RNView>
@@ -3843,6 +3844,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const st = useInboxStore.getState();
     const row = st.sessions[id] ?? { ...conversation, _id: id };
     reviewedKill(row as any, Object.values(st.agentTasks ?? {}) as TaskRow[], {
+      sessions: st.sessions,
       hold: (killId) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); holdKill(killId); router.back(); },
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },
@@ -3926,7 +3928,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const pickAgentFor = (verb: 'switch' | 'fork') => {
     if (!conversation) return;
     const agentType = conversation.agent_type;
-    const options = moveAgentOptions(agentType, conversation.message_count, pinnedAgents)[verb].filter((o) => !o.disabledReason || o.current);
+    const options = moveAgentOptions(agentType, conversation.message_count, pinnedAgents, useInboxStore.getState().machineRoster.find((d: any) => d.device_id === conversation.owner_device_id) as AgentMachine)[verb].filter((o) => !o.disabledReason || o.current);
     showActionSheet(MOVE_VERBS[verb].label, options.map((o) => ({
       label: o.label,
       selected: o.current,
@@ -3996,15 +3998,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     ],
     [
       ...(isRealConversation && internals ? [{ key: 'restart', label: isRestarting ? 'Restarting…' : 'Restart session', icon: 'rotate-cw' as const, onPress: () => { if (!isRestarting) restartSession(); } }] : []),
-      ...(canForceStop ? [{ key: 'force-stop', label: 'Force stop', icon: 'x-octagon' as const, destructive: true, onPress: handleForceStop }] : []),
+      ...(canForceStop ? [{ key: 'force-stop', label: 'Done', icon: 'x' as const, destructive: true, onPress: handleForceStop }] : []),
       ...(terminalReachable && terminalMine ? [{ key: 'terminal', label: 'Terminal', icon: 'terminal' as const, onPress: openTerminal }] : []),
       ...(conversation?.session_id && internals ? [{ key: 'resume', label: 'Copy resume command', icon: 'clipboard' as const, onPress: handleCopyResume }] : []),
     ],
-    // A hosted conversation is set aside under the inbox row's own name,
-    // Stash, which is undone from the list, so it is not drawn as a delete.
-    [hosted
-      ? { key: 'dismiss', label: 'Stash', icon: 'archive', onPress: handleDismiss }
-      : { key: 'dismiss', label: 'Dismiss', icon: 'x-circle', destructive: true, onPress: handleDismiss }],
+    [{ key: 'dismiss', label: 'Hide', icon: 'archive', onPress: handleDismiss }],
   ];
 
   const handleConfirmShareSelection = useCallback(async () => {
@@ -6344,16 +6342,11 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginLeft: 'auto',
   },
   quietRow: {
-    marginVertical: 3,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: Theme.border,
-    borderRadius: 8,
-    backgroundColor: Theme.bgAlt + '66',
+    marginVertical: 2,
   },
   quietRowPress: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 3,
+    paddingVertical: 6,
+    gap: 2,
   },
   quietRowHead: {
     flexDirection: 'row',
@@ -6361,17 +6354,16 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     gap: 6,
   },
   quietRowName: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '500',
-    color: Theme.textMuted,
-  },
-  quietRowGist: {
-    fontSize: 14,
-    lineHeight: 19,
     color: Theme.text,
   },
+  quietRowGist: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: Theme.textMuted,
+  },
   quietRowBody: {
-    marginHorizontal: 10,
     marginBottom: 8,
     paddingLeft: 10,
     borderLeftWidth: 2,
