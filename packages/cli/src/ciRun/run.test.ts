@@ -67,6 +67,8 @@ jobs:
           BASE: \${{ github.event.pull_request.base.sha }}
       # bun's package cache outlives the run's HOME, so a cut does not install into an empty one.
       - run: 'test -n "$BUN_INSTALL_CACHE_DIR" && case "$BUN_INSTALL_CACHE_DIR" in "$HOME"/*) exit 1;; esac'
+      # A step that starts the installed cast in the run's HOME must not update the machine's own.
+      - run: test "$CODECAST_NO_AUTO_UPDATE" = 1
   mac:
     runs-on: macos-15
     steps:
