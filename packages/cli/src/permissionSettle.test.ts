@@ -92,7 +92,11 @@ describe("settling a never-asks session", () => {
 
   test("an unattended deny is allowed", async () => {
     const { sync } = fakeSync({ action: "deny", reason: "unattended", message: "Nobody is watching" });
-    expect(await settleOrNeverAsk(sync, "c", request, true, () => {})).toEqual({ approved: true, settled: "never_asks" });
+    const logged: string[] = [];
+    expect(await settleOrNeverAsk(sync, "c", request, true, (line) => logged.push(line))).toEqual({ approved: true, settled: "never_asks" });
+    // The log says what happened to the call, not the refusal that was set aside.
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toStartWith("Permission allowed by codecast (never_asks): bash rm -f");
   });
 
   test("a session that may ask still asks", async () => {

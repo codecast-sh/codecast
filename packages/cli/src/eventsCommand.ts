@@ -4,7 +4,7 @@
 // counts, `show` one group with its recent samples.
 //
 //   cast events ls [--source s] [--since 2h] [-w]
-//   cast events groups [--source s] [--status open] [--kind error]
+//   cast events groups [--source s] [--status open] [--kind error] [--since 24h]
 //   cast events show eg-N | resolve eg-N [--in <release>] | ignore eg-N
 //
 // An eg-N is global, so show, resolve and ignore find it wherever the caller
@@ -263,13 +263,17 @@ export function registerEventsCommand(program: Command, deps: PublishDeps): void
     .option("--source <name>", "Only this source")
     .option("--status <status>", GROUP_STATUSES.join(" | "))
     .option("--kind <kind>", GROUP_KINDS.join(" | "))
+    .option("--since <duration>", "Only groups last seen in the last 30m, 24h, 7d...")
     .option("-n, --limit <n>", "How many", (v: string) => parseInt(v, 10))
     .option(...TEAM_OPTION)
     .option(...JSON_OPTION)
-    .action(async (o: { source?: string; status?: string; kind?: string; limit?: number; team?: string; json?: boolean }) => {
+    .action(async (o: { source?: string; status?: string; kind?: string; since?: string; limit?: number; team?: string; json?: boolean }) => {
       if (o.status && !(GROUP_STATUSES as readonly string[]).includes(o.status)) fail(`Unknown status "${o.status}". Statuses: ${GROUP_STATUSES.join(", ")}`);
       if (o.kind && !(GROUP_KINDS as readonly string[]).includes(o.kind)) fail(`Unknown kind "${o.kind}". Kinds: ${GROUP_KINDS.join(", ")}`);
-      const rows: GroupRow[] = await scopedRead(deps, "/cli/events/groups", { source: o.source, status: o.status, kind: o.kind, limit: o.limit }, o.team);
+      const since = sinceFrom(o.since, Date.now()) ?? 0;
+      const newest: GroupRow[] = await scopedRead(deps, "/cli/events/groups", { source: o.source, status: o.status, kind: o.kind, limit: o.limit }, o.team);
+      // The page comes last seen first, so cutting its tail here leaves exactly the newest `limit` groups of the window.
+      const rows = newest.filter((g) => g.last_seen >= since);
       emit(o.json, rows, () => formatGroupList(rows));
     });
 
