@@ -1,5 +1,5 @@
 // The call listener's pure core (design doc pl-1202, Prompt 3): for one person
-// in the priority-sessions rollout, one Sonnet call when a call ends reads
+// with Priorities, one Sonnet call when a call ends reads
 // their priorities and the call's transcript, and says which priorities'
 // sessions should hear which passages (route), what new result they took on
 // (start), how the call reorders their list (rank) and which two priorities
@@ -16,7 +16,7 @@ export const LISTENER_MAX_TOKENS = 4_000;
 export const LISTENER_LINES = 3_000;
 /** The longest new priority title kept, in words (the prompt asks for at most 6). */
 export const START_TITLE_WORDS = 6;
-/** The most new priorities one reply starts: each starts an Opus session, which the spend cap cannot see until it has spent. */
+/** The most new priorities one reply starts. */
 export const STARTS_PER_REPLY = 2;
 
 /** Prompt 3, verbatim (prompts/listener.md, the design doc's Prompts section). */

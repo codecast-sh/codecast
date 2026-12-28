@@ -393,7 +393,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
 
   pri
     .command("tell <id> <words...>")
-    .description("Tell a priority's session something (a note it reads at its next look); its session starts if it has none")
+    .description("Tell a priority's orchestrator something (a note it reads at its next look); with none running, the note is kept for the one its owner starts")
     .option("--wake", "Wake the session now: said it's done, dropped, its aim or done condition changed")
     .option("--json", "As JSON")
     .action(async (id: string, words: string[], options: { wake?: boolean; json?: boolean }) => {
@@ -404,7 +404,7 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       const res = await apiPost(deps, "/cli/priorities/tell", { short_id: priorityId(id), text, ...(options.wake ? { wake: true } : {}), conversation_id: sessionId });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       const s = res.session;
-      const session = s.state === "spawned" ? `; started its session ${s.short_id}` : s.state === "waits" ? "; it waits until the priority is restored" : "";
+      const session = s.state === "none" ? "; no orchestrator is running, so it is kept for the next one" : "";
       console.log(`ok note on ${res.short_id}${res.delivered ? ", woke its session" : ""}${session}`);
     });
 

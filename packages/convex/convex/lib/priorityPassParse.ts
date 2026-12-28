@@ -2,9 +2,9 @@
 // records the input shows, and what is left out and why. Pure.
 
 import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_NEW_TASKS_MAX, personHeld } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_NEW_TASKS_MAX } from "@codecast/shared/contracts/priorities";
 import { parseJsonBlock } from "./anthropic";
-import type { PriorityPassInput } from "./priorityPass";
+import { passHeld, type PriorityPassInput } from "./priorityPass";
 
 /** Every task and plan the input shows, by short id: a reply may link only these. */
 function knownWork(input: PriorityPassInput): { tasks: Set<string>; plans: Set<string> } {
@@ -56,7 +56,7 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
   if (!obj || typeof obj !== "object" || !Array.isArray((obj as any).priorities)) return { output: null, dropped: ["reply: not a pass output"] };
   const existing = new Set(input.priorities.map((p) => p.short_id));
   const setAside = new Set(input.priorities.filter((p) => p.status === "set_aside").map((p) => p.short_id));
-  const personDone = new Set(input.priorities.filter((p) => p.status_set_by === "person" || personHeld(p)).map((p) => p.short_id));
+  const personDone = new Set(input.priorities.filter((p) => p.status_set_by === "person" || passHeld(p)).map((p) => p.short_id));
   const initiatives = new Set(input.initiatives.map((i) => i.short_id));
   const sessions = new Set([...input.sessions.map((s) => s.id), ...input.priorities.flatMap((p) => p.sessions.map((s) => s.id)), ...(input.unfiled ?? []).map((s) => s.id)]);
   const work = knownWork(input);
@@ -83,7 +83,7 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
       const id = str(m);
       if (!id || !existing.has(id) || id === short_id || claimed.has(id)) { dropped.push(`${at}: merge of ${String(m)} (unknown, itself or already claimed)`); continue; }
       if (setAside.has(id)) { dropped.push(`${at}: merge of ${id}, which the person set aside`); continue; }
-      if (personDone.has(id)) { dropped.push(`${at}: merge of ${id}, whose status the person set (done, closed, hidden or reopened)`); continue; }
+      if (personDone.has(id)) { dropped.push(`${at}: merge of ${id}, whose status the person set (done, closed, hidden or reopened) or its own session runs`); continue; }
       claimed.add(id);
       merges.push(id);
     }

@@ -253,7 +253,7 @@ describe("cast priorities on the wire", () => {
 
   test("tell, set, link, unlink and done --at post their words with the calling session; the server stamps the rest", async () => {
     clearWorkspaceCache();
-    h.answer = (p, body) => (p === "/cli/priorities/tell" ? { short_id: body.short_id, delivered: !!body.wake, session: { state: "spawned", short_id: "jx7pri1" } }
+    h.answer = (p, body) => (p === "/cli/priorities/tell" ? { short_id: body.short_id, delivered: !!body.wake, session: { state: body.wake ? "running" : "none" } }
       : p === "/cli/priorities/set" ? { short_id: body.short_id, done_when: body.done_when }
         : p === "/cli/priorities/link" ? { short_id: body.short_id, ref: body.ref, linked: true }
           : row({ short_id: body.short_id }));
@@ -273,7 +273,7 @@ describe("cast priorities on the wire", () => {
       { path: "/cli/priorities/done", body: { short_id: "pri-3", at: new Date(2026, 11, 20).getTime(), conversation_id: "s1" } },
       { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
     ]);
-    expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
+    expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; no orchestrator is running, so it is kept for the next one", "ok note on pri-3, woke its session"]);
   });
 
   test("set --goal posts the brief, refusing one over 100 characters; check posts its time", async () => {

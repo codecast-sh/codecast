@@ -13,7 +13,6 @@ import { internal } from "../_generated/api";
 import { focusHolds } from "./priorityFocus";
 import { stageTextAlert } from "./textRail";
 import { outcomeOfDeclaration, subagentEnded } from "../subagentFleet";
-import { schedulePrioritySessionPin } from "./prioritySessionRow";
 
 // The one write path for a pinned thread state (`cast state`, and the brief
 // edit that mirrors a role's first line, orgRoles.performBriefEdit). `text`
@@ -100,7 +99,5 @@ export async function performSetThreadState(
   // worktree (subagentFleet.ts).
   const outcome = outcomeOfDeclaration(status);
   if (outcome && conv.parent_conversation_id) await subagentEnded(ctx, conv, outcome);
-  // A priority's own session ending a turn (a settled pin) advances its owner's migration (prioritySessions).
-  await schedulePrioritySessionPin(ctx, conv, status);
   return { at, resurfaced };
 }

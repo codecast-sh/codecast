@@ -67,6 +67,8 @@ import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
 import type { ConversationData, NewSessionAgentControls, PickerHandle, RecentProject } from "./types";
 import { hoverFocus } from "../../shortcuts/focusSource";
+import { lookup } from "../../lib/liveEntities";
+import { useT } from "../../hooks/useI18n";
 
 const api = _typedApi as any;
 
@@ -1336,6 +1338,18 @@ function HostedComposeIntro() {
   return <AssistantIntro title={LANE_COPY.intro.sheetTitle} onStarter={populate && ((text) => populate(text, { append: true }))} />;
 }
 
+/** The start of a priority's orchestrator, in place of the pickers: the server fixes all they would choose (dispatch createSession `orchestrator`). */
+function OrchestratorIntro({ priority }: { priority: string }) {
+  const t = useT();
+  const title = useInboxStore((s) => (lookup(s.priorities, priority) ?? lookup(s.priorityDetails, priority)?.base)?.title as string | undefined);
+  return (
+    <div data-orchestrator-intro className="flex w-full flex-col gap-1 px-4 pb-12">
+      <p className="text-body font-semibold text-sol-text">{t("Orchestrator for {title}", { title: title ?? priority })}</p>
+      <p className="text-meta text-sol-text-dim">{t("Only you see it · Claude Opus · your always-on machine")}</p>
+    </div>
+  );
+}
+
 export function NewSessionView({ conversation, agentControls, slots, role }: {
   conversation: ConversationData;
   agentControls?: NewSessionAgentControls;
@@ -1383,6 +1397,9 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
   // it, so the agent row has nothing left to offer.
   const onlyHosted = useOnlyHostedAgent();
   const agentRow = !(hosted && onlyHosted);
+
+  const orchestrates = useInboxStore((s) => { const start = s.sessions[s.resolveLiveSessionId(conversation._id)]?._start; return start?.orchestrator ? start.priority ?? null : null; });
+  if (orchestrates) return <OrchestratorIntro priority={orchestrates} />;
 
   const agentSwitcher = (compact: boolean) => (
     <AgentSwitcher

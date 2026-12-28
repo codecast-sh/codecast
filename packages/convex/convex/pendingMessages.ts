@@ -57,7 +57,7 @@ import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queu
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
-import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
+import { isBriefOf, withStartBrief } from "./lib/startBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {
@@ -880,7 +880,7 @@ export const sendMessageV2 = mutation({
       if (!existing && !parked) {
         // Session login only (requireUser).
         await enqueuePendingMessage(ctx, conversation, userId, {
-          content: await withTaskBrief(ctx, conversation, content, args.client_id),
+          content: await withStartBrief(ctx, conversation, content, args.client_id),
           image_storage_ids: imageStorageIds,
           client_id: args.client_id, human: true,
           ...composerChannel(args.typed),

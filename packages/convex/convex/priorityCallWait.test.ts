@@ -1,13 +1,13 @@
 // Whether a call is still on its way to a person's priorities (ct-111490):
 // the calls board's "Allocating priorities" and the /priorities live line.
-// For a person the call listener is on for, it waits on their listener run
-// for the call; for everyone else, on their pass's cursor; never for a call
-// neither reads. Synthetic data only.
+// It waits on their listener run for the call, never for a call the listener
+// does not read for them. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Doc, Id } from "./_generated/dataModel";
 import { api } from "./_generated/api";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
-import { LISTEN_GRACE_MS, WAIT_OPEN, callWait } from "./priorityListener";
+import { LISTEN_GRACE_MS } from "./priorityCallReads";
+import { WAIT_OPEN, callWait } from "./priorityListener";
 import { RESERVATION_TTL_MS } from "./priorityPassInputs";
 import { H, world as passWorld } from "./priorityPassRun.testkit";
 
@@ -16,8 +16,8 @@ setDefaultTimeout(60_000);
 const NO_COUNTS = { created: 0, updated: 0, merged: 0, mapped_sessions: 0 };
 
 /**
- * The pass's world with calls on: Ana in the priority-sessions rollout, Ben
- * not (his pass read to an hour ago). `call` makes an ended call with both on
+ * The pass's world with calls on: Ana in the priority_sessions experiment,
+ * Ben not. `call` makes an ended call with both on
  * it, in the team session's room unless a DM, its summary landed `ago` ms ago.
  */
 async function world() {
@@ -38,8 +38,8 @@ async function world() {
         summary_status: fields.summary_status ?? "done", ...(fields.summary_status === "pending" ? {} : { summary: "We talked.", summary_at: landed }),
       }) as Promise<Id<"transcripts">>;
     });
-  const run = (transcript_id: Id<"transcripts">, status: Doc<"priority_pass_runs">["status"], listened?: { noted: string[]; started: string[] }) =>
-    w.t.run((ctx: any) => ctx.db.insert("priority_pass_runs", { user_id: w.ana, workspace: w.team, started_at: now, finished_at: now, status, cursor_at: 0, model: "m", counts: NO_COUNTS, transcript_id, ...(listened ? { listened } : {}) }));
+  const run = (transcript_id: Id<"transcripts">, status: Doc<"priority_pass_runs">["status"], listened?: { noted: string[]; started: string[] }, user = w.ana) =>
+    w.t.run((ctx: any) => ctx.db.insert("priority_pass_runs", { user_id: user, workspace: w.team, started_at: now, finished_at: now, status, cursor_at: 0, model: "m", counts: NO_COUNTS, transcript_id, ...(listened ? { listened } : {}) }));
   const waitOf = (user: Id<"users">, id: Id<"transcripts">) => w.t.run(async (ctx: any) => callWait(ctx, sessionVisibility(ctx), user, await ctx.db.get(id)));
   const waiting = async (user: Id<"users">, id: Id<"transcripts">) => {
     const until = await waitOf(user, id);
@@ -48,7 +48,7 @@ async function world() {
   return { ...w, now, call, run, waitOf, waiting };
 }
 
-describe("callWait: a person the listener is on for", () => {
+describe("callWait", () => {
   test("waits while their listener run for the call is running, not once it settled", async () => {
     const w = await world();
     const c = await w.call();
@@ -95,7 +95,7 @@ describe("callWait: a person the listener is on for", () => {
     const dm = await w.call({ dm: true });
     expect(await w.waiting(w.ana, dm)).toBe(true);
     expect(await w.waitOf(w.ana, await w.call({ dm: true, summary_status: "pending" }))).toBe(WAIT_OPEN);
-    // Ben's pass, unlike the listener, reads only calls the whole team may read.
+    // Ben, without the experiment, is read only calls the whole team may read.
     expect(await w.waitOf(w.ben, dm)).toBeNull();
     const notOn = await w.call({ dm: true });
     await w.t.run((ctx: any) => ctx.db.patch(notOn, { participants: [{ id: String(w.ben), name: "Ben" }] }));
@@ -103,21 +103,15 @@ describe("callWait: a person the listener is on for", () => {
   });
 });
 
-describe("callWait: everyone else", () => {
-  test("waits on a team call whose summary landed past their pass's cursor, not on one before it, never on a DM", async () => {
-    const w = await world();
-    expect(await w.waitOf(w.ben, await w.call({ ago: 5 * 60_000 }))).toBe(WAIT_OPEN);
-    expect(await w.waitOf(w.ben, await w.call({ ago: 2 * H }))).toBeNull();
-    expect(await w.waitOf(w.ben, await w.call({ dm: true }))).toBeNull();
-  });
-
-  test("never for someone with no pass there", async () => {
+describe("callWait: a person without the priority_sessions experiment", () => {
+  test("a team call waits on their listener run as anyone's; a private huddle never does", async () => {
     const w = await world();
     const c = await w.call();
-    await w.t.run(async (ctx: any) => {
-      for (const r of await ctx.db.query("priority_pass_runs").collect()) await ctx.db.delete(r._id);
-    });
-    expect(await w.waitOf(w.ben, c)).toBeNull();
+    expect(await w.waitOf(w.ben, c)).toBeLessThan(w.now + LISTEN_GRACE_MS);
+    expect(await w.waiting(w.ben, c)).toBe(true);
+    expect(await w.waiting(w.ben, await w.call({ ago: 2 * H }))).toBe(false);
+    expect(await w.waitOf(w.ben, await w.call({ dm: true }))).toBeNull();
+    expect(await w.waitOf(w.ben, await w.call({ dm: true, summary_status: "pending" }))).toBeNull();
   });
 });
 
@@ -126,7 +120,7 @@ describe("callsWaiting", () => {
     const w = await world();
     const listening = await w.call();
     const done = await w.call({ ago: 2 * H });
-    await w.run(done, "ok");
+    for (const user of [w.ana, w.ben]) await w.run(done, "ok", undefined, user);
     const ana = w.t.withIdentity({ subject: `${w.ana}|s` });
     const out = await ana.query((api as any).priorities.callsWaiting, { workspace: w.team, transcript_ids: [String(listening), String(done), "nope"] });
     expect(Object.keys(out)).toEqual([String(listening)]);
@@ -159,12 +153,12 @@ describe("callLine", () => {
     expect(await line()).toBeNull();
   });
 
-  test("for someone the listener is not on for: listening while their pass has not read it, then nothing to say", async () => {
+  test("a private huddle gives someone without the experiment no line; a team call does", async () => {
     const w = await world();
-    await w.call();
     const ben = w.t.withIdentity({ subject: `${w.ben}|s` });
-    const line = await ben.query((api as any).priorities.callLine, {});
-    expect(line.until).toBe(WAIT_OPEN);
-    expect(line.heard).toBeNull();
+    await w.call({ dm: true });
+    expect(await ben.query((api as any).priorities.callLine, {})).toBeNull();
+    const c = await w.call();
+    expect((await ben.query((api as any).priorities.callLine, {})).call._id).toBe(String(c));
   });
 });

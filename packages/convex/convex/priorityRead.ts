@@ -239,9 +239,9 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
     ...(p.archived ? { archived: true } : {}),
     // Its session judges done (lib/prioritySessionGate sessionRun): a live view never finishes it off its path. Anyone who reads
-    // the row reads that and its done condition; only its owner is sent the session's id (the list's title opens it).
-    // Its goal brief goes wherever its done condition does; an evaluating one says when its next check is.
-    ...(run ? { session_run: true, ...(p.done_when ? { done_when: p.done_when } : {}), ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}), ...progress, ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
+    // the row reads that; only its owner is sent the session's id, a closed one's too: the goal line opens it.
+    // Its done condition, goal brief and progress stay when its orchestrator stops; an evaluating one says when its next check is.
+    ...(run ? { session_run: true } : {}), ...(p.session_id || p.done_when ? { ...(p.done_when ? { done_when: p.done_when } : {}), ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}), ...progress, ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
     ...(p.status === "evaluating" ? { check_at: p.check_at ?? null } : {}),
     session_count: count,
     session_count_more: more,
@@ -609,7 +609,7 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
       mappedSessions(r, p, listRead(viewer, p)),
       correctionPending(ctx, viewer, p),
       sessionRun(ctx, p),
-      // Only a session-run priority sends progress (with its done condition): no read for the rest. The newest event says whether an estimate holds.
+      // Only a priority that has had an orchestrator sends progress: no read for the rest. The newest event says whether an estimate holds.
       p.session_id ? readProgress(ctx, p, 1) : [],
     ]);
     const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, mapped, pending, run, LIST_SESSIONS, current(progress));

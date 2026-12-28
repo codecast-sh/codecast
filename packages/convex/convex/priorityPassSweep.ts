@@ -15,7 +15,6 @@ import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { PRIORITY_PASS_CAPS } from "./lib/priorityPass";
 import { LATE_MARGIN_MS, RESERVATION_TTL_MS, activitySince, cursorFor, cursorState, inWorkspace, livePriorities, strayFrom } from "./priorityPassInputs";
 import { scheduledPassAt } from "./priorityPassSchedule";
-import { inRollout } from "./lib/prioritySessionGate";
 
 /** (person, workspace) pairs one team's sweep runs; the rest wait for the next sweep. */
 export const SWEEP_MAX_PAIRS = 40;
@@ -55,11 +54,8 @@ type Pair = { user_id: Id<"users">; workspace: string };
  * When a person's pass in a workspace runs, for the list: how far its cursor
  * lags now (null before any run settled), and the next pass (now while one is
  * running, else the one a correction scheduled, else the next daily pass).
- * Nothing for a person in the priority-sessions rollout there: no pass runs
- * for them, so its cursor only ever falls further behind.
  */
 export async function passTiming(ctx: { db: any }, userId: Id<"users">, workspace: string, now: number): Promise<{ behind_by_ms: number | null; next_pass_at: number | null }> {
-  if (await inRollout(ctx, userId, workspace)) return { behind_by_ms: null, next_pass_at: null };
   const state = await cursorState(ctx, userId, workspace);
   const latest: Doc<"priority_pass_runs"> | null = await ctx.db
     .query("priority_pass_runs")
@@ -91,8 +87,7 @@ export const flaggedTeams = internalQuery({
  * the cursor, or more activity since then than the probe reads (the pass moves
  * the cursor past what is not its own), or with a priority that holds a
  * session since gone from the workspace or needs a rewrite, or a correction
- * no pass has read. At most SWEEP_MAX_PAIRS. None in the priority-sessions
- * rollout: the call listener replaces their pass.
+ * no pass has read. At most SWEEP_MAX_PAIRS.
  */
 export const sweepCandidates = internalQuery({
   args: { team_id: v.id("teams"), now: v.optional(v.number()) },
@@ -115,8 +110,6 @@ export const sweepCandidates = internalQuery({
       pairs.push({ user_id: m.user_id, workspace: `team:${args.team_id}` });
       if ((await personalHome(m.user_id)) === String(args.team_id)) pairs.push({ user_id: m.user_id, workspace: `user:${m.user_id}` });
     }
-    // A pair in the priority-sessions rollout gets no daily pass: the call listener replaces it.
-    for (let i = pairs.length - 1; i >= 0; i--) if (await inRollout(ctx, pairs[i].user_id, pairs[i].workspace)) pairs.splice(i, 1);
     // Longest waiting first, so a capped sweep never starves the same pairs.
     const waiting = await Promise.all(pairs.map(async (p) => ({ ...p, cursor: await cursorFor(ctx, p.user_id, p.workspace, now) })));
     waiting.sort((a, b) => a.cursor - b.cursor);

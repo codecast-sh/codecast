@@ -27,6 +27,8 @@ export function startLinkVerdict(
   if (!row || row.priority_id === undefined) return null;
   if (row.priority_id) return "linked";
   const what = start.priority ?? "the priority";
+  // Refused only when it has one already, or is no longer open.
+  if (start.orchestrator) return `${what} already has an orchestrator or is closed, so this is an ordinary private session`;
   // A priority the store holds no row of: why is unknown here, so say only what happened.
   if (!priorityWorkspace) return `This session isn't on ${what}`;
   if (row.team_id && priorityWorkspace !== `team:${row.team_id}`) return `This folder belongs to ${teamName(String(row.team_id)) ?? "another team"}, so the session isn't on ${what}`;

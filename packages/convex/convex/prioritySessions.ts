@@ -1,27 +1,28 @@
-// Priority sessions (design doc pl-1202): one long-running session per
-// priority, for owners on the `priority_sessions` experiment where priorities
-// are on. Here: the gate, the spawn primitive (ensurePrioritySession), the
-// one channel (tellPriority, behind `cast priorities tell` and the internal
-// entry the listener and settleStatus call), and what `show` tells the owner
-// of its session and notes.
+// A priority's orchestrator (design doc pl-1202): one long-running session its
+// owner starts from the priority's goal line, by writing to it. Nothing else
+// starts one, and a closed one stays closed until its owner writes in it.
+// Here: what a start makes (orchestratorStart, makeOrchestrator, called by
+// dispatch createSession), the one channel to it (tellPriority, behind `cast
+// priorities tell` and the internal entry the listener and settleStatus call),
+// and what `show` tells the owner of its session and notes. A note is saved
+// whether or not one runs, and one started later reads it.
 
 import { v } from "convex/values";
 import { isBelowMinimum } from "@platform/flags";
-import { effectivePriorityOrder, isOpenPriority, type PriorityNoteOut, type PrioritySessionInfo, type PrioritySpend } from "@codecast/shared/contracts/priorities";
+import { isOpenPriority, type PriorityNoteOut, type PrioritySessionInfo, type PrioritySpend } from "@codecast/shared/contracts/priorities";
 import { deviceWakesOnUse, formatSessionMessage, isReservedMachine } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { prioritySessionsOn } from "./lib/prioritySessionGate";
-import { makePermanent, parseWorkspaceKey } from "./lib/accessKeys";
+import { liveOrchestrator, sessionDead } from "./lib/prioritySessionGate";
+import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { makePermanent } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
-import { fillBrief, fillMigration } from "./lib/prioritySessionBrief";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { prioritySessionTitle } from "./lib/prioritySessionTitle";
 import { prioritySpendFor } from "./lib/prioritySpend";
 import { restampParkedWake } from "./lib/parkedWake";
 import { cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
-import { activeGroup } from "./lib/priorityGroup";
 import { killConversation } from "./conversations";
 import { sessionMover } from "./priorityPassSessions";
 import { pickFailoverHost } from "./roleFailover";
@@ -29,7 +30,6 @@ import { getSystemConfig } from "./systemConfig";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { PRIVATE_LOCK } from "./privacy";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
-import { spawnSessionCore } from "./spawn";
 import { resolveDeviceSelector } from "./lib/deviceSelector";
 import { cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
@@ -38,18 +38,9 @@ type Ctx = { db: any };
 type Priority = Doc<"priorities">;
 type Conv = Doc<"conversations">;
 
-/** The model every priority session runs on. */
-export const PRIORITY_SESSION_MODEL = "opus";
 
-/** A session that will not run again: gone, killed, ended or completed. One parked on a usage limit or an offline host is none of these. */
-export function sessionDead(c: Pick<Conv, "inbox_killed_at" | "ended_at" | "status"> | null): boolean {
-  return !c || c.inbox_killed_at != null || c.ended_at != null || c.status === "completed";
-}
-
-/** Only an open priority (active or evaluating) that is not asleep gets a session; a note to any other waits until it is restored. */
-export function prioritySpawnable(p: Pick<Priority, "status" | "snoozed_until">, now: number): boolean {
-  return isOpenPriority(p) && !(p.snoozed_until != null && p.snoozed_until > now);
-}
+/** Open (active or evaluating) and not asleep: the server's own notes wake the orchestrator of no other. */
+const awake = (p: Pick<Priority, "status" | "snoozed_until">, now: number): boolean => isOpenPriority(p) && !(p.snoozed_until != null && p.snoozed_until > now);
 
 /**
  * The owner's machine for a priority session: the one they named (setHost),
@@ -71,16 +62,6 @@ export async function alwaysOnHost(ctx: Ctx, owner: Id<"users">, now: number): P
   return asleep[0]?.device_id ?? null;
 }
 
-/** Why the session was started, for the brief's {origin}. */
-function originOf(p: Priority, respawn: boolean, person: string): string {
-  if (respawn) return `its earlier session ended, so this one takes it over from where its plan left it. ${p.plan_id ? "Its plan's body, below, is your memory." : "It has no plan yet."}`;
-  if (p.from_call) return "the listener started it from a call.";
-  return `${person} created it.`;
-}
-
-/** Why a session was started, said by its caller; a function gets the owner's name. */
-export type Origin = string | ((person: string) => string);
-
 /** The owner's name as the prompts say it. */
 async function personOf(ctx: Ctx, p: Pick<Priority, "user_id">): Promise<string> {
   const owner: Doc<"users"> | null = await ctx.db.get(p.user_id);
@@ -95,104 +76,49 @@ async function planBodyOf(ctx: Ctx, p: Priority): Promise<{ short_id: string; bo
   return plan && body ? { short_id: plan.short_id, body } : null;
 }
 
-/** How long ago, said plainly: "3 days", "5 weeks", "4 months". */
-export function ageLabel(ms: number): string {
-  const days = Math.max(1, Math.round(ms / 86_400_000));
-  const n = (k: number, unit: string) => `${k} ${unit}${k === 1 ? "" : "s"}`;
-  return days < 14 ? n(days, "day") : days < 60 ? n(Math.round(days / 7), "week") : n(Math.round(days / 30), "month");
+/**
+ * The priority `ref` names, when `userId` may start its orchestrator: their own
+ * open one, where priorities are on, that never had an orchestrator or whose
+ * was deleted. A closed one is not replaced: writing in it brings it back.
+ */
+export async function orchestratorStart(ctx: Ctx, userId: Id<"users">, ref: string | undefined): Promise<Priority | null> {
+  const p: Priority | null = ref ? await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.trim().toLowerCase())).first() : null;
+  if (!p || String(p.user_id) !== String(userId) || !isOpenPriority(p) || !(await prioritiesOn(ctx, p.workspace))) return null;
+  return p.session_id && (await ctx.db.get(p.session_id)) ? null : p;
 }
 
 /**
- * The brief (Prompt 1), filled, with the spine plan's body after it as the
- * session's memory; for `migrating`, the migration message (Prompt 2) right
- * after it.
+ * Make `conv` the priority's orchestrator: its session_id points at it, and it
+ * is persistent and filed under the priority at the person's strength, which
+ * the classifier and the pass never move.
  */
-async function briefFor(ctx: Ctx, p: Priority, origin: Origin | undefined, respawn: boolean, migrating: boolean, now: number): Promise<string> {
-  const person = await personOf(ctx, p);
-  const why = typeof origin === "function" ? origin(person) : origin;
-  const brief = fillBrief({ person, title: p.title, id: p.short_id, origin: why ?? originOf(p, respawn, person) });
-  const plan = await planBodyOf(ctx, p);
-  const withMemory = plan ? `${brief}\n\n---\n\n# Your memory: the body of its plan ${plan.short_id}\n\n${plan.body}` : brief;
-  return migrating ? `${withMemory}\n\n---\n\n${fillMigration({ person, title: p.title, age: ageLabel(now - p.first_seen_at) })}` : withMemory;
-}
-
-/** Work already filed under a priority: a session on it, or a task linked to it. */
-async function hasFiledWork(ctx: Ctx, p: Priority): Promise<boolean> {
-  if ((p.refs ?? []).some((r) => r.kind === "task")) return true;
-  return !!(await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).first());
-}
-
-export type EnsuredSession =
-  | { state: "off" }
-  | { state: "waits" }
-  | { state: "running"; conversation_id: Id<"conversations"> }
-  | { state: "spawned"; conversation_id: Id<"conversations">; short_id: string };
-
-/**
- * Make sure a priority whose owner is in the rollout has a live session. One
- * that runs (parked or offline included) stays; one that is unset, gone,
- * killed or ended is replaced by a new one for an open priority that is not
- * asleep: persistent, private to its owner, Claude on Opus on their
- * always-on host, filed under the priority at the person's strength, its
- * brief its first message. It is stashed nowhere: its brief has it pin each
- * turn, and the pin files it (dormant under Sleeping, blocked in Needs You).
- * A set-aside, sleeping, done or merged priority gets none ("waits").
- */
-export async function ensurePrioritySession(ctx: any, priorityId: Id<"priorities">, opts: { origin?: Origin; now?: number } = {}): Promise<EnsuredSession> {
-  const now = opts.now ?? Date.now();
-  const p: Priority | null = await ctx.db.get(priorityId);
-  if (!p || !(await prioritySessionsOn(ctx, p))) return { state: "off" };
-  const prior: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
-  if (prior && !sessionDead(prior)) return { state: "running", conversation_id: prior._id };
-  if (!prioritySpawnable(p, now)) return { state: "waits" };
-
-  const ws = parseWorkspaceKey(p.workspace);
-  const device = await alwaysOnHost(ctx, p.user_id, now);
-  // Its first session ever, while work is already filed under it (the flag turning on, or a restore of one that
-  // predates priority sessions): the migration message follows the brief. A respawn after a kill never gets it, nor
-  // one after a delete, which clears session_id but stamps session_deleted_at (and a spine plan only a session makes).
-  const respawn = !!p.session_id || p.session_deleted_at != null || !!p.plan_id;
-  const migrating = !respawn && (await hasFiledWork(ctx, p));
-  const { conversationId, shortId } = await spawnSessionCore(ctx, p.user_id, {
-    agentType: "claude_code",
-    model: PRIORITY_SESSION_MODEL,
-    title: prioritySessionTitle(p.title),
-    prompt: await briefFor(ctx, p, opts.origin, respawn, migrating, now),
-    targetDeviceId: device,
-    queueable: true,
-    // It needs no checkout, and its owner's always-on host is often a remote one.
-    homeOk: true,
-    privacy: { team_id: ws?.type === "team" ? ws.teamId : undefined, ...PRIVATE_LOCK },
-  });
-  await ctx.db.patch(conversationId, { persistent: true });
-  const conv: Conv = await ctx.db.get(conversationId);
-  // The person's strength: the classifier and the pass never move it.
+export async function makeOrchestrator(ctx: any, p: Priority, conv: Conv): Promise<void> {
   const { move, recount } = sessionMover(ctx);
   await move(conv, p._id, "person", (await sessionVisibility(ctx).workspaceOf(conv)) !== p.workspace);
   await recount();
-  await ctx.db.patch(p._id, { session_id: conversationId, session_deleted_at: undefined });
-  return { state: "spawned", conversation_id: conversationId, short_id: shortId };
+  await ctx.db.patch(conv._id, { persistent: true });
+  await ctx.db.patch(p._id, { session_id: conv._id, session_deleted_at: undefined });
 }
+
+/** The name an orchestrator keeps: neither the titler nor the daemon replaces it. */
+export const orchestratorName = (p: Pick<Priority, "title">) => ({ title: prioritySessionTitle(p.title), title_is_custom: true, skip_title_generation: true });
 
 export type AdoptOut = { priority: string; conversation: string; adopted: boolean; already: boolean; dry_run: boolean } | { error: string };
 
 /**
- * Make a session someone started by hand the priority's own session, for a
- * rollout owner's priority with no live session: its session_id points at it,
- * and it is filed under the priority at the person's strength, persistent and
- * private to its owner, as a spawned one is (ensurePrioritySession). Nothing
- * is sent: it is already running, so no brief and no migration message, and
- * the migration skips a priority that has a session. Refuses a conversation
- * the owner does not own, one that is dead, and one that is another
- * priority's own session. A dry run unless `apply`; adopting the session it already has
- * changes nothing. Run by hand after deploy.
+ * Make a session someone started by hand the priority's orchestrator, for a
+ * priority with no live one (makeOrchestrator), private to its owner as a
+ * started one is. Nothing is sent: it is already running, so it gets no brief.
+ * Refuses a conversation the owner does not own, one that is dead, and one
+ * that is another priority's own session. A dry run unless `apply`; adopting
+ * the session it already has changes nothing. Run by hand after deploy.
  */
 export const adoptPrioritySession = internalMutation({
   args: { priority: v.string(), conversation: v.string(), apply: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<AdoptOut> => {
     const p: Priority | null = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", args.priority.trim().toLowerCase())).first();
     if (!p) return { error: `no priority ${args.priority}` };
-    if (!(await prioritySessionsOn(ctx, p))) return { error: `priority sessions are not on for ${p.short_id}'s owner` };
+    if (!(await prioritiesOn(ctx, p.workspace))) return { error: `priorities are off in ${p.short_id}'s workspace` };
     const conv = (await findConversationByAnyRef(ctx, args.conversation.trim(), p.user_id)) as Conv | null;
     if (!conv) return { error: `${args.conversation} is not a session ${p.short_id}'s owner owns` };
     if (sessionDead(conv)) return { error: `${args.conversation} has ended; it cannot hold ${p.short_id}` };
@@ -203,13 +129,9 @@ export const adoptPrioritySession = internalMutation({
     if (prior && String(prior._id) === String(conv._id) && conv.priority_id === p._id && conv.priority_set_by === "person") return { ...out, adopted: false, already: true };
     if (prior && !sessionDead(prior) && String(prior._id) !== String(conv._id)) return { error: `${p.short_id} already has a live session, ${prior.short_id ?? prior._id}` };
     if (!args.apply) return { ...out, adopted: false, already: false };
-    const { move, recount } = sessionMover(ctx);
-    await move(conv, p._id, "person", (await sessionVisibility(ctx).workspaceOf(conv)) !== p.workspace);
-    await recount();
-    await ctx.db.patch(conv._id, { persistent: true });
+    await makeOrchestrator(ctx, p, conv);
     await makePermanent(ctx, conv._id, "priority");
     await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
-    await ctx.db.patch(p._id, { session_id: conv._id, session_deleted_at: undefined });
     return { ...out, adopted: true, already: false };
   },
 });
@@ -230,36 +152,34 @@ export const setHost = internalMutation({
   },
 });
 
-export type TellOut ={ note_id: Id<"priority_notes">; short_id: string; session: EnsuredSession; delivered: boolean };
+/** `session`: whether the priority's orchestrator is running ("none": never started, or closed). An older CLI prints nothing for "none". */
+export type TellOut = { note_id: Id<"priority_notes">; short_id: string; session: { state: "running"; conversation_id: Id<"conversations"> } | { state: "none" }; delivered: boolean };
 
 const SOURCE_NAME = { session: undefined, listener: "call listener", settle: "critical path" } as const;
 
 /**
- * Append a note to a priority of an owner in the rollout, its source stamped
- * from `source` (insertPriorityNote), after making sure it has a session
- * (ensurePrioritySession). With `wake`, the note is delivered into a session
- * that was already running, the way `cast send` delivers (enqueuePendingMessage:
- * a session parked or whose host is offline gets it queued); a session started
- * just now reads it in `show` on its first turn. Without `wake` nothing is
- * delivered, and the server's own notes (listener, settle) never wake the
- * session of a priority that is asleep, set aside or done: the note waits for
- * its next look. Refused, changing nothing, for an owner outside the rollout.
+ * Append a note to a priority where priorities are on, its source stamped from
+ * `source` (insertPriorityNote). With `wake`, the note is also delivered into
+ * the priority's running orchestrator, the way `cast send` delivers
+ * (enqueuePendingMessage: one parked or whose host is offline gets it queued).
+ * It starts no orchestrator and wakes no closed one: the note is saved, and
+ * whichever runs next reads it in `show`. The server's own notes (listener,
+ * settle) never wake the orchestrator of a priority that is asleep, set aside
+ * or done: the note waits for its next look.
  */
 export async function tellPriority(
   ctx: any,
   p: Priority,
-  args: { text: string; wake: boolean; source: PriorityNoteSource; now?: number; origin?: Origin; from_name?: string },
+  args: { text: string; wake: boolean; source: PriorityNoteSource; now?: number; from_name?: string },
 ): Promise<TellOut | { error: string }> {
-  if (!(await prioritySessionsOn(ctx, p))) return { error: `priority sessions are not on for ${p.short_id}'s owner` };
+  if (!(await prioritiesOn(ctx, p.workspace))) return { error: `priorities are off in ${p.short_id}'s workspace` };
   const text = args.text.trim();
   if (!text) return { error: "a note needs words" };
-  const session = await ensurePrioritySession(ctx, p._id, { now: args.now, origin: args.origin });
   const noteId = await insertPriorityNote(ctx, { priority_id: p._id, text, wake: args.wake, source: args.source, now: args.now });
   if (!noteId) return { error: `no priority ${p.short_id}` };
-  let delivered = false;
-  const wakes = args.wake && (args.source.kind === "session" || prioritySpawnable(p, args.now ?? Date.now()));
-  if (wakes && session.state === "running") {
-    const target: Conv = await ctx.db.get(session.conversation_id);
+  const target = await liveOrchestrator(ctx, p);
+  const delivered = !!target && args.wake && (args.source.kind === "session" || awake(p, args.now ?? Date.now()));
+  if (delivered) {
     const from: Conv | null = args.source.kind === "session" ? await ctx.db.get(args.source.conversation_id) : null;
     const note: Doc<"priority_notes"> = await ctx.db.get(noteId);
     const said = note.source_line ? `\nThe line it came from: "${note.source_line}"` : "";
@@ -268,9 +188,8 @@ export async function tellPriority(
       content: formatSessionMessage(from?.short_id ?? "unknown", body, { name: args.from_name ?? SOURCE_NAME[args.source.kind], intent: "inform" }),
       ...(from ? { from_conversation_id: from._id } : {}),
     });
-    delivered = true;
   }
-  return { note_id: noteId, short_id: p.short_id, session, delivered };
+  return { note_id: noteId, short_id: p.short_id, session: target ? { state: "running", conversation_id: target._id } : { state: "none" }, delivered };
 }
 
 /** The server's own tell (the call listener, settleStatus): a note with its source kind, never a person's session. */
@@ -296,7 +215,7 @@ const NOTES_SHOWN = 50;
 const NOTES_MORE_COUNTED = 1000;
 
 /**
- * What `show` adds for the owner of a priority in the rollout: its session
+ * What `show` adds for a priority's owner: its session
  * (its pinned status, and whether its host is offline), its done condition,
  * and the notes its session has not read: those after the newest one it read
  * in `show` (notes_seen_at, markNotesSeen). Before its first look, every note
@@ -304,9 +223,9 @@ const NOTES_MORE_COUNTED = 1000;
  * (notes_more) when there are. And its spend line (lib/prioritySpend).
  */
 export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; goal_brief?: string; notes_since: PriorityNoteOut[]; notes_more?: number; spend: PrioritySpend }> {
-  const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+  const conv = await liveOrchestrator(ctx, p);
   let priority_session: PrioritySessionInfo | null = null;
-  if (conv && !sessionDead(conv)) {
+  if (conv) {
     const host: Doc<"devices"> | null = conv.owner_device_id
       ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", conv.user_id).eq("device_id", conv.owner_device_id)).first()
       : null;
@@ -359,39 +278,32 @@ export async function markNotesSeen(ctx: Ctx, p: Priority, seenAt: number): Prom
 const LIFECYCLE_NAME = "priorities";
 
 /**
- * The person brought a priority back (restore, unsnooze): its session is told
- * and woken, and one is started when it has none, the way `tell --wake` does.
- * Its first session ever, on a priority with work filed, gets the migration
- * message after its brief (ensurePrioritySession). Nothing for an owner
- * outside the rollout.
+ * The person brought a priority back (restore, unsnooze): its orchestrator is
+ * told and woken, the way `tell --wake` does. With none running the note is
+ * saved, and nothing starts.
  */
 export async function wakeOnRestore(ctx: any, priorityId: Id<"priorities">, how: "restored" | "woke from its snooze" | "snooze ended"): Promise<void> {
   const p: Priority | null = await ctx.db.get(priorityId);
-  if (!p || !(await prioritySessionsOn(ctx, p))) return;
+  if (!p) return;
   const person = await personOf(ctx, p);
-  const said = (name: string) => how === "snooze ended" ? `${name}'s snooze of it ran out` : `${name} ${how === "restored" ? "restored it" : "woke it from its snooze"}`;
-  await tellPriority(ctx, p, {
-    text: `${said(person)}: it is active again.`,
-    wake: true,
-    source: { kind: "settle" },
-    from_name: LIFECYCLE_NAME,
-    origin: (name) => `${said(name)}.`,
-  });
+  const said = how === "snooze ended" ? `${person}'s snooze of it ran out` : `${person} ${how === "restored" ? "restored it" : "woke it from its snooze"}`;
+  await tellPriority(ctx, p, { text: `${said}: it is active again.`, wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME });
 }
 
 /**
- * A snooze ran out (scheduled by doSnooze): its session is told and woken, as
- * an unsnooze does. Only while the priority is still active and snoozed until
+ * A snooze ran out (scheduled by doSnooze): its orchestrator is told and
+ * woken, as an unsnooze does. Only while the priority is still active and snoozed until
  * this same time: a re-snooze, an earlier wake or a set-aside since makes this
- * one a no-op. It clears the snooze, so a second end scheduled for the same
- * time, or a later unsnooze, wakes nothing more.
+ * one a no-op. With an orchestrator running it clears the snooze, so a second end scheduled for the same
+ * time, or a later unsnooze, wakes nothing more. With none, the time stays on the row: the
+ * pass counts the wake as activity from it (lib/priorityPass mergePriorities).
  */
 export const wakeFromSnooze = internalMutation({
   args: { priority_id: v.id("priorities"), snoozed_until: v.number() },
   handler: async (ctx, args) => {
     const p: Priority | null = await ctx.db.get(args.priority_id);
     if (!p || !isOpenPriority(p) || p.snoozed_until !== args.snoozed_until) return { woke: false };
-    await ctx.db.patch(p._id, { snoozed_until: undefined });
+    if (await liveOrchestrator(ctx, p)) await ctx.db.patch(p._id, { snoozed_until: undefined });
     await wakeOnRestore(ctx, p._id, "snooze ended");
     return { woke: true };
   },
@@ -430,8 +342,7 @@ export async function cancelNextLooks(ctx: any, p: Pick<Priority, "session_id">)
 /**
  * A pass to a teammate (priorityHandoff doPass), before the priority changes
  * hands: its session runs as its owner, on their host and spend, so it ends
- * with its workers and its next looks, and the priority lets go of it. The
- * new owner's starts from passedSession.
+ * with its workers and its next looks, and the priority lets go of it.
  */
 export async function endSessionForPass(ctx: any, p: Priority): Promise<void> {
   const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
@@ -441,25 +352,24 @@ export async function endSessionForPass(ctx: any, p: Priority): Promise<void> {
 }
 
 /**
- * After a pass: the new owner's session starts (a new owner outside the
- * rollout gets none), told who passed it. Its spine plan stays linked, so
- * the session reads its predecessor's memory there.
+ * After a pass: a note says who passed it, for the orchestrator the new owner
+ * may start. Its spine plan stays linked, so that one reads its predecessor's
+ * memory there.
  */
-export async function passedSession(ctx: any, priorityId: Id<"priorities">, from: string): Promise<void> {
+export async function notePassed(ctx: any, priorityId: Id<"priorities">, from: string): Promise<void> {
   const p: Priority | null = await ctx.db.get(priorityId);
-  if (!p || !(await prioritySessionsOn(ctx, p))) return;
-  const said = (name: string) => `${from} passed this priority to ${name}: it is theirs now, with the sessions and open tasks ${from} held on it.`;
-  await tellPriority(ctx, p, { text: said(await personOf(ctx, p)), wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME, origin: said });
+  if (!p) return;
+  const text = `${from} passed this priority to ${await personOf(ctx, p)}: it is theirs now, with the sessions and open tasks ${from} held on it.`;
+  await tellPriority(ctx, p, { text, wake: false, source: { kind: "settle" }, from_name: LIFECYCLE_NAME });
 }
 
 /**
  * A merge, after doMerge moved the links: the absorbed priority's plan body
- * goes to the survivor's session as a note (spawning it if needed), and the
+ * goes to the survivor as a note, which wakes its orchestrator if one runs, and the
  * absorbed priority's session and its subagent workers are killed, its next
  * looks cancelled first.
  */
 export async function mergeSessions(ctx: any, absorbed: Priority, survivor: Priority): Promise<void> {
-  if (!(await prioritySessionsOn(ctx, absorbed))) return;
   await cancelNextLooks(ctx, absorbed);
   const plan = await planBodyOf(ctx, absorbed);
   const person = await personOf(ctx, absorbed);
@@ -472,80 +382,3 @@ export async function mergeSessions(ctx: any, absorbed: Priority, survivor: Prio
   if (conv && !sessionDead(conv)) await killConversation(ctx, conv.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "priority-merged" });
   if (conv) await cancelQueuedMessagesOnKill(ctx, conv._id);
 }
-
-// ── Migration: one priority at a time, when the flag turns on ──────────────
-
-/** A priority session that has not ended its first turn with a settled pin yet (dormant, blocked or done): the one migration waits on. */
-function awaitingFirstPin(c: Conv): boolean {
-  return !sessionDead(c) && (c.thread_state_status == null || c.thread_state_status === "working");
-}
-
-export type MigrationStep = { started: string | null; waiting_on: string | null; remaining: number; dry_run: boolean };
-
-/**
- * The next step of the owner's migration: start the session of their
- * top-ranked active priority that has none (effectivePriorityOrder, each
- * workspace's #1 before any #2), unless one of their priority sessions is
- * still on its first turn, which the step waits on. Only active priorities
- * migrate; a set-aside or sleeping one gets its session when it is restored
- * (wakeOnRestore), and one whose session the person deleted gets one from its
- * next note. With none left, the migration is over (priority_migration_at
- * cleared). `apply: false` says what it would do and changes nothing.
- */
-export async function migrateNext(ctx: any, userId: Id<"users">, opts: { apply: boolean; now?: number }): Promise<MigrationStep> {
-  const now = opts.now ?? Date.now();
-  const mine: Priority[] = await ctx.db.query("priorities").withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId)).collect();
-  const workspaces = [...new Set(mine.filter((p) => p.status === "active").map((p) => p.workspace))];
-  const ranked: Array<{ p: Priority; at: number }> = [];
-  for (const ws of workspaces) effectivePriorityOrder(await activeGroup(ctx, userId, ws)).forEach((p, i) => ranked.push({ p, at: i }));
-  ranked.sort((a, b) => a.at - b.at);
-  const step = (started: string | null, waiting_on: string | null, remaining: number): MigrationStep => ({ started, waiting_on, remaining, dry_run: !opts.apply });
-  const open: Priority[] = [];
-  let waiting: string | null = null;
-  for (const { p } of ranked) {
-    if (!(await prioritySessionsOn(ctx, p)) || !prioritySpawnable(p, now) || p.session_deleted_at != null) continue;
-    const c: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
-    if (c && awaitingFirstPin(c)) waiting ??= p.short_id;
-    if (!p.session_id) open.push(p);
-  }
-  const next = open[0];
-  if (opts.apply && !waiting && !next) await ctx.db.patch(userId, { priority_migration_at: undefined });
-  if (waiting || !next) return step(null, waiting, open.length);
-  if (!opts.apply) return step(next.short_id, null, open.length);
-  await ensurePrioritySession(ctx, next._id, { now, origin: (person) => `priority sessions were turned on for ${person}, and this priority predates them.` });
-  return step(next.short_id, null, open.length - 1);
-}
-
-/**
- * Turn priority sessions on for a person: start their migration with its
- * first step (migrateNext). Run by hand after deploy, a dry run unless
- * `apply`; a second run changes nothing while a migrated session is still on
- * its first turn. It marks the migration under way (users
- * priority_migration_at): each next step starts when the previous session
- * pins its first settled state (onPrioritySessionPin), until none is left.
- */
-export const startMigration = internalMutation({
-  args: { userId: v.id("users"), apply: v.optional(v.boolean()) },
-  handler: async (ctx, args) => {
-    if (args.apply) await ctx.db.patch(args.userId, { priority_migration_at: Date.now() });
-    return migrateNext(ctx, args.userId, { apply: !!args.apply });
-  },
-});
-
-/**
- * A priority's own session pinned a settled state (conversations
- * performSetThreadState): the end of a turn, so its owner's migration, while
- * one is under way, takes its next step. No polling: this is the only thing
- * that advances it.
- */
-export const onPrioritySessionPin = internalMutation({
-  args: { conversation_id: v.id("conversations") },
-  handler: async (ctx, args) => {
-    const conv: Conv | null = await ctx.db.get(args.conversation_id);
-    const p = await priorityOfOwnSession(ctx, conv);
-    if (!p || !(await prioritySessionsOn(ctx, p))) return null;
-    const owner: Doc<"users"> | null = await ctx.db.get(p.user_id);
-    if (owner?.priority_migration_at == null) return null;
-    return migrateNext(ctx, p.user_id, { apply: true });
-  },
-});

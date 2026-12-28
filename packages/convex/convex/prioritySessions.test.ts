@@ -1,10 +1,9 @@
 // Priority sessions through the CLI (prioritySessions.ts, priorities.ts
 // cliTell / cliSet / cliLink / cliDone / cliShow): a note from the owner's own
-// session, stamped by the server, spawns or respawns the priority's session,
-// and wakes it only when asked. Synthetic data only.
+// session, stamped by the server, wakes the priority's orchestrator only when
+// asked, and starts none (prioritySessions.start.test.ts holds the start). Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
-import { PRIORITY_SESSION_BRIEF } from "./lib/prioritySessionBrief";
 import { settleStatus } from "./lib/priorityLinks";
 import { placeConversationRow } from "./conversations";
 import type { Id } from "./_generated/dataModel";
@@ -54,85 +53,19 @@ describe("cast priorities tell", () => {
     expect(m.content).toContain("beta is done when ten people use it");
   });
 
-  test("a machine the owner named takes the session, even one reserved; unnamed again, the always-on pick does", async () => {
-    const w = await world();
-    await w.t.run((ctx: any) => ctx.db.insert("devices", { user_id: w.ada, device_id: "dev-home", label: "home", platform: "darwin", reserved_for: "home server", last_seen: NOW, created_at: NOW } as any));
-    const setHost = (internal as any).prioritySessions.setHost;
-    expect(await w.t.mutation(setHost, { userId: w.ada, device: "home" })).toEqual({ device_id: "dev-home", dry_run: true });
-    expect((await w.t.run((ctx: any) => ctx.db.get(w.ada))).priority_session_device_id).toBeUndefined();
-    await w.t.mutation(setHost, { userId: w.ada, device: "home", apply: true });
-    const res = await w.tell(ADA, {});
-    const conv: any = await w.t.run((ctx: any) => ctx.db.get(res.session.conversation_id));
-    expect(conv.owner_device_id).toBe("dev-home");
-    await w.t.mutation(setHost, { userId: w.ada, device: null, apply: true });
-    expect((await w.t.run((ctx: any) => ctx.db.get(w.ada))).priority_session_device_id).toBeUndefined();
-    await expect(w.t.mutation(setHost, { userId: w.ada, device: "nowhere" })).rejects.toThrow(/Unknown device/);
-  });
-
-  test("with no session, it spawns one: persistent, private, Opus on the always-on host, filed under it at person strength, its brief first", async () => {
-    const w = await world();
-    const res = await w.tell(ADA, {});
-    expect(res.session.state).toBe("spawned");
-    const p = await w.row();
-    expect(p.session_id).toBe(res.session.conversation_id);
-    const conv: any = await w.t.run((ctx: any) => ctx.db.get(p.session_id));
-    expect(conv).toMatchObject({ user_id: w.ada, persistent: true, is_private: true, team_visibility: "private", team_id: w.acme, priority_id: w.p1, priority_set_by: "person", owner_device_id: "dev-host" });
-    const start: any[] = await w.t.run((ctx: any) => ctx.db.query("daemon_commands").filter((q: any) => q.eq(q.field("command"), "start_session")).collect());
-    expect(start.map((c: any) => JSON.parse(c.args ?? "{}").model)).toContain("opus");
-    // It names no folder, so it carries home_ok: a remote host (an intern box) starts it in its home instead of dropping it.
-    expect(start.map((c: any) => JSON.parse(c.args ?? "{}").home_ok)).toContain(true);
-    const [brief] = await w.pendingTo(p.session_id);
-    expect(brief.content.startsWith("# You are the session for Ada's priority \"Ship the beta\"")).toBe(true);
-    expect(brief.content).toContain("Why it was started: Ada created it.");
-    expect(brief.content).toContain("cast priorities show pri-1");
-    expect(brief.content).not.toMatch(/\{(person|title|id|origin)\}/);
-    // A second tell finds it running and starts nothing more.
-    expect((await w.tell(ADA, {})).session.state).toBe("running");
-    expect(PRIORITY_SESSION_BRIEF.length).toBeGreaterThan(1000);
-  });
-
-  test("a session that was killed, ended or deleted is replaced, from its plan's body", async () => {
-    for (const end of ["killed", "ended", "deleted"] as const) {
+  test("with none started, or one killed, closed, ended or deleted, the note is saved and nothing starts or wakes", async () => {
+    for (const end of ["none", "killed", "closed", "ended", "completed", "deleted"] as const) {
       const w = await world();
-      const old = await w.seatSession();
-      // Its session bound its spine plan while it ran (`cast plan bind`), then ended.
-      await w.t.run(async (ctx: any) => {
-        const doc = await ctx.db.insert("docs", { user_id: w.ada, title: "Beta plan", content: "Done when ten people use it. Decided: invite-only.", created_at: NOW, updated_at: NOW } as any);
-        await ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, team_id: w.acme, short_id: "pl-9", title: "Beta", status: "active", source: "agent", doc_id: doc, created_at: NOW, updated_at: NOW } as any);
-      });
-      await w.t.mutation((api as any).plans.bindSession, { api_token: ADA, short_id: "pl-9", conversation_id: "uuid-jx7pri1" });
-      await w.t.run((ctx: any) => (end === "deleted" ? ctx.db.delete(old) : ctx.db.patch(old, end === "killed" ? { inbox_killed_at: NOW } : { ended_at: NOW })));
-      const res = await w.tell(ADA, {});
-      expect(res.session.state).toBe("spawned");
-      expect(String((await w.row()).session_id)).not.toBe(String(old));
-      const [brief] = await w.pendingTo((await w.row()).session_id);
-      expect(brief.content).toContain("its earlier session ended");
-      expect(brief.content).toContain("# Your memory: the body of its plan pl-9");
-      expect(brief.content).toContain("Decided: invite-only.");
-    }
-  });
-
-  test("a set-aside, sleeping or done priority gets no session: the note waits", async () => {
-    for (const patch of [{ status: "set_aside" }, { snoozed_until: NOW + DAY }, { status: "done", done_at: NOW }]) {
-      const w = await world();
-      await w.t.run((ctx: any) => ctx.db.patch(w.p1, patch));
-      const res = await w.tell(ADA, { wake: true });
-      expect(res).toMatchObject({ session: { state: "waits" }, delivered: false });
+      const old = end === "none" ? null : await w.seatSession();
+      const patch = { none: {}, killed: { inbox_killed_at: NOW }, closed: { inbox_dismissed_at: NOW, inbox_closed_at: NOW }, ended: { ended_at: NOW }, completed: { status: "completed" }, deleted: {} }[end];
+      if (old) await w.t.run((ctx: any) => (end === "deleted" ? ctx.db.delete(old) : ctx.db.patch(old, patch)));
+      const before = ((await w.t.run((ctx: any) => ctx.db.query("conversations").collect())) as any[]).length;
+      expect(await w.tell(ADA, { wake: true })).toMatchObject({ session: { state: "none" }, delivered: false });
       expect(await w.notes()).toHaveLength(1);
-      expect((await w.row()).session_id).toBeUndefined();
+      expect(((await w.t.run((ctx: any) => ctx.db.query("conversations").collect())) as any[]).length).toBe(before);
+      expect((await w.row()).session_id).toBe(old ?? undefined);
+      if (old) expect(await w.pendingTo(old)).toEqual([]);
     }
-  });
-
-  test("an owner outside the rollout: tell is refused and nothing changes", async () => {
-    const w = await world({ flag: false });
-    const before: any[] = await w.t.run((ctx: any) => ctx.db.query("conversations").collect());
-    expect((await w.tell(ADA, { wake: true })).error).toContain("priority sessions are not on");
-    expect(await w.notes()).toEqual([]);
-    expect((await w.row()).session_id).toBeUndefined();
-    expect(((await w.t.run((ctx: any) => ctx.db.query("conversations").collect())) as any[]).length).toBe(before.length);
-    // The other new verbs refuse too.
-    expect((await w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", done_when: "x" })).error).toContain("not on");
-    expect((await w.t.mutation(pri.cliLink, { api_token: ADA, short_id: "pri-1", ref: "ct-1" })).error).toContain("not on");
   });
 
   test("the listener's and settle's entry point stamps its own source kind", async () => {
@@ -249,8 +182,8 @@ describe("cast priorities show", () => {
 
 describe("the done rule: settleStatus for a priority its session runs", () => {
   /** pri-1 links ct-5 (Bea's) and ct-6 (Ada's), both in progress; `close` marks one done (or another status) and runs the settle a task write schedules. */
-  async function pathWorld(opts: { flag?: boolean; seat?: boolean } = {}) {
-    const w = await world({ flag: opts.flag });
+  async function pathWorld(opts: { seat?: boolean } = {}) {
+    const w = await world();
     if (opts.seat !== false) await w.seatSession();
     const tasks = await w.t.run(async (ctx: any) => {
       const mk = (user_id: Id<"users">, short_id: string) => ctx.db.insert("tasks", { user_id, team_id: w.acme, workspace: w.ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "in_progress", created_at: 1, updated_at: 1 } as any);
@@ -267,12 +200,12 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     return { ...w, ...tasks, close, tells };
   }
 
-  test("a teammate closing the last task in flight on a rollout owner's priority moves it to evaluating, never done, and wakes its session once", async () => {
+  test("a teammate closing the last task in flight moves it to evaluating, never done, and wakes its session once", async () => {
     const w = await pathWorld();
     await w.close(w.t6);
     expect(await w.tells()).toEqual([]);
     expect((await w.row()).status).toBe("active");
-    // Bea, outside the rollout, closes the last one: the owner's flag decides.
+    // Bea closes the last one.
     await w.close(w.t5);
     const p = await w.row();
     expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["evaluating", undefined, 2, 2]);
@@ -319,20 +252,24 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     expect((await w.row()).status).toBe("evaluating");
   });
 
-  test("an owner outside the rollout: the path still finishes it exactly as before, and nothing is told", async () => {
-    const w = await pathWorld({ flag: false });
-    // A session id left on it does not make it session-run: the owner's flag decides.
-    await w.close(w.t6);
-    await w.close(w.t5);
-    const p = await w.row();
-    expect([p.status, p.done_at, p.critical_done, p.critical_total]).toEqual(["done", NOW, 2, 2]);
-    expect(await w.tells()).toEqual([]);
+  test("with none started, or a killed, closed or ended one, the path finishes it and nothing is told", async () => {
+    for (const patch of [null, { inbox_killed_at: NOW }, { inbox_dismissed_at: NOW, inbox_closed_at: NOW }, { ended_at: NOW }]) {
+      const w = await pathWorld({ seat: !!patch });
+      if (patch) await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.get(w.p1)).session_id, patch));
+      await w.close(w.t6);
+      await w.close(w.t5);
+      expect(((p) => [p.status, p.done_at, p.critical_done, p.critical_total])(await w.row())).toEqual(["done", NOW, 2, 2]);
+      expect(await w.tells()).toEqual([]);
+    }
   });
 
-  test("a rollout owner's priority with no session yet is the path's, as before", async () => {
-    const w = await pathWorld({ seat: false });
+  test("killed while its priority was evaluating: the next settle finishes it by its path", async () => {
+    const w = await pathWorld();
     await w.close(w.t6);
     await w.close(w.t5);
+    expect((await w.row()).status).toBe("evaluating");
+    await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.get(w.p1)).session_id, { inbox_killed_at: NOW }));
+    await w.t.run((ctx: any) => settleStatus(ctx, w.p1));
     expect((await w.row()).status).toBe("done");
   });
 
@@ -357,11 +294,13 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     }
   });
 
-  test("a priority no session runs sends neither its session nor its done condition on the row", async () => {
-    const w = await pathWorld({ flag: false });
-    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { done_when: "ten people use the beta" }));
+  test("a closed one's row still names it to its owner alone, so the goal line opens it, and says no session runs it", async () => {
+    const w = await pathWorld();
+    const session = String((await w.row()).session_id);
+    await w.t.run((ctx: any) => ctx.db.patch(session, { inbox_killed_at: NOW }));
     const own = (await w.t.query(pri.cliList, { api_token: ADA, team_id: w.acme })).priorities.find((r: any) => r.short_id === "pri-1");
-    expect([own.session_run, own.session_id, own.done_when]).toEqual([undefined, undefined, undefined]);
+    expect([own.session_run, own.session_id]).toEqual([undefined, session]);
+    expect(JSON.stringify(await w.t.query(pri.cliShow, { api_token: BEA, short_id: "pri-1" }))).not.toContain(session);
   });
 });
 
@@ -411,9 +350,9 @@ describe("every write by a priority session bumps written_at", () => {
 
 describe("teammates read a priority its session runs by its team work", () => {
   /** pri-1 run by its private session; Ada's other session on it private too, so no session lists it to Bea. */
-  async function privateWorld(opts: { flag?: boolean } = {}) {
-    const w = await world(opts);
-    await w.seatSession();
+  async function privateWorld(opts: { seat?: boolean } = {}) {
+    const w = await world();
+    if (opts.seat !== false) await w.seatSession();
     await w.t.run(async (ctx: any) => {
       await ctx.db.patch(w.adaConv, { is_private: true, team_visibility: "private" });
       const task = (short_id: string, workspace: string) => ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
@@ -437,8 +376,8 @@ describe("teammates read a priority its session runs by its team work", () => {
     expect((list.priorities as any[]).map((r) => r.short_id)).toContain("pri-1");
   });
 
-  test("an owner outside the rollout: team work is no evidence, as before", async () => {
-    const w = await privateWorld({ flag: false });
+  test("one that never had an orchestrator: team work is no evidence, as before", async () => {
+    const w = await privateWorld({ seat: false });
     await w.link("ct-8");
     expect(await w.beaSees()).toBe(false);
   });
@@ -473,34 +412,6 @@ describe("its session, its notes and what the session read are its owner's alone
   }
 });
 
-describe("a priority the person creates by typing", () => {
-  const create = (w: any, args: Record<string, unknown> = {}) => w.t.mutation(pri.cliCreate, { api_token: ADA, title: "Launch day", workspace: "team", team_id: w.acme, ...args });
-  const briefOf = async (w: any, title: string): Promise<string> => {
-    // By title: the fixture's pri-1 was inserted by hand, so the new one's short id can repeat it.
-    const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), title)).first());
-    const [brief] = await w.pendingTo(p.session_id);
-    return brief.content;
-  };
-
-  test("its session's brief gives the person's latest typed line in the session they created it from", async () => {
-    const w = await world();
-    const res = await create(w, { conversation_id: "uuid-jx7ada1" });
-    expect(res.error).toBeUndefined();
-    expect(await briefOf(w, "Launch day")).toContain('Why it was started: Ada created it from session jx7ada1, after typing: "beta is done when ten people use it".');
-  });
-
-  test("from no session of theirs, or a turn a teammate drives, the brief says only that they created it", async () => {
-    const w = await world();
-    const bare = await create(w);
-    expect(await briefOf(w, "Launch day")).toContain("Why it was started: Ada created it.\n");
-    await w.t.run((ctx: any) => ctx.db.patch(w.adaConv, { last_turn_origin: "person", last_turn_by: w.bea }));
-    const driven = await create(w, { title: "Launch night", conversation_id: "uuid-jx7ada1" });
-    const brief = await briefOf(w, "Launch night");
-    expect(brief).toContain("Why it was started: Ada created it.\n");
-    expect(brief).not.toContain("ten people");
-  });
-});
-
 describe("adoptPrioritySession", () => {
   const adopt = (w: any, args: Record<string, unknown>) => w.t.mutation((internal as any).prioritySessions.adoptPrioritySession, { priority: "pri-1", conversation: "jx7ada1", ...args });
 
@@ -521,16 +432,13 @@ describe("adoptPrioritySession", () => {
     expect((await w.tell(ADA, {})).session.state).toBe("running");
   });
 
-  test("refuses a session the owner does not own, a dead one, a priority with another live session, and an owner outside the rollout", async () => {
+  test("refuses a session the owner does not own, a dead one, and a priority with another live session", async () => {
     const w = await world();
     expect((await adopt(w, { conversation: "jx7bea1", apply: true })).error).toContain("not a session");
     await w.seatSession();
     expect((await adopt(w, { apply: true })).error).toContain("already has a live session");
     await w.t.run((ctx: any) => ctx.db.patch(w.adaConv, { ended_at: NOW }));
     expect((await adopt(w, { apply: true })).error).toContain("has ended");
-    const off = await world({ flag: false });
-    expect((await adopt(off, { apply: true })).error).toContain("not on");
-    expect((await off.row()).session_id).toBeUndefined();
     expect((await w.row()).session_id).not.toBe(w.adaConv);
   });
 });

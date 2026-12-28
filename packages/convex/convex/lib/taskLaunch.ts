@@ -121,7 +121,7 @@ export async function resolveTaskGitContext(
   return { project_path, git_root, git_remote_url };
 }
 
-// A task session's first-message brief (withTaskBrief, isBriefOf) lives in lib/taskBrief, a leaf: pendingMessages
+// A task session's first-message brief (withStartBrief, isBriefOf) lives in lib/startBrief, a leaf: pendingMessages
 // imports it, and this file's graph would put pendingMessages' entries over their budget (entryClosure.test.ts).
 
 export function worktreeNameFor(identifier: string): string {

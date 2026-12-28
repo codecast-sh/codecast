@@ -12,7 +12,7 @@ import crons from "./crons";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { patchTask } from "./lib/taskWrite";
 import { priorityPassRequest } from "./lib/priorityPass";
-import { PASS_AFTER_CALL_MS, PASS_DEBOUNCE_MS, PASS_MAX_WAIT_MS, isWorker, passActivity, passOn } from "./lib/priorityPassSchedule";
+import { PASS_DEBOUNCE_MS, PASS_MAX_WAIT_MS, isWorker, passActivity, passOn } from "./lib/priorityPassSchedule";
 import { askClassifier, classifierOn } from "./lib/priorityClassifierHook";
 import { linkFromPlan, linkFromTask, linkedTaskMoved } from "./lib/priorityLinks";
 import { inheritLink, linkSession } from "./lib/priorityLinkWrite";
@@ -69,7 +69,7 @@ async function fireAt(w: World, at: number): Promise<string> {
 }
 
 describe("a call's summary", () => {
-  test("its final summary asks each person in the call for a pass PASS_AFTER_CALL_MS later and marks when it landed; a live recap asks nothing", async () => {
+  test("its final summary marks when it landed and asks for no pass: the listener reads the call, and the daily pass after it", async () => {
     const w = await world();
     const now = Date.UTC(2026, 11, 8, 18);
     setSystemTime(new Date(now));
@@ -86,9 +86,7 @@ describe("a call's summary", () => {
     await w.t.mutation(fn.transcripts.setSummary, { transcript_id: call, summary_status: "done", summary: "what we said", action_items: ["Ana: ship it"] });
     await settle(w);
     expect((await w.t.run((ctx) => ctx.db.get(call)))?.summary_at).toBe(now);
-    expect((await scheduleOf(w, w.ana, w.team))?.due_at).toBe(now + PASS_AFTER_CALL_MS);
-    expect((await scheduleOf(w, w.ben, w.team))?.due_at).toBe(now + PASS_AFTER_CALL_MS);
-    expect(await w.t.run((ctx) => ctx.db.query("priority_pass_schedules").collect())).toHaveLength(2);
+    expect(await w.t.run((ctx) => ctx.db.query("priority_pass_schedules").collect())).toEqual([]);
   });
 });
 

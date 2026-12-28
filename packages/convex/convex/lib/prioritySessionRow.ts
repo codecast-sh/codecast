@@ -4,7 +4,6 @@
 // sessionDelete and the pin path import it freely.
 
 import type { Doc } from "../_generated/dataModel";
-import { internal } from "../_generated/api";
 import { nestParentIdOf } from "../ccAccountsShared";
 
 /** The priority this conversation is the own session of, or null. A session filed under a priority it does not own is not one. */
@@ -20,8 +19,8 @@ export async function priorityOfOwnSession(
 /**
  * Whether a kill retires a session: its armed schedules and queued messages go
  * with it. Every session but a persistent anchor, whose kill is sleep. A
- * priority's own session is persistent yet retires: the priority replaces it
- * on its next note, so one left armed would run beside its replacement.
+ * priority's own session is persistent yet retires: a closed
+ * orchestrator stays closed until its owner writes in it, so nothing of it stays armed.
  */
 export async function killRetires(ctx: { db: any }, conv: Pick<Doc<"conversations">, "_id" | "persistent"> & Partial<Pick<Doc<"conversations">, "priority_id">>): Promise<boolean> {
   return !conv.persistent || !!(await priorityOfOwnSession(ctx, conv));
@@ -29,8 +28,8 @@ export async function killRetires(ctx: { db: any }, conv: Pick<Doc<"conversation
 
 /**
  * A session bound a plan (`cast plan bind`): when it is some priority's own
- * session, that plan is the priority's spine (priorities.plan_id), whose body a
- * respawn reads as its memory, when the plan is of the priority's workspace. Only a bind: the session links other plans that
+ * session, that plan is the priority's spine (priorities.plan_id), whose body an
+ * orchestrator started later reads as its memory, when the plan is of the priority's workspace. Only a bind: the session links other plans that
  * serve it during research, and a link names none of them its spine.
  */
 export async function adoptSpinePlanOnBind(
@@ -73,11 +72,4 @@ export async function priorityOfNest(ctx: any, conv: Doc<"conversations"> | null
     c = parent ? await ctx.db.get(parent) : null;
   }
   return null;
-}
-
-/** A priority's own session ending a turn (a settled pin, conversations performSetThreadState) advances its owner's migration. */
-export async function schedulePrioritySessionPin(ctx: { db: any; scheduler?: any }, conv: Doc<"conversations">, status: string): Promise<void> {
-  if (status !== "working" && (await priorityOfOwnSession(ctx, conv))) {
-    await ctx.scheduler?.runAfter(0, internal.prioritySessions.onPrioritySessionPin, { conversation_id: conv._id });
-  }
 }

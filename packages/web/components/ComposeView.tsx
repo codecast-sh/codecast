@@ -271,7 +271,9 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   // than MessageInput's create-then-send.
   const liveAgentType = useInboxStore((s) => (sessionId ? (s.sessions[s.resolveLiveSessionId(sessionId)]?.agent_type as string | undefined) : undefined)) ?? skillCtx.agentType;
   const hosted = isHostedAgentType(liveAgentType);
+  // Opened to start a priority's orchestrator (openOrchestratorStart).
   // The new project switch (NewSessionProjectToggle) on this composer's stub.
+  const orchestrates = useInboxStore((s) => (sessionId ? !!s.sessions[sessionId]?._start?.orchestrator : false));
   const startsProject = useInboxStore((s) => (sessionId ? !!s.sessions[sessionId]?._newProject : false));
   const hostedRef = useRef(hosted);
   hostedRef.current = hosted;
@@ -684,7 +686,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           onLightboxChange={setLightboxOpen}
           onPopulateInput={populateInputRef}
           onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : shipOn ? shipAndClose : hosted ? startHosted : undefined}
-          composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : hosted ? "Ask anything, or hand me a chore" : startsProject ? "What is the project for? Its first line names it" : undefined}
+          composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : hosted ? "Ask anything, or hand me a chore" : orchestrates ? "What should it take on first?" : startsProject ? "What is the project for? Its first line names it" : undefined}
           onSubmitWithIntent={handleSubmit}
           escapeOwnedRef={escapeOwnedRef}
           clearInputRef={clearInputRef}
@@ -717,6 +719,7 @@ const chromeButton = "p-1 rounded text-sol-text-dim/70 hover:text-sol-text hover
 function ComposeChrome({ instance, stubId, recipientName, onRequestClose, onOpenPage }: { instance: ComposeInstance; stubId: string | null; recipientName?: string; onRequestClose: () => void; /** The modal's move into the full new-session page. */ onOpenPage?: () => void }) {
   const projectName = useInboxStore((s) => {
     const row = stubId ? s.sessions[stubId] : undefined;
+    if (row?._start?.orchestrator) return "Start orchestrator";
     return (row?.project_path || row?.git_root)?.split("/").filter(Boolean).pop();
   });
   const snippet = useInboxStore((s) => (instance.collapsed ? composeDraftContent(s, stubId)?.text.slice(0, 80) : undefined));

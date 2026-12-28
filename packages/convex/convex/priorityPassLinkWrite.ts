@@ -12,8 +12,9 @@ import { patchTask } from "./lib/taskWrite";
 import { bySystem, recordTaskChange } from "./lib/taskHistory";
 import { createTaskAs } from "./tasks";
 import { isTeamMember } from "./privacy";
-import { sameTitle, type PriorityLinks } from "./lib/priorityPass";
-import { PRIORITY_NEW_TASKS_MAX, personHeld, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { sessionRun } from "./lib/prioritySessionGate";
+import { passHeld, sameTitle, type PriorityLinks } from "./lib/priorityPass";
+import { PRIORITY_NEW_TASKS_MAX, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 
 /** The workspace a new task goes to, as createTaskAs names it. */
 function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"teams"> } | { workspace: "personal" } {
@@ -21,14 +22,17 @@ function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"tea
   return ws?.type === "team" ? { workspace: "team", team_id: ws.teamId } : { workspace: "personal" };
 }
 
+/** Whether the pass leaves the row alone (lib/priorityPass passHeld), as it stands now: an orchestrator may have started since the pass read it. */
+export const heldNow = async (ctx: { db: any }, p: Doc<"priorities">): Promise<boolean> => passHeld(p) || (await sessionRun(ctx, p));
+
 /** The most of the owner's priorities of each status heldElsewhere reads, the most recently active first: settleLinkedTask's workspace bounds, and as many set aside. */
-const HELD_READ = { active: 300, quiet: 300, done: 100, set_aside: 100 } as const;
+const HELD_READ = { active: 300, evaluating: 100, quiet: 300, done: 100, set_aside: 100 } as const;
 
 /**
  * The tasks and plans ("task:ct-1", "plan:pl-2") the owner's priorities in a
  * workspace hold against the pass, each with the priority holding it: every
- * one a person or a link put there, and every one on a priority the person
- * holds (personHeld). Read from the rows (refsOf, so milestones the backfill
+ * one a person or a link put there, and every one on a held
+ * priority (heldNow). Read from the rows (refsOf, so milestones the backfill
  * has not reached count), not the pass's input, which shows each priority's
  * newest links only and leaves out long-finished ones. linkWork judges the
  * same from the input; writeLinks holds to this.
@@ -39,7 +43,10 @@ export async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, works
     const rows: Doc<"priorities">[] = await ctx.db.query("priorities")
       .withIndex("by_user_workspace_status_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("status", status))
       .order("desc").take(n);
-    for (const p of rows) for (const r of refsOf(p)) if (r.by !== "pass" || personHeld(p)) held.set(`${r.kind}:${r.id}`, p._id);
+    for (const p of rows) {
+      const all = await heldNow(ctx, p);
+      for (const r of refsOf(p)) if (all || r.by !== "pass") held.set(`${r.kind}:${r.id}`, p._id);
+    }
   }
   return held;
 }
@@ -52,8 +59,8 @@ export async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, works
  * passMayTier), and the new tasks, made for the
  * person, high when critical and medium otherwise, unless the priority holds a
  * task with that title already. Never a task's title, description or status.
- * Then its linked tasks settle its status. Nothing for a priority the person
- * holds (personHeld), and no new task for one they snoozed or one that is
+ * Then its linked tasks settle its status. Nothing for a held priority
+ * (heldNow), and no new task for one they snoozed or one that is
  * done (the pass's done too). Nothing another of the owner's priorities
  * holds (heldElsewhere), nor a task inside a plan one holds, is linked here or
  * re-tiered. A task of a plan this priority links (or links now) is tiered
@@ -62,7 +69,7 @@ export async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, works
  */
 export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks, held: Map<string, Id<"priorities">>): Promise<number> {
   const row: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
-  if (!row || row.status === "merged" || personHeld(row)) return 0;
+  if (!row || row.status === "merged" || (await heldNow(ctx, row))) return 0;
   const elsewhere = (kind: "task" | "plan", id: string) => {
     const at = held.get(`${kind}:${id}`);
     return !!at && String(at) !== String(row._id);

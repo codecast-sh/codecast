@@ -9,7 +9,6 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import { MAX_PRIORITY_LINES, PRIORITIES_SESSION_CONTEXT, priorityLines } from "./lib/prioritiesContext";
 import type { Id } from "./_generated/dataModel";
 
@@ -67,7 +66,7 @@ async function world(opts: { adaFlag?: boolean; beaFlag?: boolean } = {}) {
 const linesOf = (text: string) => text.split("\n").filter((l) => /^- pri-\d+: /.test(l));
 
 describe("org.where's <priorities> text", () => {
-  test("a rollout owner gets Prompt 4 with their active priorities in rank order; set aside, done and quiet ones are left out", async () => {
+  test("the owner gets Prompt 4 with their active priorities in rank order; set aside, done and quiet ones are left out", async () => {
     const w = await world();
     const got = await w.where(ADA, "jx7ada1");
     expect(got.priorities).toBe(true);
@@ -77,16 +76,8 @@ describe("org.where's <priorities> text", () => {
     expect(got.priorities_context_for_other).toBeUndefined();
   });
 
-  test("everyone else gets today's compiled text, byte for byte", async () => {
-    const w = await world({ adaFlag: false });
-    const got = await w.where(ADA, "jx7ada1");
-    expect(got.priorities_context).toBe(PRIORITIES_CONTEXT);
-    // A teammate's own session, outside the rollout, the same.
-    expect((await w.where(BEA, "jx7bea1")).priorities_context).toBe(PRIORITIES_CONTEXT);
-  });
-
   test("a teammate's session lists its own owner's priorities, never the caller's or anyone else's", async () => {
-    const w = await world({ beaFlag: true });
+    const w = await world();
     // Bea's own session: all of her active ones, none of Ada's.
     expect(linesOf((await w.where(BEA, "jx7bea1")).priorities_context)).toEqual(["- pri-9: Hire a designer", "- pri-10: Bea's secret"]);
     // A session Bea owns, run on Ada's machine: Bea's list as Ada may read it (pri-10 is Bea's alone), and none of Ada's.
@@ -97,11 +88,6 @@ describe("org.where's <priorities> text", () => {
     // Ada's own session lists hers alone.
     const mine = linesOf((await w.where(ADA, "jx7ada1")).priorities_context);
     expect(mine.some((l) => l.includes("pri-9") || l.includes("pri-10"))).toBe(false);
-  });
-
-  test("a session whose owner is outside the rollout gets today's text, though the caller is in it", async () => {
-    const w = await world();
-    expect((await w.where(ADA, "jx7own1")).priorities_context).toBe(PRIORITIES_CONTEXT);
   });
 
   test("the list stops at 30 lines and counts the rest", () => {

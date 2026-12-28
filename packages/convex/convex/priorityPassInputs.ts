@@ -12,7 +12,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { canAccessPullRequest, prStatusFor, readsPullRequestsOf } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
-import { callSegments, passReadsCall } from "./priorityCallReads";
+import { listenerHasCall, callSegments, passReadsCall } from "./priorityCallReads";
+import { sessionRun } from "./lib/prioritySessionGate";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { isWorker, personTyped } from "./lib/priorityPassSchedule";
@@ -460,14 +461,16 @@ async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"use
   for (const { t, landed } of kept) {
     const said = worded.has(t) ? await saidOn(ctx, t, me) : [];
     const tasks = worded.has(t) ? await callTasksFor(ctx, t, me, workspace, asOf) : [];
-    out.push({ id: t.short_id ?? String(t._id), title: t.title ?? "Call", at: landed, summary: t.summary ?? "", action_items: t.action_items ?? [], ...(said.length ? { said } : {}), ...(tasks.length ? { tasks } : {}) });
+    // A replay of a past window reads calls as a pass of then did: nothing says what the listener held then.
+    const heard = asOf === undefined && (await listenerHasCall(ctx, userId, t, landed, Date.now()));
+    out.push({ id: t.short_id ?? String(t._id), title: t.title ?? "Call", at: landed, summary: t.summary ?? "", action_items: t.action_items ?? [], ...(said.length ? { said } : {}), ...(tasks.length ? { tasks } : {}), ...(heard ? { heard } : {}) });
   }
   return out;
 }
 
 /**
  * One person's priorities in one workspace the pass reads, newest first (one
- * read of their newest 4 × `limit`): the active and set-aside ones, and the
+ * read of their newest 4 × `limit`): the active, evaluating and set-aside ones, and the
  * done or quiet ones that moved within PRIORITY_PASS_CAPS.finished_days
  * (older ones the prompt hides are left out whole), at most `limit` of each,
  * and every one that needs a rewrite (up to `limit`), however old.
@@ -480,12 +483,12 @@ export async function livePriorities(ctx: { db: any }, userId: Id<"users">, work
     .take(4 * limit);
   const hiddenBefore = now - PRIORITY_PASS_CAPS.finished_days * DAY;
   const of = (status: Doc<"priorities">["status"]) =>
-    rows.filter((p) => p.status === status && (status === "active" || status === "set_aside" || p.last_active_at >= hiddenBefore)).slice(0, limit);
+    rows.filter((p) => p.status === status && (status === "active" || status === "evaluating" || status === "set_aside" || p.last_active_at >= hiddenBefore)).slice(0, limit);
   const rewrite: Doc<"priorities">[] = await ctx.db
     .query("priorities")
     .withIndex("by_user_workspace_rewrite", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("needs_rewrite", true))
     .take(limit);
-  const out = new Map([...of("active"), ...of("set_aside"), ...of("done"), ...of("quiet"), ...rewrite.filter((p) => p.status !== "merged")].map((p) => [String(p._id), p]));
+  const out = new Map([...of("active"), ...of("evaluating"), ...of("set_aside"), ...of("done"), ...of("quiet"), ...rewrite.filter((p) => p.status !== "merged")].map((p) => [String(p._id), p]));
   return [...out.values()].sort((a, b) => b.last_active_at - a.last_active_at);
 }
 
@@ -710,6 +713,7 @@ export const passInputs = internalQuery({
         ...(p.archived ? { archived: true as const } : {}),
         serves: p.serves ?? null,
         ...(await linkedWork(ctx, p, args.workspace)),
+        ...(args.now === undefined && (await sessionRun(ctx, p)) ? { session_run: true as const } : {}),
         last_active_at: p.last_active_at,
         sessions: sessionsOf,
         // Its title and summary may come from a session it no longer holds: the pass writes them again.

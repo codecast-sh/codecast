@@ -57,12 +57,12 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
   const regulatedTeam = conv.team_id && (await isRegulatedTeam(ctx, conv.team_id)) ? conv.team_id : null;
   const allowed = regulatedTeam ? await mayDeleteRegulated(ctx, userId, conv.user_id, regulatedTeam) : conv.user_id === userId;
   if (!allowed) throw new Error("Only the session's owner can delete it");
-  // A priority's own session may be deleted: the next note to the priority starts a new one.
+  // A priority's own session may be deleted: its goal line then offers to start another.
   const ownPriority = await priorityOfOwnSession(ctx, conv);
   if (conv.persistent && !ownPriority) throw new Error("A role's standing session cannot be deleted");
   const ownerId: Id<"users"> = conv.user_id;
   // The kill below spares a persistent session's triggers (killConversation); a deleted one's would fire into nothing.
-  // Its priority lets it go: the next note starts a new one (prioritySessions ensurePrioritySession).
+  // Its priority lets it go.
   if (ownPriority) {
     await cancelNextLooks(ctx, ownPriority);
     await ctx.db.patch(ownPriority._id, { session_id: undefined, session_deleted_at: Date.now() });

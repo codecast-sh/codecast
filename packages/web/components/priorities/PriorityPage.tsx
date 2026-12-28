@@ -46,7 +46,9 @@ import { PriorityTitleInput } from "./PriorityBlock";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PriorityRef";
 import { PriorityMenu } from "./controls";
-import { openPrioritySession } from "../../lib/openPrioritySession";
+import { openOrchestratorStart, openPrioritySession } from "../../lib/openPrioritySession";
+import { useCanStartOrchestrator } from "../../hooks/useCanStartOrchestrator";
+import { useT } from "../../hooks/useI18n";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
 const api = _api as any;
@@ -108,6 +110,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const [renaming, setRenaming] = useState(false);
   const [sharing, setSharing] = useState(false);
   const past = !isOpenPriority(row);
+  const t = useT();
+  const canStart = useCanStartOrchestrator(row);
 
   return (
     <article data-priority-page={row.short_id} className="[container-type:inline-size]">
@@ -153,8 +157,12 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </header>
 
       {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal agreed yet" while none is written. */}
-      {row.session_run && <GoalSection goal={row.done_when} evaluating={row.status === "evaluating"} progress={<ProgressSummary progress={row.progress} reset={progressReset(row.progress_history)} />} />}
-      {model.session && <OrchestratorLink session={model.session} />}
+      {(row.session_run || row.session_id || row.done_when?.trim()) && <GoalSection goal={row.done_when} evaluating={row.status === "evaluating"} progress={<ProgressSummary progress={row.progress} reset={progressReset(row.progress_history)} />} />}
+      {model.session ? <OrchestratorLink session={model.session} /> : canStart && (
+        <button type="button" data-start-orchestrator onClick={() => openOrchestratorStart(row)} className={ORCHESTRATOR}>
+          <SquarePen className="size-3.5 text-sol-text-dim" aria-hidden /> {t("Start orchestrator")}
+        </button>
+      )}
 
       <section data-ten-days className="mt-4">
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} pending={!history} page />
@@ -228,13 +236,15 @@ function GoalSection({ goal, evaluating, progress }: { goal: string | undefined;
   );
 }
 
+const ORCHESTRATOR = "mt-3 inline-flex h-8 items-center gap-2 rounded-control border border-sol-border bg-sol-bg-alt px-3 text-ui font-medium text-sol-text no-underline hover:border-sol-text-dim hover:bg-sol-bg-highlight [@media(pointer:coarse)]:h-11";
+
 /**
  * Under the goal, the way to the session that runs the priority (the list's title opens it too, which nobody can
  * guess from the page): its state beside the words, as the phone's (mobile PriorityGoalLine OpenSessionButton).
  */
 function OrchestratorLink({ session }: { session: PrioritySessionLine }) {
   return (
-    <Link href={session.href} data-orchestrator-session className="mt-3 inline-flex h-8 items-center gap-2 rounded-control border border-sol-border bg-sol-bg-alt px-3 text-ui font-medium text-sol-text no-underline hover:border-sol-text-dim hover:bg-sol-bg-highlight [@media(pointer:coarse)]:h-11">
+    <Link href={session.href} data-orchestrator-session className={ORCHESTRATOR}>
       <SessionStatusMark status={session.mark} size={12} />
       Go to orchestrator session
       <ArrowRight className="size-3.5 text-sol-text-dim" aria-hidden />

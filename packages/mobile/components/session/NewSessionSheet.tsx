@@ -52,6 +52,8 @@ import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
+import { PRIORITY_SESSION_MODEL } from '@codecast/shared/contracts/prioritySessionBrief';
+import { lookup } from '@codecast/web/lib/liveEntities';
 import { awaitSessionLanding, closeCompose, hostedAttachmentRefusal, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
@@ -166,7 +168,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const [agentPick, setAgentId] = useState<AgentClientId | null>(null);
   // Most used first, as the agent row, so a shared photo opens on the agent they usually run.
   const defaultOptions = useAgentsByUse(usePinnedPickerOptions(defaultAgent), visible && sharedImages.length > 0);
-  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
+  // A priority's orchestrator: the server fixes what the pickers choose, so the sheet is its name and the first message.
+  const orchestrates = start?.orchestrator ? start.priority ?? null : null;
+  const orchestratorTitle = useInboxStore((s) => (orchestrates ? (lookup(s.priorities, orchestrates) ?? lookup(s.priorityDetails, orchestrates)?.base)?.title as string | undefined : undefined));
+  const agentId: AgentClientId = orchestrates ? "claude" : onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
   const hosted = isHostedAgentType(agentId);
   // The pinned agents, and always the hosted assistant: the phone has no
   // palette to reach it from, and it is the one agent that needs no machine.
@@ -284,7 +289,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     // A machine the person's default or last pick names is intent, so it is
     // stamped like a pick; a heuristic default is left to routing.
     target_device_id: (deviceId && deviceId !== defaultDeviceId ? deviceId : intendedDeviceId) ?? undefined,
-    model: model !== "default" ? model : undefined,
+    model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined,
     effort: effort !== "default" ? effort : undefined,
     stable_mode: stableMode !== "auto" ? stableMode : undefined,
     isolated: isolated || undefined,
@@ -356,6 +361,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     if (missingAgent) return;
     const text = nativeComposerText(field.inputRef.current as { _lastNativeText?: unknown } | null, field.value).trim();
     const firstImages = images.optimisticImages();
+    if (orchestrates && !text && firstImages.length === 0) return;
     setSubmitError(null);
     const store = useInboxStore.getState();
     const agent_type = toConvexAgentType(agentId);
@@ -405,6 +411,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     if (!empty) dispatchComposerSend(stubId, content || IMAGE_ONLY_CONTENT, firstImages, text);
     finishSessionCreate(stubId, empty);
   };
+
+  const canStart = !images.attaching && (!orchestrates || !!field.value.trim() || images.selectedImages.length > 0);
 
   // The launch model/effort rail for the selected agent — absent for clients
   // with no model UI (cursor, gemini), which hides the chip entirely.
@@ -542,13 +550,19 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               />
             </RNView>
           ) : (<>
+          {orchestrates ? (
+            <RNView testID="orchestrator-intro">
+              <RNText style={modalStyles.orchestratorTitle}>{`Orchestrator for ${orchestratorTitle ?? orchestrates}`}</RNText>
+              <RNText style={modalStyles.hintText}>Only you see it · Claude Opus · your always-on machine</RNText>
+            </RNView>
+          ) : null}
           <RNView style={modalStyles.prompt}>
-            {/* Starting a session needs no words: send is live unless a file is still uploading. */}
+            {/* Starting a session needs no words: send is live unless a file is still uploading. An orchestrator starts with its first message. */}
             <MessageComposer
               field={field}
               images={images}
-              placeholder={`Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
-              canSend={!images.attaching && !missingAgent && !findingFolder}
+              placeholder={orchestrates ? "What should it take on first?" : `Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
+              canSend={canStart && !missingAgent && !findingFolder}
               onSend={images.attaching || missingAgent || findingFolder ? () => {} : handleSubmit}
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}
@@ -558,8 +572,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               with the hosted assistant among them, wrapped so every one is in
               view. It stays when the assistant is picked, so the pick can be
               undone. */}
-          {onlyHosted ? null : agentChipsEl}
+          {onlyHosted || orchestrates ? null : agentChipsEl}
           {missingAgent ? <RNText style={modalStyles.errorText}>{missingAgent}</RNText> : null}
+          {orchestrates ? null : (<>
           {folderSearching ? (
             <RNView style={modalStyles.folderSearch}>
               <FontAwesome name="search" size={13} color={Theme.textMuted0} />
@@ -660,6 +675,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               </RNView>
             </RNView>
           </RNView>
+          </>)}
           {/* Today's screenshots, offered under the choices so they never
               read as already attached to the prompt. */}
           <RecentScreenshots
@@ -668,7 +684,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           />
           </>)}
 
-          {labels.length > 0 && (
+          {labels.length > 0 && !orchestrates && (
             <RNView style={modalStyles.labelPillRow}>
               <TouchableOpacity
                 style={[modalStyles.labelPill, !chosenLabel && modalStyles.labelPillEmpty]}
@@ -689,7 +705,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             </RNView>
           )}
 
-          {start?.priority && !hosted ? (
+          {start?.priority && !hosted && !orchestrates ? (
             <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
           ) : null}
 
@@ -756,6 +772,7 @@ const modalStyles = themedStyles((Theme) => StyleSheet.create({
   body: { flex: 1, paddingHorizontal: Spacing.lg, paddingTop: Spacing.md },
   bodyContent: { paddingBottom: Spacing.lg },
   prompt: { marginTop: Spacing.sm, marginBottom: Spacing.md },
+  orchestratorTitle: { fontSize: 16, lineHeight: 22, fontWeight: '600', color: Theme.text },
   promptCard: { marginLeft: 0, marginRight: 0, marginTop: 0 },
   promptInput: { minHeight: 72 },
   agentRow: { marginBottom: Spacing.md },

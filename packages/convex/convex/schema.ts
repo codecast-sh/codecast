@@ -443,8 +443,8 @@ export default defineSchema({
     // Its own field, not a notification_preferences key: the phone rebuilds
     // that object by hand on every toggle.
     priority_focus: v.optional(priorityFocusValidator),
-    // Their priority-session migration is under way (prioritySessions startMigration): while set,
-    // each priority session's settled pin starts the next one; cleared when none is left.
+    // Read and written by nothing since orchestrators start only from a goal line. A row that still holds it would fail
+    // the deploy without this line: delete it once none does.
     priority_migration_at: v.optional(v.number()),
     // The machine their priority sessions start on (prioritySessions setHost), a device_id. Naming it is the
     // "by name" a reserved machine waits for; unset, the always-on pick chooses (alwaysOnHost).
@@ -1488,7 +1488,7 @@ export default defineSchema({
     active_plan_id: v.optional(v.id("plans")),
     active_task_id: v.optional(v.id("tasks")),
     // Started to do that task, from a composer opened on it (createSession task_start): its first message carries
-    // the task's brief (lib/taskBrief withTaskBrief). A chat about the task, linked the same way, has none.
+    // the task's brief (lib/startBrief withStartBrief). A chat about the task, linked the same way, has none.
     task_start: v.optional(v.boolean()),
     plan_ids: v.optional(v.array(v.id("plans"))),
     worktree_name: v.optional(v.string()),

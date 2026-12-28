@@ -13,7 +13,7 @@ import { classifyHideTransition, cascadeTakesDown, finishedByRow, holdFactsOnSer
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
 import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
-import { killRetires } from "./lib/prioritySessionRow";
+import { killRetires, priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { refuseSeatKill, recordStop, stoppedByValidator, type StoppedBy } from "./lib/seatKill";
 export { classifyHideTransition };
 import { rideLeadStash } from "./lib/stashRide";
@@ -338,6 +338,8 @@ export async function applyHideTransition(
   let canceledSchedules = 0;
   let canceledMessages = 0;
   let teardownEnqueued = false;
+  // A closed orchestrator stays closed: a next look would bring back what its owner closed, mid-turn or not.
+  if (opts?.close && doc && (await priorityOfOwnSession(ctx, doc))) canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
   if (action === "reap") {
     // Tear the agent down, but leave the row for gcEmptyConversations' grace
     // window. "No work" here reads only the server: a first message can still
@@ -420,7 +422,8 @@ export async function applyHideTransition(
     // ones is a no-op — and a schedule re-armed since the first kill SHOULD die
     // again with it.)
     //
-    // A close is not a retirement either: it keeps both, for every session.
+    // A close is not a retirement either: it keeps both, for every session but
+    // a priority's orchestrator, whose schedules went above.
     if (!opts?.close && doc && (await killRetires(ctx, doc))) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
       canceledMessages = await cancelQueuedMessagesOnKill(ctx, doc._id);

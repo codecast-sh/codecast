@@ -1,19 +1,17 @@
-// The call listener (ct-110185, design doc pl-1202): for a person in the
-// priority-sessions rollout, one model call when a call's summary first lands
-// replaces the priorities pass, and its reply becomes notes, new priorities,
-// ranks and a merge card. Everyone else keeps today's pass. The model is a
-// stubbed fetch returning fixed JSON; synthetic data only.
+// The call listener (ct-110185, design doc pl-1202): for everyone with
+// Priorities on a call, one model call when its summary first lands, whose
+// reply becomes notes, new priorities, ranks and a merge card. It starts no
+// orchestrator. The model is a stubbed fetch returning fixed JSON; synthetic
+// data only.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Id } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
-import { PASS_AFTER_CALL_MS } from "./lib/priorityPassSchedule";
 import { LISTENER_MODEL, listenerPrompt, passagesOf, proposeRanks, quotesOf } from "./lib/priorityListener";
-import { LISTENER_REPLACES_PASS } from "./priorities";
 import { settlePriorityCard } from "./lib/priorityCardApply";
 import { H, pass, stubModel, world as passWorld } from "./priorityPassRun.testkit";
-import { passReadsCall } from "./priorityCallReads";
+import { listenerHasCall, passReadsCall } from "./priorityCallReads";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 
 setDefaultTimeout(60_000);
@@ -36,7 +34,7 @@ async function settle(w: { t: any }) {
 
 /**
  * The pass's world (Ana and Ben in Acme, priorities on), with Ana in the
- * priority-sessions rollout and an always-on host. Ana has pri-101 "Ship the
+ * priority_sessions experiment (her private calls are read) and an always-on host. Ana has pri-101 "Ship the
  * beta" (placed 1st, a running session pinned "Beta waits on invites"),
  * pri-102 "Grader in prod" (placed 2nd, a running session) and pri-103 "Docs
  * site" (not placed, last). Call cl-9, in a room on Ana's team session, has
@@ -104,13 +102,12 @@ async function world() {
 }
 
 describe("when a call ends", () => {
-  test("a rollout owner gets one listener call and no pass; an unflagged person on the call still gets today's pass", async () => {
+  test("each person on a team call gets one listener call, in the experiment or not, and no pass of its own; a re-summary listens no more", async () => {
     const w = await world();
     w.reply({});
     await w.land();
-    // One model call: Ana's listener. Ben's pass is scheduled as today, PASS_AFTER_CALL_MS on, and Ana has none.
-    expect(model.prompts).toHaveLength(1);
-    const prompt = model.prompts[0];
+    expect(model.prompts).toHaveLength(2);
+    const prompt = model.prompts.find((p) => p.includes("pri-101"))!;
     expect(prompt).toContain('1. pri-101 "Ship the beta" (placed by the person)');
     expect(prompt).toContain("Done when: ten people use it daily");
     expect(prompt).toContain("Where it stands: Beta waits on invites");
@@ -118,19 +115,17 @@ describe("when a call ends", () => {
     expect(prompt).toContain('3. pri-103 "Docs site"\n');
     expect(prompt).toContain("cl-9:1 Ana (Ana, the person): The beta is done when ten people use it every day.");
     expect(prompt).toContain("cl-9:2 Ben: Okay, ten daily users it is.");
-    const schedules: any[] = await w.t.run((ctx: any) => ctx.db.query("priority_pass_schedules").collect());
-    expect(schedules.map((s) => String(s.user_id))).toEqual([String(w.ben)]);
-    expect(schedules[0].due_at).toBeGreaterThan(Date.now() + PASS_AFTER_CALL_MS - 60_000);
+    expect(await w.t.run((ctx: any) => ctx.db.query("priority_pass_schedules").collect())).toEqual([]);
     // Recorded like a pass run, with its cost.
-    const runs = await w.runs();
-    expect(runs).toHaveLength(1);
+    const runs = [...(await w.runs()), ...(await w.runs(w.ws, w.ben))];
+    expect(runs.map((r: any) => String(r.user_id)).sort()).toEqual([String(w.ana), String(w.ben)].sort());
     expect(runs[0]).toMatchObject({ status: "ok", model: LISTENER_MODEL });
     expect(runs[0].cost_usd).toBeGreaterThan(0);
     // A re-summary of the same call listens no more, even after a recording attached later sent its summary back to pending.
     await w.land();
     await w.t.run((ctx: any) => ctx.db.patch(w.call, { summary_status: "pending" }));
     await w.land();
-    expect(model.prompts).toHaveLength(1);
+    expect(model.prompts).toHaveLength(2);
     expect(await w.runs()).toHaveLength(1);
   });
 
@@ -140,11 +135,11 @@ describe("when a call ends", () => {
       user_id: w.ana, workspace: w.ws, started_at: Date.now() - H, finished_at: Date.now() - H, status: "ok", cursor_at: 0, model: "m", cost_usd: 5, counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 },
     }));
     await w.land();
-    expect(model.prompts).toHaveLength(0);
-    expect((await w.latestRun())).toMatchObject({ status: "skipped", error: "daily ceiling" });
+    expect(model.prompts.filter((p) => p.includes("pri-101"))).toHaveLength(0);
+    expect((await w.runs()).filter((r: any) => String(r.user_id) === String(w.ana)).map((r: any) => [r.status, r.error ?? null])).toContainEqual(["skipped", "daily ceiling"]);
   });
 
-  test("a private huddle the person was on is listened to; the pass still skips it for everyone else", async () => {
+  test("a private huddle is listened to only for someone in the experiment: for anyone else no model call, no run, no note and no new priority", async () => {
     const w = await world();
     await w.t.run((ctx: any) => ctx.db.patch(w.call, { private: true, room_key: `dm:${w.ana}:${w.ben}` }));
     w.reply({});
@@ -152,8 +147,21 @@ describe("when a call ends", () => {
     expect(model.prompts).toHaveLength(1);
     expect(model.prompts[0]).toContain("cl-9:1 Ana (Ana, the person): The beta is done when ten people use it every day.");
     expect((await w.runs()).map((r: any) => String(r.user_id))).toEqual([String(w.ana)]);
-    // Ben has no listener, and his pass reads only calls the whole team may read.
-    expect(await w.t.run(async (ctx: any) => passReadsCall(ctx, sessionVisibility(ctx), w.ben, await ctx.db.get(w.call)))).toBe(false);
+
+    const v = await world();
+    await v.t.run(async (ctx: any) => {
+      await ctx.db.patch(v.ana, { experiments: undefined });
+      await ctx.db.patch(v.call, { private: true, room_key: `dm:${v.ana}:${v.ben}` });
+    });
+    model.prompts.length = 0;
+    v.reply({ route: [{ priority: "pri-101", lines: ["cl-9:1"], wake: true }], start: [{ title: "Pricing page relaunch", lines: ["cl-9:3"] }] });
+    await v.land();
+    expect(model.prompts).toEqual([]);
+    expect(await v.runs()).toEqual([]);
+    expect(await v.notes(v.beta)).toEqual([]);
+    expect(((await v.t.run((ctx: any) => ctx.db.query("priorities").collect())) as any[]).some((p) => p.title === "Pricing page relaunch")).toBe(false);
+    // The pass reads it for neither of them.
+    for (const u of [v.ana, v.ben]) expect(await v.t.run(async (ctx: any) => passReadsCall(ctx, sessionVisibility(ctx), u, await ctx.db.get(v.call)))).toBe(false);
   });
 
   test("a private huddle the person was not on is not listened to", async () => {
@@ -197,27 +205,23 @@ describe("its reply", () => {
     expect((await w.latestRun())).toMatchObject({ status: "ok", counts: { updated: 2, created: 0 }, listened: { noted: ["pri-101", "pri-102"], started: [] } });
   });
 
-  test("start: a new priority, titled in at most six words, whose session starts from the call's passages", async () => {
+  test("start: a new priority, titled in at most six words, with the call's passages saved as its first note and no session started", async () => {
     const w = await world();
     w.reply({ start: [{ title: "Relaunch the pricing page for everyone at once", lines: ["cl-9:3"] }] });
     await w.land();
     const made: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Relaunch the pricing page for everyone")).first());
     expect(made).toMatchObject({ user_id: w.ana, workspace: w.ws, status: "active" });
     expect(made.from_call).toBe(w.call);
-    expect(made.session_id).toBeDefined();
-    const [brief] = await w.pendingTo(made.session_id);
-    expect(brief.content).toContain("the listener started it from a call");
-    expect(brief.content).toContain("cl-9:3 Ana (Ana, the person): I'm also taking on a pricing page relaunch");
-    // Its page's History quotes the call it started from; its session already has those lines, so the note is never told twice.
+    expect(made.session_id).toBeUndefined();
     const [note] = await w.notes(made._id);
     expect(note).toMatchObject({ source_kind: "listener", source_line: "cl-9:3", wake: false });
-    expect((await w.get(made._id)).notes_seen_at).toBe(note.created_at);
-    const session = await w.get(made.session_id);
+    expect(note.text).toContain("cl-9:3 Ana (Ana, the person): I'm also taking on a pricing page relaunch");
+    // Unread: an orchestrator started later finds it among its notes.
+    expect(made.notes_seen_at).toBeUndefined();
     const shown = await w.t.withIdentity({ subject: `${w.ana}|session` }).query((api as any).priorities.show, { short_id: made.short_id });
-    expect(shown.calls).toEqual([{
+    expect(shown.calls).toMatchObject([{
       call: "cl-9", title: "Weekly sync", at: note.created_at, started: true,
-      quotes: [{ from_seq: 3, to_seq: 3, speaker: "Ana", mine: true, text: "I'm also taking on a pricing page relaunch for the whole company, that's new." }],
-      told: { session: session.short_id, read: true }, then: [],
+      quotes: [{ from_seq: 3, to_seq: 3, speaker: "Ana", mine: true, text: "I'm also taking on a pricing page relaunch for the whole company, that's new." }], then: [],
     }]);
   });
 
@@ -276,6 +280,8 @@ describe("its reply", () => {
 
   test("start: at most two per reply, each citing one of the person's own lines; the rest are recorded as dropped on the run", async () => {
     const w = await world();
+    // Ana's reply alone: Ben, on the call too, gets a listener of his own.
+    await w.t.run((ctx: any) => ctx.db.patch(w.call, { participants: [{ id: String(w.ana), name: "Ana" }], started_by: w.ana }));
     w.reply({
       start: [
         { title: "Ben's hiring push", lines: ["cl-9:5"] },
@@ -351,26 +357,36 @@ describe("its reply", () => {
   });
 });
 
-describe("the old pass is off for rollout owners", () => {
-  test("the daily sweep skips them; their teammates are swept as before", async () => {
+describe("the pass beside the listener", () => {
+  test("the daily sweep, Run now and a correction reach everyone, in the experiment or not", async () => {
     const w = await world();
     const t0 = Date.now();
     await w.send(w.ana, w.teamConv, t0 - 2 * H, "grader work");
     await w.send(w.ben, w.benConv, t0 - 2 * H, "ben's work");
     const pairs: any[] = await w.t.query(pass.sweepCandidates, { team_id: w.acme, now: t0 });
-    expect(pairs.map((p) => String(p.user_id))).toEqual([String(w.ben)]);
-  });
-
-  test("Run now and `cast priorities run` say the listener replaced the pass; a run, a chain or a correction starts none", async () => {
-    const w = await world();
-    expect((await w.t.mutation((api as any).priorities.cliRun, { api_token: ANA_TOKEN, team_id: w.acme })).error).toBe(LISTENER_REPLACES_PASS);
-    expect(await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.ws, chain: 2 })).toMatchObject({ status: "skipped", reason: "listener" });
-    expect(await w.t.action(pass.runNow, { user_id: w.ana, workspace: w.ws })).toMatchObject({ status: "skipped", reason: "listener" });
+    expect(pairs.map((p) => String(p.user_id)).sort()).toEqual([String(w.ana), String(w.ben)].sort());
     await w.t.mutation((api as any).priorities.cliCorrect, { api_token: ANA_TOKEN, short_id: "pri-101", text: "it is the beta, not the grader" });
     await settle(w);
-    expect(await w.t.run((ctx: any) => ctx.db.query("priority_pass_schedules").collect())).toEqual([]);
-    expect(model.prompts).toHaveLength(0);
-    expect(await w.runs()).toEqual([]);
+    expect(((await w.t.run((ctx: any) => ctx.db.query("priority_pass_schedules").collect())) as any[]).map((s) => String(s.user_id))).toEqual([String(w.ana)]);
+    expect((await w.t.mutation((api as any).priorities.cliRun, { api_token: ANA_TOKEN, team_id: w.acme })).scheduled).toEqual([w.ws]);
+  });
+
+  test("a call the listener read is marked for the pass; one its run failed on, or past the grace with none, is not", async () => {
+    const w = await world();
+    w.reply({});
+    await w.land();
+    // A pass reads only what landed before its margin for late writes.
+    await w.t.run((ctx: any) => ctx.db.patch(w.call, { summary_at: Date.now() - 10 * 60_000 }));
+    const heard = async (now?: number) => w.t.run(async (ctx: any) => listenerHasCall(ctx, w.ana, await ctx.db.get(w.call), Date.now() - 60_000, now ?? Date.now()));
+    expect(await heard()).toBe(true);
+    const read: any = await w.t.query(fn.priorityPassInputs.passInputs, { user_id: w.ana, workspace: w.ws, window_start: Date.now() - 24 * H });
+    expect(read.input.calls.map((c: any) => [c.id, c.heard])).toEqual([["cl-9", true]]);
+    expect(read.input.priorities.filter((p: any) => p.session_run).map((p: any) => p.short_id).sort()).toEqual(["pri-101", "pri-102"]);
+    await w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("priority_pass_runs").collect()) await ctx.db.patch(r._id, { status: "error" }); });
+    expect(await heard()).toBe(false);
+    await w.t.run(async (ctx: any) => { for (const r of await ctx.db.query("priority_pass_runs").collect()) await ctx.db.delete(r._id); });
+    expect(await heard()).toBe(true);
+    expect(await heard(Date.now() + 2 * H)).toBe(false);
   });
 });
 

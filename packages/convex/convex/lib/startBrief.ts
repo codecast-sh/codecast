@@ -1,0 +1,57 @@
+import type { Doc, Id } from "../_generated/dataModel";
+import { buildTaskSpawnPrompt } from "@codecast/shared/tasks";
+import { buildOrchestratorStart, startLead } from "@codecast/shared/contracts/prioritySessionBrief";
+
+// The brief a session's first message carries under its person's words: a
+// task's, for a session started to do it, and an orchestrator's, for a
+// priority's own session. One message, so one start.
+//
+// A leaf on purpose: pendingMessages.ts imports these, and its static closure is
+// budgeted (entryClosure.test.ts). lib/taskLaunch.ts reaches inboxFilters,
+// projectPaths and privacy, which put every entry behind pendingMessages over.
+
+/**
+ * A session started to do a task from the new-session composer (createSession
+ * task_start, stamped on the row) gets the task's brief with its first message,
+ * under the person's words, as spawnSessionForTask's start gives it
+ * (buildTaskSpawnPrompt). A session only linked to a task (a task page's chat,
+ * the ops Fix start) is left alone. First: nothing in the session yet and
+ * nothing else ever queued to it. `clientId`: a resend of the same message is
+ * briefed the same way, so its de-duplication still matches.
+ *
+ * A priority's orchestrator (priorities.session_id, set as createSession makes
+ * it) gets its brief the same way, with the body of the priority's plan as its
+ * memory: an earlier orchestrator, or a teammate's, may have left one.
+ */
+export async function withStartBrief(
+  ctx: { db: any },
+  conversation: { _id: Id<"conversations">; active_task_id?: Id<"tasks">; task_start?: boolean; priority_id?: Id<"priorities">; message_count?: number } | null | undefined,
+  content: string,
+  clientId?: string,
+): Promise<string> {
+  const taskId = conversation?.task_start ? conversation.active_task_id : undefined;
+  if (!conversation || !(taskId || conversation.priority_id) || (conversation.message_count ?? 0) > 0) return content;
+  const queued = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversation._id))
+    .take(2);
+  if (queued.some((row: { client_id?: string }) => !clientId || row.client_id !== clientId)) return content;
+  const p: Doc<"priorities"> | null = conversation.priority_id ? await ctx.db.get(conversation.priority_id) : null;
+  if (p && String(p.session_id ?? "") === String(conversation._id)) return orchestratorStart(ctx, p, content);
+  const task = taskId ? await ctx.db.get(taskId) : null;
+  return task ? buildTaskSpawnPrompt(task, content) : content;
+}
+
+async function orchestratorStart(ctx: { db: any }, p: Doc<"priorities">, content: string): Promise<string> {
+  const owner: Doc<"users"> | null = await ctx.db.get(p.user_id);
+  const plan: Doc<"plans"> | null = p.plan_id ? await ctx.db.get(p.plan_id) : null;
+  const doc: Doc<"docs"> | null = plan?.doc_id ? await ctx.db.get(plan.doc_id) : null;
+  const body = doc?.content?.trim();
+  return buildOrchestratorStart(content, { person: owner?.name?.trim() || "the person", title: p.title, id: p.short_id }, plan && body ? { short_id: plan.short_id, body } : null);
+}
+
+/** Whether `stored` is `content` with a brief under it (withStartBrief): how a resend of a session's first message
+ *  still matches the row its first attempt wrote. */
+export function isBriefOf(stored: string, content: string): boolean {
+  return startLead(stored) === content.trim();
+}

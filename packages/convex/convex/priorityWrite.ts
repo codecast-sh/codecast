@@ -16,7 +16,6 @@ import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { appendCallItems } from "./lib/priorityCallItems";
 import { cancelNextLooks, mergeSessions, wakeOnRestore } from "./prioritySessions";
 import { followPriorityRename } from "./lib/prioritySessionTitle";
-import { prioritySessionsOn } from "./lib/prioritySessionGate";
 import { internal } from "./_generated/api";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */
@@ -161,9 +160,8 @@ export async function doCheck(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
 /**
  * Snooze an active priority until `until` (it keeps its rank and sleeps until
  * then); null wakes it now. A snooze puts its session's next looks to sleep,
- * so for an owner in the rollout the snooze's end is scheduled as its wake
- * (prioritySessions wakeFromSnooze), which starts a session when it has none,
- * as an early wake does; a re-snooze or an earlier wake turns it into a no-op.
+ * so the snooze's end is scheduled as its wake (prioritySessions
+ * wakeFromSnooze); a re-snooze or an earlier wake turns it into a no-op.
  */
 export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users">, shortId: string, until: number | null): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
@@ -173,7 +171,7 @@ export async function doSnooze(ctx: Ctx & { scheduler: any }, viewer: Id<"users"
   await ctx.db.patch(p._id, { snoozed_until: until ?? undefined, updated_at: Date.now() });
   if (until != null) {
     await cancelNextLooks(ctx, p);
-    if (await prioritySessionsOn(ctx, p)) await ctx.scheduler.runAt(until, internal.prioritySessions.wakeFromSnooze, { priority_id: p._id, snoozed_until: until });
+    await ctx.scheduler.runAt(until, internal.prioritySessions.wakeFromSnooze, { priority_id: p._id, snoozed_until: until });
   } else if (p.snoozed_until != null && p.snoozed_until > Date.now()) await wakeOnRestore(ctx, p._id, "woke from its snooze");
   return echo(ctx, viewer, p._id);
 }
@@ -231,7 +229,7 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
   await moveMergedSessionsNow(ctx, p._id, into._id);
   await moveCorrections(ctx, p._id, into._id);
   await appendCallItems(ctx, into._id, p.call_items ?? []);
-  // Its session: the plan body to the survivor's session, its own killed with its workers (prioritySessions).
+  // Its orchestrator: the plan body to the survivor as a note, its own killed with its workers (prioritySessions).
   await mergeSessions(ctx, p, into);
   return echo(ctx, viewer, into._id);
 }
@@ -346,8 +344,7 @@ export async function doCorrect(ctx: Ctx & { scheduler: any }, viewer: Id<"users
     ...(client_key ? { client_key } : {}),
   };
   const id = await ctx.db.insert("priority_corrections", row);
-  // A person in the priority-sessions rollout has no pass to ask: the listener replaces it.
-  if (!(await prioritySessionsOn(ctx, p))) await passActivity(ctx, viewer, p.workspace);
+  await passActivity(ctx, viewer, p.workspace);
   return correctionOut({ _id: id, _creationTime: 0, ...row });
 }
 

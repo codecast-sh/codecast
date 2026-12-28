@@ -7,7 +7,7 @@
 // whole under the title, condition by condition (the list's goal line holds
 // one line of it). On its owner's screen of a priority its
 // own session runs, Go to orchestrator session under the goal opens that session's
-// screen. The header's line, beside "‹ Priorities",
+// screen; with none started, Start orchestrator opens the new session sheet. The header's line, beside "‹ Priorities",
 // carries the owner's New session and the priority's ⋯ (Rename, the verbs for
 // where it stands, New session, Copy pri-N, Copy link, Share…); a sleeping one
 // says when it wakes under its title, an evaluating one when its session next
@@ -37,7 +37,7 @@ import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, PendingMark, newSession, priorityMenuSheet, writes, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
-import { DiscussButton, GoalSection, OpenSessionButton } from '@/components/priorities/PriorityGoalLine';
+import { DiscussButton, GoalSection, OpenSessionButton, StartOrchestratorButton } from '@/components/priorities/PriorityGoalLine';
 
 const api = _api as any;
 
@@ -112,15 +112,15 @@ function PriorityBody({ row }: { row: PriorityView }) {
           </RNView>
         )}
 
-        {row.session_run ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} progress={row.progress} reset={progressReset(row.progress_history ?? [])} /> : null}
+        {row.session_run || row.session_id || row.done_when?.trim() ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} progress={row.progress} reset={progressReset(row.progress_history ?? [])} /> : null}
 
         {model.session ? (
           <RNView style={styles.openSession}>
             <OpenSessionButton session={model.session} />
             {/* The owner's alone, as on web: talk the goal over with the session that runs the priority. */}
-            {row.mine && row.session_run ? <DiscussButton session={model.session} goal={!!row.done_when?.trim()} /> : null}
+            {row.mine ? <DiscussButton session={model.session} goal={!!row.done_when?.trim()} /> : null}
           </RNView>
-        ) : null}
+        ) : <RNView style={styles.openSession}><StartOrchestratorButton row={row} /></RNView>}
 
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 

@@ -1,5 +1,5 @@
 // The phone's twin of web components/priorities/PriorityGoalLine (design doc
-// pl-1202): under the title of a priority its session runs, its goal on one
+// pl-1202): under a priority's title, its goal on one
 // line, led by its own glyph (web GoalGlyph, drawn natively), a flag, dashed
 // with "No goal agreed yet" while none is written; opening the priority's screen,
 // which holds the goal whole. The line says the goal's brief (`goal_brief`,
@@ -9,7 +9,10 @@
 // its end, when its session next checks the goal ("in 40m", "check due"; web
 // lib/priorityList checkLabel). It never draws the session's state: the session
 // shows among the work while it needs you (web lib/priorityList workModel).
-// And the priority screen's Goal section, Go to orchestrator session and Discuss with
+// With no orchestrator ever started and no goal, its owner's line is Start
+// orchestrator, opening the new session sheet, which starts nothing until its
+// first message is sent.
+// And the priority screen's Goal section, Start orchestrator, Go to orchestrator session and Discuss with
 // orchestrator. Every press opens a native screen.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -28,6 +31,8 @@ import { SvgGlyph } from '@/components/marks/WebGlyph';
 import { svgOf } from '@/lib/webSvg';
 import { prioritySessionRoute } from '@/lib/prioritiesList';
 import { mixColor } from '@/lib/solColor';
+import { openCompose } from '@/lib/compose';
+import { useCanStartOrchestrator } from '@codecast/web/hooks/useCanStartOrchestrator';
 
 /** The goal's glyph, a written goal's flag or the dashed one, drawn natively from web's; filled in the rank's cyan while its session evaluates the goal. */
 function GoalMark({ defined, evaluating, size, testID }: { defined: boolean; evaluating?: boolean; size: number; testID?: string }) {
@@ -50,12 +55,23 @@ export function HourglassMark({ size, testID }: { size: number; testID?: string 
   return <SvgGlyph viewBox="0 0 24 24" nodes={HOURGLASS} root={STROKE} color={Theme.textDim} size={size} testID={testID} />;
 }
 
-/** Its goal line, opening the priority's screen; nothing for a priority no session runs. */
-export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 'session_run' | 'done_when' | 'goal_brief' | 'status' | 'check_at' | 'progress'> }) {
+const startOrchestrator = (row: Pick<PriorityRow, 'short_id'>) => openCompose(null, [], { priority: row.short_id, orchestrator: true });
+
+/** Its goal line, opening the priority's screen, or Start orchestrator; nothing where there is no goal, no session and none to start. */
+export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 'mine' | 'session_id' | 'session_run' | 'done_when' | 'goal_brief' | 'status' | 'check_at' | 'progress'> }) {
   const Theme = useTheme();
   const router = useRouter();
-  if (!row.session_run) return null;
+  const canStart = useCanStartOrchestrator(row);
   const goal = row.goal_brief?.trim() || row.done_when?.trim();
+  if (!goal && canStart) {
+    return (
+      <TouchableOpacity style={styles.line} onPress={() => startOrchestrator(row)} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel="Start orchestrator" testID={`priorities-start-orchestrator-${row.short_id}`}>
+        <RNView style={styles.mark}><Feather name="edit" size={13} color={Theme.textDim} /></RNView>
+        <RNText style={[styles.text, { color: Theme.textDim }]} numberOfLines={1}>Start orchestrator</RNText>
+      </TouchableOpacity>
+    );
+  }
+  if (!goal && !row.session_run && !row.session_id) return null;
   const evaluating = row.status === 'evaluating';
   return (
     <TouchableOpacity
@@ -149,6 +165,18 @@ export function GoalSection({ goal, evaluating, progress, reset }: { goal: strin
       )) : null}
       <ProgressSummary progress={progress} reset={reset} />
     </RNView>
+  );
+}
+
+/** The priority screen's Start orchestrator, for its owner while none was ever started. */
+export function StartOrchestratorButton({ row }: { row: Pick<PriorityRow, 'short_id' | 'mine' | 'status' | 'session_id'> }) {
+  const Theme = useTheme();
+  if (!useCanStartOrchestrator(row)) return null;
+  return (
+    <TouchableOpacity style={styles.button} onPress={() => startOrchestrator(row)} accessibilityRole="button" accessibilityLabel="Start orchestrator" testID="priority-start-orchestrator">
+      <Feather name="edit" size={13} color={Theme.textMuted} />
+      <RNText style={[styles.buttonText, { color: Theme.text }]}>Start orchestrator</RNText>
+    </TouchableOpacity>
   );
 }
 
