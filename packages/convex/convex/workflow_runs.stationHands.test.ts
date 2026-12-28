@@ -17,7 +17,6 @@ const TOKEN = "station-hands-token";
 const modules = {
   "./_generated/server.ts": () => import("./_generated/server"),
   "./workflow_runs.ts": () => import("./workflow_runs"),
-  "./owedChanges.ts": () => import("./owedChanges"),
 };
 
 async function setup() {
@@ -48,8 +47,10 @@ async function setup() {
 const cliKill = (ctx: any, session: any, extra: Record<string, any> = {}) =>
   (cliSetSessionVisibility as any)._handler({ db: ctx.db, auth: { getUserIdentity: async () => null } }, { api_token: TOKEN, session: String(session), action: "kill", ...extra });
 
+// A failed run schedules its follow-ups (flowStops followUpFailure), which are not this file's subject.
+const scheduler = { runAfter: async () => {} };
 const report = (t: any, run: any, extra: Record<string, any>) =>
-  t.run((ctx: any) => (updateProgress as any)._handler({ db: ctx.db }, { api_token: TOKEN, run_id: run, current_node_id: extra.node_id, ...extra }));
+  t.run((ctx: any) => (updateProgress as any)._handler({ db: ctx.db, scheduler }, { api_token: TOKEN, run_id: run, current_node_id: extra.node_id, ...extra }));
 
 const state = (t: any, id: any) => t.run(async (ctx: any) => {
   const conv = await ctx.db.get(id);
