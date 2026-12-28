@@ -60,7 +60,8 @@ import { SessionStatusMark, useWebColor } from '@/components/marks';
 import { SECTION_HEADER_STATUS, SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { useInboxPriorityView } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
-import { flatAllItems, flatCountRows, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
+import { decisionItems, flatAllItems, flatCountRows, listHeaderTotal, sectionItems, statusViewItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
+import { hostedStopsSig, splitHostedStops } from '@codecast/web/lib/hostedNotice';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { workspaceSheetItems } from '@/lib/workspaceSheet';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
@@ -441,29 +442,20 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
 
   // One heading for every lens: sentence case in the interface face, muted
   // ink, the count beside it, and the section's mark. Folded, it is one short
-  // line that names its first rows. Needs you is the one heading that does
-  // not fold: it wears the attention colour and has no arrow.
+  // line that names its first rows. Needs You is the one heading in the
+  // attention colour.
   const yoursColor = useWebColor(SESSION_STATUS.needs_you.color);
   const renderListItem = useCallback<ListRenderItem<InboxListItem>>(({ item }) => {
     if (item.kind === 'row') return renderSessionItem(item.session, item.underParent);
     if (item.kind === 'node') return <>{item.node}</>;
     if (item.kind === 'decision') return <DecisionRow item={item.item} now={coarseNow} onOpen={openDecision} rankOf={priorityView?.rankOf} />;
     if (item.kind === 'decisions') return <DecisionStackRow count={item.count} next={item.next} withLead={item.withLead} onOpen={openDecisions} />;
-    const { section, label, color, count, collapsed, peek, fixed } = item;
-    const yours = section === 'needs_you';
-    const status = yours ? 'needs_you' : SECTION_HEADER_STATUS[section];
+    const { section, label, color, count, collapsed, peek } = item;
+    const yours = section === 'needs_input';
+    const status = SECTION_HEADER_STATUS[section];
     const mark = status ? (
       <RNView style={styles.sectionMark}><SessionStatusMark status={status} /></RNView>
-    ) : color || fixed ? <RNView style={styles.sectionMark}><SectionDot section={section} color={color ?? Theme.textMuted0} /></RNView> : null;
-    if (fixed) {
-      return (
-        <RNView style={styles.sectionHeader} accessibilityRole="header">
-          {mark}
-          <RNText style={[styles.sectionTitle, yours && styles.sectionTitleYours, yours && { color: yoursColor }]}>{label}</RNText>
-          <RNText style={[styles.sectionCount, yours && styles.sectionCountYours, yours && { color: yoursColor }]}>{count}</RNText>
-        </RNView>
-      );
-    }
+    ) : color ? <RNView style={styles.sectionMark}><SectionDot section={section} color={color} /></RNView> : null;
     return (
       <TouchableOpacity
         style={[styles.sectionHeader, collapsed && styles.sectionHeaderFolded]}
@@ -473,8 +465,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         accessibilityState={{ expanded: !collapsed }}
       >
         {mark}
-        <RNText style={styles.sectionTitle}>{label}</RNText>
-        <RNText style={styles.sectionCount}>{count}</RNText>
+        <RNText style={[styles.sectionTitle, yours && styles.sectionTitleYours, yours && { color: yoursColor }]}>{label}</RNText>
+        <RNText style={[styles.sectionCount, yours && styles.sectionCountYours, yours && { color: yoursColor }]}>{count}</RNText>
         {peek ? <RNText style={styles.sectionPeek} numberOfLines={1}>{peek}</RNText> : <RNView style={{ flex: 1 }} />}
         <Feather name={collapsed ? "chevron-right" : "chevron-down"} size={15} color={Theme.textMuted0} />
       </TouchableOpacity>
@@ -506,22 +498,25 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const statusWorking = useMemo(() => arranged(railWorking), [arranged, railWorking]);
   const statusShipping = useMemo(() => arranged(filteredShipping), [arranged, filteredShipping]);
 
-  // The decisions in the person's queue, each by its own question: the
-  // authored asks web's Decisions section lists (needsYouItems sets the ones
-  // a role's lead holds apart). A session parked
-  // on a terminal prompt has no question to show here, so it stays a session
-  // row in the same block. Narrowed like the rows: under a chip, only those
-  // whose session passes it.
+  // The Decisions section's queue, web's own (useDecisionQueue). Narrowed like
+  // the rows: under a chip, only the asks whose session passes it.
   const decisionQueue = useDecisionQueue();
   const decisions = useMemo(() => {
-    const asked = decisionQueue.filter((d) => d.source === 'decide');
-    if (!activeProjectFilter && !activeBucketFilter) return asked;
+    if (!activeProjectFilter && !activeBucketFilter) return decisionQueue;
     const rows = useInboxStore.getState().sessions as Record<string, InboxSession | undefined>;
-    return asked.filter((d) => { const row = rows[d.conversationId] ?? d.session; return !!row && chipMatches(row); });
+    return decisionQueue.filter((d) => { const row = rows[d.conversationId] ?? d.session; return !!row && chipMatches(row); });
   }, [decisionQueue, activeProjectFilter, activeBucketFilter, chipMatches]);
-  // The block is in the list in the status sections; elsewhere the badge
+  // Needs You splits as web's rail does: the person's real turns, then the
+  // hosted conversations that ended on a stop ("Couldn't finish").
+  const stopsSig = useInboxStore((s) => hostedStopsSig(s.sessions as never, s.messages as never));
+  const { asks: statusAsks, stopped: statusStopped } = useMemo(
+    () => splitHostedStops(statusNeedsInput, (id) => useInboxStore.getState().messages[id] as never),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stopsSig is the wake for the messages the split reads
+    [statusNeedsInput, stopsSig],
+  );
+  // Decisions is in the list in the status sections; elsewhere the badge
   // beside the title carries the count.
-  const needsYouListed = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
+  const decisionsListed = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
 
   // The lens groups, the Browser list, the Favorites shelf and what Group by
   // and Sort by offer (hooks/useInboxLenses).
@@ -619,29 +614,28 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       for (const g of lensView) sections.push(renderSection(g.label, g.items, toneColor(g), g.key));
       return sections.flat();
     }
-    // What waits on the person leads, in one block that never folds: each
-    // decision in their queue by its question, the sessions that asked
-    // outside it, then Needs You's rows. The count is the block's lines.
-    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => needsYouItems({ decisions, asking: statusQuestions, rows, count: n, lead, color: Theme.accent })));
-    // The header number is the section COUNT while no chip narrows the list
-    // and the nested rows are on screen; shared sectionHeaderCount, so this
-    // inbox and the web panel can't drift.
-    sections.push(renderSection("Pinned", filteredPinned, Theme.magenta, "pinned", countOf(filteredPinned, pinned, sectionCounts.pinned)));
-    sections.push(renderSection('New', statusNew, Theme.blue, "new", countOf(statusNew, newSessions, sectionCounts.newSessions)));
-    // Then top-down "who acts next": you (Done to review), the agent
-    // (Working), a machine (Sleeping) — same order as the web panel.
-    sections.push(renderSection("Done", statusDone, Theme.cyan, "done", countOf(statusDone, done, sectionCounts.done)));
     // A card moved out of Dormant takes its nested rows' count along, as web's rail does.
     const keep = showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : null;
     const moved = (rows: InboxSession[]) => movedWeight(rows, keep, subsByParent, placed.nestedSectionOf);
     const plus = (base: number | undefined, n: number) => (base === undefined ? undefined : base + n);
-    sections.push(renderSection("Working", statusWorking, Theme.greenBright, "working", plus(countOf(filteredWorking, working, sectionCounts.working), moved(filteredDormantWorking))));
     const dormantCount = countOf(filteredDormant, dormant, sectionCounts.dormant);
-    sections.push(renderSection('Shipping', statusShipping, Theme.textMuted, "shipping", dormantCount === undefined ? undefined : moved(statusShipping)));
-    sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
-    return sections.flat();
+    // The status sections, web's own in web's order (statusViewItems). The
+    // header number is the section COUNT while no chip narrows the list and
+    // the nested rows are on screen; shared sectionHeaderCount, so this inbox
+    // and the web panel can't drift.
+    return statusViewItems({
+      questions: decisionItems({ queue: decisions, asking: statusQuestions, collapsed: !!collapsedSections?.questions, color: Theme.violet, titleOf: sessionTitle }),
+      pinned: renderSection('Pinned', filteredPinned, Theme.magenta, 'pinned', countOf(filteredPinned, pinned, sectionCounts.pinned)),
+      new: renderSection('New', statusNew, Theme.blue, 'new', countOf(statusNew, newSessions, sectionCounts.newSessions)),
+      needs_input: withSharedBlockers(statusAsks, countOf(statusAsks, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => renderSection('Needs You', rows, Theme.accent, 'needs_input', n, lead)),
+      hosted_stopped: renderSection("Couldn't finish", statusStopped, Theme.red, 'hosted_stopped'),
+      done: renderSection('Done', statusDone, Theme.cyan, 'done', countOf(statusDone, done, sectionCounts.done)),
+      working: renderSection('Working', statusWorking, Theme.greenBright, 'working', plus(countOf(filteredWorking, working, sectionCounts.working), moved(filteredDormantWorking))),
+      shipping: renderSection('Shipping', statusShipping, Theme.textMuted, 'shipping', dormantCount === undefined ? undefined : moved(statusShipping)),
+      dormant: renderSection('Sleeping', statusSleeping, Theme.blue, 'dormant', plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [showFavorites, allFavorites, chipFilter, flatOpts, meId, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [showFavorites, allFavorites, chipFilter, flatOpts, meId, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusAsks, statusStopped, decisions, collapsedSections, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
   // The schedules, the stashed and the closed: one line under the list.
   const ListFooter = useMemo(() => (
@@ -690,7 +684,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
             behind the tabs, so it leaves for the inbox tab with it open. */}
         <MenuButton onPress={panel ? onOpenMenu : undefined} />
         {face || showFavorites ? (
-          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} listCount={shownCount} favoritesCount={allFavorites.length} searching={isSearching} badge={!isSearching && !needsYouListed} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
+          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} listCount={shownCount} favoritesCount={allFavorites.length} searching={isSearching} badge={!isSearching && !decisionsListed} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
         ) : (
           <>
             <RNText style={styles.headerTitle} onPress={panel ? onExit : undefined}>Inbox</RNText>
@@ -704,7 +698,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         )}
         {/* Title-side badges (counts that link elsewhere) sit here; the
             panel's narrow header moves them down beside the order. */}
-        {!face && !showFavorites && !isSearching && !needsYouListed && <DecisionsBadge />}
+        {!face && !showFavorites && !isSearching && !decisionsListed && <DecisionsBadge />}
         {/* A filter's title takes the free room itself (FilterTitle). */}
         {!face && !showFavorites && <RNView style={{ flex: 1 }} />}
         {!searchOpen && (
@@ -916,7 +910,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontSize: 13,
     color: Theme.textMuted0,
   },
-  // Needs you: the one heading in the attention colour.
+  // Needs You: the one heading in the attention colour.
   sectionTitleYours: {
     fontWeight: '700',
   },
