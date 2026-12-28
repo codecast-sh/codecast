@@ -217,6 +217,8 @@ export const deployTables = {
     job_id: v.id("_scheduled_functions"),
     asked_at: v.number(),
     started_at: v.optional(v.number()),
+    // How late the probe before this one started, while this one has not (lib/optionalWork).
+    last_ms: v.optional(v.number()),
   }),
 
   // A repository's CI pool as codecast knows it (ct-103161): which branch it watches and which lanes (linux, darwin)

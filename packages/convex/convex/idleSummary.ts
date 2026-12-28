@@ -407,7 +407,7 @@ async function classifySettledTail(ctx: any, conversationId: any, silent?: boole
         ...(silent ? { silent } : {}),
       });
     }
-    if (summary && !silent) {
+    if (summary && !silent && !(await ctx.runQuery(internal.jobLag.optionalWorkSkipped, {}))) {
       await ctx.runAction(internal.sessionInsights.generateSessionInsight, {
         conversation_id: conversationId,
         reason: "idle",
