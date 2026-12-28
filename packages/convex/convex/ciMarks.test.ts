@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { MARK_GRACE_MS, MARK_TRIES_MAX } from "./ciStatus";
+import { CATCH_UP_KEY, MARK_GRACE_MS, MARK_TRIES_MAX, markRunDue } from "./ciStatus";
 import { hashToken } from "./apiTokens";
 
 setDefaultTimeout(120_000);
@@ -299,6 +299,124 @@ describe("an older post that lands last", () => {
   });
 });
 
+// Every pair of writers, whatever is stored, and both orders of arrival: GitHub ends on what is stored.
+describe("whoever posts, and whichever post lands last, GitHub ends on what is stored now", () => {
+  type Mark = "pending" | "success" | "failure" | "error";
+  const WRITERS = ["the lease", "the retry", "the catch-up", "a run by hand"] as const;
+  type Writer = (typeof WRITERS)[number];
+  type World = Awaited<ReturnType<typeof world>>;
+  const run = (w: World) => ({ team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", run_kind: "main" as const });
+
+  /** GitHub: `mark` is the last status that reached it, also when its answer never came back. */
+  const github = () => {
+    const g = { mark: null as Mark | null, requests: 0, open: false, held: [] as Array<{ state: Mark; land: (how: "taken" | "unanswered" | "refused") => void }> };
+    globalThis.fetch = ((_url: string, init: any) => new Promise((res, rej) => {
+      const state = JSON.parse(init.body).state as Mark;
+      g.requests++;
+      const land = (how: "taken" | "unanswered" | "refused") => {
+        if (how !== "refused") g.mark = state;
+        if (how === "unanswered") rej(new Error("The signal has been aborted"));
+        else res(new Response("{}", { status: how === "taken" ? 201 : 403 }));
+      };
+      if (g.open) land("taken");
+      else g.held.push({ state, land });
+    })) as any;
+    const until = async (n: number) => { for (let i = 0; g.held.length < n; i++) { if (i > 2000) throw new Error(`only ${g.held.length} of ${n} requests came`); await new Promise((r) => setTimeout(r, 1)); } };
+    return { g, until };
+  };
+
+  /** Store `mark` as `writer` does and start its post. */
+  const write = async (w: World, writer: Writer, mark: Mark): Promise<unknown> => {
+    const now = Date.now();
+    await w.t.run(async (ctx: any) => {
+      const lease = await ctx.db.get(w.lease);
+      if (writer === "a run by hand") {
+        // It counts once the pool is not running the commit: that run broke, and its own post was lost.
+        if (lease.status === "running") await ctx.db.patch(w.lease, { status: "done", conclusion: "infra", updated_at: now - 1000 });
+        const fields = { run_id: `castci-byhand-${now}`, started_at: now, updated_at: now, status: mark === "pending" ? "in_progress" : "completed", conclusion: mark === "pending" ? undefined : mark === "error" ? "infra" : mark };
+        const row = await ctx.db.query("commit_ci").first();
+        if (row) await ctx.db.patch(row._id, fields);
+        else await ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", kind: "runner", run_kind: "main", host: "h2", jobs: [], ...fields });
+        await markRunDue(ctx, run(w));
+        return;
+      }
+      await ctx.db.patch(w.lease, {
+        ...(mark === "pending" ? { status: "running", conclusion: undefined } : { status: "done", conclusion: mark === "error" ? "infra" : mark }),
+        host: "h1", run_id: `r${now}`, claimed_at: now, updated_at: now, mark_tries: undefined, mark_error: undefined,
+        mark_due_at: writer === "the lease" ? now + MARK_GRACE_MS : writer === "the retry" ? now : undefined,
+      });
+      if (writer !== "the catch-up") return;
+      // A lease from before the retry existed: nothing ever noted a post on it.
+      await ctx.db.patch(w.lease, { posted: undefined });
+      const done = await ctx.db.query("system_config").withIndex("by_key", (q: any) => q.eq("key", CATCH_UP_KEY)).unique();
+      if (done) await ctx.db.delete(done._id);
+    });
+    const post: Promise<unknown> = writer === "the lease" ? w.t.action(internal.ciStatus.postLease, { lease_id: w.lease })
+      : writer === "a run by hand" ? w.t.action(internal.ciStatus.post, { ...run(w), user_id: w.host })
+      : w.check();
+    return post.catch((e: any) => String(e));
+  };
+
+  const ARRIVALS = [
+    { last: "older", older: "taken", newer: "taken" }, { last: "older", older: "unanswered", newer: "taken" },
+    { last: "older", older: "taken", newer: "refused" }, { last: "older", older: "unanswered", newer: "refused" },
+    { last: "newer", older: "taken", newer: "taken" }, { last: "newer", older: "unanswered", newer: "taken" },
+  ] as const;
+
+  for (const first of WRITERS) for (const second of WRITERS) test(`${first}, then ${second}`, async () => {
+    const wrong: string[] = [];
+    for (const stored of ["pending", "success", "failure", "error"] as Mark[]) for (const how of ARRIVALS) {
+      setSystemTime(new Date(T0));
+      const w = await world({ conclusion: "infra", run_id: "r0", queued_at: T0 - 20 * MIN, claimed_at: T0 - 20 * MIN, updated_at: T0 - 10 * MIN, mark_due_at: undefined });
+      const { g, until } = github();
+      const before: Mark = stored === "pending" ? "success" : "pending";
+      const older = write(w, first, before);
+      await until(1);
+      w.at(1);
+      const newer = write(w, second, stored);
+      await until(2);
+      const label = `${stored}, ${JSON.stringify(how)}`;
+      expect([label, ...g.held.map((h) => h.state)]).toEqual([label, before, stored]);
+      g.open = true;
+      const land = { older: async () => { g.held[0]!.land(how.older); await older; }, newer: async () => { g.held[1]!.land(how.newer); await newer; } };
+      if (how.last === "older") { await land.newer(); await land.older(); } else { await land.older(); await land.newer(); }
+      for (const minute of [4, 12, 60, 300]) { w.at(minute); await w.check(); }
+      const requests = g.requests;
+      w.at(600);
+      const rest = await w.check();
+      if (g.mark !== stored || rest.due || g.requests !== requests) wrong.push(`${label}: GitHub has ${g.mark}, ${rest.due} still due`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  test("a commit no lease was made for: a run by hand's pending that lands after its pass is replaced", async () => {
+    for (const how of ["taken", "unanswered"] as const) {
+      setSystemTime(new Date(T0));
+      const w = await world();
+      await w.t.run((ctx: any) => ctx.db.delete(w.lease));
+      const { g, until } = github();
+      const store = (over: Record<string, unknown>) => w.t.run(async (ctx: any) => {
+        const row = await ctx.db.query("commit_ci").first();
+        if (row) await ctx.db.patch(row._id, over);
+        else await ctx.db.insert("commit_ci", { workspace: `team:${w.team}`, team_id: w.team, repository: REPO, sha: SHA, name: "union-ci", kind: "runner", run_kind: "main", host: "h2", run_id: "castci-byhand", started_at: T0, updated_at: T0, jobs: [], ...over });
+      });
+      const post = () => w.t.action(internal.ciStatus.post, { ...run(w), user_id: w.host });
+      await store({ status: "in_progress" });
+      const older = post();
+      await until(1);
+      await store({ status: "completed", conclusion: "success", updated_at: T0 + 1000 });
+      const newer = post();
+      await until(2);
+      g.open = true;
+      g.held[1]!.land("taken");
+      await newer;
+      g.held[0]!.land(how);
+      expect(await older).toMatchObject({ posted: true, state: "success" });
+      expect(g.mark).toBe("success");
+    }
+  });
+});
+
 describe("the catch-up after the deploy", () => {
   const HOUR = 60 * MIN;
   /** Leases as they stood before mark_due_at existed. */
@@ -407,6 +525,22 @@ test("every change of a lease makes its status due, and the post that GitHub tak
     expect(w.sent).toEqual([]);
     // The check posts it although the queue still stands still.
     w.at(12);
+    expect(await w.check()).toEqual({ due: 1, posted: 1 });
+    expect(w.sent.map((s) => s.state)).toEqual(["success"]);
+  } finally {
+    globalThis.setTimeout = realTimeout;
+  }
+});
+
+test("a run by hand's verdict makes its commit's status due, so it reaches GitHub although its own post never started", async () => {
+  const w = await world({ conclusion: "infra", run_id: "r1", mark_due_at: undefined, mark_tries: 9, mark_error: "old" });
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (() => 0) as any;
+  try {
+    const as = w.t.withIdentity({ subject: `${w.host}|session` });
+    expect(await as.mutation(api.ciVerdicts.record, { repository: REPO, sha: SHA, name: "union-ci", run_kind: "main", host: "h2", run_id: "castci-byhand", started_at: T0, status: "completed", conclusion: "success", jobs: [] })).toMatchObject({ written: true });
+    expect(await w.row()).toMatchObject({ mark_due_at: T0 + MARK_GRACE_MS });
+    w.at(2);
     expect(await w.check()).toEqual({ due: 1, posted: 1 });
     expect(w.sent.map((s) => s.state)).toEqual(["success"]);
   } finally {

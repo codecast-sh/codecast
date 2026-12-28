@@ -120,20 +120,38 @@ describe("commitStatusFrom", () => {
     expect(commitStatusFrom([running, lease({ status: "running", run_id: "r2" })], row({ run_id: "castci-r1" }), "union-ci")?.state).toBe("pending");
   });
 
-  test("a stored run stands in for an ended lease when it is the lease's own, or started by hand and newer", () => {
-    const infra = lease({ conclusion: "infra", run_id: "r1", lane: "linux", updated_at: 10 });
-    const state = (leases: any[], over: Record<string, unknown>) => commitStatusFrom(leases, row({ run_id: "castci-byhand", updated_at: 20, ...over }), "union-ci")?.state;
-    expect(state([infra], {})).toBe("success");
-    expect(state([infra], { conclusion: "failure" })).toBe("failure");
-    expect(state([infra], { status: "in_progress", conclusion: undefined })).toBe("pending");
+  test("a stored run stands in for a lease when it is the commit's newer word", () => {
+    const infra = lease({ conclusion: "infra", run_id: "r1", lane: "linux", claimed_at: 5, updated_at: 10 });
+    const state = (leases: any[], over: Record<string, unknown>) => commitStatusFrom(leases, row({ run_id: "castci-byhand", started_at: 15, updated_at: 20, ...over }), "union-ci")?.state;
+    const going = { status: "in_progress", conclusion: undefined };
+    // A verdict outranks a lease that has none, whichever came first.
+    for (const conclusion of ["infra", "refused", "superseded by abc"]) {
+      expect(state([lease({ ...infra, conclusion })], {})).toBe("success");
+      expect(state([lease({ ...infra, conclusion })], { conclusion: "failure" })).toBe("failure");
+      expect(state([lease({ ...infra, conclusion })], { started_at: 1, updated_at: 2 })).toBe("success");
+    }
     expect(state([infra], { run_id: "castci-r1" })).toBe("success");
-    // The lease changed after it, or the run judged nothing.
-    expect(state([infra], { updated_at: 5 })).toBe("error");
+    // Between two verdicts the later run decides.
+    const passed = lease({ conclusion: "success", run_id: "r1", claimed_at: 5, updated_at: 10 });
+    expect(state([passed], { conclusion: "failure" })).toBe("failure");
+    expect(state([passed], { conclusion: "failure", started_at: 1 })).toBe("success");
+    // A run that judged nothing says nothing, one still going only when it is newer.
+    for (const l of [infra, passed]) expect(state([l], { conclusion: "infra" })).toBe(state([l], { ...going, updated_at: 5 }));
     expect(state([infra], { conclusion: "infra" })).toBe("error");
-    expect(state([lease({ conclusion: "success", updated_at: 10 })], { conclusion: "infra" })).toBe("success");
-    // A queued commit takes it; one the pool is running waits for the pool's own verdict.
-    expect(state([lease({ status: "queued", updated_at: 10 })], {})).toBe("success");
-    expect(state([lease({ status: "running", run_id: "r2", updated_at: 10 })], {})).toBe("pending");
+    expect(state([passed], { conclusion: "infra" })).toBe("success");
+    expect(state([infra], going)).toBe("pending");
+    // A commit queued after it waits for its run, and so does one the pool is running.
+    expect(state([lease({ status: "queued", queued_at: 10 })], {})).toBe("success");
+    expect(state([lease({ status: "queued", queued_at: 30 })], {})).toBe("pending");
+    expect(state([lease({ status: "running", run_id: "r2", claimed_at: 10 })], {})).toBe("pending");
+  });
+
+  test("a run by hand counts as the linux lane's when only darwin has a lease", () => {
+    const state = (darwin: string, conclusion: string) => commitStatusFrom([lease({ conclusion: darwin, run_id: "r2", lane: "darwin" })], row({ run_id: "castci-byhand", conclusion }), "union-ci")?.state;
+    expect(state("success", "failure")).toBe("failure");
+    expect(state("success", "success")).toBe("success");
+    expect(state("success", "infra")).toBe("success");
+    expect(state("infra", "success")).toBe("error");
   });
 
   test("a stored run never speaks for another lane", () => {
