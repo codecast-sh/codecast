@@ -414,6 +414,8 @@ export async function listKept(repoRoot: string): Promise<KeptTree[]> {
   const out: KeptTree[] = [];
   for (const line of (await git(repoRoot, ["for-each-ref", "--format=%(refname) %(objectname)", KEPT_REF_PREFIX])).split("\n").filter(Boolean)) {
     const [ref, commit] = line.split(" ");
+    // One level is the last commit of a copy a run made and removed itself (workspace/ownCopy.ts), no archived tree.
+    if (!ref.slice(KEPT_REF_PREFIX.length).includes("/")) continue;
     const body = await git(repoRoot, ["log", "-1", "--format=%B", commit]);
     const field = (k: string) => new RegExp(`^codecast-${k}: (.+)$`, "m").exec(body)?.[1] ?? "";
     const id = field("kept");

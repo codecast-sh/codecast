@@ -8,7 +8,9 @@ import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fakeGithub } from "../test-helpers/fakeGithub";
 import { pollUntil } from "../test-helpers/pollUntil";
+import { requireNothingOpen } from "../workspace/ownCopy";
 import { expandScriptVars } from "./commandStation";
 
 const SCRIPT = fs.readFileSync(path.join(import.meta.dir, "../../../../.codecast/flows/change/local_ci.sh"), "utf-8");
@@ -80,7 +82,7 @@ case "$verb" in
     while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; [ "$1" = --start-point ] && from=$2; shift; done
     git -C "${change}" worktree add -q -b "$branch" "$dir" "$from" || exit 1
     [ "\${ATTACHES:-}" = "$name" ] && echo "attached: $name" || echo "created: $name" ;;
-  destroy) echo "destroy $*" >> "${bin}/destroys"; [ -d "$dir" ] || exit 1; [ -z "\${FAKE_HELD:-}" ] || { echo "this machine keeps every workspace" >&2; exit 1; }; git -C "${change}" worktree remove --force "$dir" ;;
+  destroy) echo "destroy $*" >> "${bin}/destroys"; [ -d "$dir" ] || exit 1; [ -z "\${FAKE_HELD:-}" ] || { echo "\${HELD_AS:-this machine keeps every workspace}" >&2; exit 1; }; git -C "${change}" worktree remove --force "$dir" ;;
   *) exit 9 ;;
 esac
 `, { mode: 0o755 });
@@ -380,6 +382,65 @@ describe("Local CI station: the change on top of the newest main", () => {
       expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
     }, 60_000);
   }
+
+  // The run's own rule for a held machine (workspace/ownCopy.ts), read from main and run by the station's script.
+  const held = (name: string, extra: Record<string, string> = {}) => ({ FAKE_HELD: "1", HELD_AS: `${name} is kept: on this host's never-touch list: records`, ...extra });
+  const withRule = () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const root = path.dirname(s.repo);
+    const github = fakeGithub(root, s.repo);
+    const onMain = (files: Record<string, string>, msg: string) => {
+      git(s.repo, "checkout", "-q", "main");
+      const sha = commit(s.repo, files, msg);
+      git(s.repo, "push", "-q", github.bare, "main");
+      git(s.repo, "update-ref", "refs/remotes/origin/main", sha);
+      git(s.repo, "checkout", "-q", "codecast/change");
+    };
+    onMain({ "packages/cli/src/workspace/ownCopy.ts": fs.readFileSync(path.join(import.meta.dir, "../workspace/ownCopy.ts"), "utf-8"), ".codecast/workspace.toml": "[setup]\n" }, "the rule");
+    const home = path.join(root, "home");
+    fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
+    const isMachine = (id: string) => fs.writeFileSync(path.join(home, ".codecast/.device_binding.json"), JSON.stringify({ hw: fs.readFileSync("/etc/machine-id", "utf-8").trim(), id }));
+    return { s, onMain, isMachine, env: { ...github.env, HOME: home } };
+  };
+  const keptNames = (repo: string) => git(repo, "for-each-ref", "--format=%(refname)", "refs/codecast/kept/").split("\n").filter(Boolean);
+
+  test("a held machine that may not remove copies keeps this one, with why", () => {
+    const { s, env } = withRule();
+    const r = runStation(s, {}, held("local-ci-change", env));
+    expect(r.out).toMatch(/Local CI left its scratch workspace local-ci-change in place: its removal was refused \(.*\), and the run may not remove it itself: /);
+    expect(r.code).toBe(0);
+    expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
+    expect(keptNames(s.repo)).toEqual([]);
+    // As the run left it, so the next round uses it again.
+    expect(inTree(runStation(s, {}, held("local-ci-change", env)))).toBe("local-ci-change");
+  }, 60_000);
+
+  const canRead = (() => { if (process.platform !== "linux" || !fs.existsSync("/etc/machine-id")) return false; try { requireNothingOpen("/nowhere/at/all"); return true; } catch { return false; } })();
+  test.skipIf(!canRead)("on the held machine that may, each round removes its own copy and names the commit it tested", () => {
+    const { s, env, onMain, isMachine } = withRule();
+    isMachine("39fb0c61ff273cac");
+    for (const round of [1, 2]) {
+      onMain({ "round.txt": `${round}` }, `round ${round}`);
+      const r = runStation(s, {}, held("local-ci-change", env));
+      expect(inTree(r)).toBe("local-ci-change");
+      expect(r.out).toContain("Removed the run's own copy ");
+      expect(r.out).not.toContain("Local CI left");
+      expect(r.code).toBe(0);
+      scratchGone(s.repo);
+      expect(keptNames(s.repo).length).toBe(round);
+      const named = keptNames(s.repo).map((ref) => git(s.repo, "log", "-1", "--format=%s", ref));
+      expect(named).toEqual(named.map(() => "the change"));
+    }
+    expect(git(s.repo, "rev-parse", "HEAD")).toBe(s.head);
+  }, 60_000);
+
+  test.skipIf(!canRead)("on that machine a copy refused for another reason than the hold stays", () => {
+    const { s, env, isMachine } = withRule();
+    isMachine("39fb0c61ff273cac");
+    const r = runStation(s, {}, { ...env, FAKE_HELD: "1", HELD_AS: "a run still uses local-ci-change" });
+    expect(r.out).toContain("Local CI left its scratch workspace local-ci-change in place: its removal was refused");
+    expect(scratchDirs(s.repo)).toEqual(["local-ci-change"]);
+  }, 60_000);
 
   test("a scratch branch with a commit of its own stays and is named", () => {
     const s = setup({ "feature.txt": "new\n" });

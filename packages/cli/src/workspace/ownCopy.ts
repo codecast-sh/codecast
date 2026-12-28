@@ -1,0 +1,259 @@
+/**
+ * A run removes a copy of the repository it made itself, on a machine whose hold keeps every worktree (treePolicy.ts).
+ * The hold refuses `cast ws destroy`; this is the one exception to it (ct-120026), and only while every condition here
+ * is shown to be true. Whatever is not, or cannot be read, means the copy stays:
+ *
+ *   - this machine is on the list below; the machines reserved for records are not
+ *   - the marker written when the copy was made names this run, this folder and this very checkout
+ *   - git has no change and no untracked file there, and what it ignores is packages and build output. The setup log
+ *     cast wrote there is moved beside the marker first
+ *   - each commit the copy ever stood on is on GitHub, asked now, or is one the run may stand on besides: a commit of
+ *     the run's own branch in this repository, or one the run made in the copy and wrote into the marker
+ *   - its last commit has a name of its own, refs/codecast/kept/<run>-<copy>-<commit>, which nothing removes
+ *   - no process has anything open in it
+ *
+ * Then a plain `git worktree remove`, and the local branch the run made for the copy when it is still at that commit.
+ *
+ * Only node's own modules, so a flow's script can run this file by itself, as the default branch has it:
+ *   ownCopy.ts mark   --record <file> --run <id> --tree <path> [--branch <name>] [--run-branch <name>]
+ *   ownCopy.ts made   --record <file> <commit>...
+ *   ownCopy.ts remove --record <file> --run <id>
+ * `remove` exits 0 with one line on what was removed, and 1 with why the copy stays.
+ */
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+/** Where a run may do this, by device id. A machine that is not named here keeps every copy. */
+const MACHINES = ["39fb0c61ff273cac"];
+export const KEPT_COPY_REF_PREFIX = "refs/codecast/kept/";
+const GITHUB = /^(https:\/\/|ssh:\/\/git@|git@)github\.com[:/]/;
+const SHA = /^[0-9a-f]{40}$/;
+/** The folders and files a package install or a build leaves; git ignores them all. */
+const BUILT_DIRS = new Set(["node_modules", "dist", "dist-ssr", ".turbo"]);
+const BUILT_FILES = /\.(bun-build|tsbuildinfo)$/;
+/** What somebody could have written into a build folder. */
+const WRITTEN = /^\.env|\.(log|err|jsonl|md|txt|swp)$/i;
+const SETUP_LOGS = ".codecast/logs/";
+
+export interface CopyMarker {
+  run: string;
+  tree: string;
+  /** The checkout's folder as the file system knows it, so one made later at the same path is another. */
+  id: string;
+  repo: string;
+  branch?: { name: string; at: string };
+  runBranch?: string;
+  /** Commits the run made in the copy, such as the change moved onto the newest main. */
+  made: string[];
+  at: string;
+}
+
+class Stays extends Error {}
+const stays = (why: string): never => { throw new Stays(why); };
+
+function run(cmd: string, args: string[], opts: { input?: string; ok?: number[] } = {}): { status: number; stdout: string; stderr: string } {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE)$/.test(k)));
+  const r = spawnSync(cmd, args, { cwd: "/", encoding: "utf-8", input: opts.input, timeout: 120_000, maxBuffer: 1 << 28, env: { ...env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
+  if (r.error || r.status === null) return stays(`${cmd} ${args.find((a) => /^[a-z]/.test(a)) ?? ""} gave no answer`);
+  if (!(opts.ok ?? [0]).includes(r.status)) return stays(`${cmd} failed: ${r.stderr.trim().split("\n").pop()}`);
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+const git = (at: string, ...args: string[]) => run("git", ["-C", at, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args]).stdout;
+const line = (at: string, ...args: string[]) => git(at, ...args).trim();
+const lines = (text: string) => text.split("\n").filter(Boolean);
+
+function folderId(tree: string): string {
+  const st = fs.lstatSync(tree, { bigint: true });
+  if (!st.isDirectory()) return stays("its path is not a folder");
+  return `${st.dev}:${st.ino}:${st.birthtimeNs}`;
+}
+
+const readMarker = (record: string) => JSON.parse(fs.readFileSync(record, "utf-8")) as CopyMarker;
+function writeMarker(record: string, marker: CopyMarker): void {
+  fs.mkdirSync(path.dirname(record), { recursive: true });
+  fs.writeFileSync(`${record}.new`, JSON.stringify(marker));
+  fs.renameSync(`${record}.new`, record);
+}
+
+/** Written by the run that made the copy, right when it did. */
+export function markOwnCopy(record: string, copy: { run: string; tree: string; branch?: string; runBranch?: string }): void {
+  const tree = fs.realpathSync(copy.tree);
+  writeMarker(record, {
+    run: copy.run, tree, id: folderId(tree),
+    repo: line(tree, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+    ...(copy.branch ? { branch: { name: copy.branch, at: line(tree, "rev-parse", "--verify", `refs/heads/${copy.branch}`) } } : {}),
+    ...(copy.runBranch ? { runBranch: copy.runBranch } : {}),
+    made: [], at: new Date().toISOString(),
+  });
+}
+
+/** Written by the run when it makes commits in the copy. */
+export function noteOwnCommits(record: string, commits: string[]): void {
+  const marker = readMarker(record);
+  writeMarker(record, { ...marker, made: [...new Set([...marker.made, ...commits.filter((c) => SHA.test(c))])] });
+}
+
+/** This machine's device id as cast recorded it (remote/device.ts), or null where that does not name this hardware. */
+function thisMachine(): string | null {
+  if (process.platform !== "linux") return null;
+  const binding = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".codecast", ".device_binding.json"), "utf-8")) as { hw?: string; id?: string };
+  return binding.hw && binding.hw === fs.readFileSync("/etc/machine-id", "utf-8").trim() ? binding.id ?? null : null;
+}
+
+function requireOwn(marker: CopyMarker, runId: string): string {
+  if (!runId || marker.run !== runId) stays("another run made it");
+  if (fs.realpathSync(marker.tree) !== marker.tree || folderId(marker.tree) !== marker.id) stays("it is not the copy the marker names");
+  const admin = line(marker.tree, "rev-parse", "--path-format=absolute", "--git-dir");
+  if (line(marker.tree, "rev-parse", "--path-format=absolute", "--git-common-dir") !== marker.repo || path.dirname(admin) !== path.join(marker.repo, "worktrees")) stays("it is not a worktree of the repository the marker names");
+  // Half a rebase or merge, a bisect, a lock: somebody is not done here.
+  const open = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "index.lock", "locked"].find((f) => fs.existsSync(path.join(admin, f)));
+  if (open) stays(`git has work open there (${open})`);
+  if (line(marker.tree, "for-each-ref", "--format=%(refname)", "refs/worktree/", "refs/bisect/")) stays("it holds refs of its own");
+  return admin;
+}
+
+/** The workspace record cast keeps beside the worktrees folder, for a copy `cast ws acquire` made. */
+const castRecord = (tree: string) => path.join(path.dirname(path.dirname(tree)), "workspaces", path.basename(tree));
+
+function requireNoSession(tree: string): void {
+  const state = path.join(castRecord(tree), "state.json");
+  if (fs.existsSync(state) && (JSON.parse(fs.readFileSync(state, "utf-8")) as { sessions?: string[] }).sessions?.length) stays("a session worked in it");
+}
+
+/** Returns the setup logs, the one thing besides packages and build output that may be there. */
+function requireNothingWritten(tree: string): string[] {
+  // Files git was told to look away from would not show as changed.
+  if (lines(git(tree, "ls-files", "-v")).some((l) => /^(?:[a-z]|S) /.test(l))) stays("git is told to ignore changes to some of its files");
+  const logs: string[] = [];
+  const walk = (rel: string): void => {
+    for (const e of fs.readdirSync(path.join(tree, rel), { withFileTypes: true })) {
+      if (WRITTEN.test(e.name)) stays(`${rel}/${e.name} may be somebody's`);
+      if (e.isDirectory() && e.name !== "node_modules") walk(`${rel}/${e.name}`);
+    }
+  };
+  for (const entry of git(tree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching").split("\0").filter(Boolean)) {
+    if (!entry.startsWith("!! ")) stays("it holds files that are not committed");
+    const rel = entry.slice(3).replace(/\/$/, "");
+    const name = path.basename(rel);
+    const isDir = fs.lstatSync(path.join(tree, rel)).isDirectory();
+    if (`${rel}/` === SETUP_LOGS || rel.startsWith(SETUP_LOGS)) {
+      const found = isDir ? fs.readdirSync(path.join(tree, rel)).map((f) => `${rel}/${f}`) : [rel];
+      if (found.some((f) => !/^setup-[^/]*\.log$/.test(f.slice(SETUP_LOGS.length)))) stays(`it holds ${rel}`);
+      logs.push(...found);
+    } else if (isDir ? !BUILT_DIRS.has(name) : !BUILT_FILES.test(name)) stays(`it holds ${rel}, which git ignores`);
+    else if (isDir && name !== "node_modules") walk(rel);
+  }
+  return logs;
+}
+
+/** Every commit the copy or its branch ever stood on is somewhere else, or is one the run made and will name. */
+function requireCommitsElsewhere(marker: CopyMarker, admin: string, head: string): void {
+  const reflog = (file: string) => lines(fs.readFileSync(file, "utf-8")).flatMap((l) => l.split(" ", 2));
+  const stood = new Set([head, ...reflog(path.join(admin, "logs", "HEAD"))].filter((c) => !/^0+$/.test(c)));
+  if ([...stood].some((c) => !SHA.test(c))) stays("git's record of its commits cannot be read");
+  // Both as configured and as git resolves it.
+  if (![line(marker.repo, "config", "--get", "remote.origin.url"), line(marker.repo, "ls-remote", "--get-url", "origin")].every((u) => GITHUB.test(u))) stays("its origin is not GitHub");
+  const tips = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t")[0]);
+  const known = run("git", ["-C", marker.repo, "cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: `${[...new Set(tips)].join("\n")}\n` }).stdout;
+  const elsewhere = lines(known).filter((l) => l.endsWith(" commit") || l.endsWith(" tag")).map((l) => l.split(" ")[0]);
+  if (!elsewhere.length) stays("GitHub has no commit this repository knows");
+  if (marker.runBranch) elsewhere.push(line(marker.repo, "rev-parse", "--verify", `refs/heads/${marker.runBranch}^{commit}`));
+  const only = [...stood].filter((c) => !marker.made.includes(c)
+    && run("git", ["-C", marker.repo, "rev-list", "-1", "--stdin"], { input: `${c}\n${elsewhere.map((t) => `^${t}`).join("\n")}\n` }).stdout.trim());
+  if (only.length) stays(`its commit ${only[0].slice(0, 12)} is nowhere else`);
+}
+
+/** Lines of a reading of /proc; null where some process could not be read. One that ended meanwhile does not count. */
+function readProcesses(command: string[]): string[] | null {
+  const r = run(command[0], command.slice(1), { ok: [0, 1, 2, 123] });
+  if (lines(r.stderr).some((l) => !/No such (file or directory|process)/.test(l))) return null;
+  return lines(r.stdout);
+}
+
+/** No process of anybody's has its folder, program, an open file or a loaded file in the copy. */
+export function requireNothingOpen(tree: string): void {
+  const read = (how: string[]) => {
+    const links = readProcesses([...how, "find", "/proc", "-mindepth", "2", "-maxdepth", "3", "-regextype", "posix-extended", "(", "-regex", "/proc/[0-9]+/(cwd|root|exe)", "-o", "-regex", "/proc/[0-9]+/fd/[0-9]+", ")", "-printf", "%l\\n"]);
+    const maps = links && readProcesses([...how, "sh", "-c", 'grep -hoF -- "$1" /proc/[0-9]*/maps', "sh", tree]);
+    return links && maps && { links, maps };
+  };
+  // A process of another user, and some of one's own, only root can read. This reads and nothing else.
+  const open = read([]) ?? read(["sudo", "-n"]) ?? stays("the processes of this machine cannot all be read");
+  if (!open.links.length) stays("the processes of this machine cannot be read");
+  if (open.maps.length || open.links.some((l) => l === tree || l.startsWith(`${tree}/`) || l === `${tree} (deleted)`)) stays("a process has it open");
+}
+
+/** Gives the copy's last commit a name of its own, and proves the name is there. A name taken by another commit is left. */
+function keepLastCommit(marker: CopyMarker, head: string): string {
+  const ref = `${KEPT_COPY_REF_PREFIX}${`${marker.run}-${path.basename(marker.tree)}`.replace(/[^A-Za-z0-9_-]+/g, "-")}-${head.slice(0, 12)}`;
+  run("git", ["-C", marker.repo, "update-ref", ref, head, "0".repeat(40)], { ok: [0, 1, 128] });
+  const at = run("git", ["-C", marker.repo, "rev-parse", "--verify", "-q", ref], { ok: [0, 1] }).stdout.trim();
+  if (at !== head) stays(at ? `the name that would keep its last commit points elsewhere (${ref})` : `its last commit could not be given a name (${ref})`);
+  return ref;
+}
+
+export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string };
+
+/** Removes the copy `record` marks, for the run that made it. See the top of this file for when it stays. */
+export function removeOwnCopy(record: string, runId: string, deps: { machine?: () => string | null; nothingOpen?: (tree: string) => void } = {}): OwnCopyResult {
+  try {
+    const machine = (deps.machine ?? thisMachine)();
+    if (!machine || !MACHINES.includes(machine)) stays("a run removes no copy on this machine");
+    if (!fs.existsSync(record)) stays("no run left a marker for it");
+    const marker = readMarker(record);
+    const admin = requireOwn(marker, runId);
+    const { tree, repo, branch } = marker;
+    const head = line(tree, "rev-parse", "--verify", "HEAD^{commit}");
+    requireNoSession(tree);
+    requireNothingWritten(tree);
+    requireCommitsElsewhere(marker, admin, head);
+    const size = run("du", ["-sk", tree]).stdout.split("\t")[0];
+    const kept = keepLastCommit(marker, head);
+    // The slow part is over: what could have changed meanwhile is read again, open files last.
+    requireOwn(marker, runId);
+    const logs = requireNothingWritten(tree);
+    if (line(tree, "rev-parse", "--verify", "HEAD^{commit}") !== head) stays("its commit changed meanwhile");
+    (deps.nothingOpen ?? requireNothingOpen)(tree);
+
+    // The logs, and cast's record of the workspace, which would make the next copy of this name read as somebody else's.
+    const beside = `${record}.${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    fs.mkdirSync(beside, { recursive: true });
+    for (const log of logs) fs.copyFileSync(path.join(tree, log), path.join(beside, path.basename(log)));
+    git(repo, "worktree", "remove", tree);
+    // The copy is gone: whatever fails from here on is said beside that, never instead of it.
+    let left = "";
+    try {
+      if (fs.existsSync(castRecord(tree))) fs.renameSync(castRecord(tree), path.join(beside, "workspace"));
+      fs.renameSync(record, path.join(beside, "marker.json"));
+    } catch (err) { left = `; its records stay where they are: ${(err as Error).message}`; }
+    if (branch) {
+      try {
+        const was = new Set(lines(fs.readFileSync(path.join(repo, "logs", "refs", "heads", branch.name), "utf-8")).map((l) => l.split(" ")[1]));
+        if (was.size !== 1 || !was.has(branch.at)) stays("it moved");
+        if (lines(git(repo, "worktree", "list", "--porcelain")).includes(`branch refs/heads/${branch.name}`)) stays("it is checked out");
+        git(repo, "update-ref", "-d", `refs/heads/${branch.name}`, branch.at);
+      } catch (err) { left += `; its branch ${branch.name} stays: ${(err as Error).message}`; }
+    }
+    return { removed: true, line: `Removed the run's own copy ${tree} at ${head}, ${Math.round(Number(size) / 1024)} MB, ${new Date().toISOString()}; its commit is kept as ${kept}${left}.` };
+  } catch (err) {
+    return { removed: false, why: (err as Error).message };
+  }
+}
+
+// By name and not import.meta.main, which is true for every file of the compiled CLI.
+if (path.basename(process.argv[1] ?? "") === "ownCopy.ts") {
+  const [verb, ...rest] = process.argv.slice(2);
+  const opts: Record<string, string> = {};
+  const more: string[] = [];
+  while (rest.length) { const a = rest.shift()!; if (a.startsWith("--")) opts[a.slice(2)] = rest.shift() ?? ""; else more.push(a); }
+  if (!opts.record) { console.error("ownCopy: --record is missing"); process.exit(2); }
+  if (verb === "mark") markOwnCopy(opts.record, { run: opts.run, tree: opts.tree, branch: opts.branch, runBranch: opts["run-branch"] });
+  else if (verb === "made") noteOwnCommits(opts.record, more);
+  else if (verb === "remove") {
+    const r = removeOwnCopy(opts.record, opts.run);
+    console.log(r.removed ? r.line : r.why);
+    process.exitCode = r.removed ? 0 : 1;
+  } else { console.error("ownCopy: mark, made or remove"); process.exitCode = 2; }
+}

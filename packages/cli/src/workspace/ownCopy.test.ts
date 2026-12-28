@@ -1,0 +1,234 @@
+// The one exception to a machine's hold on worktrees (ct-120026): a run removes the copy it made itself, and a test for
+// each condition that keeps it. Every case that stays also checks that nothing of the copy, its branch or its marker moved.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fakeGithub } from "../test-helpers/fakeGithub";
+import { listKept } from "../worktreeArchive";
+import { KEPT_COPY_REF_PREFIX, markOwnCopy, noteOwnCommits, removeOwnCopy, requireNothingOpen } from "./ownCopy";
+
+const LINUX_B = "39fb0c61ff273cac";
+const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const git = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, ...AUTHOR } });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+
+let root = "";
+let saved: Record<string, string | undefined> = {};
+beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "own-copy-"))); });
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  saved = {};
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** A repository on its run's branch, and a copy of main in it marked as run-1's, as Local CI leaves one. */
+function setup(kind: "main" | "change" = "main") {
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  const { env, bare } = fakeGithub(root, repo);
+  for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n.env*\n*.log\nnotes/\n.codecast/\n*.tsbuildinfo\n");
+  fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "one");
+  git(repo, "push", "-q", "origin", "main");
+  git(repo, "checkout", "-q", "-b", "run-branch");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "the change");
+  const name = "local-main-x";
+  const tree = path.join(repo, ".codecast/worktrees", name);
+  git(repo, "worktree", "add", "-q", "-b", `codecast/${name}`, tree, kind === "main" ? "main" : "run-branch");
+  const record = path.join(repo, ".git/codecast/local-ci-scratch", `${name}.run`);
+  markOwnCopy(record, { run: "run-1", tree, branch: `codecast/${name}`, ...(kind === "change" ? { runBranch: "run-branch" } : {}) });
+  const write = (rel: string, text = "x") => { fs.mkdirSync(path.dirname(path.join(tree, rel)), { recursive: true }); fs.writeFileSync(path.join(tree, rel), text); };
+  write("node_modules/p/index.js");
+  write("node_modules/p/README.md");
+  write("dist/out.js");
+  write("tsconfig.tsbuildinfo");
+  write(".codecast/logs/setup-1.log", "installed");
+  const cast = path.join(repo, ".codecast/workspaces", name);
+  fs.mkdirSync(cast, { recursive: true });
+  fs.writeFileSync(path.join(cast, "state.json"), "{}");
+  return { repo, bare, tree, record, name, write, cast, branch: `codecast/${name}` };
+}
+type Copy = ReturnType<typeof setup>;
+const remove = (c: Copy, run = "run-1", machine: string | null = LINUX_B, nothingOpen: (tree: string) => void = () => {}) =>
+  removeOwnCopy(c.record, run, { machine: () => machine, nothingOpen });
+const refs = (c: Copy) => git(c.repo, "for-each-ref", "--format=%(refname) %(objectname)");
+const kept = (c: Copy) => git(c.repo, "for-each-ref", "--format=%(objectname)", KEPT_COPY_REF_PREFIX).split("\n").filter(Boolean);
+const files = (dir: string): string[] => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
+
+function expectStays(c: Copy, why: string | RegExp, act = () => remove(c)) {
+  const before = [files(c.tree), git(c.repo, "worktree", "list"), git(c.repo, "rev-parse", c.branch), fs.readFileSync(c.record, "utf-8")];
+  const r = act();
+  expect(r.removed).toBe(false);
+  if (typeof why === "string") expect(r).toEqual({ removed: false, why });
+  else expect((r as { why: string }).why).toMatch(why);
+  expect([files(c.tree), git(c.repo, "worktree", "list"), git(c.repo, "rev-parse", c.branch), fs.readFileSync(c.record, "utf-8")]).toEqual(before);
+}
+
+describe("a run's own copy goes", () => {
+  test("a copy of main: folder and branch go, its commit is named, its log and cast's record are kept", async () => {
+    const c = setup();
+    const head = git(c.tree, "rev-parse", "HEAD");
+    const r = remove(c);
+    expect(r.removed && r.line).toMatch(new RegExp(`^Removed the run's own copy ${c.tree} at ${head}, \\d+ MB, 20\\S+Z; its commit is kept as refs/codecast/kept/run-1-local-main-x-${head.slice(0, 12)}\\.$`));
+    expect(fs.existsSync(c.tree)).toBe(false);
+    expect(git(c.repo, "worktree", "list")).not.toContain(c.name);
+    expect(git(c.repo, "branch", "--list", c.branch)).toBe("");
+    expect(kept(c)).toEqual([head]);
+    const beside = path.join(path.dirname(c.record), fs.readdirSync(path.dirname(c.record))[0]);
+    expect(files(beside)).toEqual(["marker.json", "setup-1.log", "workspace", "workspace/state.json"]);
+    expect(fs.readFileSync(path.join(beside, "setup-1.log"), "utf-8")).toBe("installed");
+    expect(fs.existsSync(c.cast)).toBe(false);
+    expect(git(c.repo, "symbolic-ref", "--short", "HEAD")).toBe("run-branch");
+    // `cast ws archived` lists archived trees, which this is not.
+    expect(await listKept(c.repo)).toEqual([]);
+  });
+
+  test("a copy of the change, moved onto a newer main: the rewritten commit is named, the change stays on the run's branch", () => {
+    const c = setup("change");
+    git(c.repo, "push", "-q", "origin", `${git(c.repo, "commit-tree", "main^{tree}", "-p", "main", "-m", "two")}:refs/heads/main`);
+    git(c.repo, "fetch", "-q", "origin");
+    git(c.tree, "checkout", "-q", "--detach");
+    git(c.tree, "rebase", "-q", "--keep-empty", "origin/main");
+    const head = git(c.tree, "rev-parse", "HEAD");
+    noteOwnCommits(c.record, [head]);
+    expect(remove(c).removed).toBe(true);
+    expect(kept(c)).toEqual([head]);
+    expect(git(c.repo, "log", "-1", "--format=%s", "run-branch")).toBe("the change");
+  });
+
+  test("a branch that moved stays, and the line says so", () => {
+    const c = setup();
+    git(c.tree, "checkout", "-q", "--detach");
+    git(c.repo, "branch", "-q", "-f", c.branch, "run-branch");
+    const r = remove(c);
+    expect(r.removed && r.line).toContain(`its branch ${c.branch} stays: it moved.`);
+    expect(git(c.repo, "rev-parse", c.branch)).toBe(git(c.repo, "rev-parse", "run-branch"));
+  });
+});
+
+describe("a run's own copy stays", () => {
+  for (const [what, machine] of [["a machine that is not listed", "f68a7744aaaaaaaa"], ["a machine that cannot say which it is", null]] as const) {
+    test(what, () => { const c = setup(); expectStays(c, "a run removes no copy on this machine", () => remove(c, "run-1", machine)); });
+  }
+  test("a machine whose record cannot be read", () => {
+    const c = setup();
+    expectStays(c, /ENOENT/, () => removeOwnCopy(c.record, "run-1", { machine: () => fs.readFileSync(path.join(root, "none"), "utf-8"), nothingOpen: () => {} }));
+  });
+  test("another run's marker", () => { const c = setup(); expectStays(c, "another run made it", () => remove(c, "run-2")); });
+  test("no marker, as a copy from before has none", () => {
+    const c = setup();
+    expect(removeOwnCopy(`${c.record}.none`, "run-1", { machine: () => LINUX_B, nothingOpen: () => {} })).toEqual({ removed: false, why: "no run left a marker for it" });
+    expect(fs.existsSync(c.tree)).toBe(true);
+  });
+  test("a marker that cannot be read", () => { const c = setup(); fs.writeFileSync(c.record, "{ half"); expectStays(c, /JSON|parse/i); });
+  test("another checkout at the same path", () => {
+    const c = setup();
+    fs.renameSync(c.tree, `${c.tree}-was`);
+    fs.cpSync(`${c.tree}-was`, c.tree, { recursive: true });
+    expectStays(c, "it is not the copy the marker names");
+  });
+
+  for (const [what, change, why] of [
+    ["an edited file", (c: Copy) => c.write("a.txt", "edited"), "it holds files that are not committed"],
+    ["an untracked file", (c: Copy) => c.write("note.txt"), "it holds files that are not committed"],
+    ["an edit git is told to ignore", (c: Copy) => { git(c.tree, "update-index", "--assume-unchanged", "a.txt"); c.write("a.txt", "edited"); }, "git is told to ignore changes to some of its files"],
+    ["an env file", (c: Copy) => c.write(".env.local", "KEY=1"), "it holds .env.local, which git ignores"],
+    ["a log", (c: Copy) => c.write("run.log"), "it holds run.log, which git ignores"],
+    ["notes", (c: Copy) => c.write("notes/a"), "it holds notes, which git ignores"],
+    ["a log beside the setup log", (c: Copy) => c.write(".codecast/logs/mine.log"), "it holds .codecast/logs"],
+    ["a copy inside it", (c: Copy) => c.write(".codecast/worktrees/other/a"), "it holds .codecast/worktrees, which git ignores"],
+    ["an env file in a build folder", (c: Copy) => c.write("dist/server/.env", "KEY=1"), "dist/server/.env may be somebody's"],
+  ] as Array<[string, (c: Copy) => void, string]>) {
+    test(what, () => { const c = setup(); change(c); expectStays(c, why); });
+  }
+
+  test("a commit that is nowhere else, now or before", () => {
+    const c = setup();
+    git(c.tree, "commit", "-q", "--allow-empty", "-m", "own");
+    const own = git(c.tree, "rev-parse", "HEAD");
+    expectStays(c, `its commit ${own.slice(0, 12)} is nowhere else`);
+    // Moved off it again, only git's own record of the copy still names it.
+    git(c.tree, "reset", "-q", "--hard", "main");
+    expectStays(c, `its commit ${own.slice(0, 12)} is nowhere else`);
+  });
+  test("a commit only this machine's bookmark of GitHub has", () => {
+    const c = setup();
+    git(c.repo, "push", "-q", "-f", "origin", `${git(c.repo, "commit-tree", "main^{tree}", "-m", "other")}:refs/heads/main`);
+    git(c.repo, "update-ref", "refs/remotes/origin/main", "main");
+    expectStays(c, /is nowhere else$/);
+  });
+  test("GitHub does not answer", () => { const c = setup(); process.env.GIT_SSH_COMMAND = "false"; expectStays(c, /^git failed/); });
+  test("an origin that is not GitHub", () => { const c = setup(); git(c.repo, "remote", "set-url", "origin", c.bare); expectStays(c, "its origin is not GitHub"); });
+  test("a rewritten commit the run did not write down", () => {
+    const c = setup("change");
+    git(c.tree, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten");
+    expectStays(c, /is nowhere else$/);
+  });
+  test("the change is no longer on the run's branch", () => {
+    const c = setup("change");
+    git(c.repo, "reset", "-q", "--hard", "main");
+    expectStays(c, /is nowhere else$/);
+  });
+
+  test("the name for its last commit points elsewhere", () => {
+    const c = setup();
+    const ref = `${KEPT_COPY_REF_PREFIX}run-1-local-main-x-${git(c.tree, "rev-parse", "HEAD").slice(0, 12)}`;
+    git(c.repo, "update-ref", ref, "run-branch");
+    expectStays(c, `the name that would keep its last commit points elsewhere (${ref})`);
+    expect(refs(c)).toContain(`${ref} ${git(c.repo, "rev-parse", "run-branch")}`);
+  });
+  test("the name for its last commit cannot be set", () => {
+    const c = setup();
+    git(c.repo, "update-ref", KEPT_COPY_REF_PREFIX.replace(/\/$/, ""), "main");
+    expectStays(c, /^its last commit could not be given a name/);
+  });
+
+  test("a rebase under way, a lock, a session", () => {
+    const c = setup();
+    git(c.repo, "worktree", "lock", c.tree);
+    expectStays(c, "git has work open there (locked)");
+    git(c.repo, "worktree", "unlock", c.tree);
+    fs.mkdirSync(path.join(c.repo, ".git/worktrees", c.name, "rebase-merge"));
+    expectStays(c, "git has work open there (rebase-merge)");
+    fs.rmdirSync(path.join(c.repo, ".git/worktrees", c.name, "rebase-merge"));
+    fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}');
+    expectStays(c, "a session worked in it");
+  });
+  test("something is written while it is judged", () => {
+    const c = setup();
+    const r = remove(c, "run-1", LINUX_B, () => c.write("late.txt"));
+    // git itself refuses a plain removal then.
+    expect(r.removed).toBe(false);
+    expect(fs.readFileSync(path.join(c.tree, "late.txt"), "utf-8")).toBe("x");
+  });
+});
+
+// Reading every process takes root or a machine with nobody else's; where neither is so, the copy stays, which is the first test's claim.
+const readable = (() => { if (process.platform !== "linux") return false; try { requireNothingOpen("/nowhere/at/all"); return true; } catch { return false; } })();
+test("processes that cannot be read keep the copy", () => {
+  if (readable) return;
+  expect(() => requireNothingOpen("/nowhere/at/all")).toThrow(/cannot|failed|gave no answer/);
+});
+describe.skipIf(!readable)("a process keeps the copy", () => {
+  for (const how of ["its folder", "an open file"]) {
+    test(how, async () => {
+      const c = setup();
+      const inTree = how === "its folder";
+      const fd = inTree ? undefined : fs.openSync(path.join(c.tree, "a.txt"), "r");
+      const p = spawn("sleep", ["60"], { cwd: inTree ? c.tree : "/", stdio: [fd ?? "ignore", "ignore", "ignore"] });
+      if (fd !== undefined) fs.closeSync(fd);
+      const act = () => removeOwnCopy(c.record, "run-1", { machine: () => LINUX_B });
+      const ended = new Promise((done) => p.on("exit", done));
+      try { expectStays(c, "a process has it open", act); } finally { p.kill(); await ended; }
+      expect(act().removed).toBe(true);
+    });
+  }
+});
