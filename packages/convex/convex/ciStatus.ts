@@ -14,6 +14,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { GITHUB, rest } from "./lib/githubRest";
 import { siteUrl } from "./lib/siteUrl";
+import { jobQueueChecksOn } from "./lib/systemConfigRead";
 import { statusesRefusal } from "./changeApprovals";
 import { teamKey } from "./deployTargetsCi";
 import { installationRoutingRepoTo } from "./githubApp";
@@ -258,6 +259,7 @@ const REPOST_MAX = 10;
 export const takeDueMarks = internalMutation({
   args: {},
   handler: async (ctx): Promise<Id<"ci_leases">[]> => {
+    if (!(await jobQueueChecksOn(ctx))) return [];
     const now = Date.now();
     const due: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_mark_due", (q: any) => q.gt("mark_due_at", 0).lte("mark_due_at", now)).take(REPOST_MAX);
     const picked = new Map<string, Id<"ci_leases">>();
