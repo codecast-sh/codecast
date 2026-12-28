@@ -370,6 +370,7 @@ import type * as lib_ciRoutes from "../lib/ciRoutes.js";
 import type * as lib_ciRunRead from "../lib/ciRunRead.js";
 import type * as lib_claimFrontier from "../lib/claimFrontier.js";
 import type * as lib_claudeProfileArgs from "../lib/claudeProfileArgs.js";
+import type * as lib_cleanChat from "../lib/cleanChat.js";
 import type * as lib_cliErrorStatus from "../lib/cliErrorStatus.js";
 import type * as lib_cliRoute from "../lib/cliRoute.js";
 import type * as lib_closeAside from "../lib/closeAside.js";
@@ -1613,6 +1614,7 @@ declare const fullApi: ApiFromModules<{
   "lib/ciRunRead": typeof lib_ciRunRead;
   "lib/claimFrontier": typeof lib_claimFrontier;
   "lib/claudeProfileArgs": typeof lib_claudeProfileArgs;
+  "lib/cleanChat": typeof lib_cleanChat;
   "lib/cliErrorStatus": typeof lib_cliErrorStatus;
   "lib/cliRoute": typeof lib_cliRoute;
   "lib/closeAside": typeof lib_closeAside;

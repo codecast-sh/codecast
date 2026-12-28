@@ -363,3 +363,29 @@ test("outgoing handoff notice sits inside a positioned tail wrapper above the vi
     host.remove();
   }
 }, 30_000);
+
+// A session's clean chat (conversations.clean_chat): its owner sees their
+// message and what the agent said; the working notes around it draw nothing.
+// The switch is the owner's, so anyone else reads the whole transcript.
+for (const isOwner of [true, false]) test(`a session with clean chat on reads ${isOwner ? "clean for its owner" : "whole for anyone else"}`, async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const session = {
+    ...conversation, _id: `clean-${isOwner}` as any, session_id: "a1b2c3d4-0000-0000-0000-000000000000", agent_type: "claude_code", clean_chat: true, message_count: 4,
+    messages: [
+      { _id: `clean-${isOwner}-1`, role: "user", timestamp: 1_000_000, content: "How is the badge fix going?" },
+      { _id: `clean-${isOwner}-2`, role: "assistant", timestamp: 1_001_000, content: "Reading the inbox counter first." },
+      { _id: `clean-${isOwner}-3`, role: "assistant", timestamp: 1_002_000, content: "", tool_calls: [{ id: "say-1", name: "Bash", input: JSON.stringify({ command: `cast say "The badge counts stashed rows."` }) }] },
+      { _id: `clean-${isOwner}-4`, role: "assistant", timestamp: 1_003_000, content: "Told them the cause." },
+    ],
+  } as ConversationData;
+  try {
+    await act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={session} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner={isOwner} /></MemoryRouter></ConvexProviderWithAuth>); });
+    await opened();
+    const text = host.textContent ?? "";
+    expect(text).toContain("How is the badge fix going?");
+    expect(text).toContain("The badge counts stashed rows.");
+    expect(text.includes("Reading the inbox counter first.")).toBe(!isOwner);
+    expect(text.includes("Told them the cause.")).toBe(!isOwner);
+  } finally { await act(() => root.unmount()); host.remove(); }
+});

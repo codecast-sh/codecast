@@ -1117,6 +1117,10 @@ export default defineSchema({
     agent_team_name: v.optional(v.string()),
     agent_name: v.optional(v.string()),
     is_favorite: v.optional(v.boolean()),
+    // The owner reads this session as a chat of their messages and what the
+    // agent said with `cast say`, and the agent is told so (lib/cleanChat). A
+    // standing agent's thread has the switch on its seat, anchors.clean_chat.
+    clean_chat: v.optional(v.boolean()),
     short_id: v.optional(v.string()),
     auto_shared: v.optional(v.boolean()),
     skip_title_generation: v.optional(v.boolean()),

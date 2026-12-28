@@ -173,11 +173,12 @@ import { getToolPatchInputs } from '@codecast/convex/convex/fileChanges/embedded
 import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
 import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components/session/UserRows';
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
+import { buildCleanThread, canSetCleanChat, cleanKeepsSystemRow, sessionCleanChat, type CleanRow } from '@codecast/web/lib/cleanThread';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
-import { parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
+import { FOLD_KEPT_USER_KINDS, parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
 import type { ParsedContextBlock } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
@@ -317,6 +318,7 @@ type ConversationData = {
   status: string;
   updated_at?: number;
   is_favorite?: boolean;
+  clean_chat?: boolean;
   share_token?: string | null;
   is_private?: boolean;
   team_visibility?: string | null;
@@ -1877,6 +1879,17 @@ function displayMessage(item: Message): Message {
   }
   return out;
 }
+// What a clean chat draws of an agent row: its said words and the cards for the
+// person, without the thinking and tools around them.
+const cleanCache = new WeakMap<CleanRow, Message>();
+function cleanMessage(item: Message, row: CleanRow): Message {
+  let out = cleanCache.get(row);
+  if (!out) {
+    out = { ...item, content: hideMarkerPoints(row.text), tool_calls: row.tools as Message['tool_calls'], thinking: undefined };
+    cleanCache.set(row, out);
+  }
+  return out;
+}
 const directCache = new WeakMap<Message, Message>();
 function directMessage(item: Message, body: string): Message {
   let out = directCache.get(item);
@@ -3072,8 +3085,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const userRowKinds = useMemo(() => {
     const timeline = allMessages.map((m) => ({ type: 'message' as const, data: m as any, timestamp: m.timestamp }));
     const kinds = classifyUserRows(timeline, allMessages as any, { agentType: conversation?.agent_type, parentConversationId: conversation?.parent_conversation_id, hasMoreAbove });
-    return { kinds, expansions: pairCommandExpansions(timeline, kinds) };
+    return { timeline, kinds, expansions: pairCommandExpansions(timeline, kinds) };
   }, [allMessages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove]);
+  // Clean chat (web's lib/cleanThread, so both apps keep the same rows): the
+  // person's messages, what the agent said to them, and the cards that wait on them.
+  const cleanChatOn = sessionCleanChat(conversation, !!conversation?.is_own);
   // Where this person stopped reading on any device, held for the visit.
   const onShow = useScreenOnShow();
   const stoppedHere = useStoppedHere(conversation?._id && isConvexId(String(conversation._id)) ? String(conversation._id) : undefined, sessionViewClientId(), useVisitKey(onShow));
@@ -3083,7 +3099,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   );
   // Each run of tool calls folds to one row the person opens by tapping; a
   // hosted conversation already tells its steps in its own words.
-  const toolRuns = useMemo(() => hosted ? new Map<string, ToolRun>() : foldToolRuns(allMessages, isToolResultCarrier), [allMessages, hosted]);
+  const toolRuns = useMemo(() => hosted || cleanChatOn ? new Map<string, ToolRun>() : foldToolRuns(allMessages, isToolResultCarrier), [allMessages, hosted, cleanChatOn]);
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   // When a run was last opened, so the calls it shows fade in then and not on a later remount.
   const runOpenedAt = useRef(new Map<string, number>());
@@ -3208,6 +3224,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     }
     return map;
   }, [allMessages]));
+  const cleanRows = useMemo(
+    () => (cleanChatOn ? buildCleanThread({ timeline: userRowKinds.timeline, userKindOf: (mid) => userRowKinds.kinds.get(mid)?.kind, resultOf: (toolId) => globalToolResultMap[toolId] }).rows : null),
+    [cleanChatOn, userRowKinds, globalToolResultMap],
+  );
 
   const globalImageMap = useShallowStable(useMemo(() => {
     const map: Record<string, ImageData> = {};
@@ -3967,6 +3987,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const isRealConversation = !!conversation && isConvexId(conversation._id);
   const openGalleryAtNewest = () => { setGalleryIndex(Math.max(0, allSessionImages.length - 1)); setGalleryVisible(true); };
   const recapRow = useRecapSessionRow(isRealConversation ? String(conversation!._id) : undefined);
+  const toggleCleanChat = () => {
+    if (!conversation) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    useInboxStore.getState().setSessionCleanChat(String(conversation._id), !cleanChatOn);
+  };
   const actionTiles: SessionTile[] = [
     { key: 'search', label: 'Search', icon: 'search', onPress: () => setSearchVisible(v => !v) },
     ...(isRealConversation ? [{ key: 'ask', label: 'Ask', icon: 'help-circle' as const, onPress: () => setAskVisible(true) }] : []),
@@ -3981,6 +4006,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
       ...(conversation && repoKeyOfSession(conversation as { git_remote_url?: unknown }) ? [{ key: 'repoicon', label: 'Repo icon', icon: 'image' as const, onPress: () => setRepoIconVisible(true) }] : []),
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
+      ...(canSetCleanChat(conversation, !!conversation?.is_own) ? [{ key: 'clean-chat', label: 'Clean chat', icon: 'message-circle' as const, on: cleanChatOn, onPress: toggleCleanChat }] : []),
       ...(isRealConversation ? [{ key: 'tabpin', label: 'Pin to bottom bar', icon: 'map-pin' as const, on: tabPin === conversation!._id, onPress: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); updateClientUI({ mobile_tab_session: togglePinnedTab(tabPin, conversation!._id) }); } }] : []),
       ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? `${agentDisplayName(conversation.agent_type)}${sessionProfile ? `, via ${sessionProfile.name}` : ''}` : undefined, onPress: () => pickAgentFor('switch') }] : []),
@@ -4304,13 +4330,22 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       prevNonToolResult = prev;
       break;
     }
-    const showHeader = !prevNonToolResult || prevNonToolResult.role !== item.role;
+    const cleanRow = cleanRows?.get(item._id);
+    const showHeader = cleanRows ? cleanRow?.header ?? true : !prevNonToolResult || prevNonToolResult.role !== item.role;
 
     // Hide standalone tool result messages (they're shown inline with tool calls)
     if (isToolResultCarrier(item)) {
       return null;
     }
     if (retryFold?.hidden.has(item._id)) return null;
+    if (cleanRows) {
+      if (item.role === 'user') {
+        if (!FOLD_KEPT_USER_KINDS.has(userRowKinds.kinds.get(item._id)?.kind ?? 'normal')) return null;
+      } else if (item.role === 'assistant') {
+        if (!cleanRow) return null;
+        item = cleanMessage(item, cleanRow);
+      } else if (!cleanKeepsSystemRow(item.content, item.subtype)) return null;
+    }
 
     // A hosted turn's stop notice: one calm block with its move, and
     // only the last row's notice offers one (components/hosted/Notice).
@@ -4603,6 +4638,20 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
             >
               <Feather name="image" size={17} color={Theme.magenta} />
+            </TouchableOpacity>
+          )}
+          {/* Rows are hidden while clean chat is on, so the way back is on the page. */}
+          {cleanChatOn && (
+            <TouchableOpacity
+              onPress={toggleCleanChat}
+              style={styles.headerIconBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}
+              activeOpacity={0.6}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: true }}
+              accessibilityLabel="Clean chat"
+            >
+              <Feather name="message-circle" size={17} color={Theme.cyan} />
             </TouchableOpacity>
           )}
           {navigatorRows.length > 0 && (

@@ -35,6 +35,8 @@ export type OrgWhere = {
   priorities_context?: string;
   /** That text lists someone other than the caller (a session a teammate owns): never reused for another session. */
   priorities_context_for_other?: boolean;
+  /** How this session talks to its person when its thread is a clean chat (convex lib/cleanChat), injected at its start and after compaction. The session's own: never reused for another. */
+  talk_context?: string;
 };
 
 /** A room that touches the session: the team's default room, one it sits in

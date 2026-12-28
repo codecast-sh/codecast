@@ -26,6 +26,7 @@ import { teamRooms } from "./chatAccess";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { resolveTeamForPath, type DirectoryMapping } from "./privacy";
 import { prioritiesContextFor } from "./lib/prioritiesContext";
+import { talkContextOf } from "./lib/cleanChat";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 
 type Ref = OrgWhere["work"]["task"];
@@ -122,13 +123,15 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   // Where the session's `cast priorities create` writes (its team, as `cast task create` files), else the workspace asked about.
   const filesIn = conv ? conv.team_id : teamId;
   const priorities = await prioritiesOn(ctx, filesIn ? `team:${filesIn}` : `user:${conv?.user_id ?? userId}`);
-  if (!roles.length && !project_context && !chat && !priorities) return null;
+  const talk_context = await talkContextOf(ctx, conv);
+  if (!roles.length && !project_context && !chat && !priorities && !talk_context) return null;
   // The <priorities> text, built for the session's owner (the caller when there is no session), never anyone else.
   const owner: Id<"users"> = conv ? (conv.owner_user_id ?? conv.user_id) : userId;
   const context = priorities ? await prioritiesContextFor(ctx, userId, owner, filesIn ? `team:${filesIn}` : `user:${owner}`) : null;
 
   return {
     workspace: org.workspace,
+    ...(talk_context ? { talk_context } : {}),
     session: conv
       ? { short_id: conv.short_id ?? null, title: conv.title ?? null, person: person ? await namerFor(ctx, userId).name(person) : null, lead: lead ? { short_id: lead.short_id ?? null, title: lead.title ?? null } : null }
       : null,
