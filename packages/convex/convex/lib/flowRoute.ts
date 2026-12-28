@@ -26,6 +26,11 @@ export type FlowRouteRow = {
   runs_from?: "library" | "repo" | null;
 };
 
+/** The repository a flow's runs must start in: a library flow's own. A flow outside the library is whatever checkout
+ *  pushed it last, so it names none, and its runs start where their role sits. */
+export const flowRepository = (flow: { runs_from?: string | null; repository?: string | null } | null | undefined): string | undefined =>
+  (flow?.runs_from === "library" && flow.repository) || undefined;
+
 export type FlowRouteFlow = { _id: string; workflow_id: string; on: boolean };
 
 /**
