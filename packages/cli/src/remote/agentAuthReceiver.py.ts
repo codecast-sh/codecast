@@ -33,7 +33,12 @@
  *      laptop that lacks the file. Whenever codex auth is written or
  *      removed, the host's codex profile snapshots (~/.codecast/codex-
  *      accounts, codex-accounts.json, codex-usage-accounts.json) go — the
- *      host never meters accounts.
+ *      host never meters accounts. While the host's never-touch list
+ *      (~/.codecast/host-trees.json, workspace/treePolicy.ts) holds a path,
+ *      neither deletes it (`kept:<path>:held`), and a login that stays keeps
+ *      its owner in the stamp, so it goes as before once the hold is lifted.
+ *      held() restates heldReason's rule as run/runnerHold.ts does: a list
+ *      it cannot read, or does not fully know, holds everything.
  *   4. env: when the bundle has a `claudeEnv` key, its keys are merged into
  *      ~/.claude/settings.json's env (read-merge-write, indent preserved),
  *      keys the manifest ~/.codecast/mirrored-claude-env.json listed before
@@ -133,6 +138,77 @@ def read_json(p):
             return json.load(f)
     except Exception:
         return None
+
+HOLD_LIST = os.path.join(CODECAST, "host-trees.json")
+
+def one_slash(p):
+    # path.resolve makes one of the two leading slashes POSIX lets a path keep.
+    return "/" + p.lstrip("/") if p.startswith("//") else p
+
+def no_constant(name):
+    # JSON has no Infinity or NaN, so heldReason cannot read a list that has them.
+    raise ValueError("not JSON: %s" % name)
+
+def hold_list():
+    # None: nothing is held. True: everything is. Else the held paths, each with its spellings.
+    try:
+        with open(HOLD_LIST, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return True
+    def known(v, keys):
+        return isinstance(v, dict) and all(k in keys for k in v)
+    def spellings(p):
+        full = one_slash(os.path.abspath(p))
+        return [full, one_slash(os.path.realpath(full))]
+    try:
+        raw = json.loads(text, parse_constant=no_constant)
+        if not known(raw, ("archive", "hold")):
+            return True
+        archive = {} if raw.get("archive") is None else raw["archive"]
+        hold = {} if raw.get("hold") is None else raw["hold"]
+        if not known(archive, ("on", "idle_days")) or not known(hold, ("host", "paths")):
+            return True
+        if archive.get("on") is not None and not isinstance(archive["on"], bool):
+            return True
+        days = 1 if archive.get("idle_days") is None else archive["idle_days"]
+        # True and False are numbers to python, never to JSON's readers.
+        if isinstance(days, bool) or not isinstance(days, (int, float)) or not days >= 1:
+            return True
+        host = False if hold.get("host") is None else hold["host"]
+        if host is not False:
+            return True
+        paths = [] if hold.get("paths") is None else hold["paths"]
+        if not isinstance(paths, list):
+            return True
+        held = []
+        for p in paths:
+            entry = {"path": p} if isinstance(p, str) else p
+            if not known(entry, ("path", "reason")) or not isinstance(entry.get("path"), str) or ("reason" in entry and not isinstance(entry["reason"], str)):
+                return True
+            full = re.sub(r"^~(?=/|$)", lambda m: HOME, entry["path"])
+            if not os.path.isabs(full):
+                return True
+            held.append(spellings(full))
+        return held
+    except Exception:
+        return True
+
+def within(p, d):
+    return p == d or p.startswith(d if d == "/" else d + "/")
+
+def held(target):
+    # Read at each question, as heldReason does: a hold set while the lock was waited for counts.
+    listed = hold_list()
+    if listed is None:
+        return False
+    if listed is True:
+        return True
+    full = one_slash(os.path.abspath(target))
+    at = [full, one_slash(os.path.realpath(full))]
+    return any(within(t, h) or within(h, t) for spell in listed for h in spell for t in at)
 
 ISO = re.compile(r"^(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?\\s*(Z|[+-]\\d{2}:?\\d{2})?$")
 
@@ -407,6 +483,10 @@ def main():
                 dest = home_path(rel)
                 if not device_id or owners.get(rel) != device_id:
                     continue
+                if held(dest):
+                    if os.path.lexists(dest):
+                        kept.append("%s:held" % rel)
+                    continue
                 if os.path.lexists(dest):
                     if os.path.islink(dest) or not os.path.isfile(dest):
                         raise ValueError("not a regular file")
@@ -420,13 +500,20 @@ def main():
         if codex_touched:
             for p in ("codex-accounts.json", "codex-usage-accounts.json"):
                 try:
+                    if held(os.path.join(CODECAST, p)):
+                        if os.path.lexists(os.path.join(CODECAST, p)):
+                            kept.append("~/.codecast/%s:held" % p)
+                        continue
                     os.unlink(os.path.join(CODECAST, p))
                 except FileNotFoundError:
                     pass
                 except OSError as e:
                     errors.append("%s:%s" % (p, e))
             snaps = os.path.join(CODECAST, "codex-accounts")
-            if os.path.isdir(snaps) and not os.path.islink(snaps):
+            if held(snaps):
+                if os.path.lexists(snaps):
+                    kept.append("~/.codecast/codex-accounts:held")
+            elif os.path.isdir(snaps) and not os.path.islink(snaps):
                 shutil.rmtree(snaps, ignore_errors=True)
         # 4. env merge
         if has_env:
