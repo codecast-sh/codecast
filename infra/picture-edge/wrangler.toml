@@ -9,6 +9,12 @@
 # this, set the secret here, then the two there. Removing PICTURE_EDGE_URL there
 # sends every reader back to the backend's own route.
 #
+# After the first setup and after every change, prove that pictures come from
+# here. They open either way, since the backend stands in for a worker that fails:
+#   CAST_DEBUG=1 cast image get <a closed picture's address> -o /dev/null
+# must name pictures.codecast.sh. The backend's log says "instead of the picture
+# worker" for each one it had to send itself, and why.
+#
 # To change the secret without a break: here first, the old value as
 # PICTURE_PASS_SECRET_PREVIOUS and the new one as PICTURE_PASS_SECRET. Then the
 # new one in the backend. Remove PREVIOUS two minutes later: a pass lives for one.

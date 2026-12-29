@@ -8,7 +8,7 @@
 //
 // Nothing here is logged or kept: no console line, no cache, and the storage
 // address appears in no answer. Every reason to refuse gets the same answer.
-import { PICTURE_PASS_HEADER, PICTURE_READER_HEADER, openPicturePass } from "../../packages/shared/contracts/picturePass";
+import { PICTURE_PASS_HEADER, PICTURE_READER_HEADER, PICTURE_STORAGE_BUSY, openPicturePass } from "../../packages/shared/contracts/picturePass";
 
 export type Env = {
   /** Where the files are: the backend's own origin (wrangler.toml). */
@@ -32,7 +32,7 @@ const PREFLIGHT = {
   "Access-Control-Max-Age": "86400",
 };
 const refused = () => new Response("Not found", { status: 404, headers: HEADERS });
-const unavailable = () => new Response("Try again", { status: 502, headers: HEADERS });
+const busy = () => new Response("Try again", { status: PICTURE_STORAGE_BUSY, headers: HEADERS });
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -47,11 +47,11 @@ export default {
     try {
       stored = await fetch(`${env.STORAGE_ORIGIN}/api/storage/${file.file}`, { redirect: "manual", cache: "no-store" });
     } catch {
-      return unavailable();
+      return busy();
     }
     if (stored.status !== 200) {
       await stored.body?.cancel();
-      return stored.status >= 500 ? unavailable() : refused();
+      return stored.status >= 500 || stored.status === 429 ? busy() : refused();
     }
     // Written new: the storage answer's own headers let anyone cache it for a year.
     const length = stored.headers.get("Content-Length");

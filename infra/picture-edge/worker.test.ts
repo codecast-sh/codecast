@@ -87,9 +87,11 @@ test("storage that is down or broken is no refusal, and says nothing about the f
   const { pass, reader } = await seal();
   stored = () => { throw new Error(`cannot reach ${FILE}`); };
   const down = await whole(await read(pass, reader));
-  stored = () => new Response(FILE, { status: 503 });
-  expect(await whole(await read(pass, reader))).toEqual(down);
-  expect(down).toMatchObject({ status: 502, body: "Try again" });
+  for (const status of [429, 500, 503]) {
+    stored = () => new Response(FILE, { status });
+    expect(await whole(await read(pass, reader))).toEqual(down);
+  }
+  expect(down).toMatchObject({ status: 503, body: "Try again" });
   expect(logged).toBe(0);
 });
 
@@ -102,13 +104,16 @@ test("the app may ask from its own origin with the two headers, and only read", 
   expect(asked).toEqual([]);
 });
 
-test("a pass shows neither the file nor the reader, and no two are alike", async () => {
-  const a = await seal(), b = await seal({ now: NOW + 1 });
+test("a pass shows neither the file nor the reader, and any difference inside gives another nonce", async () => {
+  const a = await seal();
   for (const s of [a.pass, a.reader]) for (const part of s.split(".")) {
     const inside = atob(part.replace(/-/g, "+").replace(/_/g, "/"));
     expect(inside).not.toContain(FILE);
     expect(inside).not.toContain("ada");
   }
-  expect(a.pass.split(".")[0]).not.toBe(b.pass.split(".")[0]);
-  expect(a.reader).not.toBe(b.reader);
+  // Two contents under one nonce would give both away and let anyone forge a
+  // pass, so the nonce follows the whole content, also within a millisecond.
+  const all = [a, ...await Promise.all([{ now: NOW + 1 }, { userId: "zed" }, { type: "image/jpeg" }, { file: FILE.replace("0f", "1f") }].map((other) => seal(other)))];
+  expect(new Set(all.map((p) => p.pass.split(".")[0])).size).toBe(5);
+  expect(a).toEqual(await seal());
 });
