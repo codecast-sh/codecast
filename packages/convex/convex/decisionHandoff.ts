@@ -35,7 +35,8 @@ import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalati
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { userCanAccessRole } from "./lib/orgAccess";
-import { answerOwners, findDecision, mayHandOn, userMayRead } from "./lib/decisionAccess";
+import { answerOwners, canShip, findDecision, mayHandOn, userMayRead } from "./lib/decisionAccess";
+import { heldToAnswer } from "./lib/stackAuthority";
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { recordHandoffEntry } from "./decisionThread";
 import { approvalHandoffRefusal } from "./lib/changeApprovalRows";
@@ -108,14 +109,17 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   const { row, teamId } = open;
   // A trial's question may be given to a teammate (the team's decision inbox assigns it); it never climbs a role's line.
   if (row.trial && to.kind === "role") return { error: "A trial run's question stays with its trial" };
+  const by_holder = await mayHandOn(ctx, userId, row, teamId);
   if (row.holder?.kind === to.kind && row.holder.id === to.id && (to.kind === "role" || row.asked_user_ids?.length === 1)) {
-    return { error: "It is already theirs" };
+    // Theirs by a reader's pass alone, or a role's under nothing it can answer by: whoever has the card to give still
+    // makes it theirs to answer.
+    const gives = by_holder && (to.kind === "role" ? !(await heldToAnswer(ctx, row)) : canShip(row) && !answerOwners(row).some((id) => String(id) === to.id));
+    if (!gives) return { error: "It is already theirs" };
   }
   const approvalRefusal = approvalHandoffRefusal(row as any);
   if (approvalRefusal) return { error: approvalRefusal };
   const now = Date.now();
   const note = cleanNote(rawNote);
-  const by_holder = await mayHandOn(ctx, userId, row, teamId);
   const from = handoffFrom(row, by_holder);
   const passed_to = { ...to, by: userId, at: now, by_holder, ...(from ? { from } : {}), ...(note ? { note } : {}) };
   if (to.kind === "user") {
