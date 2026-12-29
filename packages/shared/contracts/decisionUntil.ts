@@ -27,7 +27,8 @@ export const UNTIL_THEN_MAX = 300;
 /** Why a time is unusable, or null. A time that has passed is refused, so a card never arrives already late. */
 export function invalidUntil(input: UntilInput | null | undefined, now: number): string | null {
   if (!input) return null;
-  if (!Number.isFinite(input.at)) return "the time to answer by is not a time";
+  // Past what a Date can hold a number is no time either, and would draw as "Invalid Date".
+  if (Number.isNaN(new Date(input.at).getTime())) return "the time to answer by is not a time";
   if (input.at <= now) return `the time to answer by (${new Date(input.at).toISOString()}) has already passed`;
   if ((input.then?.trim().length ?? 0) > UNTIL_THEN_MAX) return `what happens without an answer is one sentence, ${UNTIL_THEN_MAX} characters at most`;
   return null;
