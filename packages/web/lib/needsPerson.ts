@@ -85,7 +85,7 @@ export function continuable<S extends Parked>(all: S[], deviceOf: ReservationOf)
 /** The full context windows a /compact can reach now. It runs on the account the
  *  session's machine is on, so not while that one has to be left first. */
 export function compactable<S extends Parked>(full: S[], devices: readonly LaneDevice[], now: number): S[] {
-  const lanes = blockedLanes({ sessions: full, executorFor: laneExecutor(devices), pool: [], now });
+  const lanes = blockedLanes({ sessions: full, executorFor: laneExecutor(devices), loginMachineFor: loginMachine(devices, now), pool: [], now });
   const held = new Set(lanes.filter((lane) => lane.state === "switch" || lane.state === "wait").flatMap((lane) => lane.sessionIds));
   return full.filter((s) => !held.has(s._id));
 }

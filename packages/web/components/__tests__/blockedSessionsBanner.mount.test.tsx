@@ -173,6 +173,8 @@ test("a full context is compacted only where its machine's account can take the 
   const full = ["c1", "c2"].map((id) => parked(id, "Mac", { pending_api_error_kind: "context" }));
   const mac = machine("Mac", "spare");
   const buttons = (host: HTMLElement) => [...host.querySelectorAll("button")].map((b) => b.textContent);
+  const signedOut = { ...mac, fleet_store: undefined, launch_profile: undefined, active_email: undefined, profiles: [{ ...mac.profiles[1], login_expired_at: now - 1000 }] };
+  await withBanner([signedOut], full, (host) => { expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]); });
   await withBanner([mac], full, (host) => { expect(buttons(host)).toContain("Compact 2"); });
   await withBanner([{ ...mac, auto_switch_state: { exhausted_at: now - 1000 }, profiles: mac.profiles.map((p) => ({ ...p, usage: { ...p.usage, fetched_at: now - 60_000 } })) }], full, (host) => {
     expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]);
@@ -257,10 +259,11 @@ test("a session signed out on another Mac continues on an account that Mac holds
       expect(host.textContent).toContain("Sign in as me@example.com");
     });
   }
-  // A lane that can continue still leads a mixed banner, with no sign-in.
+  // Signed out of its only account, which has room: nothing to continue on, whatever stopped the sessions.
   await withBanner([{ ...laptop, active_email: "me@example.com", launch_profile: undefined, fleet_store: undefined, profiles: [dead] }], [parked("s1", "Laptop", { pending_api_error_kind: "auth" }), parked("s2", "Laptop", { pending_api_error_kind: "limit" })], (host) => {
-    expect(host.textContent).toContain("Continue 2");
-    expect(host.textContent).not.toContain("Sign in as");
+    expect(host.textContent).toContain("Sign in as me@example.com");
+    expect(host.textContent).toContain("Signed out");
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Continue"))).toBe(false);
   });
   // Its config still names another saved login, a spent one: the sign-in is for the one with room.
   const spentLogin = { ...dead, name: "x", email: "x@example.com", usage: spentCopy.usage };

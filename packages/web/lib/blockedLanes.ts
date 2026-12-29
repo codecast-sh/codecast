@@ -72,7 +72,8 @@ export type BlockedLane = {
    * continue: a continue can work on the account they run now.
    * switch: that account is spent or signed out, or they run on none, and
    *   another one here has room.
-   * wait: every account these machines can use is spent.
+   * wait: every account these machines can use is spent, or they are signed
+   *   out and `signIn` is what brings them back.
    * offline: no machine can act on them until their owner is back.
    */
   state: "continue" | "switch" | "wait" | "offline";
@@ -350,11 +351,16 @@ export function blockedLanes<S extends LaneSession>(input: {
     // once its login has expired. Nor does a signed-out machine whose own login
     // is spent: it needs a reset, or a sign-in to another.
     const loginsRefused = devices.length > 0 && devices.every((d) => refusedAccounts(d, now, modelsOn.get(d)).size > 0 || loginSpent(d, now, modelsOn.get(d)));
-    const mustMove = signedOut ? holdsUsable || loginsRefused : fleetRefused || (limitOnly && fleetSpent);
-    const state: BlockedLane["state"] =
-      devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
     // A Codex session runs on its ChatGPT login, which a Claude sign-in does not touch.
     const loginOf = (s: S) => (devices.some((d) => d.codex) ? undefined : input.loginMachineFor?.(s));
+    // Nothing runs on a dead login, so a machine a person can sign in on waits for that.
+    const signInFirst = signedOut && g.sessions.some((s) => {
+      const on = loginOf(s)?.device;
+      return devices.some((d) => d.device_id === on?.device_id && !!loginToRevive(d, now, modelsOn.get(d)));
+    });
+    const mustMove = signedOut ? holdsUsable || loginsRefused || signInFirst : fleetRefused || (limitOnly && fleetSpent);
+    const state: BlockedLane["state"] =
+      devices.length === 0 ? "offline" : !mustMove ? "continue" : accounts.length > 0 ? "switch" : "wait";
     const stoppedOnLogin = g.sessions.filter((s) => s.pending_api_error_kind === "auth");
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const signInHelps = (d: LaneDevice) =>

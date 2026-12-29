@@ -143,7 +143,7 @@ function WaitLane({ lane, now, recoveryDevice }: { lane: BlockedLane; now: numbe
   const resumesIn = lane.resumesAt ? formatCountdown(lane.resumesAt - now) : null;
   // The one account they can run is the spent one; the login they run now may only be signed out.
   const only = lane.heldAccounts[0] ?? (lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : undefined);
-  const spent = lane.heldAccounts.length > 1 ? `All ${lane.heldAccounts.length} accounts used up` : `${only ? short(only) : "Its account"} used up`;
+  const spent = lane.signIn && lane.heldAccounts.length === 0 ? "Signed out" : lane.heldAccounts.length > 1 ? `All ${lane.heldAccounts.length} accounts used up` : `${only ? short(only) : "Its account"} used up`;
   const accounts = [...lane.fleetEmails, ...lane.unavailable.map(([e, why]) => `${e} (${why})`)].join(", ");
   return (
     <>
