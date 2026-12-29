@@ -1165,6 +1165,8 @@ export const syncGithubOrg = action({
   args: {
     requesting_user_id: v.id("users"),
     org_name: v.string(),
+    /** The team the caller was looking at. A tab opened before it was sent names none. */
+    team_id: v.optional(v.id("teams")),
   },
   handler: async (ctx, args): Promise<{
     invited: Array<{ github_username: string }>;
@@ -1177,14 +1179,15 @@ export const syncGithubOrg = action({
     if (!requestingUser || requestingUser._id !== args.requesting_user_id) {
       throw new Error("Not authenticated");
     }
-    if (!requestingUser.team_id) {
+    const teamId = args.team_id ?? requestingUser.team_id;
+    if (!teamId) {
       throw new Error("You must be part of a team to sync");
     }
     // Authorize against the ACTUAL team membership, not the denormalized
     // users.role (which reflects whichever team was last activated and drifts).
     const isAdmin = await ctx.runQuery(internal.teams.isTeamAdminInternal, {
       user_id: requestingUser._id,
-      team_id: requestingUser.team_id,
+      team_id: teamId,
     });
     if (!isAdmin) {
       throw new Error("Only admins can sync GitHub organizations");
@@ -1223,7 +1226,7 @@ export const syncGithubOrg = action({
         const outcome: { invited: Array<{ github_username: string }>; skipped: OrgSyncSkip[] } = await ctx.runMutation(
           internal.teams.inviteGithubOrgMembers,
           {
-            team_id: requestingUser.team_id,
+            team_id: teamId,
             inviter_id: requestingUser._id,
             members: pageRows.slice(i, i + ORG_INVITES_PER_RUN).map((m: any) => ({ github_id: String(m.id), github_username: String(m.login) })),
           },

@@ -43,6 +43,7 @@ import { WorkingDaysPicker } from "../../../components/settings/WorkingDaysPicke
 import { TeamWorkspaceAgent } from "../../../components/settings/TeamWorkspaceAgent";
 import { SwitchReview } from "../../../components/consequential/ConsequentialSwitch";
 import { deleteTeamLedger, destroyTeamLedger, regulatedTeam } from "../../../components/consequential/deletionLedgers";
+import { orgInviteLedger } from "../../../components/consequential/orgInviteLedger";
 import { teamDeleteFallback } from "../../../lib/teamDeleteFallback";
 import { clearSettingsAnchor, peekSettingsAnchor } from "../../../lib/settingsSections";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
@@ -102,6 +103,7 @@ export default function TeamPage() {
   const [roleChangeInProgress, setRoleChangeInProgress] = useState<Id<"users"> | null>(null);
   const [githubOrgName, setGithubOrgName] = useState("");
   const [isSyncingGithub, setIsSyncingGithub] = useState(false);
+  const [reviewingOrgInvite, setReviewingOrgInvite] = useState(false);
   const [syncResult, setSyncResult] = useState<{ invited: any[]; skipped: Array<{ github_username: string; reason: string }>; total: number } | null>(null);
 
   // The dialog belongs to one team. If the active team changes underneath it
@@ -110,6 +112,7 @@ export default function TeamPage() {
   const dialogTeamId = team?._id;
   useWatchEffect(() => {
     setDeleteOpen(false);
+    setReviewingOrgInvite(false);
   }, [dialogTeamId]);
   useWatchEffect(() => {
     if (!deleteAnchor || !dialogTeamId) return;
@@ -207,13 +210,15 @@ export default function TeamPage() {
   };
 
   const handleSyncGithubOrg = async () => {
-    if (!user._id || !githubOrgName.trim()) return;
+    setReviewingOrgInvite(false);
+    if (!user._id || !effectiveTeamId || !githubOrgName.trim()) return;
     setIsSyncingGithub(true);
     setSyncResult(null);
     try {
       const result = await syncGithubOrg({
         requesting_user_id: user._id,
         org_name: githubOrgName.trim(),
+        team_id: effectiveTeamId,
       });
       setSyncResult(result);
       setGithubOrgName("");
@@ -441,7 +446,7 @@ export default function TeamPage() {
                 disabled={isSyncingGithub}
               />
               <Button
-                onClick={handleSyncGithubOrg}
+                onClick={() => setReviewingOrgInvite(true)}
                 disabled={!githubOrgName.trim() || isSyncingGithub || githubConnectOffer(user, "read:org") !== null}
                 size="sm"
                 variant="cyan"
@@ -449,6 +454,13 @@ export default function TeamPage() {
                 {isSyncingGithub ? "Inviting..." : "Invite members"}
               </Button>
             </div>
+            {reviewingOrgInvite && (
+              <SwitchReview
+                ledger={orgInviteLedger({ org: githubOrgName.trim(), team: team.name })}
+                onClose={() => setReviewingOrgInvite(false)}
+                onConfirm={handleSyncGithubOrg}
+              />
+            )}
           </SettingsField>
         </SettingsSection>
       )}

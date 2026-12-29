@@ -55,6 +55,22 @@ async function world(limits: { documentsRead: number } | false = false) {
 }
 
 describe("GitHub org sync", () => {
+  test("invites into the team the caller named, not the one their account points at", async () => {
+    const w = await world();
+    await w.as(w.ids.ada).mutation(api.teams.createTeam, { name: "Rockets" } as any);
+    const teams = await w.t.run((ctx) => ctx.db.query("teams").collect());
+    const pointer = (await w.snapshot()).users.find((u) => u.id === w.ids.ada)!.team_id;
+    const named = teams.find((team) => team._id !== pointer)!._id;
+    stubGitHub({ state: "active", role: "admin" });
+    await w.as(w.ids.ada).action(api.teams.syncGithubOrg, { requesting_user_id: w.ids.ada, org_name: "acme", team_id: named });
+    const invites = await w.invites();
+    expect(invites.length).toBeGreaterThan(0);
+    expect(invites.every((i) => i.team_id === named)).toBe(true);
+    // Naming a team is no way into one: the caller must administer it.
+    const other = await w.t.run((ctx) => ctx.db.insert("teams", { name: "Theirs", invite_code: "theirs1", created_at: 1 } as any));
+    await expect(w.as(w.ids.ada).action(api.teams.syncGithubOrg, { requesting_user_id: w.ids.ada, org_name: "acme", team_id: other })).rejects.toThrow("Only admins");
+  });
+
   test("writes no account, membership, role or team pointer, and leaves one invite", async () => {
     const w = await world();
     stubGitHub({ state: "active", role: "admin" });
