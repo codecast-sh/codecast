@@ -132,9 +132,14 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
   if (!line || normalizeHandle(e.lineHandle) !== line.phone_number) return "not_our_line";
   const handle = normalizeHandle(e.handle);
 
-  // Redact credentials even in ignored groups and opted-out chats.
+  const links: any[] = handle ? await ctx.db.query("phone_links").withIndex("by_handle", (q: any) => q.eq("handle", handle)).collect() : [];
+  const verified = links.find((l) => l.verified_at) ?? null;
+
+  // Redact credentials even in ignored groups and opted-out chats. Six digits
+  // from a paired phone are a reply, unless a code for that number is waiting.
   const token = pairTokenIn(e.text);
-  const code = pairCodeIn(e.text);
+  const awaitsCode = !verified || links.some((l) => l.pair_code_hash && l.pair_code_expires_at > now);
+  const code = awaitsCode ? pairCodeIn(e.text) : null;
   const inbound = await ctx.db.insert("channel_messages", {
     direction: "inbound",
     kind: "text",
@@ -155,8 +160,6 @@ async function handleInbound(ctx: any, e: LinqInbound, now: number): Promise<str
   }
   const reply = (fields: { kind: any; body: string; user_id?: Id<"users">; phone_link_id?: Id<"phone_links">; decision_id?: Id<"session_decisions"> }) =>
     sendTextNow(ctx, { handle, linq_chat_id: e.chatId, reply_to: e.id, ...fields });
-  const links: any[] = await ctx.db.query("phone_links").withIndex("by_handle", (q: any) => q.eq("handle", handle)).collect();
-  const verified = links.find((l) => l.verified_at) ?? null;
 
   // 1. Compliance, before anything else sees the text.
   const word = complianceWord(e.text);
