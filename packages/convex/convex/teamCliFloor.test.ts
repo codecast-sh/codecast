@@ -299,6 +299,45 @@ describe("telling other teams' admins about a daemon change", () => {
     expect(await t.mutation(api.teamCliFloor.tellOtherTeams, { api_token: tokens.bo, deploy: dp, version: "1.1.306" })).toEqual({ asked: 0 });
   });
 
+  test("a call queued before admins were told names its team by role, retired since: that team's admins are told, the role is not", async () => {
+    const { t } = await setup();
+    const u = await union(t);
+    const bo = await t.run(async (ctx: any) => {
+      const bo = await ctx.db.insert("users", { name: "Una" });
+      await ctx.db.insert("team_memberships", { user_id: bo, team_id: u.team, role: "member", joined_at: 1 });
+      return bo;
+    });
+    await roleSession(t, bo, u.team);
+    const role_id = await t.run(async (ctx: any) => {
+      const role = await ctx.db.query("org_roles").first();
+      await ctx.db.patch(role._id, { status: "retired" });
+      return role._id;
+    });
+    await device(t, u.uma, "uma-mac", "1.1.301");
+    await t.mutation(internal.teamCliFloor.tellOtherTeam, { role_id, deploy: "dp-9", version: "1.1.306" });
+    expect((await notices(t)).map((n: any) => n[0])).toEqual([u.uma]);
+    // The same tell by team is the same notice, not a second one.
+    await t.mutation(internal.teamCliFloor.tellOtherTeam, { team_id: u.team, deploy: "dp-9", version: "1.1.306" });
+    expect((await notices(t)).map((n: any) => n[0])).toEqual([u.uma]);
+    expect(await messages(t)).toBe(0);
+  });
+
+  test("a call naming a team and another team's role tells neither", async () => {
+    const { t, ana, bo, team } = await setup();
+    const u = await union(t);
+    await roleSession(t, u.uma, u.team);
+    await t.run(async (ctx: any) => ctx.db.patch(team, { min_cli_version: "1.1.300" }));
+    await device(t, u.uma, "uma-mac", "1.1.301");
+    await device(t, bo, "bo-mac", "1.1.301");
+    const role_id = await t.run(async (ctx: any) => (await ctx.db.query("org_roles").first())._id);
+    await t.mutation(internal.teamCliFloor.tellOtherTeam, { team_id: team, role_id, deploy: "dp-9", version: "1.1.306" });
+    expect(await notices(t)).toEqual([]);
+    // Each alone does tell its team, so the refusal is the mismatch's.
+    await t.mutation(internal.teamCliFloor.tellOtherTeam, { team_id: team, deploy: "dp-9", version: "1.1.306" });
+    await t.mutation(internal.teamCliFloor.tellOtherTeam, { role_id, deploy: "dp-9", version: "1.1.306" });
+    expect((await notices(t)).map((n: any) => n[0])).toEqual([ana, u.uma]);
+  });
+
   test("what the other team's members' machines and accounts wrote never reaches its admins", async () => {
     const { t, team, tokens } = await setup();
     const u = await union(t);
