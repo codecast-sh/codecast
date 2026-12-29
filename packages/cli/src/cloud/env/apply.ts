@@ -471,6 +471,7 @@ export function settleHome(ledger: ParityLedger, plan: EnvPlan, home: ReadyHostH
     for (const [remotePath, id] of Object.entries(plan.loginPaths)) {
       const key = parityKey("login", id);
       if (!logins.pushed) ledger.settle(key, "failed", { reason: logins.reason ?? "the login bundle was not sent" });
+      else if (logins.kept.includes(`${remotePath} other-mac`)) ledger.settle(key, "present", { detail: "put there by another Mac of yours, and kept" });
       else if (logins.kept.some((k) => k.includes(id))) ledger.settle(key, "present", { detail: "the host's copy is newer and was kept" });
       else if (logins.kept.includes(`${remotePath} host-owned`)) ledger.settle(key, "present", { detail: "the host's own copy, never pushed from this laptop, was kept" });
       else if (logins.kept.includes(`${remotePath} host-profile`)) ledger.settle(key, "present", { detail: "the host has its own AWS profiles, set on another machine, and kept them" });

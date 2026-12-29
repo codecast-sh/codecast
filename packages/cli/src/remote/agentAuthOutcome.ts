@@ -16,6 +16,8 @@ export interface AgentAuthPushOutcome {
   /** Per-file errors the receiver reported (`<path>:<why>`). */
   errors?: string[];
   unparseableSettings?: boolean;
+  /** Path → the device id of the user's other laptop on record for it, for each file `kept` as `other-mac`. Shown by its name only. */
+  onRecord?: Record<string, string>;
   /** What happened there, when the machine only gets renewals (recordsHost.ts). */
   said?: string;
 }
@@ -36,6 +38,7 @@ export function parseAgentAuthReceiverOutput(stdout: string, status: number | nu
   const field = (name: string) => new RegExp(`\\b${name}=(\\S*)`).exec(applied)?.[1] ?? "";
   const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
   const errors = lines.filter((l) => l.startsWith("error:")).map((l) => l.slice("error:".length));
+  const onRecord = Object.fromEntries(lines.flatMap((l) => { const m = /^on-record:([^:]+):(.+)$/.exec(l); return m ? [[m[1]!, m[2]!]] : []; }));
   return {
     pushed: true,
     kept: list(field("kept")).map((k) => k.replace(/:/g, " ")),
@@ -44,6 +47,34 @@ export function parseAgentAuthReceiverOutput(stdout: string, status: number | nu
     env: list(field("env")),
     trust: Number(field("trust")) || 0,
     ...(errors.length ? { errors } : {}),
+    ...(Object.keys(onRecord).length ? { onRecord } : {}),
     ...(lines.includes("settings:unparseable") ? { unparseableSettings: true } : {}),
   };
+}
+
+/** What to do about a login its gate refused, or null. An expired Codex access token is routine, and a new Codex sign-in ends the login on every machine that has it. */
+export function skippedLoginAdvice(s: { id: string; reason: string }): string | null {
+  if (s.id === "codex" && s.reason === "access token expired") return "Codex renews it the next time it runs on this machine; a new sign-in would end it on every machine that has it, so ask whoever looks after them first";
+  return s.reason === "access token expired" || s.reason === "logged-out stub" ? `run ${s.id} login on this machine` : null;
+}
+
+/** One kept file from the receiver (session-move parseAgentAuthReceiverOutput's `kept`), as the line that says why and what to do. `macs`: path → the name of the laptop on record. */
+export function keptLoginNote(kept: string, macs: Record<string, string> = {}): string {
+  const other = /^(.*) other-mac$/.exec(kept)?.[1];
+  if (other) return `${other} kept: ${macs[other] ?? "another Mac of yours"} put it there${other === "~/.codex/auth.json" ? ". This machine's login takes its place once it is the newer one of the same account" : ", and only that one renews it"}`;
+  const owned = /^(.*) host-owned$/.exec(kept);
+  if (owned) return `${owned[1]} kept: the host's own file, never pushed from this laptop (remove it there to let this laptop's login replace it)`;
+  const pair = /^(.*) pair-kept$/.exec(kept);
+  if (pair) return `${pair[1]} not sent: the host's other ~/.aws file is its own, and the two only change together`;
+  const alone = /^(.*) pair-incomplete$/.exec(kept);
+  if (alone) return `${alone[1]} is not on the host, so its other ~/.aws file stays as it is: the two only change together, and nothing is added there`;
+  if (kept === "~/.aws other-profiles") return "~/.aws kept: the host holds another set of AWS profiles than this machine's setting for it, and its files and its setting stay as they are (cast hosts logins <host> shows both)";
+  if (kept.endsWith(" not-there")) return `${kept.slice(0, -" not-there".length)} login not there, so not added`;
+  const held = /^(.*) held$/.exec(kept);
+  if (held) return `${held[1]} kept: the host keeps its records (its never-touch list, cast ws hold), so a push deletes nothing there`;
+  const env = /^(.*) env-held$/.exec(kept);
+  if (env) return `${env[1]} in the host's ~/.claude/settings.json kept as it is: the host keeps its records (its never-touch list, cast ws hold), so a push removes no key there and overwrites none that no laptop is known to have put there`;
+  const pinned = /^(.*) host-profile$/.exec(kept);
+  if (pinned) return `${pinned[1]} kept: the host was given its own AWS profiles by a newer change on another machine (cast hosts logins <host> shows and changes this machine's setting)`;
+  return `${kept} — the host's copy is newer, so it stays`;
 }

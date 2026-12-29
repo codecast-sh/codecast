@@ -28,6 +28,7 @@ import { formatAgeShort } from "../publishCommand.js";
 import {
   connectedRemoteHost, dialRemoteHost, ensureUp, inspectHost, isEc2Host, patchHost, probedRemoteHost, readHosts, stopHost, toRemoteHost, upsertHost,
   type CloudHost, type HostState,
+  deviceNames,
 } from "../browser/cloudHost.js";
 import { AGENT_BRIDGE_MIN_WATCHDOG } from "../cloud/agentBridge.js";
 import { registerHostRmCommand } from "./rmCommand.js";
@@ -39,7 +40,8 @@ import { hostToolsDetailLines, parseHostToolsStamp, summarizeHostTools, type Hos
 import { parseHostMcpOverrides } from "../cloud/hostMcpOverrides.js";
 import { deviceId } from "../remote/device.js";
 import { ssh, sshDestination, sshIdentity, sshShell, type RemoteHost } from "../remote/session-move.js";
-import { describeHostLogins, keptLoginNote } from "../remote/agentAuth.js";
+import { describeHostLogins } from "../remote/agentAuth.js";
+import { keptLoginNote } from "../remote/agentAuthOutcome.js";
 import { withReservation } from "../remote/recordsHost.js";
 import { syncChoice } from "./syncChoice.js";
 import { ROOT_WORKSPACE_NAME, type AgentLoginsReport } from "../cloud/prepare.js";
@@ -832,7 +834,7 @@ export function loginsReportLines(r: AgentLoginsReport | undefined): string[] {
   const lines: string[] = [];
   lines.push(r.receiver?.said ? `agent logins: ${r.receiver.said}` : r.pushed ? `agent logins: pushed ${r.shipped || "nothing"}` : `agent logins: not pushed${r.reason ? ` (${r.reason})` : ""}`);
   lines.push(`claude credential: ${r.claude.pushed ? r.claude.said ?? "pushed" : `not pushed (${r.claude.reason ?? "unknown"})`}`);
-  for (const k of r.kept) lines.push(keptLoginNote(k));
+  for (const k of r.kept) lines.push(keptLoginNote(k, r.macs));
   for (const sk of r.skipped) lines.push(`skipped ${sk.id}: ${sk.reason}`);
   return lines;
 }
@@ -1270,7 +1272,7 @@ export function buildHostsCommand(parent: Command): Command {
         const up = await ensureUp(h, say);
         const remote = await withReservation(dialRemoteHost(up));
         await learnHostDeviceId(up, remote);
-        const r = pushAgentLoginsNow(remote, { localGitRoot: cwdGitRoot(), onProgress: say });
+        const r = pushAgentLoginsNow(remote, { localGitRoot: cwdGitRoot(), onProgress: say, deviceNames: await deviceNames() });
         if (o.json) { console.log(JSON.stringify({ host: up.id, ...r }, null, 2)); return; }
         for (const l of loginsReportLines(r)) console.log(`${l.startsWith("agent logins: not") ? fmt.warning(icons.cross) : l.startsWith("agent logins:") ? OK : l.startsWith("agent logins") ? fmt.warning(icons.cross) : " "} ${l}`);
       } catch (err) {

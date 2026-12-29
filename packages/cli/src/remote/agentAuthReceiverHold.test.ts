@@ -12,7 +12,8 @@ import { heldReason, treePolicyFile } from "../workspace/treePolicy.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { RENEW_RECEIVER } from "./renewOnly.py";
 import { parseAgentAuthReceiverOutput } from "./session-move";
-import { keptLoginNote, type AgentAuthBundle } from "./agentAuth";
+import { type AgentAuthBundle } from "./agentAuth";
+import { keptLoginNote } from "./agentAuthOutcome";
 
 const python3 = spawnSync("python3", ["--version"], { encoding: "utf-8" }).status === 0;
 const d = python3 ? describe : describe.skip;
@@ -162,7 +163,7 @@ d("a push to a held machine without a records label renews its own and adds, and
       machine();
       setList(list);
       const r = run({ files: [codexFile("2026-12-20T00:00:00Z"), file("~/.gemini/oauth_creds.json", "gemini-new"), file("~/.grok/auth.json", "laptop's"), file("~/.kube/config", "laptop's"), file("~/.config/gh/hosts.yml", "added")] });
-      expect(r).toMatchObject({ pushed: true, files: 3, deleted: 0, kept: ["~/.grok/auth.json host-owned", "~/.kube/config host-owned"] });
+      expect(r).toMatchObject({ pushed: true, files: 3, deleted: 0, kept: ["~/.grok/auth.json host-owned", "~/.kube/config other-mac"] });
       expect(read(".codex/auth.json")).toBe(codex("2026-12-20T00:00:00Z"));
       expect(read(".gemini/oauth_creds.json")).toBe("gemini-new");
       expect(read(".config/gh/hosts.yml")).toBe("added");
@@ -251,7 +252,7 @@ d("a push to a held machine without a records label renews its own and adds, and
       expect(run({ files: pair("new"), ...pin(["work"], 9) })).toMatchObject({ files: 2, kept: [] });
       expect(both()).toEqual(["c new", "f new"]);
       start("E");
-      expect(run({ files: pair("new"), ...pin(["work"], 9) }).kept.sort()).toEqual(["~/.aws/config host-owned", "~/.aws/credentials host-owned"]);
+      expect(run({ files: pair("new"), ...pin(["work"], 9) }).kept.sort()).toEqual(["~/.aws/config other-mac", "~/.aws/credentials other-mac"]);
       expect(both()).toEqual(["c old", "f old"]);
       start("D");
       expect(run({ files: pair("narrow"), ...pin(["other"], 9) })).toMatchObject({ files: 0, kept: ["~/.aws other-profiles"] });

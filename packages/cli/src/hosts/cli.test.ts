@@ -528,6 +528,9 @@ describe("tools line and logins lines (`cast hosts ls` / `wake` / `sync-auth`)",
     expect(loginsReportLines(undefined)).toEqual(["agent logins: not pushed"]);
     expect(loginsReportLines({ pushed: true, shipped: "codex, grok, 1 env key, trust 1", skipped: [{ id: "gemini", reason: "no refresh token" }], envSkipped: [], kept: ["codex host-fresher"], claude: { pushed: true } }))
       .toEqual(["agent logins: pushed codex, grok, 1 env key, trust 1", "claude credential: pushed", "codex host-fresher — the host's copy is newer, so it stays", "skipped gemini: no refresh token"]);
+    const kept = { pushed: true, shipped: "codex", skipped: [], envSkipped: [], kept: ["~/.codex/auth.json other-mac"], claude: { pushed: true } };
+    expect(loginsReportLines({ ...kept, macs: { "~/.codex/auth.json": "Studio" } })[2]).toStartWith("~/.codex/auth.json kept: Studio put it there");
+    expect(loginsReportLines(kept)[2]).toStartWith("~/.codex/auth.json kept: another Mac of yours put it there");
     expect(loginsReportLines({ pushed: false, reason: "host holds another user's logins", shipped: "", skipped: [], envSkipped: [], kept: [], claude: { pushed: false, reason: "no credential" } }))
       .toEqual(["agent logins: not pushed (host holds another user's logins)", "claude credential: not pushed (no credential)"]);
   });

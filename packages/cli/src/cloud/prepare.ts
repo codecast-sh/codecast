@@ -46,10 +46,10 @@ import {
   assertNoLaptopPaths,
   collectAgentAuthBundle,
   describeBundle,
-  keptLoginNote, skippedLoginAdvice,
   laptopHome,
   type AgentAuthBundle,
 } from "../remote/agentAuth.js";
+import { keptLoginNote, skippedLoginAdvice } from "../remote/agentAuthOutcome.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { deviceId as localDeviceId } from "../remote/device.js";
 import {
@@ -319,6 +319,8 @@ export interface AgentLoginsReport {
   kept: string[];
   /** The Claude credential push that runs first. */
   claude: CredentialPushOutcome;
+  /** Path → the name of the user's other laptop on record for a file the host kept, where it is known. */
+  macs?: Record<string, string>;
   /** The receiver's outcome, when the bundle was sent. */
   receiver?: AgentAuthPushOutcome;
   /** Which harnesses shipped, for a log line. */
@@ -329,6 +331,8 @@ export interface PushAgentLoginsOptions {
   localGitRoot?: string;
   onProgress?: Progress;
   config?: Config | null;
+  /** Device id → its shown name, to name the laptop a refused login belongs to. */
+  deviceNames?: ReadonlyMap<string, string>;
   /** Injection for tests. */
   deps?: Partial<{
     pushClaude: (host: RemoteHost) => CredentialPushOutcome;
@@ -382,12 +386,15 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
     log(`agent logins not pushed: ${receiver.reason}`);
     return { ...base, skipped, envSkipped, pushed: false, reason: receiver.reason, receiver, shipped };
   }
-  for (const k of receiver.kept) log(keptLoginNote(k));
+  const { onRecord = {}, ...outcome } = receiver;
+  receiver = outcome;
+  const macs = Object.fromEntries(Object.entries(onRecord).flatMap(([p, id]) => { const name = opts.deviceNames?.get(id); return name ? [[p, name]] : []; }));
+  for (const k of receiver.kept) log(keptLoginNote(k, macs));
   for (const e of receiver.errors ?? []) log(`agent login not written on the host: ${e}`);
   if (receiver.unparseableSettings) log("the host's ~/.claude/settings.json is not valid JSON — provider keys not merged");
   if (receiver.said) log(receiver.said);
   else log(`agent logins pushed: ${shipped}${receiver.env?.length ? ` (env: ${receiver.env.join(", ")})` : ""}`);
-  return { ...base, skipped, envSkipped, kept: receiver.kept, pushed: true, receiver, shipped };
+  return { ...base, skipped, envSkipped, kept: receiver.kept, ...(Object.keys(macs).length ? { macs } : {}), pushed: true, receiver, shipped };
 }
 
 export interface ToolsForPrepareOptions {

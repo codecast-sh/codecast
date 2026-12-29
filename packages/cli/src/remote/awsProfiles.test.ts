@@ -7,7 +7,8 @@ import { settleHome } from "../cloud/env/apply";
 import type { EnvPlan } from "../cloud/env/inventory";
 import { ParityLedger, parityKey } from "../cloud/env/parity";
 import type { ReadyHostHomeReport } from "../cloud/prepare";
-import { bundleHash, collectAgentAuthBundle, describeHostLogins, hostLoginSetting, keptLoginNote, type HostLogins } from "./agentAuth";
+import { bundleHash, collectAgentAuthBundle, describeHostLogins, hostLoginSetting, type HostLogins } from "./agentAuth";
+import { keptLoginNote } from "./agentAuthOutcome";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { awsProfileChange, awsProfileFiles, awsProfileNames, codecastServerTime, parseAwsSections } from "./awsProfiles";
 import { parseAgentAuthReceiverOutput } from "./session-move";
@@ -199,7 +200,8 @@ const python3 = spawnSync("python3", ["--version"]).status === 0;
     expect(whole()).toBe(true);
     expect(fs.existsSync(path.join(host, ".codecast", "aws-profiles.json"))).toBe(false);
     // The other laptop's push is refused by ownership, as before.
-    expect(push("B").kept.sort()).toEqual(["~/.aws/config host-owned", "~/.aws/credentials host-owned"]);
+    expect(push("B").kept.sort()).toEqual(["~/.aws/config other-mac", "~/.aws/credentials other-mac"]);
+    expect(whole()).toBe(true);
   });
 
   test("a setting: only those profiles arrive, over a copy the other laptop pushed, which cannot put it back", () => {

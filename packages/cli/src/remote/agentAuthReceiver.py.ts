@@ -19,7 +19,12 @@
  *      have rotated the grant, and overwriting it would kill both copies.
  *      A file that exists and that the stamp (step 6) does not record THIS
  *      device as having pushed is the host's own and is KEPT too
- *      (`kept:<path>:host-owned`), the rule step 3 applies to deletes.
+ *      (`kept:<path>:host-owned`), the rule step 3 applies to deletes. When
+ *      another of the user's laptops pushed it, it says so (`kept:<path>:
+ *      other-mac` and a line `on-record:<path>:<device>`), and Codex's login is
+ *      then replaced after all when it is a newer one of the same account and
+ *      person (newer_login): two laptops of one user would otherwise block
+ *      each other for good. This device is on record for it from then on.
  *      The two ~/.aws files go by the host's AWS profile setting when it has
  *      one: `awsPin` in the bundle ({ profiles, set_at }, set_at in server
  *      time) against ~/.codecast/aws-profiles.json, the newest change this
@@ -367,6 +372,29 @@ def write_aws(todo, mine):
             except OSError:
                 pass
 
+def codex_person(login):
+    # Whose login it is: the account AND the person, since a team's members share the account id. Compared here, never said.
+    tokens = login.get("tokens")
+    account = tokens.get("account_id")
+    payload = tokens.get("id_token").split(".")[1]
+    person = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("sub")
+    if not all(isinstance(v, str) and v for v in (account, person)):
+        raise ValueError("no account")
+    return account, person
+
+CLOCK_SLACK_MS = 60 * 60 * 1000
+
+def newer_login(dest, content):
+    # Everything is read from the two logins themselves. A date well ahead of this machine's clock wins nothing: it would never be beaten.
+    try:
+        here, new = read_json(dest), json.loads(content)
+        if codex_person(here) != codex_person(new):
+            return False
+        at_here, at_new = iso_ms(here.get("last_refresh")), iso_ms(new.get("last_refresh"))
+        return at_here is not None and at_new is not None and at_here < at_new <= time.time() * 1000 + CLOCK_SLACK_MS
+    except Exception:
+        return False
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -414,6 +442,9 @@ def main():
             owners = {k: v for k, v in pf.items() if isinstance(k, str) and isinstance(v, str)}
         elif isinstance(pf, list) and isinstance(prior_stamp.get("device_id"), str):
             owners = {k: prior_stamp["device_id"] for k in pf if isinstance(k, str)}
+        # Another user's record, or one that names none, says nothing about this user's other laptops.
+        if prior_stamp.get("user_id") != user_id:
+            owners = {k: v for k, v in owners.items() if v == device_id}
 
     try:
         token = acquire_lock()
@@ -422,6 +453,13 @@ def main():
         return 1
     written = 0
     kept = []
+    on_record = []
+    def not_mine(rel):
+        other = owners.get(rel)
+        if not other or not device_id or other == device_id:
+            return "%s:host-owned" % rel
+        on_record.append("on-record:%s:%s" % (rel, other.replace("\\n", " ")))
+        return "%s:other-mac" % rel
     deleted = 0
     env_keys = []
     trust_added = 0
@@ -447,7 +485,7 @@ def main():
                         kept.append("~/.aws:other-profiles")
                     elif own:
                         # The two only change together, so the other one stays as well, and says so.
-                        kept.extend("%s:%s" % (f["path"], "host-owned" if f["path"] in own else "pair-kept") for f in aws)
+                        kept.extend(not_mine(f["path"]) if f["path"] in own else "%s:pair-kept" % f["path"] for f in aws)
                     elif aws or mine["profiles"] is None:
                         if not all(isinstance(f.get("content"), str) for f in aws):
                             raise ValueError("content is not a string")
@@ -472,9 +510,10 @@ def main():
                 # there, or credentials something else put there): kept, the
                 # same rule step 3 applies to deletes.
                 if os.path.isfile(dest) and not os.path.islink(dest) and (not device_id or owners.get(rel) != device_id):
-                    kept.append("%s:host-owned" % rel)
-                    continue
-                if rel == "~/.codex/auth.json":
+                    if not (rel == "~/.codex/auth.json" and device_id and owners.get(rel) and newer_login(dest, content)):
+                        kept.append(not_mine(rel))
+                        continue
+                elif rel == "~/.codex/auth.json":
                     cur = read_json(dest) if os.path.isfile(dest) and not os.path.islink(dest) else None
                     host_ms = iso_ms(cur.get("last_refresh")) if isinstance(cur, dict) else None
                     mine = f.get("last_refresh")
@@ -654,6 +693,8 @@ def main():
         release_lock(token)
     for e in errors:
         out("error:" + str(e).replace("\\n", " "))
+    for line in on_record:
+        out(line)
     out("applied files=%d kept=%s deleted=%d env=%s trust=%d" % (written, ",".join(kept), deleted, ",".join(env_keys), trust_added))
     return 0
 
