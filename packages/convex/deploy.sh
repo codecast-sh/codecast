@@ -18,8 +18,15 @@ ROOT="$(git rev-parse --show-toplevel)"
 # backend this script deploys, so while that backend answers nothing,
 # DEPLOY_NO_LEASE=1 lets its repair out.
 DRY_RUN=""
-# Argument by argument: a build command given with --cmd may hold the words --dry-run itself.
-for arg in "$@"; do [ "$arg" = "--dry-run" ] && DRY_RUN="--dry-run"; done
+# Only as the first argument is it surely a dry run: after another option it can be that option's value (Convex reads
+# `--message --dry-run` as a real deploy with a message), so there it is refused, never guessed at.
+[ "${1:-}" = "--dry-run" ] && DRY_RUN="--dry-run"
+for arg in "${@:2}"; do
+    if [ "$arg" = "--dry-run" ]; then
+        echo "REFUSING to deploy: put --dry-run first (deploy.sh --dry-run ...); after another option it may be read as that option's value. Nothing was pushed." >&2
+        exit 1
+    fi
+done
 [ -n "${CAST_SHIP_TIP:-}" ] && CAST_DEPLOY_LEASED=1
 [ -n "$DRY_RUN" ] && CAST_DEPLOY_LEASED=1
 if [ "${DEPLOY_NO_LEASE:-}" = "1" ]; then
