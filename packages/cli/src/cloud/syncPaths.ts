@@ -16,6 +16,15 @@ export const SYNC_IGNORED_RE = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/
 
 export const unsafeSyncPath = (rel: string): boolean => SYNC_UNSAFE_RE.test(rel.replace(SYNC_IGNORED_RE, ""));
 
+/** `rel` under `dir` is a link, or is reached through one. */
+export function throughLink(dir: string, rel: string): boolean {
+  let at = dir;
+  return rel.split("/").some((part) => {
+    at = path.join(at, part);
+    return !!fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink();
+  });
+}
+
 /**
  * Move everything unpacked at `from` into `to`, over what is there. A `.git`
  * at any depth is left out, as it is from every other sync; a folder of `to`
