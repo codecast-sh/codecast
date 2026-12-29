@@ -245,6 +245,10 @@ const impl: SurfaceImpl = {
 
   describe: (snap: GuidanceSnap): ConvoMessage[] => describeTurn(promptOf(snap), snap.captured_at, 'request'),
 
+  // An orchestrator's first message carries the brief under test: the judge reads what the owner wrote and the record the run could read, never the brief.
+  judgeMoment: (snap: GuidanceSnap): ConvoMessage[] =>
+    describeTurn(snap.orchestrator ? [snap.request, `The priority: ${JSON.stringify(snap.orchestrator)}`, ...Object.entries(snap.serve ?? {}).map(([command, out]) => `What \`cast ${command}\` answers:\n${out}`)].join('\n\n') : snap.request + REHEARSAL, snap.captured_at, 'request'),
+
   productionReply: () => null,
 };
 

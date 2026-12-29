@@ -436,33 +436,42 @@ async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string,
   return out;
 }
 
+/** A team's newest calls started by `until`, newest first: the ones a pass looks through (callsRead). */
+export const teamCalls = (ctx: { db: any }, teamId: Id<"teams">, until: number): Promise<Doc<"transcripts">[]> =>
+  ctx.db.query("transcripts").withIndex("by_team_started", (q: any) => q.eq("team_id", teamId).lte("started_at", until)).order("desc").take(CALLS_READ);
+
 /**
- * The team's calls whose summary landed in (since, until], or that the call
- * listener left to the pass in it (listenerFreed), and that `fresh`
- * keeps (a summary below the cursor counts only if it landed after the run
- * that set it), which the person was in (spoke, was filmed, or ran the scribe)
- * and the whole team may read, oldest first, with what the person said on
- * each and the tasks made from it for them. A call is a team's record: a
- * personal workspace has none.
+ * Of a team's calls (teamCalls), the ones a person's pass over (since, until]
+ * reads: each whose summary landed in it, or that the call listener left to
+ * the pass in it (listenerFreed), and that `fresh` keeps (a summary below the
+ * cursor counts only if it landed after the run that set it), which the person
+ * was in (spoke, was filmed, or ran the scribe) and the whole team may read.
+ * The daily sweep asks the same question to see whether a pass is due
+ * (priorityPassSweep sweepCandidates).
  */
-async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, teamId: Id<"teams">, workspace: string, since: number, until: number, asOf: number | undefined, fresh: (landed: number) => boolean = () => true): Promise<PassCall[]> {
-  const rows: Doc<"transcripts">[] = await ctx.db
-    .query("transcripts")
-    .withIndex("by_team_started", (q: any) => q.eq("team_id", teamId).gt("started_at", since - CALL_LONGEST_MS).lte("started_at", until))
-    .order("desc")
-    .take(CALLS_READ);
-  const me = String(userId);
+export async function callsRead(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, rows: Doc<"transcripts">[], since: number, until: number, asOf?: number, fresh: (landed: number) => boolean = () => true): Promise<Array<{ t: Doc<"transcripts">; landed: number; heard: boolean }>> {
   const inWindow = (at: number) => at > since && at <= until && fresh(at);
   const kept: Array<{ t: Doc<"transcripts">; landed: number; heard: boolean }> = [];
   for (const t of rows) {
     const landed = t.summary_at ?? t.ended_at;
-    if (!t.ended_at || !landed || landed > until || !(t.summary?.trim() || t.action_items?.length)) continue;
+    if (t.started_at <= since - CALL_LONGEST_MS || !t.ended_at || !landed || landed > until || !(t.summary?.trim() || t.action_items?.length)) continue;
     if (!(await passReadsCall(ctx, vis, userId, t))) continue;
     // A replay of a past window reads calls as a pass of then did: nothing says what the listener held then.
     const freed = asOf === undefined ? await listenerFreed(ctx, userId, t, landed, until) : landed;
     if (!inWindow(landed) && !(freed !== null && inWindow(freed))) continue;
     kept.push({ t, landed, heard: freed === null });
   }
+  return kept;
+}
+
+/**
+ * The calls a pass reads (callsRead), oldest first, with what the person said
+ * on each and the tasks made from it for them. A call is a team's record: a
+ * personal workspace has none.
+ */
+async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, teamId: Id<"teams">, workspace: string, since: number, until: number, asOf: number | undefined, fresh: (landed: number) => boolean): Promise<PassCall[]> {
+  const me = String(userId);
+  const kept = await callsRead(ctx, vis, userId, await teamCalls(ctx, teamId, until), since, until, asOf, fresh);
   kept.sort((a, b) => a.landed - b.landed);
   // Words and tasks only for the calls a prompt shows (lib/priorityPass shownCalls, the newest). A chunked first pass
   // shows each chunk the newest of its own calls, so there an older chunk's calls come with their summary alone.

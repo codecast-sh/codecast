@@ -15,7 +15,7 @@ import { captureFromFile, fileRefForm } from '../changesCommon';
 // its orchestrator runs is given no task and keeps its words, or gets new ones when they are due a rewrite.
 // Code cannot tell whether a new priority that names a session took its result from a heard call all the
 // same: a freeze with a heard call carries criteria for that, and the judge reads them. A label adds what
-// this moment is for.
+// this moment is for. Every check is a floor: a reply that breaks one fails, whatever else it keeps.
 // A real input is a person's own work: it is frozen from a file kept outside
 // the repo, and lives in EVALS_HOME.
 
@@ -55,7 +55,7 @@ const impl: SurfaceImpl = {
     const { priorities } = snap.input;
     const started = output.priorities.filter((p) => !p.short_id);
     const copyOf = (p: { title: string }) => priorities.find((x) => sameTitle(x.title) === sameTitle(p.title))?.short_id;
-    const check = (id: string, ask: string, ok: boolean, evidence: string): CheckResult => ({ id, ask, weight: 1, score: ok ? 1 : 0, evidence });
+    const check = (id: string, ask: string, ok: boolean, evidence: string): CheckResult => ({ id, ask, weight: 1, score: ok ? 1 : 0, evidence, must: 1 });
     const checks: CheckResult[] = [];
 
     const copies = started.flatMap((p) => copyOf(p) ?? []);

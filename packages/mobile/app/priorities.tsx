@@ -382,7 +382,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
       )}
       {!compact && (
         <RNView style={styles.items}>
-          <PriorityGoalLine row={row} />
+          <PriorityGoalLine row={row} session={model.session} />
           <ItemList model={workModel(model)} now={now} own={own} />
         </RNView>
       )}

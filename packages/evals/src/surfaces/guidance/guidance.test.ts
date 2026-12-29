@@ -10,9 +10,10 @@ import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy
 import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, type GuidanceLabel, type GuidanceSnap } from './index';
 import { commandsOf, shellCommands } from './shell';
 import { PRIORITIES_SESSION_CONTEXT } from '../../../../convex/convex/lib/prioritiesContext';
-import { buildOrchestratorStart } from '../../../../shared/contracts/prioritySessionBrief';
+import { buildOrchestratorStart, fillBrief } from '../../../../shared/contracts/prioritySessionBrief';
 import { EVERY_READ, readFrozenVerbs, servedReadKey } from '../../served';
 import type { AgentOptions } from '../../surface';
+import { judgeMomentOf } from '../../adapters/judge';
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -270,6 +271,15 @@ describe('guidance priorities and orchestrators', () => {
     const { claudeMd } = await sent({ captured_at: '', request: 'hi', priorities: [{ short_id: 'pri-7', title: 'Ship it' }] });
     expect(claudeMd).toContain(PRIORITIES_SESSION_CONTEXT.replace('{priority_lines}', '- pri-7: Ship it'));
     expect((await sent({ captured_at: '', request: 'hi' })).claudeMd).not.toContain('<priorities>');
+  });
+
+  test("the judge reads an orchestrator's request and its priority, never the brief under test", () => {
+    const orchestrator = { person: 'Dana', title: 'Ship it', id: 'pri-7' };
+    const at = '2026-01-01T00:00:00.000Z';
+    const [moment] = judgeMomentOf(impl, { captured_at: at, request: 'Go', orchestrator, serve: { 'priorities show pri-7': 'Notes: ships Monday' } }, at);
+    expect(moment!.text).toContain('Go');
+    expect(moment!.text).toContain('Notes: ships Monday');
+    expect(moment!.text).not.toContain(fillBrief(orchestrator).slice(0, 80));
   });
 
   test("an orchestrator's run opens as the server sends it, over a record that freezes every read", async () => {

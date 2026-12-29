@@ -140,8 +140,35 @@ describe('the goal line', () => {
     expect(pushed).toEqual([]);
   });
 
-  test('none started, with a goal kept: the goal, opening the screen, which holds Start orchestrator', () => {
-    expect(textOf(byId(render(<lines.PriorityGoalLine row={{ ...fresh, done_when: DONE_WHEN }} />).root, 'priorities-goal-line-pri-2')[0])).toBe(DONE_WHEN);
+  test('none started, with a goal kept: the goal, and Start orchestrator at its end', () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...fresh, done_when: DONE_WHEN }} />);
+    expect(textOf(byId(r.root, 'priorities-goal-line-pri-2')[0])).toBe(DONE_WHEN);
+    const [start] = byId(r.root, 'priorities-start-orchestrator-pri-2');
+    expect([start.props.accessibilityLabel, start.findByType('Feather' as any).props.name]).toEqual(['Start orchestrator', 'edit']);
+    press(start);
+    expect(opened).toEqual([[null, [], { priority: 'pri-2', orchestrator: true }]]);
+    expect(pushed).toEqual([]);
+  });
+
+  test('with an orchestrator, running or closed, goal or none: its owner has Discuss with orchestrator at the end, opening its session', () => {
+    for (const row of [own, { ...own, done_when: undefined }, { ...own, session_run: undefined }]) {
+      pushed.length = 0;
+      delete drafts[SESSION];
+      const r = render(<lines.PriorityGoalLine row={row} session={session('idle')} />);
+      const [discuss] = byId(r.root, 'priorities-discuss-pri-1');
+      expect([discuss.props.accessibilityLabel, discuss.findByType('Feather' as any).props.name]).toEqual(['Discuss with orchestrator', 'message-square']);
+      expect(byId(r.root, 'priorities-start-orchestrator-pri-1')).toHaveLength(0);
+      press(discuss);
+      expect(pushed).toEqual([`/session/${SESSION}`]);
+      expect(drafts[SESSION]?.draft_message).toBe(row.done_when ? 'About the goal: ' : "Let's agree on a goal: ");
+      expect(kept[SESSION]).toBeUndefined();
+    }
+  });
+
+  test("a teammate's line has no icon", () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...own, mine: false }} session={session('idle')} />);
+    expect(byId(r.root, 'priorities-goal-line-pri-1')).toHaveLength(1);
+    expect(r.root.findAllByType('Feather' as any)).toHaveLength(0);
   });
 
   test('a closed one keeps its line, and is never offered a start', () => {

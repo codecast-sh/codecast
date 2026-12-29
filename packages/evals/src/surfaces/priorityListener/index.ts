@@ -71,7 +71,7 @@ const impl: SurfaceImpl = {
     const reply = json(out.calls[0]?.text ?? '');
     if (!reply) return [];
     const { output } = parseListenerOutput(reply, inputOf(snap));
-    const check = (id: string, ask: string, ok: boolean, evidence: string): CheckResult => ({ id, ask, weight: 1, score: ok ? 1 : 0, evidence });
+    const check = (id: string, ask: string, ok: boolean, evidence: string): CheckResult => ({ id, ask, weight: 1, score: ok ? 1 : 0, evidence, must: 1 });
     const routed = (id: string) => output.route.filter((r) => r.priority === id).flatMap((r) => r.lines);
     const checks: CheckResult[] = [];
     for (const [id, lines] of Object.entries(label?.routes ?? {})) {

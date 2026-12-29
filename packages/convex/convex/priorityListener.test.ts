@@ -407,7 +407,7 @@ describe("the pass beside the listener", () => {
     expect(await heard(Date.now() + 2 * H)).toBe(false);
   });
 
-  test("a call a pass read while the listener had it comes back, once, when the listener fails, dies or never comes", async () => {
+  test("a call a pass read while the listener had it comes back, once, when the listener fails, dies or never comes, and the daily sweep picks its person for it alone", async () => {
     const M = 60_000;
     for (const end of ["error", "died", "never came"] as const) {
       const w = await world();
@@ -421,12 +421,24 @@ describe("the pass beside the listener", () => {
           return { calls: read.input.calls.map((c: any) => [c.id, c.heard]), read_to: read.read_to };
         } finally { setSystemTime(); }
       };
+      // Nothing else moved: the call alone is what the sweep has to go on. A settled pass at `cursor` is where the pair stands.
+      const passedTo = (cursor_at: number) => w.t.run((ctx: any) => ctx.db.insert("priority_pass_runs", { user_id: w.ana, workspace: w.ws, started_at: cursor_at, finished_at: cursor_at, status: "ok", cursor_at, model: "m", counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 } }));
+      const swept = async (now: number) => (await w.t.query(pass.sweepCandidates, { team_id: w.acme, now })).some((p: any) => p.user_id === w.ana && p.workspace === w.ws);
+      // The two seats are private, which alone has the sweep pick Ana as holding strays.
+      await w.t.run(async (ctx: any) => { for (const id of [w.betaSession, w.graderSession]) await ctx.db.patch(id, { priority_id: undefined }); });
+      await passedTo(t0 - H);
+      expect([end, await swept(t0 + 12 * M)]).toEqual([end, true]);
       const first = await readAt(t0 + 12 * M, t0 - H);
       expect([end, first.calls]).toEqual([end, [["cl-9", true]]]);
       expect(first.read_to).toBeGreaterThan(t0);
+      await passedTo(first.read_to);
+      expect([end, await swept(t0 + 14 * M)]).toEqual([end, false]);
+      expect([end, await swept(t0 + LISTEN_GRACE_MS + H)]).toEqual([end, true]);
       const second = await readAt(t0 + LISTEN_GRACE_MS + H, first.read_to);
       expect([end, second.calls]).toEqual([end, [["cl-9", undefined]]]);
       expect([end, (await readAt(t0 + 3 * H, second.read_to)).calls]).toEqual([end, []]);
+      await passedTo(second.read_to);
+      expect([end, await swept(t0 + 3 * H)]).toEqual([end, false]);
     }
   });
 });
