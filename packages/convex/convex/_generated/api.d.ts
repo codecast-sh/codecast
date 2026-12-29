@@ -797,6 +797,7 @@ import type * as lib_suggestionOutcomeWrite from "../lib/suggestionOutcomeWrite.
 import type * as lib_summaryProse from "../lib/summaryProse.js";
 import type * as lib_superseded from "../lib/superseded.js";
 import type * as lib_switchCommands from "../lib/switchCommands.js";
+import type * as lib_targetPublish from "../lib/targetPublish.js";
 import type * as lib_taskEdges from "../lib/taskEdges.js";
 import type * as lib_taskExecution from "../lib/taskExecution.js";
 import type * as lib_taskGraph from "../lib/taskGraph.js";
@@ -2054,6 +2055,7 @@ declare const fullApi: ApiFromModules<{
   "lib/summaryProse": typeof lib_summaryProse;
   "lib/superseded": typeof lib_superseded;
   "lib/switchCommands": typeof lib_switchCommands;
+  "lib/targetPublish": typeof lib_targetPublish;
   "lib/taskEdges": typeof lib_taskEdges;
   "lib/taskExecution": typeof lib_taskExecution;
   "lib/taskGraph": typeof lib_taskGraph;

@@ -133,6 +133,11 @@ describe("cast release sweep's read", () => {
   test("a target published with its own deadline is held to it; one published without one keeps its kind's default", async () => {
     const w = await world();
     const cli = { name: "cli", command: "release", runs: "here" as const, live: { kind: "marker" as const }, policy: "auto" as const, paths: ["cli/**"] };
+    // What a repository's targets declare is an admin's to change (lib/targetPublish.ts).
+    await w.t.run(async (ctx: any) => {
+      const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", w.ids.me).eq("team_id", w.ids.team)).first();
+      await ctx.db.patch(m._id, { role: "admin" });
+    });
     const publish = (targets: any[]) => w.t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: w.ids.team, repository: REPO, targets });
     // cli waits up to 4h (a send can wait 80 min for a release in flight): 45 minutes in, it is not late.
     await publish([{ ...cli, deadline: 4 * HOUR }]);

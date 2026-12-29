@@ -23,6 +23,7 @@ describe("publishing targets (DP10)", () => {
     expect(t.deploy_targets.map((r) => [r.name, r.workspace, r.device_id, r.root])).toEqual([
       ["backend", WS, "ana-mac", "/repo"], ["web", WS, "ana-mac", "/repo"], ["cli", WS, "ana-mac", "/repo"],
     ]);
+    t.team_memberships[0].role = "admin";
     await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: TARGETS.slice(0, 2), device_id: "ana-mac", root: "/repo" });
     expect(t.deploy_targets.find((r) => r.name === "cli").retired_at).toBeNumber();
     expect((await viewOf(ctx)).map((x: any) => x.name)).toEqual(["backend", "web"]);
@@ -34,7 +35,7 @@ describe("the newest commit's targets stand (DP10, pipeline.md PL5)", () => {
     (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets, device_id: device, root: "/repo", ...(head ? { head_sha: head.sha, head_at: head.at } : {}) });
 
   test("a fresher checkout's set retires what it no longer declares; an older commit's set is refused and changes nothing", async () => {
-    const t = await seed();
+    const t = await seed("admin");
     const ctx = ctxFor(t);
     // Published before any commit was named: four targets, as an old clone declares them.
     await pub(ctx, TARGETS);
@@ -451,7 +452,7 @@ describe("codecast's deploy queue through its GitHub app (DP18)", () => {
   const PROD = { name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "press", paths: [], workflow: "deploy.yml", rollback_inputs: { components: "backend-web" } };
 
   async function production() {
-    const t = await seed();
+    const t = await seed("admin");
     const scheduled: Array<{ fn: string; args: any }> = [];
     const ctx = { ...ctxFor(t), scheduler: { runAfter: async (_ms: number, fn: any, args: any) => { scheduled.push({ fn: String(fn?.[Symbol.for("functionName")] ?? fn), args }); return null; } } } as any;
     // No machine publishes it: only codecast's GitHub app can send it.
@@ -726,7 +727,7 @@ describe("a target pinned to one machine (DP10, DeployTarget.machine)", () => {
   const where = (t: any, name: string) => { const r = t.deploy_targets.find((x: any) => x.name === name); return [r.device_id, r.root, r.machine]; };
 
   test("only its machine places it; every other publish keeps it there, even one by a cast that drops the key", async () => {
-    const t = await seed();
+    const t = await seed("admin");
     const ctx = ctxFor(t);
     // Declared from another machine first: the pin stands, and nothing runs the target until its machine publishes.
     await pub(ctx, "box-0001", "/box/repo");
@@ -743,7 +744,7 @@ describe("a target pinned to one machine (DP10, DeployTarget.machine)", () => {
   });
 
   test("its own machine unpins it by publishing a file without the key", async () => {
-    const t = await seed();
+    const t = await seed("admin");
     const ctx = ctxFor(t);
     await pub(ctx, "a1b2c3d4e5f60718", "/mac/repo");
     await pub(ctx, "a1b2c3d4e5f60718", "/mac/repo", {});
