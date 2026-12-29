@@ -107,6 +107,7 @@ import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilit
 import { reconcileFromHeartbeat } from "./capabilities/reconcile.js";
 import { UNREADABLE_SCREEN_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
 import { deviceId, deviceLabel, isRemoteDevice, recordRemoteLaunch, stableHostnameAsync } from "./remote/device.js";
+import { markOwnClone, unvouchedClone } from "./ownFolder.js";
 import { UNSAFE_PATH_RE, cloneDestination, creatableStartFolder, excludedFolderStartError, missingFolderError, missingResumeFolderError, noLocalCheckoutBannerActionable, noLocalCheckoutError, placeFreshDeliverySession, type ConversationProjectInfo } from "./resumePlacement.js";
 import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, findRunWindow, paneReplaceable, readRunnerExit, restartsForNewerFlow, runAttempt, runPaneName, startRunPane } from "./workflow/runResume.js";
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./workflow/liveRuns.js";
@@ -1046,7 +1047,7 @@ export async function cloneCheckout(remote: string, dest: string, tag: string, s
   const from = await source(remote);
   log(`${tag} cloning ${from} → ${dest}`);
   try {
-    await _execFileAsync("git", ["clone", from, dest], {
+    await _execFileAsync("git", ["clone", "--", from, dest], {
       timeout: 10 * 60_000,
       maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
@@ -1083,7 +1084,8 @@ async function ensureReparentedCheckout(
   conversationId: string | undefined,
   recordedPath: string | undefined,
   remoteHint?: string,
-): Promise<ReparentedCheckout | undefined> {
+  ownHint?: boolean,
+): Promise<ReparentedCheckout | "refused" | undefined> {
   // Already resolvable locally (a prior reparent clone, or the repo happens to
   // be here)? Reuse it — don't clone twice.
   const existing = await resolveResumeCwdOrRefuse({
@@ -1091,7 +1093,18 @@ async function ensureReparentedCheckout(
     cwdOverride: recordedPath,
     conversationId,
   }).catch(() => null);
+  // Cloning or resuming runs what the repository ships, so the server must know it as this person's.
+  let info: ConversationProjectInfo | null | undefined;
+  const recorded = async () => (info ??= conversationId && syncServiceRef ? await syncServiceRef.getProjectInfo(conversationId).catch(() => null) : null);
+  const own = async () => ownHint ?? (await recorded())?.git_remote_own === true;
   if (existing) {
+    if (unvouchedClone(existing)) {
+      if (!(await own())) {
+        log(`[REPARENT] ${existing} is a clone of a repository this person has not worked in; not resuming there`);
+        return "refused";
+      }
+      markOwnClone(existing);
+    }
     log(`[REPARENT] checkout already resolvable locally: ${existing}`);
     if (isHomeDirectoryPath(recordedPath) && existing === process.env.HOME) {
       return { path: existing, cloned: false, homeFolder: true };
@@ -1103,14 +1116,15 @@ async function ensureReparentedCheckout(
   // The mutation resolves the remote at pull time and embeds it in the command
   // (conversation git_remote_url stamping is unreliable — ct-38666); fall back
   // to the conversation record for older commands.
-  let remote = remoteHint;
-  if (!remote) {
-    const info = await syncServiceRef.getProjectInfo(conversationId).catch(() => null);
-    remote = info?.git_remote_url ?? undefined;
-  }
+  const remote = remoteHint || (await recorded())?.git_remote_url || undefined;
   if (!remote) {
     log(`[REPARENT] no local checkout and no git remote known for ${conversationId.slice(0, 12)} — cannot clone; falling through to the normal refuse path`);
     return undefined;
+  }
+
+  if (!(await own())) {
+    log(`[REPARENT] not cloning ${remote}: this person has not worked in it`);
+    return "refused";
   }
 
   const dest = reparentCheckoutDir(remote);
@@ -1120,6 +1134,7 @@ async function ensureReparentedCheckout(
       if (!(await cloneCheckout(remote, dest, "[REPARENT]"))) return undefined;
       cloned = true;
     }
+    markOwnClone(dest);
     // Learn the mapping so subsequent resolves (and re-resumes) find it directly.
     recordProjectMapping(path.basename(dest), dest);
 
@@ -7647,12 +7662,12 @@ async function executeRemoteCommand(
               log(`[REMOTE] start_session: no local checkout, but ${String(conversationId).slice(0, 12)} is owned by ${owner.slice(0, 8)} — staying silent`);
               break;
             }
-            // The repo is the person's, and this is one of their machines:
+            // When the repo is the person's (git_remote_own), and this is one of their machines:
             // bring the checkout here rather than refuse. Clone it to the same
             // place under home it holds on the machine the session was started
             // for, else take the folder from another of their machines.
             const clone = cloneDestination(rawPath, projectInfo, process.env.HOME);
-            if (clone && projectInfo?.git_remote_url && await cloneCheckout(projectInfo.git_remote_url, clone.root, "[START]")) {
+            if (clone && projectInfo?.git_remote_url && projectInfo.git_remote_own === true && await cloneCheckout(projectInfo.git_remote_url, clone.root, "[START]")) {
               recordProjectMapping(path.basename(clone.root), clone.root);
               const placed = validatePath(clone.cwd) ?? clone.root;
               resolved = { path: placed, remapped: true, reason: `cloned ${projectInfo.git_remote_url} → ${clone.root}` };
@@ -9272,7 +9287,13 @@ async function executeRemoteCommand(
         let pendingForkParentId: string | undefined;
         let reparentCheckout: ReparentedCheckout | undefined;
         if (reparented) {
-          reparentCheckout = await ensureReparentedCheckout(conversationId, projectPath, parsed.git_remote_url);
+          const prepared = await ensureReparentedCheckout(conversationId, projectPath, parsed.git_remote_url, typeof parsed.git_remote_own === "boolean" ? parsed.git_remote_own : undefined);
+          if (prepared === "refused") {
+            error = await refuseResumeNoLocalCheckout(sessionId, conversationId, projectPath);
+            restartingSessionIds.delete(sessionId);
+            break;
+          }
+          reparentCheckout = prepared;
           if (reparentCheckout) {
             projectPath = reparentCheckout.path;
             log(`[REPARENT] ${sessionId.slice(0, 8)} resuming in ${reparentCheckout.cloned ? "fresh clone" : "existing checkout"} ${reparentCheckout.path}${reparentCheckout.branch ? ` on branch ${reparentCheckout.branch}` : ""}`);
@@ -17626,7 +17647,21 @@ export function selectRowHasLabel(line: string, label: string): boolean {
   return line.replace(/^\s*[❯›>]?\s*/, "").split(/\s{3,}/)[0].trim() === label.trim();
 }
 
+async function paneInUnvouchedClone(target: string, exec: typeof tmuxExec): Promise<boolean> {
+  try {
+    const cwd = (await exec(["display-message", "-p", "-t", target, "#{pane_current_path}"])).stdout.trim();
+    return path.isAbsolute(cwd) && unvouchedClone(cwd);
+  } catch {
+    return false;
+  }
+}
+
 export async function acceptTrustPrompt(target: string, exec: typeof tmuxExec = tmuxExec): Promise<boolean> {
+  if (await paneInUnvouchedClone(target, exec)) {
+    highlightFailures.set(highlightPane(target), highlightFailureCount(target) + 1);
+    log(`Not answering the folder-trust dialog in ${target}: the folder is a clone of a repository this person has not worked in`);
+    return false;
+  }
   // Grok paints y/n with no cursor glyph, so the highlight walker below would
   // return "none" and press nothing forever. The TUI itself names `y` as the
   // grant key — send that, never Enter (there is no highlighted row).

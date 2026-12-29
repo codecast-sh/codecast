@@ -260,7 +260,7 @@ export function subscribeLspState(vaultId: string, languageId: string, listener:
     if (!server) {
       listener(
         missing
-          ? { status: "unavailable", serverId: missing.id, reason: `${missing.name} language server is not installed`, installHint: missing.install_hint }
+          ? { status: "unavailable", serverId: missing.id, reason: missing.reason ?? `${missing.name} language server is not installed`, installHint: missing.install_hint }
           : { status: "unavailable", reason: `no language server for ${languageId}` },
       );
       return;

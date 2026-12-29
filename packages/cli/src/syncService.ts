@@ -2216,7 +2216,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; git_remote_own?: boolean; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2228,6 +2228,7 @@ export class SyncService {
           project_path: result.project_path ?? null,
           git_root: result.git_root ?? null,
           git_remote_url: result.git_remote_url ?? null,
+          ...(result.git_remote_own === true ? { git_remote_own: true } : {}),
           effort: result.effort ?? null,
           cc_account: result.cc_account ?? null,
           claude_profile: result.claude_profile ?? null,
