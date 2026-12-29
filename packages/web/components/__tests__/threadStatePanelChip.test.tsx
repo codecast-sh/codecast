@@ -2,13 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ThreadStatePanelView } from "../ThreadStatePanel";
 
-// The panel above the composer names the status the sidebar files the session
+// The state line in the composer names the status the sidebar files the session
 // under. A pin a later turn left behind ("Sleeping" on a session under Needs
 // You, jx75e8s) shows where the session files, never the pin's claim and never
 // nothing.
 
 const NOW = 1_800_000_000_000;
-const noop = () => {};
 
 function panel(threadStateStatus: string, placed?: "blocked" | "dormant" | "done" | "working" | null): string {
   return renderToStaticMarkup(
@@ -21,9 +20,7 @@ function panel(threadStateStatus: string, placed?: "blocked" | "dormant" | "done
       placed={placed}
       messageCount={170}
       now={NOW}
-      collapsed={false}
       prStatus={null}
-      onToggle={noop}
     />,
   );
 }
@@ -50,12 +47,25 @@ describe("ThreadStatePanelView: the chip names where the inbox files the session
   });
 });
 
-test("a folded status keeps the agent question visible", () => {
+test("the line keeps the agent question visible", () => {
   const html = renderToStaticMarkup(
-    <ThreadStatePanelView conversationId="c1" now={NOW} collapsed prStatus={null} onToggle={noop}
+    <ThreadStatePanelView conversationId="c1" now={NOW} prStatus={null}
       threadState={"Access needed\nYou: Which workspace should own the import?\nDone: Read the CSV"}
       threadStateAt={NOW} threadStateMsgCount={3} messageCount={3} placed="blocked" />,
   );
   expect(html).toContain("Which workspace should own the import?");
   expect(html).not.toContain("Read the CSV");
+});
+
+test("the line leads with the ask when the session waits on the person, and with the headline when it sleeps", () => {
+  const line = (status: "blocked" | "dormant") => renderToStaticMarkup(
+    <ThreadStatePanelView conversationId="c1" now={NOW} prStatus={null}
+      threadState={"Two bookings are held\nYou: OK the waiver\nYou: pick a time"}
+      threadStateAt={NOW} threadStateMsgCount={3} messageCount={3} threadStateStatus={status} placed={status} />,
+  );
+  const words = (html: string) => html.match(/data-cc-state-words[^>]*>([^<]*)</)?.[1];
+  expect(words(line("blocked"))).toBe("OK the waiver");
+  expect(line("blocked")).toContain("+1");
+  expect(words(line("dormant"))).toBe("Two bookings are held");
+  expect(line("dormant")).toContain('data-cc-state-asks="2"');
 });

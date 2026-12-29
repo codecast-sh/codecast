@@ -1,8 +1,8 @@
 A long session is hard to walk back into. The transcript holds everything the agent did, in order, which is the wrong shape for the question you have when you open it: where does this stand right now?
 
-With Thread State on, the agent keeps one short note pinned to the session that answers that question: what it is working on, where things stand, what comes next, and whether anything is yours to decide. It rewrites the note as the work moves and clears it when it stops being true. You see it above the composer the moment you open the session, and on the session's inbox card before you open anything.
+With Thread State on, the agent keeps one short note pinned to the session that answers that question: what it is working on, where things stand, what comes next, and whether anything is yours to decide. It rewrites the note as the work moves and clears it when it stops being true. You see it on the composer the moment you open the session, and on the session's inbox card before you open anything.
 
-![The pinned state above the composer: a Needs you chip and the headline on one line, then a You line on amber, a Done checklist and a Next line](/documentation/thread-state/pinned-panel.webp "A pinned state in a conversation. The chip says who acts next, the headline says where the work stands, and the You line is what the agent needs from you.")
+![The pinned state open on the composer: the headline, then the agent's ask, a Done checklist and a Next line; under it the same state as one line inside the composer](/documentation/thread-state/pinned-panel.webp "A pinned state in a conversation. At rest it is one line inside the composer. Click it and the whole note stands on top.")
 
 ## Turn it on
 
@@ -16,12 +16,13 @@ You don't need to ask for it once it is on, but you can steer it:
 
 ## What you see
 
-**In the conversation**, the note sits in a panel just above the composer:
+**In the conversation**, the note is one line inside the composer, beside the model:
 
-- The header is the answer: a status chip (**In progress**, **Needs you**, **Complete** or **Sleeping**) and the headline, one line on where the work stands. A note without a status shows **Pinned**.
-- On the right, how old it is, such as *4m*. Once the thread has run well past the note, it turns yellow, and when messages are why, it counts them: *4h · 64 new messages*.
-- Under the header, each detail line sits beside its label. **You** is what the agent needs from you, on amber, with a **Copy** button when it is a command. **Done** is a checklist of what is finished, and **Next** says what happens next and when. A long note folds to **Show all**.
-- Click the header to collapse the panel to the headline. The **×** that appears on hover clears the note; a toast reads *Pinned state cleared* with **Undo**.
+- The mark says who acts next: in progress, needs you, complete or sleeping. When the session waits on you, the words are what it asks. Otherwise they are the headline, where the work stands. A yellow count says how many things it needs from you.
+- At the end, how old it is, such as *4m*. Once the thread has run well past the note, it turns yellow, and when messages are why, it counts them: *4h · 64 new messages*.
+- While the agent works, its live status takes the line and the note shrinks to a pin and its count.
+
+Click the line and the whole note opens above the composer. Each thing the agent needs from you is its own row: click one to quote it into your message, or to open the decision it is about. The note stays open while you type, so you can answer several in one message. A row that ends in a command has a **Copy** button. Under the asks, **Done** is a checklist of what is finished, and **Next** says what happens next and when. The unpin button clears the note; a toast reads *Pinned state cleared* with **Undo**.
 
 **On the inbox card**, the note replaces the generated summary with one line: what the agent needs from you when there is something, otherwise the headline. A small pin marks it, colored by status, and a chip names a blocked, done or sleeping session so you can scan the inbox without opening anything. The phone's inbox shows the same line.
 
@@ -42,14 +43,14 @@ The status the agent pins decides the inbox section. A turn that says nothing fi
 
 ## A note that has gone stale says so
 
-Nothing forces an agent to keep the note current, so codecast never pretends it is. Every note shows how far the thread has moved since it was written, and the panel changes as that gap grows.
+Nothing forces an agent to keep the note current, so codecast never pretends it is. Every note shows how far the thread has moved since it was written, and the line changes as that gap grows.
 
 ```figure
 FreshnessFigure
 Fresh, aging, then hidden by messages; hours only age it.
 ```
 
-For its first 60 messages the note is fresh. After that its age turns yellow and the header counts the messages since. At 200 messages it is hidden everywhere, because a line the thread has run far past is worse than no line. Time counts too, more gently: after 12 hours the note's age turns yellow, but the clock never hides it. A quiet thread hasn't changed, so a finished session's note still says where it ended days later. Each rewrite starts both counts again.
+For its first 60 messages the note is fresh. After that its age turns yellow and the line counts the messages since. At 200 messages it is hidden everywhere, because a line the thread has run far past is worse than no line. Time counts too, more gently: after 12 hours the note's age turns yellow, but the clock never hides it. A quiet thread hasn't changed, so a finished session's note still says where it ended days later. Each rewrite starts both counts again.
 
 ## When something is off
 

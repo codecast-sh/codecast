@@ -542,11 +542,11 @@
  {
   "file": "/documentation/thread-state/pinned-panel.webp",
   "device": "desktop",
-  "surface": "/inbox with a session open, pinned state panel above the composer",
-  "state": "Pinned state with Needs you chip and headline on webhook retry backoff, a You line on amber asking for a staging API key, a Done checklist and a Next line, age '4m' at right",
-  "crop": "element: thread state panel and composer",
-  "alt": "The pinned state above the composer: a Needs you chip and the headline on one line, then a You line on amber, a Done checklist and a Next line",
-  "caption": "A pinned state in a conversation. The chip says who acts next, the headline says where the work stands, and the You line is what the agent needs from you.",
+  "surface": "/inbox with a session open, pinned state open on the composer",
+  "state": "The open note: headline on webhook retry backoff with its age, the ask for a staging API key, a Done checklist and a Next line; under it the composer with the same ask as one line",
+  "crop": "element: thread state card and composer",
+  "alt": "The pinned state open on the composer: the headline, then the agent's ask, a Done checklist and a Next line; under it the same state as one line inside the composer",
+  "caption": "A pinned state in a conversation. At rest it is one line inside the composer. Click it and the whole note stands on top.",
   "batch": "working-together-b"
  },
  {

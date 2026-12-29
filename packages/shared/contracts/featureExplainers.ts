@@ -48,7 +48,7 @@ export const FEATURE_EXPLAINERS: Record<string, FeatureExplainer> = {
   state: {
     pitch: "Every thread carries a one-line status the agent keeps true, so you can scan the inbox instead of opening sessions.",
     youSee: [
-      "A pinned line above the composer and on each inbox card: what it is doing, and whether it is working, blocked on you, or done.",
+      "A pinned line on the composer and on each inbox card: what it is doing, and whether it is working, blocked on you, or done.",
       "Blocked and finished threads stand out by color; a stale status shows as stale.",
     ],
     agentsUse: [
