@@ -11,6 +11,7 @@
 import { CODE_GIT_MERGE_BASE_REF, VAULT_MAX_SERVE_BYTES, type CodeGitBaseResponse, type CodeGitFileState, type CodeGitStatusResponse } from "@codecast/shared/contracts";
 import type { VaultInfo } from "@codecast/shared/contracts";
 import { execFile } from "../proc.js";
+import { isPartialClone, promisor, throughOwnGitDir, type GitSetting } from "./partialClone.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 const STATUS_TTL_MS = 1_500;
@@ -28,10 +29,38 @@ export interface GitRunOptions {
 export function git(cwd: string, args: string[], opts: GitRunOptions & { buffer: true }): Promise<Buffer>;
 export function git(cwd: string, args: string[], opts?: GitRunOptions): Promise<string>;
 export async function git(cwd: string, args: string[], opts: GitRunOptions & { buffer?: boolean } = {}): Promise<string | Buffer> {
-  const env = READS_NO_FILE.has(args[0]) ? {} : withoutOwnFilters(await run(cwd, ["config", "--list", "--show-scope", "--includes", "-z"], { timeoutMs: opts.timeoutMs }));
-  const out = await run(cwd, [args[0], ...(NO_PROGRAMS[args[0]] ?? []), ...args.slice(1)], opts, env);
+  const out = await answer(cwd, args, opts);
   return opts.buffer ? out : out.toString("utf8");
 }
+
+async function answer(cwd: string, args: string[], opts: GitRunOptions): Promise<Buffer> {
+  const command = [args[0], ...(NO_PROGRAMS[args[0]] ?? []), ...args.slice(1)];
+  if (READS_NO_CONTENT.has(args[0])) return run(cwd, command, opts);
+  const config = settings(await run(cwd, ["config", "--list", "--show-scope", "--includes", "-z"], { timeoutMs: opts.timeoutMs }));
+  if (!READS_OLD_CONTENT.has(args[0]) || !isPartialClone(config.folder)) return run(cwd, command, opts, withoutOwnFilters(config));
+  // Not tried without a fetch first: in a large clone git takes minutes to say what it lacks.
+  // Where the repository is, is asked of the folder itself, so git's check of who owns it still counts.
+  const where = await run(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"], {});
+  const [gitDir, commonDir, top] = where.toString("utf8").split("\n");
+  return throughOwnGitDir({ gitDir, commonDir, top }, config.folder, async (env) => {
+    const ask = (asked: string[], input?: string) => run(cwd, [...NO_UPKEEP, ...asked], { ...opts, input }, env);
+    // Blame asks for a file's versions one by one, a connection each. A failure here is blame's to report.
+    if (args[0] === "blame") await fetchVersions(ask, promisor(config.folder), args[args.length - 1]).catch(() => {});
+    return ask(command, opts.input);
+  });
+}
+
+/** Fetch at once every version of a file that HEAD's history has and this clone does not. */
+async function fetchVersions(ask: (args: string[], input?: string) => Promise<Buffer>, remote: string, file: string): Promise<void> {
+  const listed = await ask(["rev-list", "--objects", "--missing=print", "HEAD", "--", file]);
+  const missing = listed.toString("utf8").split("\n").flatMap((line) => /^\?([0-9a-f]+)/.exec(line)?.[1] ?? []);
+  if (!missing.length) return;
+  // The command git itself runs when a read lacks an object.
+  await ask(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "--", remote], missing.join("\n") + "\n");
+}
+
+/** A fetch tidies the objects afterwards, and from our git directory it would not see what other worktrees still use. */
+const NO_UPKEEP = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
 
 /** What each command is told so that no diff driver, signature check or submodule's config starts a program. */
 const NO_PROGRAMS: Record<string, string[]> = {
@@ -42,27 +71,39 @@ const NO_PROGRAMS: Record<string, string[]> = {
   status: ["--ignore-submodules=dirty"],
 };
 
-/** Commands that read no working file, so no filter runs in them. */
-const READS_NO_FILE = new Set(["cat-file", "log", "merge-base", "rev-parse", "symbolic-ref"]);
+/** Commands that read no file's content, on disk or committed, so no filter runs in them and a partial clone lacks nothing for them. */
+const READS_NO_CONTENT = new Set(["log", "merge-base", "rev-parse", "symbolic-ref"]);
+
+/** Commands that read content which a partial clone may have left on the server. */
+const READS_OLD_CONTENT = new Set(["blame", "cat-file", "diff"]);
 
 /** Scopes that are the person's. Any other is the folder's: its config, its worktree's, and what either includes. */
 const OWN_SCOPES = new Set(["system", "global", "command"]);
 
-/**
- * The environment that puts back every filter setting the folder's own config makes: to the person's value (their LFS
- * filter stays theirs), else to nothing. `listing` is `git config --list --show-scope -z`. In the environment and not
- * as `-c`, which ends a name at its first "=".
- */
-function withoutOwnFilters(listing: Buffer): NodeJS.ProcessEnv {
-  const persons = new Map<string, string>();
-  const folders = new Set<string>();
+interface GitSettings {
+  persons: GitSetting[];
+  folder: GitSetting[];
+}
+
+/** `git config --list --show-scope -z`, by whose setting it is. */
+function settings(listing: Buffer): GitSettings {
+  const all: GitSettings = { persons: [], folder: [] };
   const parts = listing.toString("utf8").split("\0");
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const nl = parts[i + 1].indexOf("\n");
     const key = nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl);
-    if (OWN_SCOPES.has(parts[i])) persons.set(key, nl < 0 ? "true" : parts[i + 1].slice(nl + 1));
-    else folders.add(key);
+    all[OWN_SCOPES.has(parts[i]) ? "persons" : "folder"].push([key, nl < 0 ? "true" : parts[i + 1].slice(nl + 1)]);
   }
+  return all;
+}
+
+/**
+ * The environment that puts back every filter setting the folder's own config makes: to the person's value (their LFS
+ * filter stays theirs), else to nothing. In the environment and not as `-c`, which ends a name at its first "=".
+ */
+function withoutOwnFilters(config: GitSettings): NodeJS.ProcessEnv {
+  const persons = new Map(config.persons);
+  const folders = new Set(config.folder.map(([key]) => key));
   const set = new Map<string, string>();
   const names = new Set<string>();
   for (const key of folders) {
@@ -103,7 +144,8 @@ function run(cwd: string, args: string[], opts: GitRunOptions, env: NodeJS.Proce
         maxBuffer: opts.maxBuffer ?? 64 * 1024 * 1024,
         encoding: "buffer",
         // A partial clone fetches what it lacks in the middle of a read, through whatever its config names: neither
-        // the fetch nor, for a git too old to know the first variable, any transport is allowed.
+        // the fetch nor, for a git too old to know the first variable, any transport is allowed. A read that
+        // needs what is missing goes through partialClone.ts.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none", ...env },
       },
       (error, stdout, stderr) => {

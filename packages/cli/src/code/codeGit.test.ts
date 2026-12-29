@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { git } from "./codeGit.js";
+import type { VaultInfo } from "@codecast/shared/contracts";
+import { git, gitBase } from "./codeGit.js";
+import { throughOwnGitDir, type GitSetting } from "./partialClone.js";
 
 // Several git processes per test: the 5s default is short on a loaded machine.
 setDefaultTimeout(60_000);
@@ -230,20 +232,128 @@ describe("diff drivers and signatures", () => {
   });
 });
 
-test("a partial clone fetches nothing in the middle of a read", async () => {
-  const from = repo();
-  const old = plain(from, "rev-parse", "HEAD:f").trim();
-  fs.writeFileSync(path.join(from, "f"), "two\n");
-  plain(from, "commit", "-qam", "second");
-  plain(from, "config", "uploadpack.allowFilter", "true");
-  plain(from, "config", "uploadpack.allowAnySHA1InWant", "true");
-  const dir = path.join(root, "partial");
-  plain(root, "clone", "-q", "--filter=blob:none", `file://${from}`, dir);
-  plain(dir, "config", "remote.origin.uploadpack", program("upload.sh"));
-  await expect(git(dir, ["cat-file", "blob", old])).rejects.toThrow();
-  expect(await git(dir, STATUS)).toBe("");
-  expect(fs.existsSync(mark)).toBe(false);
-  firesInPlainGit(dir, ["cat-file", "blob", old]);
+describe("a partial clone", () => {
+  /** Three versions of `f`, the first under another name, and a clone that has only the last one's content. */
+  function partial() {
+    const from = repo();
+    plain(from, "config", "uploadpack.allowFilter", "true");
+    plain(from, "config", "uploadpack.allowAnySHA1InWant", "true");
+    fs.writeFileSync(path.join(from, "before"), "one\nkept\nlines\nhere\n");
+    plain(from, "rm", "-q", "f");
+    plain(from, "add", ".");
+    plain(from, "commit", "-qm", "before");
+    plain(from, "mv", "before", "f");
+    fs.writeFileSync(path.join(from, "f"), "one\nkept\nlines\nchanged\n");
+    plain(from, "commit", "-qam", "renamed");
+    fs.writeFileSync(path.join(from, "f"), "two\nkept\nlines\nchanged\n");
+    plain(from, "commit", "-qam", "last");
+    const dir = path.join(root, `partial-${made}`);
+    plain(root, "clone", "-q", "--filter=blob:none", `file://${from}`, dir);
+    return { from, dir, vault: { id: dir, name: "v", root: dir } as VaultInfo };
+  }
+  const missing = (dir: string) => plain(dir, "rev-list", "--objects", "--all", "--missing=print").split("\n").filter((l) => l.startsWith("?")).length;
+  /** Everything of the repository but its objects, which a fetch adds to. */
+  const kept = (dir: string) => ["config", "HEAD", "packed-refs", "refs/heads/main"].map((f) => fs.readFileSync(path.join(dir, ".git", f), "utf8")).join("\0");
+  /** One git command through the git directory a partial clone's read gets. */
+  const run = (args: string[], dir: string) => {
+    const folder = plain(dir, "config", "--local", "--list", "-z").split("\0").filter(Boolean).map((e) => e.split(/\n(.*)/s).slice(0, 2) as GitSetting);
+    const gitDir = path.join(dir, ".git");
+    return throughOwnGitDir({ gitDir, commonDir: gitDir, top: dir }, folder, async (env) => execFileSync("git", args, { cwd: dir, env: { ...process.env, ...env }, encoding: "utf8" }));
+  };
+  const tmpDirs = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith("codecast-git-"));
+
+  test("shows blame, across a rename, and an earlier version", async () => {
+    const { from, dir, vault } = partial();
+    const [before, dirsBefore] = [kept(dir), tmpDirs()];
+    expect(missing(dir)).toBeGreaterThan(1);
+    expect(await gitBase(vault, "f", "HEAD~1")).toMatchObject({ exists: true, content: "one\nkept\nlines\nchanged\n" });
+    const args = ["blame", "--porcelain", "--", "f"];
+    expect(await git(dir, args)).toBe(plain(from, ...args));
+    // The file as it is on disk, not as committed.
+    fs.appendFileSync(path.join(dir, "f"), "new\n");
+    expect(await git(dir, args)).toContain("Not Committed Yet");
+    expect(await gitBase(vault, "f", "HEAD~9")).toEqual({ error: "unknown ref" });
+    expect(kept(dir)).toBe(before);
+    plain(dir, "fsck", "--connectivity-only");
+    expect(tmpDirs().filter((d) => !dirsBefore.includes(d))).toEqual([]);
+  });
+
+  test("blame fetches all versions of the file in one go", async () => {
+    const { from, dir } = partial();
+    for (let i = 0; i < 20; i++) {
+      fs.appendFileSync(path.join(from, "f"), `more ${i}\n`);
+      plain(from, "commit", "-qam", `more ${i}`);
+    }
+    plain(dir, "pull", "-q");
+    const packs = () => fs.readdirSync(path.join(dir, ".git/objects/pack")).filter((f) => f.endsWith(".promisor")).length;
+    const before = packs();
+    expect(await git(dir, ["blame", "--porcelain", "--", "f"])).toContain("\tmore 19");
+    // One for the file, one for what its name was before.
+    expect(packs() - before).toBeLessThanOrEqual(3);
+  });
+
+  test("answers in a linked worktree and from a folder below the root", async () => {
+    const { dir } = partial();
+    const tree = `${dir}-tree`;
+    plain(dir, "worktree", "add", "-q", "--detach", tree, "HEAD");
+    fs.mkdirSync(path.join(tree, "sub"));
+    expect(await git(path.join(tree, "sub"), ["blame", "--porcelain", "--", path.join(tree, "f")])).toContain("\tkept");
+  });
+
+  test.each([
+    ["remote.origin.uploadpack", (p: string) => p],
+    ["filter.x.clean", (p: string) => p],
+    ["remote.origin.vcs", () => "planted"],
+  ])("starts nothing its config names as %s", async (key, value) => {
+    const { dir, vault } = partial();
+    plain(dir, "config", key, value(program("planted.sh")));
+    expect(await gitBase(vault, "f", "HEAD~1")).toMatchObject({ content: "one\nkept\nlines\nchanged\n" });
+    expect(await git(dir, ["blame", "--porcelain", "--", "f"])).toContain("\tkept");
+    expect(await git(dir, STATUS)).toBe("");
+    expect(fs.existsSync(mark)).toBe(false);
+  });
+
+  test("only the remote's address and how files are written come over from its config", async () => {
+    const { dir } = partial();
+    const url = plain(dir, "config", "remote.origin.url").trim();
+    const odd = 'o"d\\d.x';
+    for (const [key, value] of [
+      ["core.sshCommand", "x"], ["core.gitProxy", "x"], ["core.askPass", "x"], ["core.alternateRefsCommand", "x"], ["core.fsmonitor", "x"],
+      ["core.hooksPath", "x"], ["core.worktree", "/"], ["credential.helper", "!x"], ["credential.https://a.b.helper", "!x"], ["gc.recentObjectsHook", "x"],
+      ["remote.origin.uploadpack", "x"], ["remote.origin.vcs", "x"], ["remote.origin.proxy", "x"], ["http.sslVerify", "false"], ["http.proxy", "x"],
+      ["url.ext::x.insteadOf", "file"], ["protocol.ext.allow", "always"], ["include.path", "x"], ["maintenance.auto", "true"], ["alias.blame", "!x"],
+      ["core.autocrlf", "input"], ["extensions.partialclone", "origin"], [`remote.${odd}.url`, 'a "b" \\ #c ;d\n[core]\n\tsshCommand = x'],
+    ]) plain(dir, "config", key, value);
+    const listed = (await run(["config", "--local", "--list", "-z"], dir)).split("\0").filter(Boolean).map((e) => e.split(/\n(.*)/s).slice(0, 2));
+    expect(Object.fromEntries(listed)).toEqual({
+      "core.repositoryformatversion": "1", "core.filemode": "true", "core.autocrlf": "input", "extensions.partialclone": "origin",
+      "remote.origin.url": url, "remote.origin.promisor": "true", "remote.origin.partialclonefilter": "blob:none",
+      [`remote.${odd}.url`]: 'a "b" \\ #c ;d\n[core]\n\tsshCommand = x',
+      ...(process.platform === "darwin" ? { "core.ignorecase": "true", "core.precomposeunicode": "true" } : {}),
+    });
+  });
+
+  test("the planted upload program does run in plain git", () => {
+    const { dir } = partial();
+    plain(dir, "config", "remote.origin.uploadpack", program("upload.sh"));
+    firesInPlainGit(dir, ["blame", "f"]);
+  });
+
+  test("runs no program its address names, also where its config allows that", async () => {
+    const { dir } = partial();
+    plain(dir, "config", "protocol.ext.allow", "always");
+    plain(dir, "config", "remote.origin.url", `ext::touch ${mark}`);
+    await expect(git(dir, ["cat-file", "blob", "HEAD~1:f"])).rejects.toThrow();
+    expect(fs.existsSync(mark)).toBe(false);
+    firesInPlainGit(dir, ["cat-file", "blob", "HEAD~1:f"]);
+  });
+
+  test("a local address is used only where the person allows it", async () => {
+    const { dir } = partial();
+    fs.writeFileSync(globalConfig, "[user]\n\tname = t\n\temail = t@t.t\n");
+    plain(dir, "config", "protocol.file.allow", "always");
+    await expect(git(dir, ["cat-file", "blob", "HEAD~1:f"])).rejects.toThrow();
+  });
 });
 
 test("a config git cannot read runs nothing", async () => {
