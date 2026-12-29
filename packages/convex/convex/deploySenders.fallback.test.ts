@@ -545,15 +545,15 @@ describe("the Mac hands a signed cut to Linux once", () => {
     return { t, dp, sweep, patchDeploy, first, second, running, inputs, job };
   }
 
-  for (const lost of ["offline", "full", "during checkout", "during build", "publishing", "unpublished", "no primary"]) {
+  for (const lost of ["offline", "full", "disk", "during checkout", "during build", "publishing", "unpublished", "no primary"]) {
     test(lost, async () => {
       const { t, dp, sweep, patchDeploy, first, second, running, inputs, job } = await sendWorld(lost);
       const prepare = async (machine: string) => {
         await running(job, machine, { entering: "send" });
         expect(await running(job, machine, { send_phase: "preparing" })).toMatchObject({ inputs });
       };
-      if (lost === "full") {
-        await t.mutation(api.deploys.report, { api_token: TOKEN, deploy: job, device_id: first, status: "failed", note: "Stopped at Send: device busy: all slots taken" });
+      if (lost === "full" || lost === "disk") {
+        await t.mutation(api.deploys.report, { api_token: TOKEN, deploy: job, device_id: first, status: "failed", note: lost === "disk" ? "Stopped at Send: device short of disk: /tmp on disk 99% full" : "Stopped at Send: device busy: all slots taken" });
       } else {
         if (lost === "during checkout") await running(job, first, { entering: "send" });
         if (lost === "during build" || lost === "publishing") await prepare(first);

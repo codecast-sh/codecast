@@ -7,6 +7,7 @@ import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
 import { CLI_SEND_MS, FINALIZE_PUBLISHING, LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
 import { checkoutTargets, deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { diskProbe } from "./diskFull";
 import { awaitFinalize, LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
@@ -206,6 +207,31 @@ describe("a deploy step", () => {
     const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "./deploy.sh" }, read: busy.read, post: busy.post, report: busy.post, log: () => {}, checkout: async () => ({ error: "device busy: could not make worktree in time" }) } as any);
     expect(r.code).toBe(1);
     expect(busy.posts.filter(([, b]) => b.sent)).toEqual([]);
+  });
+
+  test("a full checkout or temporary disk stops Send before checkout and reports a movable failure", async () => {
+    const original = diskProbe.read;
+    const root = tmp();
+    try {
+      for (const full of [root, os.tmpdir()]) {
+        diskProbe.read = dir => ({ free: (dir === full ? 1 : 50) * 1024 ** 3, size: 500 * 1024 ** 3 });
+        const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+        const result = await runDeployStep({ step: "send", deploy: "dp-3", root, profile: { command: "./release.sh" },
+          read: s.read, post: s.post, checkout: async () => { throw new Error("started checkout"); } });
+        expect(result.code).toBe(1);
+        expect(result.note).toStartWith("device short of disk:");
+        expect(s.posts.some(([, body]) => body.sent)).toBe(false);
+        const returned = await returnDeploy({ deploy: "dp-3", runId: "r", note: result.note!, read: s.read,
+          readRun: async () => ({ node_statuses: [{ node_id: "send", status: "failed" }] }),
+          post: async (_, body) => {
+            expect(body.note).toStartWith("Stopped at Send: device short of disk:");
+            return { moved_to: "standby" };
+          } });
+        expect(returned.movedTo).toBe("standby");
+      }
+    } finally {
+      diskProbe.read = original;
+    }
   });
 
   test("a send that exits SEND_NOTHING_SENT (the CLI release's CI never answered) says it tried nothing", async () => {
