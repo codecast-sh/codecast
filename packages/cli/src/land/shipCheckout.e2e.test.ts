@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { holdRepoLease } from "./repoLease.js";
 import { makePlan, runPlan, type ShipPlan } from "./shipCheckout.js";
 
 const ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
@@ -88,6 +89,47 @@ const said = (text: string, ms: number) => ({ type: "assistant", timestamp: at(m
 const DIRECT = `[ship]\nmode = "direct"\ncheck = "test ! -e BROKEN"\ntests = false\n\n[[ship.deploy]]\nname = "backend"\nwhen = ["server/**"]\nrun = "git rev-parse HEAD > ../deployed-at && test -z \\"$(git log origin/main..HEAD --format=%s | grep -v . )\\""\nstage = "before_push"\n`;
 
 describe("cast ship checkout, direct mode", () => {
+  test("losing the turn stops a running deploy and prevents the push", async () => {
+    const command = "trap 'exit 0' TERM; bash -c 'touch ../started; sleep 1; touch ../finished'; wait";
+    const w = world({ "server/api.ts": "1\n" }, DIRECT.replace(/^run = .*$/m, `run = "${command}"`));
+    const marker = (name: string) => fs.existsSync(path.join(w.shared, "..", name));
+    write(w.shared, "server/api.ts", "2\n");
+    const before = w.originLog();
+    const ops: string[] = [];
+    const result = await runPlan(await makePlan(w.shared, {}), {
+      lease: async (log, onLost) => {
+        const lease = await holdRepoLease(async (_, body) => {
+          const op = String(body.op);
+          ops.push(op);
+          return op === "renew" && marker("started") ? { held: false, holder: "another ship" } : { held: true };
+        }, { repository: "o/r", holder: "ship", log, onLost, renewMs: 20 });
+        return lease.release;
+      },
+    });
+    expect(marker("started")).toBe(true);
+    expect(marker("finished")).toBe(false);
+    expect(result).toMatchObject({ ok: false, stage: "deploy" });
+    expect(result.reason).toContain("another ship");
+    expect(result.deploys[0]?.ok).toBe(false);
+    expect(w.originLog()).toBe(before);
+    expect(ops.at(-1)).toBe("release");
+  }, 15_000);
+
+  test("a turn already lost when the deploy would start runs nothing", async () => {
+    const w = world({ "server/api.ts": "1\n" }, DIRECT);
+    write(w.shared, "server/api.ts", "2\n");
+    const before = w.originLog();
+    const result = await runPlan(await makePlan(w.shared, {}), {
+      lease: async (_, onLost) => {
+        onLost("another ship holds it");
+        return async () => {};
+      },
+    });
+    expect(result).toMatchObject({ ok: false, stage: "deploy", deploys: [] });
+    expect(fs.existsSync(path.join(w.shared, "..", "deployed-at"))).toBe(false);
+    expect(w.originLog()).toBe(before);
+  });
+
   test("ships two sessions' work as two commits onto a moved upstream, holds credentials, keeps a live writer's edits", async () => {
     const w = world({ "server/api.ts": "export const api = 1;\n", "web/page.tsx": "export const page = 1;\n", "shared/util.ts": "export const u = 1;\n", "README.md": "# r\n" }, DIRECT);
     const { shared } = w;
