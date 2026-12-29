@@ -170,7 +170,7 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 .sw{{display:inline-block;width:14px;height:3px;vertical-align:middle;margin:0 4px 0 10px}} .sw.cc{{background:var(--cc)}} .sw.un{{background:var(--un)}}
 </style></head><body><main>
 <h1>Ship click → Live</h1>
-<p class=sub>Change-flow runs started in the last {o['window_days']} days ({when(o['from'])} → {when(o['generated_at'])} PT), by the repository they shipped: codecast-sh/codecast and union-ai/union-mobile. Refreshed hourly. Data: {dl('runs.csv')} (every run, its end and stage minutes) and {dl('data.json')} (every figure on this page).</p>
+<p class=sub>Change-flow runs started in the last {o['window_days']} days ({when(o['from'])} → {when(o['generated_at'])} PT), by the repository they shipped: codecast-sh/codecast and union-ai/union-mobile. Refreshed every 6 hours. Data: {dl('runs.csv')} (every run, its end and stage minutes) and {dl('data.json')} (every figure on this page).</p>
 {stale}
 <div class=grid>
 {headline(c, "Codecast", "Live = every deploy target the change touched is live")}
