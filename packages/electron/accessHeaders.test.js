@@ -156,6 +156,12 @@ test("the sender counts: the pairs go on a navigation, on a request no page made
   assert.equal(may({ resourceType: "subFrame", webContents: {}, frame: frame("", frame(`${SERVER}/inbox`)) }), true);
   assert.equal(may({ resourceType: "subFrame", webContents: {}, frame: frame("", frame("https://evil.example.net/")) }), false);
   assert.equal(may({ resourceType: "subFrame", webContents: {}, frame: frame("") }), false);
+  // A page's first request can come before its frame has a url: the origin that sent it decides, and only then.
+  const early = (initiatorOrigin, details) => may({ webContents: {}, frame: frame("", frame(`${SERVER}/inbox`)), initiatorOrigin, ...details });
+  assert.equal(early(SERVER), true);
+  for (const origin of ["https://evil.example.net", "null", undefined]) assert.equal(early(origin), false, String(origin));
+  for (const url of ["https://evil.example.net/", "about:blank"]) assert.equal(early(SERVER, { frame: frame(url) }), false, url);
+  assert.equal(early(SERVER, { resourceType: "subFrame", frame: frame("", frame("")) }), false);
   // A frame whose url cannot be read is a stranger's.
   assert.equal(may({ webContents: {}, frame: { get url() { throw new Error("gone"); } } }), false);
 
