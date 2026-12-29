@@ -5,7 +5,9 @@ import { join } from 'node:path';
 
 import { saveCorrection } from '../../corrections/store';
 import { execFileSync } from 'node:child_process';
-import impl, { actionsOf, assertIsolated, buildRepo, firstDecisive, type GuidanceLabel } from './index';
+import { renderGuidanceFile } from '../../../../shared/contracts/snippets';
+import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy';
+import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, type GuidanceLabel } from './index';
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -78,5 +80,16 @@ describe('guidance repo fixtures', () => {
     expect(git('ls-files').split('\n').sort()).toEqual(['CLAUDE.md', 'src/a.ts', 'src/b.ts']);
     expect(git('status', '--short')).toBe('M src/b.ts');
     expect(readFileSync(join(dir, 'src/b.ts'), 'utf8')).toBe('export const b = 2;\n');
+  });
+});
+
+describe('guidance context', () => {
+  test('a fixture with an org carries the block session start prints, and its notes; one without carries the guidance alone', () => {
+    const { snapshot } = JSON.parse(readFileSync(join(import.meta.dir, '../../../fixtures/guidance/role-slot-note.json'), 'utf8'));
+    const text = contextOf(snapshot);
+    expect(text).toContain('<org-context workspace="Acme">');
+    expect(text).toContain(MESSAGING_POLICIES.lead.guidance);
+    expect(text).toContain(snapshot.memory);
+    expect(contextOf({ captured_at: snapshot.captured_at, request: 'x' })).toBe(renderGuidanceFile('full', 'eval'));
   });
 });
