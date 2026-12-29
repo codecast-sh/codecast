@@ -197,6 +197,22 @@ describe("a limited sheet's cells", () => {
     expect(says(await theirs())).toBe(false);
   });
 
+  test("leave a page the owner may not open, which the command doesn't name", async () => {
+    const w = await sheets();
+    await w.patch(w.sheet, { workspace: team(w), team_id: w.ids.team });
+    await w.publish("woodpage07", { user_id: w.ids.member, card_gate: [] }, team(w));
+    expect((await w.limit("owner", w.sheet)).pages).toBeUndefined();
+  });
+
+  test("the command says so when there were more pages than one call reads", async () => {
+    const w = await sheets();
+    const page = await w.publish("woodpage08");
+    const [query] = await w.t.run(async (ctx) => ctx.db.query("page_queries").withIndex("by_artifact", (q) => q.eq("artifact_id", page)).collect());
+    const { _id, _creationTime, ...rest } = query;
+    for (let i = 0; i < 26; i++) await row(w, "page_queries", { ...rest, query_id: `wood${i}`, result_json: "x".repeat(250_000) });
+    expect(await w.limit("owner", w.sheet)).toMatchObject({ changed: true, pages: ["woodpage08"], pages_unread: true });
+  });
+
   test("stay on a decision's page, and one filed on a decision after the limit does not get them back", async () => {
     const w = await sheets();
     await w.publish("woodpage03");
@@ -221,10 +237,14 @@ describe("a limited sheet's cells", () => {
       const query = async () => (await w.t.run(async (ctx) => ctx.db.query("page_queries").withIndex("by_artifact", (q) => q.eq("artifact_id", page)).collect()))[0];
       await w.patch((await query())._id, { refreshed_at: 1, attempted_at: 1 });
       const settled = async () => { await new Promise((done) => setTimeout(done, 20)); await w.t.finishInProgressScheduledFunctions(); };
+      const queued = () => w.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).length);
+      const before = await queued();
       expect(await w.visit("woodpage06")).toMatchObject({ rows: [[SECRET]], stale: false, refreshing: false });
+      expect(await queued()).toBe(before);
       await settled();
       expect((await query()).lease_until).toBeUndefined();
       await w.command("woodpage06", true);
+      expect(await w.t.mutation(internal.pageData.claimRefresh, { artifact_id: page, force: true })).toEqual([]);
       expect((await w.visit("woodpage06")).rows).toEqual([[SECRET]]);
       await w.limit("owner", w.sheet, { off: true });
       await w.patch((await query())._id, { refreshed_at: 1, attempted_at: 1 });
