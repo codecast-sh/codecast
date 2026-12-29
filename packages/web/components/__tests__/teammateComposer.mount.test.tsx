@@ -98,11 +98,13 @@ test("a share link viewer without send access keeps the small box that asks for 
 const reactProps = (el: any) => el[Object.keys(el).find((k) => k.startsWith("__reactProps$"))!];
 const enter = (ta: any, mods: Record<string, boolean>) => ({ key: "Enter", shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...mods, preventDefault() {}, stopPropagation() {}, nativeEvent: { isComposing: false }, currentTarget: ta, target: ta });
 
-async function type(node: any, mods: Record<string, boolean>, before: string, after: string) {
+async function type(node: any, mods: Record<string, boolean>, before: string, after: string, done?: () => boolean) {
   await mounted(node, async (c) => {
     const ta = c.querySelector("textarea");
     expect(ta.value).toBe(before);
     await act(async () => { reactProps(ta).onKeyDown(enter(ta, mods)); await new Promise((r) => setTimeout(r, 30)); });
+    // A send leaves after async work of its own; a loaded machine takes longer than any fixed pause.
+    for (const end = Date.now() + 3_000; done && !done() && Date.now() < end;) await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
     expect(ta.value).toBe(after);
   });
 }
@@ -114,9 +116,9 @@ for (const [name, mods] of [["Enter", {}], ["\u2318\u21b5", { metaKey: true }], 
     const dispatched: Array<[string, any]> = [];
     (useInboxStore.getState() as any)._setDispatch(async (action: string, args: any) => { dispatched.push([action, args]); });
     useInboxStore.setState({ drafts: { [CONV_ID]: { draft_message: "try the other branch" } } } as any);
-    await type(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" agentStatus="working" isThinking isConversationLive onSendEscape={() => {}} />, mods, "try the other branch", "");
-    const sends = dispatched.filter(([action]) => action === "sendMessage");
-    expect(sends.map(([, args]) => args.slice(0, 2))).toEqual([[CONV_ID, "try the other branch"]]);
+    const sends = () => dispatched.filter(([action]) => action === "sendMessage");
+    await type(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" agentStatus="working" isThinking isConversationLive onSendEscape={() => {}} />, mods, "try the other branch", "", () => sends().length > 0);
+    expect(sends().map(([, args]) => args.slice(0, 2))).toEqual([[CONV_ID, "try the other branch"]]);
     expect(dispatched.map(([action]) => action)).not.toContain("queueMessage");
     // The bubble holds the words until the server has them, a reload included.
     expect((useInboxStore.getState().pendingMessages[CONV_ID] ?? []).map((m: any) => m.content)).toEqual(["try the other branch"]);

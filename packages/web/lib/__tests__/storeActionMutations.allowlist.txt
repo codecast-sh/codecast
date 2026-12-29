@@ -19,7 +19,6 @@ app/settings/team/join/page.tsx 1
 app/team/activity/page.tsx 1
 app/triggers/[id]/page.tsx 1
 app/workflows/page.tsx 3
-components/CollabComposer.tsx 1
 components/ConversationView.tsx 2
 components/GlobalSessionPanel.tsx 1
 components/PlanDetailPanel.tsx 1
