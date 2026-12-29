@@ -247,3 +247,18 @@ test("a team that turns public sharing off keeps the live data of its decisions'
   await w.post("/cli/artifacts/manage", { slug, owner_key, set: { card_only: false } });
   expect((await w.serve(slug, "/_data")).status).toBe(403);
 });
+
+test("with public sharing off, a file whose only page a decision closed is published again with live data by another session, closed; an open one is still refused", async () => {
+  const w = await world();
+  const [conv, other] = [await w.session("team"), await w.session("team")];
+  const data = { workspace: `team:${w.team}`, queries: { done: { reader: "tasks", args: { view: "status" } } } };
+  const { slug } = await w.publish(conv, { data, access: undefined });
+  await w.ask(conv, { report_slug: slug });
+  await w.t.run((ctx: any) => ctx.db.patch(w.team, { policy: { public_sharing_disabled: true } }));
+  const again = (extra: Record<string, unknown> = {}) => w.post("/cli/artifacts/publish", { title: TITLE, content: BODY, source_path: "/w/page.html", session_ref: String(other), data, ...extra });
+  for (const extra of [{ force_new: true }, { access: { card_only: false } }, { source_path: "/w/unseen.html" }]) expect((await again(extra)).status).toBe(403);
+  const res = await again();
+  expect(res).toMatchObject({ status: 200, body: { card_only: true, updated: false } });
+  expect(res.body.slug).not.toBe(slug);
+  expect((await w.serve(res.body.slug)).status).toBe(403);
+});

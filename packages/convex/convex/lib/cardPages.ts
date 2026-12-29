@@ -89,7 +89,7 @@ export async function readerKeyAdmits(ctx: { db: QueryCtx["db"] }, artifact: Art
  *  cards admit would read what a later one says, and the later card's people the versions before it. So a card's publish
  *  (`card`, with or without --public) reuses a closed page only within the session that filed it, and a plain publish
  *  takes its own session's closed page, else the first ordinary one. With only another session's closed page at the
- *  path it is a new page, closed too (closedAtPath); without a session, by hand, it updates that closed one. */
+ *  path it is a new page, closed too (startsClosed); without a session, by hand, it updates that closed one. */
 export async function pageToUpdate(
   ctx: { db: QueryCtx["db"] },
   args: { user_id: Id<"users">; source_path: string; session?: Id<"conversations">; card: boolean },
@@ -108,9 +108,16 @@ export async function pageToUpdate(
   return (args.session ? atPath.find((page) => page.session_conversation_id === args.session) : atPath[0]) ?? null;
 }
 
-/** Whether a new page made by a plain publish from this file starts closed: every page made from it so far is, and a cast
- *  that says nothing of access must not put the file out again. It opens for its owner until a decision takes it up. */
-export async function closedAtPath(ctx: { db: QueryCtx["db"] }, user_id: Id<"users">, source_path: string): Promise<boolean> {
+/** Whether the new page a publish makes starts closed: as the publish asks (`card_only`), else, for a session's plain
+ *  publish, when every page made from its file so far is closed. A cast that says nothing of access must not put the file
+ *  out again. It opens for its owner until a decision takes it up. */
+export async function startsClosed(
+  ctx: { db: QueryCtx["db"] },
+  args: { user_id: Id<"users">; source_path?: string; session?: Id<"conversations">; force_new?: boolean; card_only?: boolean },
+): Promise<boolean> {
+  if (args.card_only !== undefined) return args.card_only;
+  const { user_id, source_path } = args;
+  if (args.force_new || !args.session || !source_path) return false;
   return !!(await ctx.db.query("artifacts").withIndex("by_user_path", (q) => q.eq("user_id", user_id).eq("source_path", source_path)).first())?.card_gate;
 }
 

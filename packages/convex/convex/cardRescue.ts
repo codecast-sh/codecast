@@ -17,6 +17,7 @@ import { formatSessionMessage, isClosedSession, normalizeSubagentCaps } from "@c
 import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
+import { untoldClosedPages } from "./lib/cardPageClose";
 import { readerPages } from "./lib/cardPages";
 import { askerCanAct, openDecisions } from "./lib/cardReaders";
 import { liveRoleByHandle } from "./lib/orgAccess";
@@ -253,8 +254,9 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
   }
   await told(String(owner.session._id));
   const body = owner.to === "asker" && card.checks?.length ? notPassedText(card, card.checks) : ownerText(card, asker, task);
+  const closed = owner.to === "asker" ? await untoldClosedPages(ctx, card._id) : "";
   await enqueuePendingMessage(ctx, owner.session, card.user_id, {
-    content: formatSessionMessage("unknown", body, { name: "codecast" }),
+    content: formatSessionMessage("unknown", body + closed, { name: "codecast" }),
     client_id: `stuck-card:${card._id}:${card.check_version}:${owner.to}`,
     human: false,
   });

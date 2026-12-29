@@ -223,6 +223,24 @@ test("a refused card goes to its live asker, then the session holding its task, 
   expect(await w.get(w.card)).toMatchObject({ status: "pending", unpassed: { why: "refused" } });
 });
 
+test("an asker the sweep tells hears once which of its pages the server closed; the session holding its task does not", async () => {
+  const closed_pages = [{ slug: "Page01", told: false }];
+  const refused = await world({ reader: DEAD, checks: [["cold", "revise"]], card: { closed_pages, read_rescue: { starts: RESTART_AFTER_MS.length } } });
+  const done = await world({ reader: DEAD, task: { status: "done" }, card: { closed_pages } });
+  for (const w of [refused, done]) {
+    const holder = await w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.ana, agent_type: "claude_code", session_id: "s-hold", short_id: "jx7hold", started_at: 1, updated_at: 1, message_count: 1, status: "active", active_task_id: w.task } as any));
+    expect(await w.step()).toBe("tell");
+    const lines = await w.sentTo(w.asker);
+    expect([lines.length, lines[0].includes("the server closed it"), lines[0].includes("Page01")]).toEqual([1, true, true]);
+    expect((await w.get(w.card)).closed_pages).toEqual([{ slug: "Page01", told: true }]);
+    await w.patch(w.card, { closed_pages });
+    await w.later(OWNER_WINDOW_MS.asker);
+    expect(await w.step()).toBe("tell");
+    expect((await w.sentTo(holder)).map((line) => line.includes("the server closed it"))).toEqual([false]);
+    expect((await w.get(w.card)).closed_pages).toEqual(closed_pages);
+  }
+});
+
 test("an asker a person killed is not told or woken; a presenter whose run still waits on the card is", async () => {
   const killed = await world({ asker: DEAD, checks: [["cold", "revise"]] });
   await killed.verdict("s-record0", "pass");
