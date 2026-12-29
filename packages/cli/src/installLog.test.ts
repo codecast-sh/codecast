@@ -93,18 +93,19 @@ test("the harness label says automatic only for an automatic install of this ver
   expect(label().automatic).toBe(false);
 });
 
-test("every automatic install asks the one reader of the setting first", () => {
+test("an install nobody forced asks the one reader of the setting first; a forced one only leaves an MDM's install alone", () => {
   const src = (f: string) => fs.readFileSync(path.join(import.meta.dir, f), "utf-8");
   const body = (text: string, from: string, to: string) => { const at = text.indexOf(from); expect(at).toBeGreaterThan(-1); return text.slice(at, text.indexOf(to, at)); };
   const [index, daemon] = [src("index.ts"), src("daemon.ts")];
-  for (const automatic of [
-    body(index, "autoUpdateSettled = checkForUpdates()", "\n});"),
-    body(daemon, "async function checkForForcedUpdate(", "\n}\n"),
-    body(daemon, "// 3b. Check min_cli_version", "// 3c."),
-  ]) {
-    expect(automatic).toContain('performUpdate("automatic")');
-    expect(automatic.indexOf("automaticUpdates(CONFIG_FILE)")).toBeGreaterThan(-1);
-    expect(automatic.indexOf("automaticUpdates(CONFIG_FILE)")).toBeLessThan(automatic.indexOf('performUpdate("automatic")'));
+  const asksFirst = (text: string, asked: string) => {
+    expect(text).toContain('performUpdate("automatic")');
+    expect(text.indexOf(asked)).toBeGreaterThan(-1);
+    expect(text.indexOf(asked)).toBeLessThan(text.indexOf('performUpdate("automatic")'));
+  };
+  asksFirst(body(index, "autoUpdateSettled = checkForUpdates()", "\n});"), "automaticUpdates(CONFIG_FILE)");
+  for (const forced of [body(daemon, "async function checkForForcedUpdate(", "\n}\n"), body(daemon, "// 3b. Check min_cli_version", "// 3c.")]) {
+    asksFirst(forced, "isManagedInstall()");
+    expect(forced).not.toContain("automaticUpdates(");
   }
   for (const text of [index, daemon]) expect(/[^_]auto_update === false/.test(text)).toBe(false);
 });
