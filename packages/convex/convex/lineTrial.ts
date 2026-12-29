@@ -53,6 +53,7 @@ import { failedAtStation } from "@codecast/shared/contracts/causeHistory";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
 import { newLineMemo, problemSuperseded, runSuperseded, type LineMemo } from "./lib/superseded";
 import { supersededCard, type Superseded } from "@codecast/shared/contracts/superseded";
+import { shownDecisionDoc } from "./lib/limitedDoc";
 import { graphOfVersion, ownLineAfter, pinnedRowOf } from "./lib/runGraph";
 
 type Ctx = { db: any };
@@ -320,7 +321,7 @@ export async function cardBranch(ctx: Ctx, run: Doc<"workflow_runs"> | null, sou
 type CardsMemo = { projects: Map<string, Promise<Doc<"projects"> | null>>; line: LineMemo; sources: Map<string, Doc<"repo_sources"> | null> };
 const newCardsMemo = (): CardsMemo => ({ projects: new Map(), line: newLineMemo(), sources: new Map() });
 
-async function cardView(ctx: Ctx, row: Doc<"trial_cards">, rulesOf: (project: Doc<"projects"> | null) => Promise<Map<string, CardRule>>, memo: CardsMemo = newCardsMemo()) {
+async function cardView(ctx: Ctx, viewer: Id<"users">, row: Doc<"trial_cards">, rulesOf: (project: Doc<"projects"> | null) => Promise<Map<string, CardRule>>, memo: CardsMemo = newCardsMemo()) {
   const projectKey = String(row.project_id);
   if (!memo.projects.has(projectKey)) memo.projects.set(projectKey, ctx.db.get(row.project_id));
   const [task, run, project] = await Promise.all([ctx.db.get(row.task_id), ctx.db.get(row.run_id), memo.projects.get(projectKey)!]);
@@ -364,7 +365,7 @@ async function cardView(ctx: Ctx, row: Doc<"trial_cards">, rulesOf: (project: Do
   const offGate = await proposalHolds(ctx, row.decision_id);
   const live = offGate || (run && run.status === "paused" && run.gate_node_id === row.node_id);
   const mergedInto: Id<"tasks"> | null = task?.cause?.merged_into ?? null;
-  const asked = await askedOf(ctx, row, run);
+  const asked = await askedOf(ctx, row, run, viewer);
   // Who answered: the person, and the agent session that carried it when one did.
   const answered = asked?.answer
     ? { ...asked.answer, stand_in: !!row.answer?.stand_in, via: row.answer?.via ?? asked.answer.via }
@@ -456,10 +457,10 @@ export type TrialCardView = Awaited<ReturnType<typeof cardView>>;
  * open, answered, else closed). An option's key is its gate key while the run
  * waits on it (what an answer routes by), else its number.
  */
-async function askedOf(ctx: Ctx, row: Doc<"trial_cards">, run: Doc<"workflow_runs"> | null) {
+async function askedOf(ctx: Ctx, row: Doc<"trial_cards">, run: Doc<"workflow_runs"> | null, viewer: Id<"users"> | null) {
   const d: Doc<"session_decisions"> | null = row.decision_id ? await ctx.db.get(row.decision_id) : null;
   if (!d) return null;
-  const [doc, conversation] = await Promise.all([d.doc_id ? ctx.db.get(d.doc_id) : null, ctx.db.get(d.conversation_id)]);
+  const [doc, conversation] = await Promise.all([shownDecisionDoc(ctx, d, viewer), ctx.db.get(d.conversation_id)]);
   const onIt = !!run && String(run.gate_decision_id ?? "") === String(d._id);
   // A person's answer an agent carried names that session.
   const viaConv: Doc<"conversations"> | null = d.answered_by?.via ? await ctx.db.get(d.answered_by.via) : null;
@@ -470,7 +471,7 @@ async function askedOf(ctx: Ctx, row: Doc<"trial_cards">, run: Doc<"workflow_run
   return {
     question: d.question,
     context_md: d.context_md,
-    doc_md: (doc?.content as string | undefined) ?? undefined,
+    doc_md: doc?.content ?? undefined,
     options,
     status: d.status === "pending" ? "waiting" as const : d.status === "answered" ? "answered" as const : "closed" as const,
     answer: d.status === "answered" ? { key: chosen?.key ?? "", label: chosen?.label ?? d.answer_text ?? "", note: chosen ? d.answer_text : undefined, at: d.resolved_at ?? d.created_at, by: String(d.resolved_by ?? d.user_id), via: viaShort ?? undefined } : undefined,
@@ -581,7 +582,7 @@ export const cards = query({
       }
       if (!allowed.get(key)) continue;
       // One card whose rows are malformed is left out, never the whole list.
-      try { out.push(await cardView(ctx, row, rulesOf, memo)); } catch (e) { console.error(`lineTrial.cards: left out ${row.short_id}:`, e); }
+      try { out.push(await cardView(ctx, userId, row, rulesOf, memo)); } catch (e) { console.error(`lineTrial.cards: left out ${row.short_id}:`, e); }
     }
     // Where each problem's fix lives, from its newest proposal (a change card's own proposal was answered before it).
     const whereByTask = new Map<string, string[]>();
@@ -1184,7 +1185,7 @@ export const markStandIns = internalMutation({
       let answer = row.answer;
       if (!answer && row.decision_id) {
         const run: Doc<"workflow_runs"> | null = await ctx.db.get(row.run_id);
-        const asked = await askedOf(ctx, row, run);
+        const asked = await askedOf(ctx, row, run, null);
         if (asked?.answer) answer = { key: asked.answer.key, label: asked.answer.label, ...(asked.answer.note ? { note: asked.answer.note } : {}), at: asked.answer.at, by: asked.answer.by as Id<"users"> };
       }
       if (!answer) continue;

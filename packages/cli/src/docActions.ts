@@ -29,7 +29,7 @@ export async function unshareDoc(post: DocPost, id: string): Promise<void> {
 type LimitAnswer = {
   title: string; limited: boolean; changed: boolean; needs_confirmation?: boolean;
   roles?: Array<{ handle: string; losing: "brief" | "charter"; session: string | null }>;
-  link_off?: boolean; plan_link_off?: string; was_personal?: boolean; opened_for?: "team" | "personal";
+  link_off?: boolean; plan_link_off?: string; was_personal?: boolean; decisions?: string[]; opened_for?: "team" | "personal";
 };
 
 /** Limit a doc to its owner, or open it again (`off`). Answers what to print
@@ -39,8 +39,11 @@ export async function limitDoc(post: DocPost, id: string, opts: { off?: boolean;
   const r: LimitAnswer = await post("/cli/docs/limit", { id, ...(opts.off ? { off: true } : {}), ...(opts.yes ? { confirm: true } : {}) });
   const undo = `cast doc limit ${id} --off`;
   const lost = (r.roles ?? []).map((l) => `  @${l.handle} loses its ${l.losing}${l.session ? ` (session ${l.session})` : ""}`);
+  const copies = r.decisions?.length
+    ? [`Attached to ${r.decisions.join(", ")}. ${r.decisions.length === 1 ? "That decision" : "Those decisions"} may hold text copied from it (question, context, options, answer). That text stays, and whoever can read the decision can read it.`]
+    : [];
   if (r.needs_confirmation) {
-    return { code: 1, lines: [`Nothing changed. Limiting "${r.title}" would cut off:`, ...lost, "Access goes by account, and those sessions run under another one.", `To go on: cast doc limit ${id} --yes`, `To undo it later: ${undo}`] };
+    return { code: 1, lines: [`Nothing changed. Limiting "${r.title}" would cut off:`, ...lost, "Access goes by account, and those sessions run under another one.", ...copies, `To go on: cast doc limit ${id} --yes`, `To undo it later: ${undo}`] };
   }
   if (!r.changed) return { code: 0, lines: [r.limited ? `"${r.title}" is already limited to you. Nothing changed. Open it again: ${undo}` : `"${r.title}" isn't limited. Nothing changed.`] };
   if (!r.limited) {
@@ -55,6 +58,7 @@ export async function limitDoc(post: DocPost, id: string, opts: { off?: boolean;
     "Nobody else can open it, team admins and named readers included. Opening it again brings its readers back.",
     r.link_off ? "Its share link is off for good, and no new one can be made while it is limited." : "It has no share link, and none can be made while it is limited.",
     ...(r.plan_link_off ? [`The share link of plan ${r.plan_link_off} is off too: its page showed this doc.`] : []),
+    ...copies,
     ...(r.was_personal ? ["It was in your personal workspace already. It now also stays yours alone when its session is shared."] : []),
   ] };
 }

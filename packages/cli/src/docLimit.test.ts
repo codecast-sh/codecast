@@ -33,6 +33,15 @@ describe("cast doc limit", () => {
     expect(lines.join("\n")).toMatch(/share link is off for good/);
   });
 
+  test("names the decisions it is attached to, in both answers, and asks for no --yes over them", async () => {
+    const done = await limitDoc(server({ limited: true, changed: true, decisions: ["sd-7", "sd-8"] }).post, "d1");
+    expect(done.code).toBe(0);
+    expect(done.lines.join("\n")).toMatch(/Attached to sd-7, sd-8\. Those decisions may hold text copied from it.*That text stays/);
+    const asked = await limitDoc(server({ limited: false, changed: false, needs_confirmation: true, roles: ROLES, decisions: ["sd-7"] }).post, "d1");
+    expect(asked.lines.join("\n")).toMatch(/Attached to sd-7\. That decision may hold/);
+    expect((await limitDoc(server({ limited: true, changed: true }).post, "d1")).lines.join("\n")).not.toContain("Attached to");
+  });
+
   test("--off says what comes back and what does not", async () => {
     const s = server({ limited: false, changed: true, opened_for: "team" });
     const { lines } = await limitDoc(s.post, "d1", { off: true });

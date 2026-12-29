@@ -44,6 +44,7 @@ import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
 import { clearReexplains, viewerReexplain } from "./decisionReexplain";
+import { readDecisionDoc, shownDecisionDoc } from "./lib/limitedDoc";
 import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
 import { answerBubbleShape } from "./lib/decisionAnswerBubble";
@@ -1177,21 +1178,21 @@ export type AskArgs = {
 
 // The ask, as a plain function so tests drive it against the fake db.
 // The decision's long body as a docs row. A re-ask of an open question
-// updates the row it already has instead of orphaning a new one.
+// updates the row it already has instead of orphaning a new one, unless that
+// one is limited and not open to whoever writes: they get one of their own.
 async function upsertDecisionDoc(
   ctx: Ctx,
+  writer: Id<"users">,
   conversation: any,
   question: string,
   doc_md: string,
   now: number,
   existingDocId?: Id<"docs">,
 ): Promise<Id<"docs">> {
-  if (existingDocId) {
-    const doc = await ctx.db.get(existingDocId);
-    if (doc) {
-      await ctx.db.patch(existingDocId, { title: question, content: doc_md, updated_at: now });
-      return existingDocId;
-    }
+  const existing = await readDecisionDoc(ctx, { doc_id: existingDocId }, writer);
+  if (existing.state === "open") {
+    await ctx.db.patch(existing.doc._id, { title: question, content: doc_md, updated_at: now });
+    return existing.doc._id;
   }
   return ctx.db.insert("docs", {
     user_id: conversation.user_id,
@@ -1286,7 +1287,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   });
   // Running a command in the person's name is always the person's (never a role's under a grant).
   const category = parsedRun && !isProtectedCategory(assigned) ? "access" : assigned;
-  const docId = args.doc_md ? await upsertDecisionDoc(ctx, conversation, args.question, args.doc_md, now, existing?.doc_id) : undefined;
+  const docId = args.doc_md ? await upsertDecisionDoc(ctx, auth.userId, conversation, args.question, args.doc_md, now, existing?.doc_id) : undefined;
   const routed = await routeFor(ctx, conversation, now, task, args.as_station);
   // A hosted conversation asks its owner only, so an address (--to) is ignored.
   const named = args.to?.length && !isHostedAgentType(conversation.agent_type)
@@ -1587,7 +1588,7 @@ export const edit = mutation({
     if ("error" in bound) return bound;
     const { task, stack } = bound;
     const conversation = args.doc_md ? await ctx.db.get(row.conversation_id) : null;
-    const docId = args.doc_md && conversation ? await upsertDecisionDoc(ctx, conversation, question, args.doc_md, now, row.doc_id) : undefined;
+    const docId = args.doc_md && conversation ? await upsertDecisionDoc(ctx, auth.userId, conversation, question, args.doc_md, now, row.doc_id) : undefined;
 
     // Without a proposal the row keeps its category; a run's card is only tightened (categoryFor).
     const proposed = args.category ?? row.category_proposed;
@@ -2427,7 +2428,7 @@ async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">)
 // task, the stack, the ladder with role names, the people, the holder role,
 // and (on an answered row) whether the card may offer a grant.
 async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, agreementMemo = new Map<string, Promise<AgreementMap>>()) {
-  const doc = row.doc_id ? await ctx.db.get(row.doc_id) : null;
+  const doc = await shownDecisionDoc(ctx, row, viewerId);
   // A Vault card's attached words are what its secrets' records say they open, for a viewer who may use them.
   const keyRecord = !doc && row.category === "access" ? await keyRecordFor(ctx, row._id, viewerId) : null;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
@@ -2474,7 +2475,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
     }
   }
   return {
-    doc: doc ? { _id: doc._id, title: doc.title, content: doc.content, updated_at: doc.updated_at } : keyRecord ? { _id: String(row._id), title: row.question, content: keyRecord, updated_at: row.created_at } : null,
+    doc: doc ? doc : keyRecord ? { _id: String(row._id), title: row.question, content: keyRecord, updated_at: row.created_at } : null,
     task: task ? { _id: task._id, short_id: task.short_id, title: task.title, status: task.status, status_id: task.status_id, project_id: task.project_id } : null,
     stack: stack ? { _id: stack._id, short_id: stack.short_id, title: stack.title, decision_ids: stack.decision_ids, policy: stack.policy, status: stack.status } : null,
     ladder,
