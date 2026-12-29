@@ -238,6 +238,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/issueProviders/kaneo.ts:memberFor", match(2)],
   ["lib/issueProviders/linear.ts:linearAdapter", tracker(4)],
   ["lib/issueSyncDelegation.ts:maybeDelegate", tracker(1)],
+  ["lib/linqProtocol.ts:pairedReply", server(2, "the account owner's own address, masked to its first letter and domain, texted to the phone that just sent the one-time code only that owner was shown, so they can tell which account it joined")],
   ["lib/mentionResolve.ts:resolveChatMentions", match(1)],
   ["lib/mentionResolve.ts:resolveMentions", match(1)],
   ["lib/mentionResolve.ts:slackPersonForHandle", match(6)],

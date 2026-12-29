@@ -231,11 +231,13 @@ describe("pairing by token", () => {
     expect(next.expires_at).toBeLessThanOrEqual(Date.now() + 900_000);
     const stored = await t.run((ctx) => ctx.db.query("phone_pair_tokens").collect());
     expect(stored).toHaveLength(1);
-    expect(stored[0]).toMatchObject({ user_id: ash, expires_at: next.expires_at, token_hash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    const { token_hash } = stored[0];
+    expect(token_hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored[0]).toMatchObject({ user_id: ash, expires_at: next.expires_at });
     const state = await as.query(phone.myPhone, {});
     expect(state).toMatchObject({ verified: false, handle: null, pairing_id: next.pairing_id, pairing_until: next.expires_at });
     expect(JSON.stringify([stored, state])).not.toContain(next.token);
-    expect(JSON.stringify(state)).not.toContain(stored[0].token_hash);
+    expect(JSON.stringify(state)).not.toContain(token_hash);
     expect((await inbound(t, first.token)).body.outcome).toBe("pair_code_bad");
     const edited = next.token.toLowerCase().replaceAll("-", "  ");
     expect((await inbound(t, `Hello! Pair this phone please (${edited}). Thanks!`)).body.outcome).toBe("paired");
