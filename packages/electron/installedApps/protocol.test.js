@@ -119,7 +119,7 @@ test("the shim socket replaces a stale socket file left by a crash", unixSocket,
   }
 });
 
-test("the socket's wire logs nothing, so no message of a shim, a cookie among them, reaches a log", async () => {
+test("the socket's wire logs nothing, so no message of a shim, a cookie among them, reaches a log", unixSocket, async () => {
   // protocol.js writes no log line of its own: a message is parsed, answered and dropped.
   assert.doesNotMatch(readFileSync(join(__dirname, "protocol.js"), "utf8"), /console\.|\blog\(|process\.std(out|err)/);
   const dir = mkdtempSync(join(os.tmpdir(), "proto-log-"));
