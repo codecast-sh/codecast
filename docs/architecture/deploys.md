@@ -401,9 +401,18 @@ order, that take a send its machine cannot (`deploySenders.ts`). Each records
 its checkout when it publishes, and its publish leaves the target on its own
 machine. A Send that its machine stopped before the command ran (no room to
 make the target's tree, or a tree that could not be made or set up), or that
-no daemon picked up in ten minutes (a sweep every two minutes), moves the
+no daemon picked up in ten minutes, moves the
 same dp-N to the first standby it has not been on that has published, is the
-asker's and is online. The machine it leaves has its unclaimed command closed,
+asker's and is online. The sweep runs every two minutes. It moves an offline
+machine's unclaimed send immediately, or a claimed send after ten minutes
+offline before its run starts. A standby gets the first chance at a send
+that would otherwise go to GitHub. Codecast's mobile and desktop scripts
+report preparation and claim publication before the first external write.
+After ten minutes offline during preparation the standby can take over.
+The server refuses the old machine's claim if it returns, and never moves
+a send after publication starts. A machine has to publish each target
+itself, even when the targets share mobile's standby list.
+The machine it leaves has its unclaimed command closed,
 and its runner's exit report is set aside: the report names its machine, or
 its bound token does, and from an older cast naming neither it counts as the
 machine left while the standby has not claimed its command. A publish without
