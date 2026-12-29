@@ -9,6 +9,7 @@
 // The call's board is the one pin the room gets without asking: the first
 // agent to join makes it (ensureCallBoard), and its briefing tells it to keep
 // the board as the room's shared picture of the talk.
+import { channelMemberIds, isRestricted } from "./chatAccess";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
@@ -147,6 +148,7 @@ export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?:
     const seated = await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", roomKey)).collect();
     wanted = [
       ...(parsed?.kind === "dm" ? (parsed.users as Id<"users">[]) : []),
+      ...((await restrictedChannelOf(ctx, roomKey)) ?? []),
       ...liveMembers(seated, Date.now()).map((m) => m.user_id),
     ];
   }
@@ -155,6 +157,14 @@ export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?:
   for (const id of wanted) if (String(id) !== String(board.user_id)) readers.add(String(id));
   if (readers.size === before) return;
   await ctx.db.patch(board._id, { readers: [...readers].sort() as Id<"users">[] });
+}
+
+/** The people of a private channel or DM whose huddle this is, or null for any other room. */
+async function restrictedChannelOf(ctx: MutationCtx, roomKey: string): Promise<Id<"users">[] | null> {
+  const parsed = parseRoomKey(roomKey);
+  const id = parsed?.kind === "channel" ? ctx.db.normalizeId("chat_channels", parsed.channelId) : null;
+  const channel = id ? await ctx.db.get(id) : null;
+  return channel && isRestricted(channel) ? await channelMemberIds(ctx, channel._id) : null;
 }
 
 /** The call's board, made on first need and pinned on the stage when made.
@@ -177,7 +187,7 @@ export async function ensureCallBoard(
     const doc = await ctx.db.get(t.board_doc_id);
     if (doc && !doc.archived_at) return t.board_doc_id;
   }
-  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private || (await isOwnerOnlyRoom(ctx, t.room_key));
+  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private || (await isOwnerOnlyRoom(ctx, t.room_key)) || !!(await restrictedChannelOf(ctx, t.room_key));
   const day = new Date(t.started_at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   const title = `${t.title?.trim() || "Huddle"} board · ${day}`;
   const { id } = await createDocAs(ctx, userId, {

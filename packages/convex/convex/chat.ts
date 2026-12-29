@@ -31,7 +31,7 @@ import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, t
 import { canOwnerOrTeamAccess, isConversationOwner, isTeamAdmin, isTeamMember } from "./privacy";
 import { activeTeamMembershipFor, makePermanentFromChat } from "./lib/access";
 import { requireTeamFeature, teamHasFeature } from "./lib/teamFeatureGuard";
-import { canAccessChannel, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, teamRooms, teamRoomsAndDms, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
+import { canAccessChannel, removeSessionsOf, sessionMayHear, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, teamRooms, teamRoomsAndDms, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
 import { dmAnchorFor, dmExchange, dmSessionLineAnswered } from "./chatDm";
 import {
   dmKeyFor,
@@ -51,7 +51,8 @@ import {
   withThreadMuted,
   MAX_VOICE_WATCH_ROOMS,
 } from "@codecast/shared/chat";
-import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, isHostedAgentType, parseRoomKey } from "@codecast/shared/contracts";
+import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, isHostedAgentType, channelRoomKey, parseRoomKey } from "@codecast/shared/contracts";
+import { endCallSeats } from "./lib/callSeatEnd";
 import { RateLimitError, checkRateLimit } from "./rateLimit";
 import { matchHandle, resolveChatMentions, teamRoster } from "./lib/mentionResolve";
 import { agentPosterKey, hourBucket, mentionWakeQuotas, reserveQuotas, takeAgentPostQuota, takeQuotas } from "./lib/chatQuota";
@@ -1220,6 +1221,8 @@ export const createChannel = mutation({
     // Best effort only: two concurrent creates can both read no row. That is why
     // routing is by _id and a name is never resolved to a channel.
     if (existingName) {
+      // One the caller cannot open is not theirs to be handed, or named as private.
+      if (!(await canAccessChannel(ctx, userId, existingName))) chatFail("INVALID", "That channel name is not available");
       return { channel_id: existingName._id, client_id: args.client_id, created: false, team_id: teamId, team_name: teamName, workspace_guessed: workspaceGuessed };
     }
 
@@ -1652,6 +1655,8 @@ export const removeChannelMember = mutation({
       .first();
     if (!row) return { channel_id: channel._id, removed: false };
     await ctx.db.delete(row._id);
+    await removeSessionsOf(ctx, channel._id, args.user_id);
+    await endCallSeats(ctx, args.user_id, (seat) => seat.room_key === channelRoomKey(String(channel._id)));
     // Their read state goes with them: a lingering row would keep the dead
     // room in their rail and its notify level armed.
     const read = await ctx.db
@@ -3808,6 +3813,7 @@ async function maybeRelayToOriginSession(
   // post lost) by enqueuePendingMessage.
   const needsSendGrant = !mentionReply || isHostedAgentType(conversation.agent_type);
   if (needsSendGrant && !(await canSendProductMessage(ctx, opts.senderId, conversation))) return no("no_access");
+  if (!(await sessionMayHear(ctx, opts.channel, conversation))) return no("no_access");
 
   const key = chatRelayClientId(opts.message._id);
   const shortId = (conversation as any).short_id ?? conversation._id.toString().slice(0, 7);
@@ -4248,6 +4254,9 @@ export async function wakeMentionedParties(
   },
 ): Promise<MentionWakeResult> {
   const out: MentionWakeResult = { roles: 0, sessions: 0, folded: 0, skipped: [] };
+  // Anyone signed in may post in a community room; the roles there are the
+  // team's, and a line becomes a turn in one, so only the team wakes them.
+  if (isCommunity(opts.channel) && !(await isTeamMember(ctx as any, opts.senderId, opts.channel.team_id))) opts = { ...opts, roles: opts.roles.filter((r) => !r.team_id) };
   const delivered = (conversationId: unknown) =>
     !!opts.alreadyDelivered && String(conversationId) === opts.alreadyDelivered;
   const hour = hourBucket();
@@ -4425,7 +4434,7 @@ async function deliverToChannelAgents(
         continue;
       }
       const conversation = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
-      if (!conversation) continue;
+      if (!conversation || !(await sessionMayHear(ctx, opts.channel, conversation))) continue;
       if (opts.alreadyDelivered && String(conversation._id) === opts.alreadyDelivered) continue;
       const wakeId = await enqueuePendingMessage(ctx, conversation, opts.senderId, {
         content,
