@@ -54,6 +54,8 @@ test("a park on a signed-out machine is the person's at once while a login saved
   });
   const rows = [parked("a", "limit", 1, "rented")];
   expect(asked(rows, [mac, signedOut(10)])).toEqual(["a"]);
+  // A full context there needs the same sign-in before its /compact.
+  expect(asked([parked("full", "context", 1, "rented")], [mac, signedOut(10)])).toEqual(["full"]);
   // Its account is spent too, so signing in would end nothing.
   expect(asked(rows, [mac, signedOut(100)])).toEqual([]);
 });

@@ -174,7 +174,10 @@ test("a full context is compacted only where its machine's account can take the 
   const mac = machine("Mac", "spare");
   const buttons = (host: HTMLElement) => [...host.querySelectorAll("button")].map((b) => b.textContent);
   const signedOut = { ...mac, fleet_store: undefined, launch_profile: undefined, active_email: undefined, profiles: [{ ...mac.profiles[1], login_expired_at: now - 1000 }] };
-  await withBanner([signedOut], full, (host) => { expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]); });
+  await withBanner([signedOut], full, (host) => {
+    expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]);
+    expect(host.textContent).toContain("Sign in as spare@example.com");
+  });
   await withBanner([mac], full, (host) => { expect(buttons(host)).toContain("Compact 2"); });
   await withBanner([{ ...mac, auto_switch_state: { exhausted_at: now - 1000 }, profiles: mac.profiles.map((p) => ({ ...p, usage: { ...p.usage, fetched_at: now - 60_000 } })) }], full, (host) => {
     expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]);

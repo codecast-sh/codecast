@@ -19,7 +19,7 @@ import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
 import { machineWaitReason, machineWaitStatusLabel, freshMachineWaits } from "../lib/machineWait";
 import { accountProfilesOf } from "../lib/accountProfiles";
-import { bannerProposal, compactable, laneExecutor } from "../lib/needsPerson";
+import { bannerProposal, fullContexts, laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
 import { compactAge } from "../lib/threadState";
 import { getProjectName, useInboxStore, type InboxSession } from "../store/inboxStore";
@@ -165,7 +165,7 @@ export function BlockedSessionsBanner({
   // for these rows the restart is a /compact, so the banner never asks for a
   // second decision.
   const isContextFull = (sess: InboxSession) => sess.pending_api_error_kind === "context";
-  const contextBlocked = compactable(blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess)), accountData?.devices ?? [], now);
+  const { ready: contextBlocked, signIn: contextSignIn } = fullContexts(blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess)), accountData?.devices ?? [], now);
   // Workers are drawn in their machine rows but start unticked, and join the
   // acted set only when a person ticks one — never because they are all that
   // is blocked. Continuing an in-process worker cannot reach it; it resumes a
@@ -249,7 +249,7 @@ export function BlockedSessionsBanner({
   // "usage limits" reads as the wrong fix, except for a lane that waits: it has
   // neither, and signing in is all that ends its wait before the reset.
   const loginOnly = authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0;
-  const signIn = lanes.find((lane) => lane.signIn && (loginOnly || lane.state === "wait"))?.signIn;
+  const signIn = lanes.find((lane) => lane.signIn && (loginOnly || lane.state === "wait"))?.signIn ?? contextSignIn;
   const signInDevice = signIn && deviceById.get(signIn.device.device_id);
   const signInIds = acted.filter((sess) => signIn?.sessionIds.includes(sess._id)).map((sess) => sess._id);
   // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
