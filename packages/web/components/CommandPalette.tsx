@@ -128,7 +128,7 @@ import { useMemberHuddle } from "./presence/useMemberHuddle";
 import { useWorkspaceCollection } from "../hooks/useWorkspaceCollection";
 import { captureException } from "@sentry/react";
 import { isInboxRoute } from "../lib/inboxRouting";
-import { saveCurrentWorkbench, sortedWorkbenches, switchToWorkbench } from "../lib/workbenchSwitch";
+import { saveCurrentWorkbench, sortedWorkbenches, switchToWorkbench, updateCurrentWorkbench } from "../lib/workbenchSwitch";
 import type { WorkbenchSnapshot } from "../store/workbench";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { getLabelColor, DEFAULT_LABELS } from "../lib/labelColors";
@@ -940,8 +940,7 @@ export function ActionSubmenu({
         if (!trimmed) return;
         saveCurrentWorkbench(trimmed, pathname ?? undefined);
       } else if (mode === "layout_update") {
-        store.updateWorkbench(item.key, pathname ?? undefined);
-        toast.success(`"${item.label}" now matches the current layout`);
+        updateCurrentWorkbench({ _id: item.key, name: item.label }, pathname ?? undefined);
       } else if (mode === "layout_rename") {
         // First press picks the layout and hands the input over to the new name.
         if (!renameId) {
@@ -3328,8 +3327,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 value={`update current layout ${currentLayout.name} workbench arrangement`}
                 onSelect={() => {
                   closePalette();
-                  useInboxStore.getState().updateWorkbench(currentLayout._id, pathname ?? undefined);
-                  toast.success(`"${currentLayout.name}" now matches the current layout`);
+                  updateCurrentWorkbench(currentLayout, pathname ?? undefined);
                 }}
                 className={itemClass}
               >

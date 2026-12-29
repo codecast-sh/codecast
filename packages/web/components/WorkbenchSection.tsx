@@ -4,7 +4,7 @@ import { LayoutDashboard, Users, UserMinus, RefreshCw, Copy } from "lucide-react
 import { toast } from "sonner";
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { chipFilterOf, matchesWorkbench, type WorkbenchSnapshot } from "../store/workbench";
-import { reorderedWorkbenchKeys, saveCurrentWorkbench, sortedWorkbenches, switchToWorkbench, workbenchLanding, workbenchWorkspace, workspaceLabel } from "../lib/workbenchSwitch";
+import { reorderedWorkbenchKeys, saveCurrentWorkbench, sortedWorkbenches, switchToWorkbench, updateCurrentWorkbench, workbenchLanding, workbenchShareTeam, workbenchWorkspace, workspaceLabel } from "../lib/workbenchSwitch";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type ShortcutAction } from "../shortcuts";
 import { useT } from "../hooks/useI18n";
@@ -82,7 +82,6 @@ export function WorkbenchSection({
   const zen = useInboxStore((s) => s.clientState.ui?.zen_mode ?? false);
   const savedViewRows = useInboxStore((s) => s.savedViews);
   const activeWorkbenchId = useInboxStore((s) => s.activeWorkbenchId);
-  const updateWorkbench = useInboxStore((s) => s.updateWorkbench);
   const deleteSavedView = useInboxStore((s) => s.deleteSavedView);
   const updateSavedView = useInboxStore((s) => s.updateSavedView);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
@@ -207,9 +206,8 @@ export function WorkbenchSection({
     });
   }, [unhide]);
 
-  // A layout is shared with the team it opens in; a personal one with the team
-  // on screen. The share stamps that team on the row, so a layout from before
-  // workspaces were recorded has its own written down first.
+  // The share stamps its team (workbenchShareTeam) on the row, so a layout from
+  // before workspaces were recorded has its own written down first.
   const toggleShare = useCallback((v: SavedViewRow) => {
     if (v.shared) {
       updateSavedView(v._id, { shared: false });
@@ -217,8 +215,7 @@ export function WorkbenchSection({
       return;
     }
     const st = useInboxStore.getState();
-    const opensIn = workbenchWorkspace(v);
-    const team = opensIn ?? st.clientState.ui?.active_team_id;
+    const team = workbenchShareTeam(st, v);
     if (!team) {
       toast.error(tActive("Pick a team first"), { description: tActive("A shared layout needs a team to share with.") });
       return;
@@ -227,16 +224,15 @@ export function WorkbenchSection({
       toast.error(tActive("\"{name}\" can't be shared", { name: v.name }), { description: tActive("You don't have access to the workspace it was saved in.") });
       return;
     }
-    updateSavedView(v._id, { shared: true, team_id: team, prefs: { ...v.prefs, workspace: opensIn } });
+    updateSavedView(v._id, { shared: true, team_id: team, prefs: { ...v.prefs, workspace: workbenchWorkspace(v) } });
     toast.success(tActive("\"{name}\" shared with {team}", { name: v.name, team: workspaceLabel(st, team) }));
   }, [updateSavedView]);
 
   const update = useCallback(
     (v: SavedViewRow) => {
-      updateWorkbench(v._id, pathname ?? undefined);
-      toast.success(`"${v.name}" now matches the current layout`);
+      updateCurrentWorkbench(v, pathname ?? undefined);
     },
-    [updateWorkbench, pathname],
+    [pathname],
   );
 
   // The narrow rail is icon-only navigation; a layout switcher earns no icon
@@ -276,10 +272,19 @@ export function WorkbenchSection({
           const showUpdateAlways = active && activeIsDirty && mine;
           const renaming = renamingId === v._id;
           const copyName = `${v.name} copy`;
-          const landing = workbenchLanding({ teams, clientState: { ui: { active_team_id: activeTeamId } } }, v);
+          const scope = { teams, clientState: { ui: { active_team_id: activeTeamId } } };
+          const landing = workbenchLanding(scope, v);
           const opensIn = landing.reachable
-            ? t("Opens in {workspace}", { workspace: workspaceLabel({ teams, clientState: {} }, landing.workspace) })
+            ? t("Opens in {workspace}", { workspace: workspaceLabel(scope, landing.workspace) })
             : t("Saved in a workspace you don't have access to");
+          const shareTeam = workbenchShareTeam(scope, v);
+          const shareTitle = v.shared
+            ? t("Stop sharing with {team}", { team: workspaceLabel(scope, shareTeam) })
+            : !shareTeam
+              ? t("Switch to a team to share this layout")
+              : landing.reachable
+                ? t("Share with {team}", { team: workspaceLabel(scope, shareTeam) })
+                : t("Can't be shared: saved in a workspace you don't have access to");
           return (
             <Fragment key={v._id}>
             <div
@@ -372,7 +377,9 @@ export function WorkbenchSection({
                       <button
                         onClick={() => toggleShare(v)}
                         className="p-1 rounded text-sol-text-dim hover:text-sol-text flex-shrink-0"
-                        title={v.shared ? "Stop sharing with your team" : "Share with your team"}
+                        data-share-layout
+                        title={shareTitle}
+                        aria-label={shareTitle}
                       >
                         {v.shared ? <UserMinus className="w-3 h-3" /> : <Users className="w-3 h-3" />}
                       </button>
