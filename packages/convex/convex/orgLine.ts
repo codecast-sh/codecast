@@ -33,6 +33,7 @@ import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
 import { byStartOrder, startValue } from "./lib/linePriority";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { accessJudgeFor, canAccessTask } from "./lib/access";
+import { flowBySlug } from "./lib/flowOwner";
 import { trialProjectOf } from "./lineTrial";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
@@ -428,10 +429,7 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
   // A line run on a problem takes its live flow's family member, else the version that serves its scenario (workflows.lineRouteFor).
   const route = isLineRunSlug(slug) ? await lineRouteFor(ctx, seatId, task) : null;
   if (route?.waiting) throw new ConvexError(`${task?.short_id ?? "this problem"} waits: ${route.waiting} in its team's live flow`);
-  const workflow = route?.workflow ?? await ctx.db
-    .query("workflows")
-    .withIndex("by_user_slug", (q: any) => q.eq("user_id", seatId).eq("slug", slug))
-    .first();
+  const workflow = route?.workflow ?? await flowBySlug(ctx, seatId, slug);
 
   // L8 is createRunCore's: the run's ACCESS key comes from the task's own
   // workspace, so a task private to its owner inside a team keeps a private

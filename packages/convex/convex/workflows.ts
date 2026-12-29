@@ -11,6 +11,7 @@ import { LINE_SLUG_RE } from "@codecast/shared/contracts/orgProposal";
 import { CHANGE_FLOW_SLUG, publishableFlowSource } from "@codecast/shared/contracts/flowPool";
 import { createDataContext } from "./data";
 import { computeWorkspaceKey, isTeamMember } from "./lib/access";
+import { flowBySlug } from "./lib/flowOwner";
 import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
 import { libraryOfFlow, recordWorkflowVersion } from "./flowVersions";
 import { flowRouteFor, type FlowRoute } from "./lib/flowRoute";
@@ -80,11 +81,6 @@ async function workflowAxes(ctx: any, userId: Id<"users">, source: string | unde
   return (await createDataContext(ctx, { userId, workspace: "personal" })).axes;
 }
 
-// One body for the CLI push and the web's edit: a row per (user, slug).
-// `create_only` refuses a slug that already has a row (the line's fork).
-const workflowBySlug = (ctx: any, userId: Id<"users">, slug: string) =>
-  ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", userId).eq("slug", slug)).first();
-
 /**
  * A new version of the graph when its hash moved (LW4: every save is a
  * version of the step): each station's hash, which stations changed since the
@@ -125,9 +121,11 @@ const sameSegmentPins = (a: SegmentPins | undefined, b: SegmentPins) =>
 // `serves`: a list or null (a push: written as the file says), undefined (the web: left as it is).
 // `library`: "switch" puts the flow in the library (`cast flow save`, a session's Save); "new" only a flow this write creates (the web's).
 // `web`: the web's settings edit, which never moves a flow off its file's version (flowVersions.ts recordWorkflowVersion).
+// One body for the CLI push and the web's edit: a row per (user, slug).
+// `create_only` refuses a slug that already has a row (the line's fork).
 export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_only, serves, publish, save, library, web, ...args }: { name: string; slug: string; label?: string; goal?: string; source?: string; nodes: any[]; edges: any[]; model_stylesheet?: string; create_only?: boolean; origin?: any; serves?: string[] | null; publish?: Publish; save?: boolean; library?: "switch" | "new"; web?: boolean }) {
   const now = Date.now();
-  const existing = await workflowBySlug(ctx, userId, args.slug);
+  const existing = await flowBySlug(ctx, userId, args.slug);
 
   if (existing && create_only) throw new ConvexError(`${args.slug} already exists: reload to see its stations`);
   const gates = gateProblems(args.nodes);
@@ -408,7 +406,7 @@ export const webGetBySlug = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
-    return await workflowBySlug(ctx, userId, args.slug);
+    return await flowBySlug(ctx, userId, args.slug);
   },
 });
 
@@ -418,7 +416,7 @@ export const webRemove = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not signed in");
-    const row = await workflowBySlug(ctx, userId, args.slug);
+    const row = await flowBySlug(ctx, userId, args.slug);
     if (row) {
       await ctx.db.delete(row._id);
       // The graphs its versions kept go with it.

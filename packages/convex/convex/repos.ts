@@ -134,13 +134,24 @@ async function installationForRepository(
   return null;
 }
 
-/** The checkouts publishing a repository (repos.ingestLocal), whichever team they belong to. */
+/** Whether a checkout still publishes to its team: its owner is on it. */
+const stillPublishes = (ctx: { db: any }, source: { user_id: Id<"users">; team_id: Id<"teams"> }) => isTeamMember(ctx, source.user_id, source.team_id);
+
+/** The checkouts publishing a repository (repos.ingestLocal), whichever team they belong to, by people still on it. */
 export async function localSourcesFor(ctx: { db: any }, repository: string) {
   const rows = await ctx.db
     .query("repo_sources")
     .withIndex("by_repository", (q: any) => q.eq("repository", normalizeRepository(repository)))
     .collect();
-  return rows.filter((row: any) => row.enabled);
+  const enabled = rows.filter((row: any) => row.enabled);
+  // One person publishes a repository from several machines: ask once per person and team.
+  const asked = new Map<string, Promise<boolean>>();
+  const stands = await Promise.all(enabled.map((row: any) => {
+    const k = `${row.user_id}|${row.team_id}`;
+    if (!asked.has(k)) asked.set(k, stillPublishes(ctx, row));
+    return asked.get(k)!;
+  }));
+  return enabled.filter((_: any, i: number) => stands[i]);
 }
 
 /**
@@ -510,7 +521,7 @@ export const pendingLocalReads = query({
       .collect();
     const out: { _id: Id<"repo_read_requests">; repository: string; root: string; kind: string; ref: string; path: string; params: any; created_at: number }[] = [];
     for (const source of sources) {
-      if (!source.enabled) continue;
+      if (!source.enabled || !(await stillPublishes(ctx, source))) continue;
       const requests = await ctx.db
         .query("repo_read_requests")
         .withIndex("by_repository_status_team", (q: any) => q.eq("repository", source.repository).eq("status", "pending").eq("team_id", source.team_id))
@@ -554,7 +565,7 @@ export const answerLocalRead = mutation({
       .query("repo_sources")
       .withIndex("by_user_root", (q: any) => q.eq("user_id", userId))
       .collect();
-    if (!sources.some((s: any) => s.enabled && s.repository === request.repository && s.team_id === request.team_id)) {
+    if (!sources.some((s: any) => s.enabled && s.repository === request.repository && s.team_id === request.team_id) || !(await isTeamMember(ctx, userId, request.team_id))) {
       throw new Error("Forbidden: this checkout does not publish that repository");
     }
 

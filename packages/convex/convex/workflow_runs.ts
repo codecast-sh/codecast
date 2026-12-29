@@ -21,6 +21,7 @@ import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
+import { holdsFlow } from "./lib/flowOwner";
 import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { approveHeld } from "./lib/unlandedChange";
@@ -911,7 +912,7 @@ export const createFromCli = mutation({
     if (workflowDocId) {
       const namedId = ctx.db.normalizeId("workflows", workflowDocId);
       const named: any = namedId ? await ctx.db.get(namedId) : null;
-      if (!named || (String(named.user_id) !== String(userId) && !(await workspaceGrantsAccess(ctx, userId, named.workspace)))) {
+      if (!named || !(await holdsFlow(ctx, userId, named))) {
         throw new Error("Workflow not found");
       }
     }
