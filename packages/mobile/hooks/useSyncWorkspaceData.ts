@@ -7,6 +7,7 @@ import { useSyncViewerRoles } from "@codecast/web/hooks/useSyncViewerRoles";
 import { useSyncUserRepoIcons } from "@codecast/web/hooks/useSyncUserRepoIcons";
 import { useSyncProjectRepoLinks } from "@codecast/web/hooks/useSyncProjectRepoLinks";
 import { useSyncIssueSyncSources } from "@codecast/web/hooks/useSyncIssueSyncSources";
+import { useSyncSavedViews } from "@codecast/web/hooks/useSyncSavedViews";
 import { workspaceStamp } from "@codecast/web/hooks/useWorkspaceArgs";
 import { useSyncTasks } from "./useSyncTasks";
 import { useSyncPlans } from "./useSyncPlans";
@@ -39,6 +40,8 @@ export function useSyncWorkspaceData(): void {
   useSyncProjectRepoLinks();
   // The connected issue trackers (a few rows): the Tasks tab offers a tracker only while the workspace uses one.
   useSyncIssueSyncSources();
+  // The layouts saved on the desktop, which the app menu lists (components/nav/Layouts).
+  useSyncSavedViews();
   // The viewer's mods and what their local halves publish, through web's own
   // queries (lib/mods/useMods): an enabled mod's priority handicaps weight the
   // inbox's tags, sort and Top N and the Priorities list as they do on web

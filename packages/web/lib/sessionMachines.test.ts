@@ -12,6 +12,7 @@ import {
   machineSelectionAfterCloudToggle,
   machineSelectionAfterPick,
   projectPathOnPick,
+  routeFilteredProject,
   routeProjectPick,
   sessionMachineChoices,
   switchReconfigureArgs,
@@ -337,6 +338,24 @@ describe("defaults and hand picks keep the project on a machine that has it", ()
     expect(firstServableProject([laptop, m1], list, "laptop")).toBe(app);
     expect(firstServableProject([laptop, m1], list, "m1")?.path).toBe("/Users/m1/work/site");
     expect(firstServableProject([laptop, m1], [], "laptop")).toBeUndefined();
+  });
+});
+
+describe("the sheet under a filter down to one project", () => {
+  const app = { path: "/Users/me/src/app", checkouts: ["/Users/me/src/app", "/Users/m1/work/app"] };
+  const studio = { ...laptop, device_id: "studio", local_project_roots: ["/Users/m1/work/app"] };
+  const bare = { ...laptop, device_id: "bare", local_project_roots: ["/Users/me/src/other"] };
+
+  test("uses the last-picked machine's own checkout of the project", () => {
+    expect(routeFilteredProject([laptop, studio], [app], app.path, { pickedDeviceId: null, lastPicked: "studio" })).toEqual({ deviceId: "studio", path: "/Users/m1/work/app", moved: false });
+  });
+
+  test("moves off a machine that lacks the project", () => {
+    expect(routeFilteredProject([laptop, bare], [app], app.path, { pickedDeviceId: null, lastPicked: "bare" })).toEqual({ deviceId: "laptop", path: app.path, moved: true });
+  });
+
+  test("names nothing when the filter does not", () => {
+    expect(routeFilteredProject([laptop], [app], undefined, { pickedDeviceId: null })).toBeNull();
   });
 });
 

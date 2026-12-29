@@ -13,14 +13,14 @@ import { Component, useEffect, useState, useRef, useMemo, type ReactNode } from 
 import { router as appRouter, useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { useInboxStore, type BucketItem, sortLabels } from '@codecast/web/store/inboxStore';
+import { useInboxStore, type BucketItem, filteredProjectPath, inheritedProjectOf, sortLabels } from '@codecast/web/store/inboxStore';
 import {
   AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
 import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
-import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
+import { firstServableProject, machineLacksProject, projectPathOnPick, routeFilteredProject, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { modelKeepKeys, useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
@@ -236,18 +236,25 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     defaultProject: useInboxStore((s) => s.clientState.ui?.default_project ?? null),
   };
   const savedProject = savedDefaultProject({ default_project: ui.defaultProject }, rawDevices);
+  const recentProjects = useNewSessionProjects({ machines: rawDevices, active: visible });
+  const startPath = useStartFolderPath(start);
+  // The inbox filtered down to one project opens the sheet on it, web's rule
+  // (filteredProjectPath); a folder picked here or the priority's own wins.
+  const filterPath = useInboxStore(filteredProjectPath);
+  const filterRoute = useMemo(
+    () => (pathPick === null && !startPath ? routeFilteredProject(rawDevices, recentProjects, filterPath, { pickedDeviceId: deviceId, defaultDevice: ui.defaultDevice, lastPicked: ui.lastPicked }) : null),
+    [pathPick, startPath, rawDevices, recentProjects, filterPath, deviceId, ui.defaultDevice, ui.lastPicked],
+  );
   // The machine intent names, judged against the folder the person chose or
   // saved.
-  const intendedDeviceId = deviceId ? null : intendedMachineId(rawDevices, {
-    projectPath: (pathPick ?? savedProject ?? "").trim() || null,
+  const intendedDeviceId = deviceId ? null : filterRoute?.moved ? filterRoute.deviceId : intendedMachineId(rawDevices, {
+    projectPath: (pathPick ?? filterRoute?.path ?? savedProject ?? "").trim() || null,
     defaultDevice: ui.defaultDevice,
     lastPicked: ui.lastPicked,
   });
   const scopedDeviceId = deviceId ?? intendedDeviceId;
-  const recentProjects = useNewSessionProjects({ machines: rawDevices, active: visible });
-  const startPath = useStartFolderPath(start);
   const fittingProject = useMemo(() => firstServableProject(rawDevices, recentProjects, scopedDeviceId), [recentProjects, rawDevices, scopedDeviceId]);
-  const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
+  const projectPath = pathPick ?? startPath ?? filterRoute?.path ?? savedProject ?? fittingProject?.path ?? "";
   const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
   const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
@@ -350,17 +357,21 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     // Bound to this render's picks, so a retry after the sheet has reset still
     // re-sends exactly what the user launched with.
     // A create linked to a priority says so when the server could not put the session on it (web's toast, an alert here).
-    const create = (stubId: string) =>
-      sayIfStartUnlinked(store.createSession({
+    const create = (stubId: string) => {
+      const now = useInboxStore.getState();
+      const projectId = inheritedProjectOf(now, now.sessions[stubId]);
+      return sayIfStartUnlinked(store.createSession({
         agent_type,
         project_path: path,
         git_root: path,
         session_id: stubId,
+        ...(projectId ? { project_id: projectId } : {}),
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
         ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
       }), start, (message) => appAlert("Not on the priority", message));
+    };
     let stubId: string;
     try {
       const started = store.beginOptimisticSession({
@@ -368,6 +379,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         projectPath: path,
         gitRoot: path,
         deferCreate: true,
+        // The one project the inbox is filtered to files the session too, unless it starts on something else.
+        inheritFilter: start || task ? undefined : {},
         create,
       });
       stubId = started.stubId;

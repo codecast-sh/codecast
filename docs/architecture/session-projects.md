@@ -31,6 +31,15 @@ reader's data, or a cycle, gives no answer rather than a guess.
 The parent link is broader than nesting (`nestParentIdOf`): a plain spawn and
 a fork never nest under their starter in the inbox, but both continue its work.
 
+**A composer inherits the inbox filter's project.** Opened with nothing chosen
+(no folder, task, priority or saved start) while the inbox filter includes
+exactly one project, the web composer, Ctrl+N and the phone's sheet create the
+session with that `project_id`, so it stays in the list the person is looking
+at (`inheritedProjectOf`, `store/inboxStore.ts`). Picking another folder,
+linking a task or turning on "new project" drops it. The folder's workspace
+must be the project's own: an inherited project never moves a session across
+workspaces.
+
 ## SP2. The folder decides nothing
 
 A project is a stream of work, not a checkout. Several projects share one

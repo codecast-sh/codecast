@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { resolveComposeProjectPath, findProjectPathByName, bucketProjectPath } from "../inboxStore";
+import { resolveComposeProjectPath, filteredProjectPath, findProjectPathByName, bucketProjectPath } from "../inboxStore";
 import type { InboxSession } from "../inboxStore";
 
 const recentProjects = [{ path: "/Users/j/code/recent" }];
@@ -239,5 +239,57 @@ describe("resolveComposeProjectPath with a teammate's project chip", () => {
   it("a saved default project beats the conversation on screen, not an explicit caller context", () => {
     expect(resolveComposeProjectPath({ conversation: { projectPath: "/Users/me/src/a" }, defaultProject: "/Users/me/src/b" })).toBe("/Users/me/src/b");
     expect(resolveComposeProjectPath({ context: { projectPath: "/Users/me/src/c" }, conversation: {}, defaultProject: "/Users/me/src/b" })).toBe("/Users/me/src/c");
+  });
+});
+
+describe("resolveComposeProjectPath under the inbox filter", () => {
+  const codecast = "/Users/me/src/codecast";
+  const term = (id: string, exclude = false, path: string | null = null) => ({ id, path, exclude });
+  // Everything a new session could fall back to, so each case shows what the filter changed.
+  const base = {
+    conversation: { projectPath: "/Users/me/src/conv" },
+    defaultProject: "/Users/me/src/saved",
+    recentProjects: [{ path: "/Users/me/src/recent" }, { path: codecast }],
+    machineRoster: [{ local_project_roots: ["/Users/me/src/conv", "/Users/me/src/saved", "/Users/me/src/recent", codecast] }],
+    projects: { p1: { project_path: codecast }, p2: { project_path: "/Users/me/src/recent" }, bare: {} },
+  };
+
+  it("one included folder outranks the saved default; no filter leaves the default", () => {
+    expect(resolveComposeProjectPath({ ...base, activeProjectFilter: "codecast", activeProjectPath: codecast })).toBe(codecast);
+    expect(resolveComposeProjectPath(base)).toBe("/Users/me/src/saved");
+  });
+
+  it("an explicit context still wins over the filter", () => {
+    expect(resolveComposeProjectPath({ ...base, context: { projectPath: "/Users/me/src/priority" }, activeProjectFilter: "codecast", activeProjectPath: codecast })).toBe("/Users/me/src/priority");
+  });
+
+  it("a project chip (pj:) starts in the project's checkout, and one with no checkout names nothing", () => {
+    expect(resolveComposeProjectPath({ ...base, activeProjectFilter: "pj:p1" })).toBe(codecast);
+    expect(resolveComposeProjectPath({ ...base, activeProjectFilter: "pj:bare" })).toBe("/Users/me/src/saved");
+    expect(resolveComposeProjectPath({ ...base, defaultProject: undefined, activeProjectFilter: "pj:bare" })).toBe("/Users/me/src/conv");
+  });
+
+  it("a folder term with no path finds my checkout by name, and never invents one", () => {
+    expect(resolveComposeProjectPath({ ...base, activeProjectFilter: "codecast" })).toBe(codecast);
+    expect(filteredProjectPath({ ...base, activeProjectFilter: "nowhere" })).toBeUndefined();
+  });
+
+  it("several included projects, or only excluded ones, are no preference", () => {
+    const several = { activeProjectFilter: "codecast", activeProjectPath: codecast, extraProjectFilters: [term("pj:p2")] };
+    const excluded = { activeProjectFilter: "codecast", activeProjectPath: codecast, projectFilterExclude: true };
+    for (const filter of [several, excluded]) {
+      expect(filteredProjectPath({ ...base, ...filter })).toBeUndefined();
+      expect(resolveComposeProjectPath({ ...base, ...filter })).toBe("/Users/me/src/saved");
+      expect(resolveComposeProjectPath({ ...base, ...filter, defaultProject: undefined })).toBe("/Users/me/src/conv");
+    }
+  });
+
+  it("the one included project counts wherever it sits among exclusions and other kinds", () => {
+    expect(filteredProjectPath({ ...base, activeProjectFilter: "recent", projectFilterExclude: true, extraProjectFilters: [term("codecast", false, codecast)] })).toBe(codecast);
+    expect(filteredProjectPath({ ...base, activeProjectFilter: "mc:laptop", extraProjectFilters: [term("pj:p1")] })).toBe(codecast);
+  });
+
+  it("a chip whose path is a worktree starts from its checkout", () => {
+    expect(filteredProjectPath({ activeProjectFilter: "w1", activeProjectPath: `${codecast}/.codecast/worktrees/w1` })).toBe(codecast);
   });
 });

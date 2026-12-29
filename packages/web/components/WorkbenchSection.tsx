@@ -4,7 +4,8 @@ import { LayoutDashboard, Users, UserMinus, RefreshCw, Copy } from "lucide-react
 import { toast } from "sonner";
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { chipFilterOf, matchesWorkbench, type WorkbenchSnapshot } from "../store/workbench";
-import { reorderedWorkbenchKeys, saveCurrentWorkbench, sortedWorkbenches, switchToWorkbench, updateCurrentWorkbench, workbenchLanding, workbenchShareTeam, workbenchWorkspace, workspaceLabel } from "../lib/workbenchSwitch";
+import { reorderedWorkbenchKeys, sortedWorkbenches, workbenchLanding, workbenchShareTeam, workbenchWorkspace, workspaceLabel } from "../lib/workbenchList";
+import { saveCurrentWorkbench, switchToWorkbench, updateCurrentWorkbench } from "../lib/workbenchSwitch";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { getShortcutsForAction, formatShortcutParts, useKeyBindingsVersion, type ShortcutAction } from "../shortcuts";
 import { useT } from "../hooks/useI18n";
