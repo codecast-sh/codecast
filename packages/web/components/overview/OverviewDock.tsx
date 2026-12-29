@@ -40,7 +40,7 @@ function useNewAsks(conversationId: string, after: number | undefined): NewAsk[]
 
 function Contents({ conversationId, onJump }: { conversationId: string; onJump: (messageId: string, at: number) => void }) {
   const asked = useOverviewRailStore((s) => s.peek === conversationId);
-  const row = useSessionNarrative(conversationId, true, asked);
+  const { row, asking } = useSessionNarrative(conversationId, true, asked);
   const newAsks = useNewAsks(conversationId, row?.covered_at);
   const waiting = useSessionWaiting(conversationId);
   const { workState } = useHeaderPlacement(conversationId);
@@ -51,8 +51,8 @@ function Contents({ conversationId, onJump }: { conversationId: string; onJump: 
   const nameOf = (id: string) => { const m = members?.find((u: any) => String(u._id) === id); return m?.name?.split(" ")[0] ?? m?.github_username; };
   return (
     <OverviewPanel
+      view={overviewView({ row, workState, newAsks, waiting: waiting.length, asking })}
       conversationId={conversationId}
-      view={overviewView({ row, workState, newAsks, waiting: waiting.length })}
       first={first}
       coveredAt={row?.covered_at}
       updating={row?.status === "pending"}
