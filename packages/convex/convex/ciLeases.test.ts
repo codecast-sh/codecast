@@ -9,6 +9,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { LEASE_TTL_MS } from "./ciLeases";
+import { BENCH_MS, NO_RUN_MS, POOL_RUNS_PER_HOST } from "@codecast/shared/contracts/ciQueue";
 import { post, postLease } from "./ciStatus";
 
 setDefaultTimeout(120_000);
@@ -508,5 +509,75 @@ describe("the order of what waits, and the landing gate", () => {
     expect(await as(outsider).mutation(api.ciLeases.gate, { repository: REPO })).toMatchObject({ on: false });
     await expect(as(outsider).mutation(api.ciLeases.gate, { repository: REPO, on: true })).rejects.toThrow();
     expect(await as(host).mutation(api.ciLeases.gate, { repository: "nobody/repo" })).toMatchObject({ on: false });
+  });
+});
+
+// 2026-12-29: codecast-ci-od-1 held three landings for up to 14 minutes, its heartbeat alive, with one run to show.
+describe("a host of a pool that holds its hosts to their runs", () => {
+  const OURS = "codecast-sh/codecast";
+  const world = async () => {
+    const w = await setup();
+    await w.t.run(async (ctx) => { await ctx.db.insert("github_app_installations", { installation_id: 2, account_login: "codecast-sh", account_type: "Organization", team_id: w.team } as any); });
+    const me = w.as(w.host);
+    for (const repository of [OURS, REPO]) await me.mutation(api.ciLeases.registerPool, { repository, branch: "main", lanes: ["linux"], host: "h1", name: "ci" });
+    const lease = (repository: string, sha: string, host: string) => ({ repository, sha, lane: "linux" as const, event: "pull_request" as const, host, run_id: `${sha.slice(0, 12)}-${host}` });
+    const ask = (repository: string, sha: string) => me.mutation(api.ciLeases.request, { repository, sha, landing: "land/x" });
+    return {
+      ...w, ask,
+      claim: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.claim, lease(repository, sha, host)),
+      beat: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.heartbeat, lease(repository, sha, host)),
+      show: (sha: string, host: string) => me.mutation(api.ciVerdicts.record, { repository: OURS, sha, name: "ci", run_kind: "landing", host, run_id: `castci-${sha.slice(0, 12)}-${host}`, started_at: Date.now(), status: "in_progress", jobs: [] }),
+      age: (sha: string, ms: number) => w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!; await ctx.db.patch(r._id, { claimed_at: Date.now() - ms }); }),
+      row: (sha: string) => w.t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!),
+      benched: async () => (await w.t.query(internal.ciLeases.demand, { repository: OURS }))[0].benched_hosts ?? [],
+    };
+  };
+
+  test("gets no second job while it holds one, whatever it counts; another pool's host does", async () => {
+    const w = await world();
+    for (const repo of [OURS, REPO]) for (const sha of [SHA, SHA2]) await w.ask(repo, sha);
+    expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
+    expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_full" });
+    expect(await w.claim(SHA2, "h2")).toMatchObject({ claimed: true });
+    for (const sha of [SHA, SHA2]) expect(await w.claim(sha, "h1", REPO)).toMatchObject({ claimed: true });
+  });
+
+  test("loses a job it shows no run for, heartbeat or not, and gets none until a run of it shows or the bench ends", async () => {
+    const w = await world();
+    for (const repo of [OURS, REPO]) for (const sha of [SHA, SHA2]) await w.ask(repo, sha);
+    await w.claim(SHA, "h1");
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: true });
+    await w.age(SHA, NO_RUN_MS + 1000);
+    expect(await w.beat(SHA, "h1")).toEqual({ held: false, holder: null });
+    expect(await w.row(SHA)).toMatchObject({ status: "queued", attempts: 1, taken_from: { host: "h1" } });
+    expect(await w.benched()).toEqual(["h1"]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: true });
+    // A late run of it shows that it works.
+    await w.show(SHA2, "h1");
+    expect(await w.benched()).toEqual([]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: true });
+    // With none, the bench ends by itself.
+    await w.t.run(async (ctx) => { const p = (await ctx.db.query("ci_pools").collect()).find((r) => r.repository === OURS)!; await ctx.db.patch(p._id, { benched: [{ host: "h3", at: Date.now() - BENCH_MS - 1 }, { host: "h4", at: Date.now() }] }); });
+    expect(await w.benched()).toEqual(["h4"]);
+  });
+
+  test("keeps a job whose run shows, however long it takes; another pool's host is asked for no run", async () => {
+    const w = await world();
+    await w.ask(OURS, SHA);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1");
+    await w.age(SHA, 60 * 60_000);
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: true });
+    await w.ask(REPO, SHA2);
+    await w.claim(SHA2, "h1", REPO);
+    await w.age(SHA2, 60 * 60_000);
+    expect(await w.beat(SHA2, "h1", REPO)).toMatchObject({ held: true });
+  });
+
+  test("codecast's limit is its ci.toml's", async () => {
+    const toml = Bun.TOML.parse(await Bun.file(new URL("../../../.codecast/ci.toml", import.meta.url)).text()) as { runs_per_host?: number };
+    expect(POOL_RUNS_PER_HOST[OURS]).toBe(toml.runs_per_host ?? 1);
   });
 });

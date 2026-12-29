@@ -267,7 +267,8 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     if (opts.record === false || only) return;
     if (!force && Date.now() - lastBeat < 4 * 60_000) return;
     lastBeat = Date.now();
-    try { await deps.record(path.join(out, "verdict.json"), { logs: false }); } catch (err) { deps.log(`heartbeat record failed: ${err instanceof Error ? err.message : String(err)}`); }
+    // A failed one is tried again in 15 seconds: the server takes a job back from a host that shows no run for it (NO_RUN_MS).
+    try { await deps.record(path.join(out, "verdict.json"), { logs: false }); } catch (err) { lastBeat -= 4 * 60_000 - 15_000; deps.log(`heartbeat record failed: ${err instanceof Error ? err.message : String(err)}`); }
   };
 
   let verdict: RunnerVerdict | null = null;

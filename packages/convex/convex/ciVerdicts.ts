@@ -16,7 +16,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { runnerJob } from "./deploySchema";
 import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 import { recordCiRun, type CiRun } from "./ingest";
-import { poolOf } from "./ciLeases";
+import { benchHost, poolOf } from "./ciLeases";
 import { isRunOfKind, markRunDue } from "./ciStatus";
 import { noteRunnerMainRun } from "./mainRedRunner";
 import { storageUrl } from "./lib/storageUrl";
@@ -106,6 +106,8 @@ export const record = mutation({
     const claimed = await claimLogs(ctx, userId, held, args.jobs.flatMap((j) => (j.log_storage_id ? [j.log_storage_id] : [])));
     const { api_token: _t, team_id: _team, ...row } = args;
     const outcome = await recordCommitCi(ctx, { ...row, repository, kind: "runner" }, team);
+    // A host showing a run works, so a benched one gets jobs again.
+    await benchHost(ctx, await poolOf(ctx, team, repository), args.host);
     // A verdict the stored run stands over leaves its fresh logs unreferenced: drop them.
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
     // GitHub's readers (a deploy workflow, a branch ruleset) see the main run's verdict as the commit's `codecast/<name>`
