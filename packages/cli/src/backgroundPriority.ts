@@ -5,9 +5,10 @@
 // Work that cannot leave the machine (a render over a local footage library)
 // still need not compete with everything interactive. At background priority
 // macOS runs a process on the efficiency cores and gives way to anything else;
-// on Linux it is niced. The set of sessions comes back from the server with
+// on Linux it is niced only with permission to restore it. The set of sessions comes back from the server with
 // every resource report, and each tick applies it to every process the session
 // owns, so the renders it starts later inherit nothing and are caught anyway.
+import { getPriority, setPriority as renice } from "node:os";
 import { readFile } from "node:fs/promises";
 import { codecastPath } from "./codecastDir.js";
 import { writeFileAtomicAsync } from "./fsAtomic.js";
@@ -15,17 +16,32 @@ import { execFileAsync } from "./proc.js";
 import type { ResourceProcess } from "@codecast/shared/contracts";
 import { sameStartedAt } from "./resourceMonitor.js";
 
-export type SetPriority = (pid: number, background: boolean) => Promise<boolean>;
+export type SetPriority = (pid: number, background: boolean) => Promise<boolean | "denied">;
+
+// Nice 0 -> 10 usually works even when the reverse is forbidden. Require
+// CAP_SYS_NICE (bit 23) rather than assuming uid 0 has it in a container.
+async function canLower(): Promise<boolean> {
+  if (process.platform !== "linux") return process.platform === "darwin";
+  const status = await readFile("/proc/self/status", "utf8").catch(() => "");
+  const caps = /^CapEff:\s*([0-9a-f]+)/im.exec(status)?.[1];
+  return !!caps && (parseInt(caps.slice(-8), 16) & (1 << 23)) !== 0;
+}
 
 const setPriority: SetPriority = async (pid, background) => {
-  const [cmd, args] = process.platform === "darwin"
-    ? ["taskpolicy", [background ? "-b" : "-B", "-p", String(pid)]]
-    : ["renice", ["-n", background ? "10" : "0", "-p", String(pid)]];
   try {
-    await execFileAsync(cmd, args, { timeout: 2000, killSignal: "SIGKILL" });
+    if (process.platform === "linux") {
+      // Only manage the default nice level. Respect other priority changes.
+      const current = getPriority(pid);
+      if (current !== (background ? 0 : 10)) return !background;
+      renice(pid, background ? 10 : 0);
+    } else if (process.platform === "darwin") {
+      await execFileAsync("taskpolicy", [background ? "-b" : "-B", "-p", String(pid)], { timeout: 2000, killSignal: "SIGKILL" });
+    } else return false;
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { info?: { code?: string } };
+    const code = err.info?.code ?? err.code;
+    return code === "EACCES" || code === "EPERM" ? "denied" : false;
   }
 };
 
@@ -46,7 +62,8 @@ export const DELIVERY_HOLD_MS = 3 * 60_000;
 export const isDeliveryHeld = (id: string, now = Date.now()) => (delivering.get(id) ?? 0) > now;
 const wanted = { has: (id: string) => !isDeliveryHeld(id) && (byPerson.has(id) || byGovernor.has(id)) };
 /** Processes this daemon put at background priority: pid to the start time it had. */
-const applied = new Map<number, number | undefined>();
+const applied = new Map<number, number>();
+const denied = new Map<number, number>();
 let lastSeen: ResourceProcess[] = [];
 const isApplied = (p: Pick<ResourceProcess, "pid" | "startedAt">) => applied.has(p.pid) && sameStartedAt(applied.get(p.pid), p.startedAt);
 
@@ -62,7 +79,7 @@ async function recover(file: string): Promise<void> {
   try {
     entries = JSON.parse(await readFile(file, "utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     entries = [];
   }
   if (Array.isArray(entries)) {
@@ -75,9 +92,9 @@ async function recover(file: string): Promise<void> {
   saved = JSON.stringify([...applied]);
 }
 
-async function save(entries: Map<number, number | undefined>): Promise<void> {
+async function save(entries: Map<number, number>): Promise<void> {
   if (!journal) return;
-  const text = JSON.stringify([...entries].filter(([, start]) => start !== undefined));
+  const text = JSON.stringify([...entries]);
   if (text === saved) return;
   await writeFileAtomicAsync(journal, text);
   saved = text;
@@ -92,27 +109,46 @@ function reconcile(run: SetPriority): Promise<void> {
     if (!processes.length) return;
     if (journal && saved === undefined) await recover(journal);
     const live = new Map(processes.map((p) => [p.pid, p]));
+    for (const [pid, start] of denied) {
+      const p = live.get(pid);
+      if (!p || !sameStartedAt(start, p.startedAt)) denied.delete(pid);
+    }
+    const change = async (pid: number, start: number, background: boolean) => {
+      if (denied.has(pid)) return;
+      const result = await run(pid, background);
+      if (result === "denied") {
+        denied.set(pid, start);
+        console.warn(`[priority] permission denied attempting to ${background ? "lower" : "restore"} PID ${pid}, skipping further attempts for this process`);
+      } else if (result) {
+        if (background) applied.set(pid, start);
+        else applied.delete(pid);
+      }
+    };
     for (const [pid, start] of applied) {
       const p = live.get(pid);
-      if (!p || !isApplied(p)) applied.delete(pid);
-      else if (start !== undefined && p.startedAt === undefined) continue;
-      else if (!p.sessionId || !wanted.has(p.sessionId)) {
-        if (await run(pid, false)) applied.delete(pid);
-      }
+      if (!p) applied.delete(pid);
+      else if (!Number.isFinite(p.startedAt)) continue;
+      else if (!isApplied(p)) applied.delete(pid);
+      else if (!p.sessionId || !wanted.has(p.sessionId)) await change(pid, start, false);
     }
-    const lower = processes.filter(p => p.sessionId && wanted.has(p.sessionId) && !isApplied(p));
-    if (lower.length) {
+    const lower = processes.filter((p): p is ResourceProcess & { startedAt: number } =>
+      !!p.sessionId && wanted.has(p.sessionId) && Number.isFinite(p.startedAt) && !denied.has(p.pid) && !isApplied(p));
+    if (lower.length && (run !== setPriority || await canLower())) {
       const planned = new Map(applied);
       for (const p of lower) planned.set(p.pid, p.startedAt);
       await save(planned);
       for (const p of lower) {
-        if (p.sessionId && wanted.has(p.sessionId) && await run(p.pid, true)) applied.set(p.pid, p.startedAt);
+        if (p.sessionId && wanted.has(p.sessionId)) await change(p.pid, p.startedAt, true);
       }
     }
     await save(applied);
   });
-  serial = next.catch(() => {});
-  return next;
+  // Keep the last successful snapshot so a failed write retries next tick.
+  // A failed initial read leaves saved undefined and prevents new downgrades.
+  serial = next.catch(error => {
+    console.warn("[priority] reconciliation failed, will retry", (error as NodeJS.ErrnoException)?.code ?? "invalid journal or priority operation");
+  });
+  return serial;
 }
 
 /** Applies the wanted set to this tick's processes and marks the ones running at background priority. */
@@ -153,6 +189,7 @@ export function resetBackgroundForTest(file?: string): void {
   byPerson.clear();
   byGovernor.clear();
   applied.clear();
+  denied.clear();
   delivering.clear();
   lastSeen = [];
 }

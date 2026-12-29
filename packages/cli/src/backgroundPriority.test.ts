@@ -1,5 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, test } from "bun:test";
 import { applyBackground, DELIVERY_HOLD_MS, holdForDelivery, isDeliveryHeld, resetBackgroundForTest, setBackgroundSessions, setGovernorBackground } from "./backgroundPriority";
@@ -133,24 +133,94 @@ test("a release crossing an in-flight downgrade still restores the process", asy
   expect(calls).toEqual([true, false]);
 });
 
-test("a restarted daemon releases only the processes it lowered that still match", async () => {
+test("a restarted daemon releases only the processes it lowered that still match", () => withJournal(async file => {
+  await setGovernorBackground(["s"]);
+  await applyBackground([proc(10, "s"), proc(11, "s")], async () => true);
+  resetBackgroundForTest(file);
+  const calls: Array<[number, boolean]> = [];
+  const run = async (pid: number, bg: boolean) => { calls.push([pid, bg]); return true; };
+  await applyBackground([], run);
+  await applyBackground([proc(10, "s"), proc(11, "other", 60000)], run);
+  expect(calls).toEqual([[10, false]]);
+  resetBackgroundForTest(file);
+  await applyBackground([proc(10, "s"), proc(11, "s")], run);
+  expect(calls).toEqual([[10, false]]);
+}));
+
+test("permanent denial is reported once per process and does not block a reused PID", async () => {
+  const calls: boolean[] = [];
+  const run = async (_pid: number, bg: boolean) => { calls.push(bg); return bg ? true : "denied" as const; };
+  await setGovernorBackground(["s"]);
+  const ps = [proc(10, "s")];
+  await applyBackground(ps, run);
+  await setGovernorBackground([], run);
+  expect((await applyBackground(ps, run))[0].background).toBe(true);
+  await applyBackground([proc(10, "s", 90000)], run);
+  await setGovernorBackground(["s"], run);
+  expect(calls).toEqual([true, false, true]);
+});
+
+async function withJournal(check: (file: string) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "priority-"));
   const file = join(dir, "background.json");
   try {
     resetBackgroundForTest(file);
-    await setGovernorBackground(["s"]);
-    await applyBackground([proc(10, "s"), proc(11, "s")], async () => true);
-    resetBackgroundForTest(file);
-    const calls: Array<[number, boolean]> = [];
-    const run = async (pid: number, bg: boolean) => { calls.push([pid, bg]); return true; };
-    await applyBackground([], run);
-    await applyBackground([proc(10, "s"), proc(11, "other", 60000)], run);
-    expect(calls).toEqual([[10, false]]);
-    resetBackgroundForTest(file);
-    await applyBackground([proc(10, "s"), proc(11, "s")], run);
-    expect(calls).toEqual([[10, false]]);
+    await check(file);
   } finally {
     resetBackgroundForTest();
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}
+
+test("wait for a recoverable start time before lowering", () => withJournal(async file => {
+  const calls: boolean[] = [];
+  const run = async (_pid: number, bg: boolean) => { calls.push(bg); return true; };
+  await setGovernorBackground(["s"]);
+  const p = proc(10, "s");
+  await applyBackground([{ ...p, startedAt: undefined }], run);
+  expect(calls).toEqual([]);
+  await applyBackground([p], run);
+  resetBackgroundForTest(file);
+  await applyBackground([{ ...p, startedAt: undefined }], run);
+  await applyBackground([p], run);
+  expect(calls).toEqual([true, false]);
+}));
+
+test("journal errors leave delivery and reports working and retry on the next capture", () => withJournal(async file => {
+  const calls: boolean[] = [];
+  const run = async (_pid: number, bg: boolean) => { calls.push(bg); return true; };
+  const ps = [proc(10, "s")];
+  mkdirSync(file);
+  await setGovernorBackground(["s"]);
+  expect(await applyBackground(ps, run)).toEqual(ps);
+  await holdForDelivery("other", run);
+  expect(calls).toEqual([]);
+  rmSync(file, { recursive: true });
+  await applyBackground(ps, run);
+  rmSync(file);
+  mkdirSync(file);
+  await applyBackground([...ps, proc(11, "s")], run);
+  expect(calls).toEqual([true]);
+  await holdForDelivery("s", run);
+  expect(calls).toEqual([true, false]);
+  rmSync(file, { recursive: true });
+  await applyBackground(ps, run);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([]);
+}));
+
+test.skipIf(process.platform !== "linux")("a real Linux child retains its original nice value after daemon recovery", () => withJournal(async file => {
+  const child = Bun.spawn(["sleep", "60"]);
+  try {
+    const before = getPriority(child.pid);
+    const ps = [proc(child.pid, "s", Date.now())];
+    await setGovernorBackground(["s"]);
+    const [first] = await applyBackground(ps);
+    expect(getPriority(child.pid)).toBe(first.background ? 10 : before);
+    resetBackgroundForTest(file);
+    expect((await applyBackground(ps))[0].background).toBeUndefined();
+    expect(getPriority(child.pid)).toBe(before);
+  } finally {
+    child.kill();
+    await child.exited;
+  }
+}));
