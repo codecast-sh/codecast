@@ -89,6 +89,7 @@ const body = (file: string, name: string) => {
 const READERS_WRITERS: Record<string, string> = {
   "cardRescue.ts:startReaders": "session_decisions: the card's readers (conversations)",
   "callStage.ts:grantRoomBoard": "docs: the only writer, on a private huddle's board",
+  "docLimits.ts:performLimitDoc": "docs: takes a doc's own readers off while it is limited to its owner, and puts the same ones back",
   "decisionReaders.ts:registerReadersCore": "session_decisions: the card's readers (conversations)",
   "sessionDecisions.ts:askCore": "session_decisions: the card's readers (conversations)",
 };
@@ -113,6 +114,12 @@ describe("docs.readers is written only on a board, in one place", () => {
     const found = writesOf(READERS_KEY);
     expect(Object.keys(READERS_WRITERS).filter((k) => !found.has(k))).toEqual([]);
     for (const [key, text] of found) if (/^insert\(\s*"docs"/.test(text)) throw new Error(`${key} puts readers on a new doc: ${text}`);
+  }, 120_000);
+
+  test("performLimitDoc adds nobody: it keeps the doc's own readers and writes those back", () => {
+    const src = body("docLimits.ts", "performLimitDoc");
+    expect(src).toContain("const { workspace, readers } = doc.owner_limit!;");
+    expect(src).toContain("readers: undefined, owner_limit: { workspace: key, ...(doc.readers?.length ? { readers: doc.readers } : {}) }");
   }, 120_000);
 
   test("grantRoomBoard grants only on a board", () => {

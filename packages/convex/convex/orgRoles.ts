@@ -67,7 +67,9 @@ import { movedFields, type OrgLogFields } from "@codecast/shared/contracts/orgCh
 import { labelsOf, noteOrgChange, noteRoleChange, openBatchId, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { capsFor, countersNow, roleStartsOnItsOwn, trustOf } from "./lib/orgCaps";
 import { cliDocWriter, docRevision, writeDocBody } from "./lib/docBody";
-import { defaultCharter, insertCharterDoc, roleCharterOf, writeRoleCharter } from "./lib/roleCharter";
+import { isLimitedToOwner } from "./lib/docLimit";
+import { defaultCharter, insertCharterDoc, noteOnCharter, roleCharterOf, writeRoleCharter } from "./lib/roleCharter";
+import { LIMITED_BRIEF_STATE, NOBODY, readRoleDoc, roleDocToWrite } from "./lib/roleDocs";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { COMPANY_REVIEW_EVERY_MS, COMPANY_REVIEW_PROMPT, COMPANY_REVIEW_TITLE, ROLE_CHECK_EVERY_MS, ROLE_CHECK_PROMPT, findRoleNeedsInputTrigger, findRoleRoutine, findRoleRoutineInAnyStatus, isLiveTrigger, liveRoutinesOf, seatTasksOf, roleRoutineFor } from "./lib/orgRoutine";
 import { autonomyChangeWords, defaultTrustFor, switchFromStageWord, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
@@ -516,7 +518,8 @@ async function updateRole(
   if (args.status !== undefined) patch.status = args.status;
   // The charter is its doc's text (lib/roleCharter): the edit writes the doc,
   // and the log reads the text before and after.
-  const charterBefore = args.charter !== undefined ? await roleCharterOf(ctx, role) : undefined;
+  // (Everybody in the workspace reads the log, so it gets no text of a charter limited to its owner.)
+  const charterBefore = args.charter !== undefined ? (await roleCharterOf(ctx, role, NOBODY)) || undefined : undefined;
   if (args.charter !== undefined) {
     const created = await writeRoleCharter(ctx as any, userId, role, args.charter, args.from_session);
     if (created) patch.charter_doc_id = created;
@@ -547,7 +550,7 @@ async function updateRole(
     });
   }
   const updated = await ctx.db.get(role._id);
-  const charterAfter = charterBefore !== undefined ? await roleCharterOf(ctx, updated) : undefined;
+  const charterAfter = args.charter !== undefined ? (await roleCharterOf(ctx, updated, NOBODY)) || undefined : undefined;
   await noteRoleChange(ctx, userId, patch.scope ? "scope" : "role_edit", { ...role, charter: charterBefore }, { ...updated, charter: charterAfter });
   // A live role that GAINS scope takes over the sessions in it that report to
   // its host and to no role (org-roles-run-work.md R1). Here, in the one role
@@ -2088,14 +2091,7 @@ async function performSetTrustCore(ctx: any, userId: Id<"users">, args: SetTrust
     ...(args.from_session ? await actorConversationFor(ctx, args.from_session) : {}),
     detail: { before: { trust: previous }, after: { trust } },
   });
-  if (role.charter_doc_id && previousOn !== on) {
-    const charter = await ctx.db.get(role.charter_doc_id);
-    if (charter) {
-      const user = await ctx.db.get(userId);
-      const entries = [...(charter.entries ?? []), { type: "note", timestamp: now, content: `${user?.name ?? "A person"} ${autonomyChangeWords(on)}`, author: user?.name ?? "a person" }];
-      await ctx.db.patch(charter._id, { entries, updated_at: now });
-    }
-  }
+  if (previousOn !== on) await noteOnCharter(ctx, userId, role, (name) => `${name ?? "A person"} ${autonomyChangeWords(on)}`);
   const updated = await ctx.db.get(role._id);
   await noteRoleChange(ctx, userId, "trust", role, updated);
   return { ...updated, on, previous_on: previousOn, previous_trust: previous };
@@ -2164,14 +2160,7 @@ async function performSetAuthorityCore(ctx: any, userId: Id<"users">, args: { ro
   const authority = [...byId.values()];
   if (authority.length > 50) throw new Error("A role holds at most fifty grants of authority");
   await ctx.db.patch(role._id, { authority, updated_at: now });
-  if (role.charter_doc_id) {
-    const charter = await ctx.db.get(role.charter_doc_id);
-    if (charter) {
-      const user = await ctx.db.get(userId);
-      const content = authority.length ? `Authority outside codecast: may ${authorityWords(authority as any)}` : "Authority outside codecast: none";
-      await ctx.db.patch(charter._id, { entries: [...(charter.entries ?? []), { type: "note", timestamp: now, content, author: user?.name ?? "a person" }], updated_at: now });
-    }
-  }
+  await noteOnCharter(ctx, userId, role, () => authority.length ? `Authority outside codecast: may ${authorityWords(authority as any)}` : "Authority outside codecast: none");
   const after = await ctx.db.get(role._id);
   await recordAuthorityEvent(ctx, {
     kind: "org_role_authority_changed", actor_user_id: userId, team_id: role.team_id, role_id: role._id,
@@ -2228,7 +2217,7 @@ export async function performBriefEdit(ctx: any, userId: Id<"users">, args: { ro
   if (isOwnSession && budget.over) throw new Error(briefOverBudgetMessage(budget));
   const now = Date.now();
   let briefDocId = role.brief_doc_id;
-  const briefDoc = briefDocId ? await ctx.db.get(briefDocId) : null;
+  const briefDoc = await roleDocToWrite(ctx, role, "brief", userId);
   const dropped = isOwnSession ? standingDropRefusal(briefDoc?.content, content) : null;
   if (dropped) throw new Error(dropped);
   let revision = docRevision(content, 0);
@@ -2342,16 +2331,23 @@ export async function applyRoutineTune(
 // writes a brief: cast brief edit, docs.update, the collab editor's snapshot.
 export async function mirrorBriefState(ctx: any, role: any, content: string): Promise<{ state: string; status: string; mirrored: boolean }> {
   const conv = await standingConversationOf(ctx, role);
-  const text = normalizeThreadState(briefStateText(content));
+  const text = (await briefIsHeldBack(ctx, role)) ? LIMITED_BRIEF_STATE : normalizeThreadState(briefStateText(content));
   const statusLine = content.split("\n").find((l) => /^Status:/i.test(l.trim())) ?? "";
   const status = parseThreadStateStatus(statusLine.replace(/^Status:\s*/i, "").trim().split(/\s+/)[0] ?? "") ?? "working";
   if (conv && text) await performSetThreadState(ctx, conv, text, status);
   return { state: text.split("\n")[0], status, mirrored: !!(conv && text) };
 }
 
+// The session's state line is read by everybody who can see the role, so a
+// brief limited to its owner puts a fixed line there: the status word alone.
+async function briefIsHeldBack(ctx: any, role: any): Promise<boolean> {
+  const seen = await readRoleDoc(ctx, role, "brief", NOBODY);
+  return seen.state === "closed" || (seen.state === "open" && isLimitedToOwner(seen.doc));
+}
+
 // The role a brief or charter doc belongs to: the doc carries no back pointer,
 // so the boundary's roles are scanned for the one naming this doc.
-async function rolesOwningDoc(ctx: Ctx, doc: any, field: "brief_doc_id" | "charter_doc_id"): Promise<any[]> {
+export async function rolesOwningDoc(ctx: Ctx, doc: any, field: "brief_doc_id" | "charter_doc_id"): Promise<any[]> {
   const rows: any[] = doc.team_id
     ? await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", doc.team_id)).collect()
     : await ctx.db.query("org_roles").withIndex("by_scope_user", (q: any) => q.eq("scope_user_id", doc.user_id)).collect();

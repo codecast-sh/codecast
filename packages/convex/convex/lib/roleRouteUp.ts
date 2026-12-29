@@ -6,8 +6,9 @@ import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFram
 import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
-import { roleCharterOf } from "./roleCharter";
+import { shownCharterOf } from "./roleCharter";
 import { linkReaderFor } from "./access";
+import { NOBODY, readRoleDoc, type RoleDocKind } from "./roleDocs";
 import { roleServedInitiatives, servedMetricLines } from "./roleInitiatives";
 import { roleReportsOf } from "../orgPeople";
 import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
@@ -86,9 +87,22 @@ export function claimRunSourceFields(task: { schedule_type?: string; requested_r
 // card when the trigger belongs to a role, the waiting session when one fired
 // it, and a note when the session is stashed out of the person's sight.
 
-/** `viewerId` is whose grants the scope and the people's waits are read with: the person
- *  behind the role for a wake, the caller for `cast org where`. */
-export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefined, viewerId?: Id<"users">): Promise<RoleCard | null> {
+/** What a run is told of a brief or charter limited to its owner. The frame
+ *  lands in a session others may read, so it carries none of the text: a
+ *  session under an account that can open the document reads it itself, and
+ *  any other goes on without. Null for one that is not limited. */
+async function limitedDocNote(ctx: TaskCtx, role: any, kind: RoleDocKind, account: Id<"users">): Promise<string | null> {
+  if ((await readRoleDoc(ctx, role, kind, NOBODY)).state !== "closed") return null;
+  return (await readRoleDoc(ctx, role, kind, account)).state === "open"
+    ? "limited to its owner. This session can read it with cast brief; keep its words out of your state line and messages."
+    : `limited to its owner, and this session's account can't open it. Go on without it, and don't write a new ${kind}.`;
+}
+
+/** `viewerId` is whose grants the scope, the people's waits and the charter are
+ *  read with: the caller for `cast org where`. A wake has none: its scope is
+ *  read as the person behind the role, and its brief and charter as `account`,
+ *  whom the session it lands in runs under. */
+export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefined, viewerId?: Id<"users">, account?: Id<"users">): Promise<RoleCard | null> {
   const role: any = roleId ? await ctx.db.get(roleId) : null;
   if (!role || role.status === "retired") return null;
   // Every manager, all equal (org-people.md P3), in one name.
@@ -96,7 +110,9 @@ export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefin
     const parent: any = await ctx.db.get(to.kind === "role" ? to.role_id : to.user_id);
     return to.kind === "role" ? (parent ? `@${parent.handle}` : "") : (parent?.name ?? "");
   }))).filter(Boolean).join(" and ");
-  const charter = await roleCharterOf(ctx, role);
+  const reader = viewerId ?? account ?? role.host_user_id;
+  const charter = (viewerId ? null : await limitedDocNote(ctx, role, "charter", reader)) ?? await shownCharterOf(ctx, role, viewerId ?? NOBODY);
+  const brief = await limitedDocNote(ctx, role, "brief", reader);
   const links = linkReaderFor(ctx, viewerId ?? role.host_user_id);
   const projects: any[] = (await Promise.all((role.scope?.project_ids ?? []).map((id: any) => links.row("projects", id)))).filter(Boolean);
   const plans: any[] = (await Promise.all((role.scope?.plan_ids ?? []).map((id: any) => links.row("plans", id)))).filter(Boolean);
@@ -116,6 +132,7 @@ export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefin
     reports_to,
     scope: [...projects, ...plans].map((r) => r.title).filter(Boolean),
     ...(firstLine(charter, 240) ? { charter: firstLine(charter, 240) } : {}),
+    ...(brief ? { brief } : {}),
     goals: projects.map((p) => firstLine(p.goal, 160)).filter(Boolean).slice(0, 3),
     // What the area feeds, up to the top level goal, with each number read
     // against its target: the link from a role's day to the company's goals.
@@ -126,7 +143,7 @@ export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefin
 
 export async function triggerFrameFor(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations"> | null, waiting?: WaitingSession, change?: AreaChange): Promise<string> {
   const stashed = !!conversation && !conversation.inbox_killed_at && !!conversation.inbox_stashed_at;
-  return triggerRunFrame(task, { role: await roleCardOf(ctx, task.role_id), waiting, change, stashed });
+  return triggerRunFrame(task, { role: await roleCardOf(ctx, task.role_id, undefined, conversation?.user_id ?? task.user_id), waiting, change, stashed });
 }
 
 // The route up (org-staffing.md S28): a session that reports to a role needs

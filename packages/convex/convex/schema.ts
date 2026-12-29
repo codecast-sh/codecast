@@ -7611,6 +7611,9 @@ export default defineSchema({
     // ACCESS axis — see tasks.workspace.
     workspace: v.optional(v.string()),
     readers: v.optional(v.array(v.id("users"))), // read grants beyond the workspace (a private huddle's board: callStage.grantRoomBoard)
+    // Set while the owner limits the doc to themselves (docLimits.ts): the key and readers opening writes back.
+    // For writers only (lib/docLimit.ts); access is `workspace`, which holds the owner's key meanwhile.
+    owner_limit: v.optional(v.object({ workspace: v.string(), readers: v.optional(v.array(v.id("users"))) })),
     title: v.string(),
     content: v.string(),
     // Derived from @codecast/shared/docs DOC_TYPES so the schema and every
