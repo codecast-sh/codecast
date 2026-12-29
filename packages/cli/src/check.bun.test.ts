@@ -12,8 +12,8 @@ import { CheckFailure, summarize } from "./checkOutcome.js";
 import { bunRunCap, bunRunFits, readCheckConfig, readChecker, readWatchState, removeOwnState, watchDir, watcherIdentity, writeWatchState } from "./check.js";
 import { bunBinary, bunCachePath, bunCheckArgs, BUN_CACHE_MIN_VERSION, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, runCheckProcess, treeSignature, versionAtLeast } from "./checkBun.js";
 import { programFiles } from "./checkAffected.js";
-import { bunPeakKey, repoOf } from "./check.js";
-import { readPeaks } from "./watcherMemory.js";
+import { bunPeakKey, queueDir, repoOf } from "./check.js";
+import { machineMemoryProbe, readPeaks } from "./watcherMemory.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 
 // bun's fixed 5s per test, stretched for the machine's load.
@@ -303,6 +303,38 @@ mkdir -p "${dir}"; touch "${bunCachePath(dir)}"; sleep 0.6\necho "✓ No type er
     expect(bunRunFits(1, 4, 3 * GB, free(40), total)).toBe(true);
     expect(bunRunFits(4, 4, 0, free(40), total)).toBe(false);
   });
+
+  test("a run behind another in line leaves that one its slot and its memory, and one behind a tsc ask alone starts", async () => {
+    const GB = 2 ** 30;
+    const realMemory = { ...machineMemoryProbe };
+    const realRuns = process.env.CAST_CHECK_BUN_RUNS;
+    // The one first in line: it stands there, and has not looked since the slot came free.
+    fs.mkdirSync(queueDir(), { recursive: true });
+    const first = (ticket: object) => fs.writeFileSync(path.join(queueDir(), "first.json"), JSON.stringify({ pid: process.pid, root: tree, project: "first", at: 1, ...ticket }));
+    const later = async (name: string) => {
+      const start = (_r: string, _t: unknown, _b: string, id: string) => putResult(watchDir(tree, name), { runId: id, startedAt: Date.now(), finishedAt: Date.now(), errors: 0, diagnostics: "" });
+      return checkWithBun({ name, tsconfig: "x" }, tree, { bin: "/bin/bun", start, signature: () => null, queueWaitMs: 1_000 }).then(() => "answered", (e) => e.kind as string);
+    };
+    try {
+      machineMemoryProbe.read = () => null;
+      process.env.CAST_CHECK_BUN_RUNS = "1";
+      first({ bunRun: 4 });
+      expect(await later("a")).toBe("busy");
+      first({});
+      expect(await later("b")).toBe("answered");
+      process.env.CAST_CHECK_BUN_RUNS = "2";
+      first({ bunRun: 4 });
+      expect(await later("c")).toBe("answered");
+      // Two slots, and memory for the first in line alone.
+      machineMemoryProbe.totalBytes = () => 64 * GB;
+      machineMemoryProbe.read = () => ({ availableBytes: 5 * GB, swapUsedBytes: 0, swapTotalBytes: 8 * GB }) as never;
+      expect(await later("d")).toBe("busy");
+    } finally {
+      Object.assign(machineMemoryProbe, realMemory);
+      if (realRuns === undefined) delete process.env.CAST_CHECK_BUN_RUNS;
+      else process.env.CAST_CHECK_BUN_RUNS = realRuns;
+    }
+  }, 60_000);
 
   test("a later run's result never takes the place of the one an ask waits for", async () => {
     const dir = watchDir(tree, "web");

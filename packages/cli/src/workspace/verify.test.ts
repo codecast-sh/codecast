@@ -33,7 +33,7 @@ afterAll(() => fs.rmSync(fakeDir, { recursive: true, force: true }));
 // arithmetic, since macOS's wc pads its count with spaces and the n-th files were never found there.
 fs.writeFileSync(
   path.join(fakeDir, "cast"),
-  '#!/usr/bin/env bash\nif [ "$1" = "flow" ]; then echo "$*" >> "$FAKE_CAST_LOG.flow"; exit "${FAKE_CAST_FLOW_EXIT:-0}"; fi\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*${NODE_OPTIONS:+ NODE_OPTIONS=$NODE_OPTIONS}" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(($(wc -l < "$FAKE_CAST_LOG")))\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\nif [ -n "$FAKE_CAST_LINES" ]; then while IFS= read -r l; do echo "$l" >&2; sleep 2; done <<< "$FAKE_CAST_LINES"; fi\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
+  '#!/usr/bin/env bash\nif [ "$1" = "flow" ]; then sleep "${FAKE_CAST_FLOW_SLEEP:-0}"; echo "$*" >> "$FAKE_CAST_LOG.flow"; exit "${FAKE_CAST_FLOW_EXIT:-0}"; fi\nif [ "$2" = "--help" ]; then [ -n "$FAKE_CAST_ELSEWHERE" ] && echo "  --elsewhere  check on a host with room"; exit 0; fi\necho "$*${NODE_OPTIONS:+ NODE_OPTIONS=$NODE_OPTIONS}" >> "$FAKE_CAST_LOG"\necho "asked: $*"\nn=$(($(wc -l < "$FAKE_CAST_LOG")))\n[ -n "$FAKE_CAST_SLEEP" ] && [ "$n" -ge "${FAKE_CAST_SLEEP_FROM:-1}" ] && sleep "$FAKE_CAST_SLEEP"\nif [ -n "$FAKE_CAST_LINES" ]; then while IFS= read -r l; do echo "$l" >&2; sleep 2; done <<< "$FAKE_CAST_LINES"; fi\n[ -n "$FAKE_CAST_STDERR" ] && echo "$FAKE_CAST_STDERR" >&2\n[ -f "$FAKE_CAST_EXITS.out$n" ] && cat "$FAKE_CAST_EXITS.out$n"\n[ -f "$FAKE_CAST_EXITS.err$n" ] && cat "$FAKE_CAST_EXITS.err$n" >&2\nexit "$(sed -n "${n}p" "$FAKE_CAST_EXITS")"\n',
   { mode: 0o755 },
 );
 
@@ -112,6 +112,26 @@ describe("codecast's change-flow Check", () => {
     expect(verify([0], { env: { ...station, FAKE_CAST_LINES: lines[0]! } }).posted).toEqual([]);
     expect(verify([0], { env: { FAKE_CAST_LINES: lines[1]! } }).posted).toEqual([]);
   }, 40_000);
+
+  test("a bun check run is told of the same way: first in line for its slot, then running", () => {
+    const station = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks" };
+    const lines = ["  queued: waiting for 1 bun check run to finish (1 at a time on this machine); starting when one does", "  running bun check for web in /tree"];
+    const r = verify([0], { env: { ...station, FAKE_CAST_LINES: lines.join("\n") } });
+    expect(r.posted.map((l) => l.split("direct_checks ")[1])).toEqual(["First in line, waiting for the running check to finish", "Checking web"]);
+  }, 20_000);
+
+  test("a line that is slow to post holds up neither the deadline nor the end by more than its few seconds", () => {
+    const env = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks", FAKE_CAST_LINES: "  queued: waiting for 1 cold build to finish\n  still waiting\n  still waiting" };
+    // The ask takes 6 s and the post longer: the deadline at 3 s ends the ask, and it is no pass.
+    const slow = verify([0], { env: { ...env, FLOW_CHECK_WAIT_S: "3", FAKE_CAST_FLOW_SLEEP: "8" } });
+    expect([slow.exit, slow.asks.length]).toEqual([2, 1]);
+    expect(slow.stderr.trim().split("\n").pop()).toContain("could not check in 0 min (1 ask, still running)");
+    // One that hangs is stopped, and nothing of it lands later.
+    const began = Date.now();
+    const hung = verify([0], { env: { ...env, FAKE_CAST_FLOW_SLEEP: "60" } });
+    expect([hung.exit, hung.posted]).toEqual([0, []]);
+    expect(Date.now() - began).toBeLessThan(40_000);
+  }, 90_000);
 
   test("its asks let the first in line stay", () => {
     const script = fs.readFileSync(path.join(REPO, "scripts/flow-check.sh"), "utf-8");

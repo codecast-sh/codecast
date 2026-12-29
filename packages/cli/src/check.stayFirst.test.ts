@@ -31,6 +31,9 @@ afterEach(() => {
 // ct-119430: a check that had waited longest gave up after its 3 minutes, and the slot went to one further back before
 // it had asked again.
 describe("the ask first in line stays while a first pass runs", () => {
+  const QUEUE_WAIT = 1_500;
+  /** The last turn of the ask's wait: each takes the program's start.lock and lets it go. */
+  const turnAt = () => fs.statSync(watchDir("/tree", "first")).mtimeMs;
   let started: string[];
   const start = (root: string, project: { name: string; tsconfig: string }) => {
     started.push(project.name);
@@ -40,7 +43,7 @@ describe("the ask first in line stays while a first pass runs", () => {
   const finish = () => writeWatchState(watchDir("/tree", "running"), { ...readWatchState(watchDir("/tree", "running"))!, inProgress: false, finishedAt: Date.now(), firstFinishedAt: Date.now(), errors: 0 });
   const ask = (name: string, o: { stayFirstMs?: number; budgetMs?: number } = {}) => {
     const began = Date.now();
-    return checkProject({ name, tsconfig: "x" }, "/tree", { start, maxWatchers: 16, budgetMs: 60_000, queueWaitMs: 1_500, ...o })
+    return checkProject({ name, tsconfig: "x" }, "/tree", { start, maxWatchers: 16, budgetMs: 60_000, queueWaitMs: QUEUE_WAIT, ...o })
       .then(() => ({ kind: "answered", ms: Date.now() - began }), (e) => ({ kind: e.kind as string, ms: Date.now() - began }));
   };
   beforeEach(() => {
@@ -78,7 +81,12 @@ describe("the ask first in line stays while a first pass runs", () => {
     process.env[STAY_FIRST_ENV] = "1";
     try {
       const stays = ask("first", { budgetMs: 30_000 });
-      await new Promise((done) => setTimeout(done, 4_000));
+      await pollUntil(() => listQueue().length === 1, "the ask joining the queue");
+      // Its first turn past the queue's wait, and one more after it.
+      const past = Date.now() + QUEUE_WAIT;
+      await pollUntil(() => turnAt() > past, "a turn past the queue's wait");
+      const turn = turnAt();
+      await pollUntil(() => turnAt() > turn + 500, "the turn after it");
       expect(listQueue()).toHaveLength(1);
       finish();
       expect((await stays).kind).toBe("answered");
