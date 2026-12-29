@@ -315,6 +315,8 @@ describe("whose Ship a card takes after a hand-off", () => {
     Object.assign(tables.session_decisions[0], { holder: undefined, holder_key: undefined });
     tables.team_memberships.find((m) => m.user_id === MGR).reports_to_user_id = ADMIN;
     tables.team_memberships.find((m) => m.user_id === MATE).reports_to_user_id = HOST;
+    // The panel names the same person before the press.
+    expect((await handoffPartyCore(ctx, MATE, sd))?.escalate_to).toEqual([ADMIN]);
     expect(await escalateCore(ctx, MATE, sd, "Manager is away")).toMatchObject({ escalated: true, to: [ADMIN] });
     expect(owners(tables)).toEqual([ADMIN, MGR].sort());
   });

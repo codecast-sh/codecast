@@ -178,7 +178,8 @@ export async function mayHandOn(ctx: Ctx, userId: Id<"users">, row: Handed, team
   return !!teamId && (await isTeamAdmin(ctx as any, userId, teamId));
 }
 
-// What the key S means where no edge is known by it: the run's graph is not pinned, or no run is at hand.
+// What the key S means on a card that can Ship where no edge is known by it: the run's graph is not pinned, or no run is
+// at hand. On any other question it is an answer like any word.
 const SHIP_EDGE = [{ key: "S", label: "Ship" }];
 
 /**
@@ -189,14 +190,14 @@ const SHIP_EDGE = [{ key: "S", label: "Ship" }];
  * handed and its edges. A reader with no run at hand goes by the words typed with no option picked.
  */
 export function approvalOutsideOwners(
-  row: Handed & Pick<DecisionRow, "options">,
+  row: Handed & Shippable,
   verdict: { status: string; answer_index?: number; answer_text?: string },
   by: { kind: string; user_id?: Id<"users"> },
   gate?: { response: string; edges: ReadonlyArray<{ key: string; label: string }> },
 ): boolean {
   if (verdict.status !== "answered" || by.kind !== "user" || !by.user_id) return false;
   const typed = verdict.answer_index === undefined ? verdict.answer_text ?? "" : "";
-  const edge = matchGateChoice(gate?.response ?? (namesGateKey(typed) ? typed : ""), [...(gate?.edges ?? []), ...SHIP_EDGE]);
+  const edge = matchGateChoice(gate?.response ?? (namesGateKey(typed) ? typed : ""), [...(gate?.edges ?? []), ...(gate || canShip(row) ? SHIP_EDGE : [])]);
   if (!ships(row.options[verdict.answer_index ?? -1]) && !ships(edge)) return false;
   return !answerOwners(row).some((id) => String(id) === String(by.user_id));
 }
