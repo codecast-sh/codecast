@@ -60,6 +60,13 @@ async function scheduleNeedsInputCheck(
         : agentStatus === "stopped"
           ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
           : null;
+  // A background task can coexist with a request for a person. Check
+  // disputed blocks without sending the ordinary idle push.
+  if (agentStatus === "waiting" && (await ctx.db.get(conversationId))?.thread_state_status === "blocked") {
+    await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.idleSummary.classifySettle, {
+      conversation_id: conversationId, status_ts: statusTs,
+    });
+  }
   if (delay === null) return;
   if (agentStatus !== "done") await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, { // a done claim's refuting verdict pushes itself (idleSummary)
     conversation_id: conversationId,
