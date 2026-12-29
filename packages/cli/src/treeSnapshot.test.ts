@@ -403,7 +403,7 @@ describe("createTurnSnapshot", () => {
     expect(full.prev).toBe(partial.sha);
   });
 
-  test("the chain restarts at the depth cap so an old tail can be collected", async () => {
+  test("the chain restarts at the depth cap", async () => {
     const { cwd } = repo();
     const dir = (await snapshotStateDir(cwd))!;
     fs.writeFileSync(path.join(cwd, "a.txt"), "1\n");
