@@ -17,6 +17,32 @@ export function readLocalConversationMap(): Record<string, string> {
   }
 }
 
+let strictMemo: { file: string; text: string; map: Record<string, unknown> } | null = null;
+
+/** The conversation this machine's own record links a session id to, read the strict way for a caller that acts on the answer (the cleanup of a
+ *  deleted temporary session). `readLocalConversationMap` answers an empty map for a file it cannot read, which would read as "no entry". Here a
+ *  missing file is no entry, and a file that cannot be read or parsed, or is not a map, is "unreadable". The file is read on every call, since a
+ *  stale answer is a wrong one: only the parse is held, and only while the text is exactly the same (the file is large on a busy machine). */
+export function localConversationEntry(sessionId: string): { conversation: string | null } | "unreadable" {
+  const file = path.join(defaultConfigDir(), "conversations.json");
+  try {
+    let text: string;
+    try { text = fs.readFileSync(file, "utf-8"); } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      return code === "ENOENT" || code === "ENOTDIR" ? { conversation: null } : "unreadable";
+    }
+    if (!strictMemo || strictMemo.file !== file || strictMemo.text !== text) {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "unreadable";
+      strictMemo = { file, text, map: parsed as Record<string, unknown> };
+    }
+    const value = Object.hasOwn(strictMemo.map, sessionId) ? strictMemo.map[sessionId] : undefined;
+    return { conversation: typeof value === "string" && value ? value : null };
+  } catch {
+    return "unreadable";
+  }
+}
+
 /** What the server said about one session the last time something asked
  *  (/cli/session-links): its conversation, and whether its team can read it. */
 export interface CachedSessionLink {
