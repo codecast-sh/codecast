@@ -115,6 +115,9 @@ export const publish = mutation({
     if (newest && (args.head_at === undefined || args.head_at < newest.head_at!) && args.head_sha !== newest.head_sha) {
       return { team_id: teamId, repository, targets: [], refused: `the published targets are from a newer commit (${String(newest.head_sha ?? "").slice(0, 10)})` };
     }
+    // deploy.toml has no shared tables. Keep Codecast's release machines in one place, even for
+    // publishers on older CLIs. Only targets published together with the same pin share the list.
+    const mobile = repository === "codecast-sh/codecast" ? args.targets.find(t => t.name === "mobile") : undefined;
     const declared = new Set<string>();
     const out: Array<{ name: string; changed: boolean }> = [];
     for (const t of args.targets) {
@@ -145,7 +148,7 @@ export const publish = mutation({
         machine: placed.machine,
         device_id: placed.device_id,
         root: placed.root,
-        standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
+        standby: t.runs === "here" ? placeStandby(t.standby ?? (name === "desktop" && mobile?.machine && mobile.machine === t.machine ? mobile.standby : undefined), row?.standby, from, placed) : undefined,
         // A publish without the key (an older cast reads past it) keeps it; `fallback_workflow = ""` clears it.
         fallback_workflow: t.runs !== "here" ? undefined : t.fallback_workflow === undefined ? row?.fallback_workflow : t.fallback_workflow || undefined,
         deadline: t.deadline,
