@@ -5,6 +5,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { settleStatus } from "./lib/priorityLinks";
+import { enqueuePendingMessage } from "./pendingMessages";
 import { LEFT_ASLEEP_BEFORE } from "./lib/prioritySessionGate";
 import { placeConversationRow } from "./conversations";
 import type { Id } from "./_generated/dataModel";
@@ -465,6 +466,12 @@ describe("an orchestrator left asleep: started before the experiment stopped gat
     const says = (user: Id<"users">, content: string) => w.t.withIdentity({ subject: `${user}|test` }).mutation((api as any).messages.addMessages, { conversation_id: session, messages: [{ role: "user", content, timestamp: NOW }] });
     return { ...w, session, jobs, received, finishWork, settleNote, dueCheck, says };
   }
+
+  test("its own armed trigger still reaches it, as before: a scheduler's message is delivered to it, not held (ruled on ct-120892)", async () => {
+    const w = await asleepWorld();
+    await w.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(w.session), w.ada, { content: "its trigger fired", origin: "scheduler" } as any));
+    expect((await w.pendingTo(w.session)).map((m) => [m.content, m.status])).toEqual([["its trigger fired", "pending"]]);
+  });
 
   test("a note with wake, a settle and a due check leave it asleep, and its priority finishes by its path", async () => {
     const w = await asleepWorld();

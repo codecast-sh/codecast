@@ -158,6 +158,35 @@ describe("never a second one", () => {
     }
   });
 
+  test("one that has ended cannot be written back to life, so its owner's row names none and offers Start, which replaces it", async () => {
+    const w = await world();
+    const ended = await w.seat(w.p1, "jx7pri1", { ended_at: NOW, status: "completed" });
+    const row = async () => (await as(w, "ada").query(api.priorities.list, { workspace: w.ws } as any)).priorities.find((p: any) => p.short_id === "pri-1") as any;
+    await send(w, ended, "Are you there?", "c0");
+    const [bounced] = await w.t.run((ctx: any) => ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", ended)).collect()) as any[];
+    expect(bounced.status).toBe("cancelled");
+    expect((await w.get(ended)).ended_at).toBe(NOW);
+    expect((await row()).session_id).toBeUndefined();
+    expect((await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" })).priority_session).toBeNull();
+
+    const conv = await start(w, "stub-1");
+    expect((await row()).session_id).toBe(String(conv._id));
+    await send(w, conv._id, "Pick this up", "c1");
+    expect(startLead((await queued(w, conv._id))[0])).toBe("Pick this up");
+  });
+
+  test("a killed or closed one stays on its owner's row, and writing in it brings it back", async () => {
+    for (const patch of [{ inbox_killed_at: NOW }, { inbox_dismissed_at: NOW, inbox_closed_at: NOW }]) {
+      const w = await world();
+      const seat = await w.seat(w.p1, "jx7pri1", patch);
+      const row = async () => (await as(w, "ada").query(api.priorities.list, { workspace: w.ws } as any)).priorities.find((p: any) => p.short_id === "pri-1") as any;
+      expect(await row()).toMatchObject({ session_id: String(seat) });
+      expect((await row()).session_run).toBeUndefined();
+      await send(w, seat, "Where are we?", "c1");
+      expect(await row()).toMatchObject({ session_id: String(seat), session_run: true });
+    }
+  });
+
   test("a deleted one may be started again; a teammate, and a done or set-aside priority, may not", async () => {
     const w = await world();
     const old = await w.seat(w.p1, "jx7pri1");

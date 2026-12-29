@@ -4,7 +4,17 @@
 // sessionDelete and the pin path import it freely.
 
 import type { Doc } from "../_generated/dataModel";
+import { isClosedRow } from "@codecast/shared/contracts";
 import { nestParentIdOf } from "../ccAccountsShared";
+
+/**
+ * A closed orchestrator: gone, killed, closed (mid-turn included), ended or completed. No note, call
+ * or wake reaches it or replaces it; its owner writing in it brings it back, unless it has ended (standingOrchestrator).
+ * One parked on a usage limit or an offline host is none of these.
+ */
+export function sessionDead(c: Pick<Doc<"conversations">, "inbox_killed_at" | "inbox_closed_at" | "inbox_dismissed_at" | "inbox_stashed_at" | "inbox_stash_hidden" | "ended_at" | "status"> | null): boolean {
+  return !c || c.inbox_killed_at != null || isClosedRow(c) || c.ended_at != null || c.status === "completed";
+}
 
 /** The priority this conversation is the own session of, or null. A session filed under a priority it does not own is not one. */
 export async function priorityOfOwnSession(
@@ -14,6 +24,21 @@ export async function priorityOfOwnSession(
   if (!conv?.priority_id) return null;
   const p: Doc<"priorities"> | null = await ctx.db.get(conv.priority_id);
   return p && String(p.session_id ?? "") === String(conv._id) ? p : null;
+}
+
+/**
+ * The priority's orchestrator as its owner can still use it, running or closed; null when none was started, it was
+ * deleted, or it has ended (ended_at: a send to it bounces, so nothing its owner writes brings it back). With null
+ * the goal line offers Start.
+ */
+export async function standingOrchestrator(ctx: { db: any }, p: Pick<Doc<"priorities">, "session_id">): Promise<Doc<"conversations"> | null> {
+  const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+  return conv && conv.ended_at == null ? conv : null;
+}
+
+/** The priority whose orchestrator this conversation is, when it is closed (sessionDead); null for a running one and every other session. */
+export async function closedOrchestratorOf(ctx: { db: any }, conv: Doc<"conversations">): Promise<Doc<"priorities"> | null> {
+  return sessionDead(conv) ? await priorityOfOwnSession(ctx, conv) : null;
 }
 
 /**

@@ -13,7 +13,7 @@ import { v } from "convex/values";
 import { isClosedRow } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
-import { sessionDead } from "./lib/prioritySessionGate";
+import { sessionDead } from "./lib/prioritySessionRow";
 
 export const run = internalMutation({
   args: { dryRun: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())), numItems: v.optional(v.number()), auto: v.optional(v.boolean()) },

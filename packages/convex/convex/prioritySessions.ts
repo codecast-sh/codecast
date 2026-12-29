@@ -13,13 +13,13 @@ import { isOpenPriority, type PriorityNoteOut, type PrioritySessionInfo, type Pr
 import { deviceWakesOnUse, formatSessionMessage, isReservedMachine } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { liveOrchestrator, orchestratorLeftAsleep, sessionDead } from "./lib/prioritySessionGate";
+import { liveOrchestrator, orchestratorLeftAsleep } from "./lib/prioritySessionGate";
 import { hasFirstMessage } from "./lib/startBrief";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { makePermanent } from "./lib/accessKeys";
 import { insertPriorityNote, listPriorityNotes, type PriorityNoteSource } from "./lib/priorityNotes";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
-import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { priorityOfOwnSession, sessionDead, standingOrchestrator } from "./lib/prioritySessionRow";
 import { prioritySessionTitle } from "./lib/prioritySessionTitle";
 import { PRIORITY_SESSION_MODEL } from "@codecast/shared/contracts/prioritySessionBrief";
 import { prioritySpendFor } from "./lib/prioritySpend";
@@ -81,12 +81,12 @@ async function planBodyOf(ctx: Ctx, p: Priority): Promise<{ short_id: string; bo
 /**
  * The priority `ref` names, when `userId` may start its orchestrator: their own
  * open one, where priorities are on, that never had an orchestrator or whose
- * was deleted. A closed one is not replaced: writing in it brings it back.
+ * was deleted or has ended. A closed one is not replaced: writing in it brings it back.
  */
 export async function orchestratorStart(ctx: Ctx, userId: Id<"users">, ref: string | undefined): Promise<Priority | null> {
   const p: Priority | null = ref ? await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.trim().toLowerCase())).first() : null;
   if (!p || String(p.user_id) !== String(userId) || !isOpenPriority(p) || !(await prioritiesOn(ctx, p.workspace))) return null;
-  return p.session_id && (await ctx.db.get(p.session_id)) ? null : p;
+  return (await standingOrchestrator(ctx, p)) ? null : p;
 }
 
 /**
@@ -237,7 +237,7 @@ const NOTES_MORE_COUNTED = 1000;
  * (notes_more) when there are. And its spend line (lib/prioritySpend).
  */
 export async function sessionFieldsFor(ctx: Ctx, p: Priority, now: number): Promise<{ priority_session: PrioritySessionInfo | null; done_when?: string; goal_brief?: string; notes_since: PriorityNoteOut[]; notes_more?: number; spend: PrioritySpend }> {
-  const conv: Conv | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+  const conv: Conv | null = await standingOrchestrator(ctx, p);
   let priority_session: PrioritySessionInfo | null = null;
   if (conv) {
     const closed = sessionDead(conv);

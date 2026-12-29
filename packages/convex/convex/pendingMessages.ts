@@ -58,8 +58,7 @@ export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, orchestratorStart, withStartBrief } from "./lib/startBrief";
-import { priorityOfOwnSession } from "./lib/prioritySessionRow";
-import { closedOrchestratorOf } from "./lib/prioritySessionGate";
+import { closedOrchestratorOf, priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { startLead } from "@codecast/shared/contracts/prioritySessionBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 

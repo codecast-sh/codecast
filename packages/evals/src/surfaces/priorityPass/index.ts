@@ -10,7 +10,7 @@ import { captureFromFile, fileRefForm } from '../changesCommon';
 // (priorityPassRequest) and prod's reader. A reply means what mergePriorities
 // makes of it: a priority returned without its short_id is a new one, whatever
 // its title. Three rules hold on every moment and are read from the reply,
-// before mergePriorities would throw a breach away: no existing priority comes
+// as given: no existing priority comes
 // back as a second copy, a call the listener has starts nothing, and a priority
 // its orchestrator runs is given no task and keeps its words. A label adds what this moment is for.
 // A real input is a person's own work: it is frozen from a file kept outside

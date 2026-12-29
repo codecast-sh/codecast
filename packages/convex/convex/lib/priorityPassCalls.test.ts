@@ -82,25 +82,13 @@ describe("call items a priority takes up", () => {
 
 describe("a call the listener has already read", () => {
   const heard = { id: "cl-7", title: "cl-7", at: NOW - H, summary: "talked", action_items: ["Jason: relaunch pricing", "Jason: fix the grader"], tasks: [{ short_id: "ct-9", title: "Pricing copy", status: "open" }], heard: true as const };
-  const session = { id: "s1", kind: "session" as const, title: "pricing", first_prompt: "", pin: null, idle_summary: null, last_active: NOW - H, tasks: [], prs: [], pin_events: [], typed: [] };
-  const made = (inp: PriorityPassInput, p: Partial<PriorityProposal>) => mergePriorities(inp, out([proposal({ title: "Pricing relaunch", ...p })])).creates.length;
 
-  test("the prompt says so, and a priority the reply starts from its items is not made, a session on it or not", () => {
-    const inp = input({ calls: [heard] });
-    expect(buildPriorityPassPrompt(inp).prompt).toContain("already read for new priorities");
-    expect(made(inp, { calls: ["cl-7.1"] })).toBe(0);
-    expect(made(inp, { calls: ["cl-7.1"], tasks: [{ id: "ct-9", critical: true }] })).toBe(0);
-    const plan = mergePriorities(input({ calls: [heard], sessions: [session] }), out([proposal({ calls: ["cl-7.1"], sessions: ["s1"] })]));
-    expect([plan.creates, plan.sessions]).toEqual([[], []]);
-  });
-
-  test("one that cites no item of it, or an item of a call the listener lacks too, still starts; its items still go to an existing priority", () => {
-    expect(made(input({ calls: [heard] }), {})).toBe(1);
-    expect(made(input({ calls: [heard], sessions: [session] }), { sessions: ["s1"] })).toBe(1);
-    expect(made(input({ calls: [heard, { ...heard, id: "cl-8", heard: undefined }] }), { calls: ["cl-7.1", "cl-8.1"] })).toBe(1);
-    expect(made(input({ calls: [{ ...heard, heard: undefined }] }), { calls: ["cl-7.1"] })).toBe(1);
-    const plan = mergePriorities(input({ calls: [heard], priorities: [priority("pri-1")] }), out([proposal({ short_id: "pri-1", calls: ["cl-7.2"] })]));
-    expect(plan.call_items).toEqual([{ priority: "pri-1", items: [{ call: "cl-7", item: "Jason: fix the grader" }] }]);
+  test("the prompt says so; no code drops what the reply starts beside it, and its items still go to an existing priority", () => {
+    expect(buildPriorityPassPrompt(input({ calls: [heard] })).prompt).toContain("already read for new priorities: start none from it");
+    expect(buildPriorityPassPrompt(input({ calls: [{ ...heard, heard: undefined }] })).prompt).not.toContain("already read");
+    const plan = mergePriorities(input({ calls: [heard], priorities: [priority("pri-1")] }), out([proposal({ short_id: "pri-1", calls: ["cl-7.2"] }), proposal({ title: "EU invoicing", rank: 2, calls: ["cl-7.1"] })]));
+    expect(plan.creates).toHaveLength(1);
+    expect(plan.call_items![0]).toEqual({ priority: "pri-1", items: [{ call: "cl-7", item: "Jason: fix the grader" }] });
   });
 });
 

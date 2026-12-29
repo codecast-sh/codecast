@@ -10,6 +10,7 @@ import { isOpenPriority, rankSourceOf } from "@codecast/shared/contracts/priorit
 import { FEATURE, REF_JUDGE_BUDGET, TEAMMATE_SESSIONS, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { sessionRun } from "./lib/prioritySessionGate";
+import { standingOrchestrator } from "./lib/prioritySessionRow";
 import { passTiming } from "./priorityPassSweep";
 import { listedSessionState, settledDone } from "./lib/prioritySessionState";
 import { itemStateOfSession, orderItems } from "@codecast/shared/contracts/priorityDerive";
@@ -202,6 +203,12 @@ const current = (rows: Parameters<typeof currentEstimate>[0]): Progress => {
   return progress ? { progress } : {};
 };
 
+/** The id of the priority's orchestrator as its owner's row names it, one that can still be opened (standingOrchestrator); null for anyone else. */
+const ownSessionFor = async (ctx: Ctx, viewer: Id<"users">, p: Priority): Promise<string | null> => {
+  const conv = isOwner(viewer, p) ? await standingOrchestrator(ctx, p) : null;
+  return conv && String(conv._id);
+};
+
 /**
  * `position` is where it shows among the owner's active priorities as the
  * viewer reads them (positionOf, or listFor's numbering; null when not
@@ -209,7 +216,7 @@ const current = (rows: Parameters<typeof currentEstimate>[0]): Progress => {
  * lists at most `limit` sessions. The critical-path counts are the
  * priority's own, over every linked task.
  */
-function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number | null, items: PriorityItem[], mapped: Mapped, pending: boolean, run: boolean, limit = Infinity, progress: Progress = {}): PriorityRow {
+function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number | null, items: PriorityItem[], mapped: Mapped, pending: boolean, run: boolean, own: string | null, limit = Infinity, progress: Progress = {}): PriorityRow {
   const { count, more } = sessionCount(viewer, p, mapped);
   return {
     _id: p._id,
@@ -239,9 +246,9 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
     ...(p.archived ? { archived: true } : {}),
     // Its session judges done (lib/prioritySessionGate sessionRun): a live view never finishes it off its path. Anyone who reads
-    // the row reads that; only its owner is sent the session's id, a closed one's too: the goal line opens it.
+    // the row reads that; only its owner is sent the session's id, a closed one's too: the goal line opens it (ownSessionFor).
     // Its done condition, goal brief and progress stay when its orchestrator stops; an evaluating one says when its next check is.
-    ...(run ? { session_run: true } : {}), ...(p.session_id || p.done_when ? { ...(p.done_when ? { done_when: p.done_when } : {}), ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}), ...progress, ...(isOwner(viewer, p) && p.session_id ? { session_id: String(p.session_id) } : {}) } : {}),
+    ...(run ? { session_run: true } : {}), ...(p.session_id || p.done_when ? { ...(p.done_when ? { done_when: p.done_when } : {}), ...(p.goal_brief ? { goal_brief: p.goal_brief } : {}), ...progress, ...(own ? { session_id: own } : {}) } : {}),
     ...(p.status === "evaluating" ? { check_at: p.check_at ?? null } : {}),
     session_count: count,
     session_count_more: more,
@@ -477,7 +484,7 @@ export async function echo(ctx: Ctx, viewer: Id<"users">, id: Id<"priorities">):
   const r = await readerFor(ctx, viewer);
   const mapped = await mappedSessions(r, p, listRead(viewer, p));
   const items = await itemsFor(r, linkReads(ctx, r), p, null, listRead(viewer, p), Date.now());
-  return { ...rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, await correctionPending(ctx, viewer, p), await sessionRun(ctx, p), LIST_SESSIONS, current(await readProgress(ctx, p, 1))), items_partial: true };
+  return { ...rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, await correctionPending(ctx, viewer, p), await sessionRun(ctx, p), await ownSessionFor(ctx, viewer, p), LIST_SESSIONS, current(await readProgress(ctx, p, 1))), items_partial: true };
 }
 
 /**
@@ -604,15 +611,16 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
   const out: PriorityRow[] = await Promise.all(rows.map(async (p) => {
     // Full items (its tasks and plans read) for OWN_LINKED of the viewer's own active priorities and TEAMMATE_LINKED teammates' (the read cap), the newest stashed (OWN_STASHED_LINKED, TEAMMATE_STASHED_LINKED) and completed ones (OWN_DONE_LINKED, TEAMMATE_DONE_LINKED); every other row lists the sessions it read already, marked partial so a client never takes them for full ones.
     const refs = (await refsOf.get(String(p._id))) ?? null;
-    const [items, mapped, pending, run, progress] = await Promise.all([
+    const [items, mapped, pending, run, own, progress] = await Promise.all([
       itemsFor(r, reads, p, refs, refs ? Math.max(LINK_MAPPED_READ, listRead(viewer, p)) : listRead(viewer, p), now),
       mappedSessions(r, p, listRead(viewer, p)),
       correctionPending(ctx, viewer, p),
       sessionRun(ctx, p),
+      ownSessionFor(ctx, viewer, p),
       // Only a priority that has had an orchestrator sends progress: no read for the rest. The newest event says whether an estimate holds.
       p.session_id ? readProgress(ctx, p, 1) : [],
     ]);
-    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, mapped, pending, run, LIST_SESSIONS, current(progress));
+    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, mapped, pending, run, own, LIST_SESSIONS, current(progress));
     if (!refs) row.items_partial = true;
     if (r.refsCut(p)) row.items_cut = true;
     return row;
@@ -643,7 +651,7 @@ export async function showFor(ctx: Ctx, viewer: Id<"users">, shortId: string): P
   const items = await itemsFor(r, linkReads(ctx, r), p, await r.refsFor(p), SHOW_SESSIONS, Date.now());
   // `show` reads every progress event, whole: its page's History and `show --json` read its percent as of any moment.
   const progress = await readProgress(ctx, p);
-  const row = rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, corrections.some((c) => c.status === "pending"), await sessionRun(ctx, p), Infinity, { ...current(progress), ...(progress.length ? { progress_history: progressHistory(progress) } : {}) });
+  const row = rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, corrections.some((c) => c.status === "pending"), await sessionRun(ctx, p), await ownSessionFor(ctx, viewer, p), Infinity, { ...current(progress), ...(progress.length ? { progress_history: progressHistory(progress) } : {}) });
   // The calls that changed it come from its notes, which are its owner's alone.
   const calls = String(p.user_id) === String(viewer) ? await callsFor(ctx, p) : [];
   return { ...row, corrections: corrections.map(correctionOut), shipped_sessions: await shippedOf(ctx, items), other_sessions: row.sessions, ...(calls.length ? { calls } : {}) };

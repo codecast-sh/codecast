@@ -20,7 +20,7 @@ import type {
   PriorityStatus,
 } from "@codecast/shared/contracts/priorities";
 import { PRIORITY_NEW_TASKS_MAX, effectivePriorityOrder, personHeld } from "@codecast/shared/contracts/priorities";
-import { passHeld, startsFromHeardCall } from "./priorityPassHeld";
+import { passHeld } from "./priorityPassHeld";
 import type { SurfaceRequest } from "./anthropic";
 import { STRONG_MODEL } from "./anthropic";
 import { MODEL_CALL_LIMITS } from "@codecast/shared/contracts/modelCall";
@@ -510,11 +510,9 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
   const rows: Row[] = [];
   const mergedAway = new Set<string>();
   let creates = 0;
-  const startsHeardCall = startsFromHeardCall(input);
 
   for (const [order, prop] of output.priorities.entries()) {
     const prior = prop.short_id ? byId.get(prop.short_id) ?? null : null;
-    if (!prior && startsHeardCall(prop)) { plan.notes.push(`"${prop.title}": not started, the call listener judges what starts from that call`); continue; }
     const target = prior ? prior.short_id : `new-${++creates}`;
     const absorbed: PassPriority[] = [];
     for (const m of prop.merges ?? []) {

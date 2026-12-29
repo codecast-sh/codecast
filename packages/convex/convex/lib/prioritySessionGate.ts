@@ -5,23 +5,15 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { PRIORITY_SESSIONS_EXPERIMENT } from "@codecast/shared/contracts/priorities";
-import { isClosedRow } from "@codecast/shared/contracts";
 import { hasExperiment } from "./experiments";
 import { prioritiesOn } from "./priorityPassSchedule";
-import { priorityOfOwnSession } from "./prioritySessionRow";
-
-/**
- * A closed orchestrator: gone, killed, closed (mid-turn included), ended or completed. No note, call
- * or wake reaches it or replaces it; its owner writing in it brings it back.
- * One parked on a usage limit or an offline host is none of these.
- */
-export function sessionDead(c: Pick<Doc<"conversations">, "inbox_killed_at" | "inbox_closed_at" | "inbox_dismissed_at" | "inbox_stashed_at" | "inbox_stash_hidden" | "ended_at" | "status"> | null): boolean {
-  return !c || c.inbox_killed_at != null || isClosedRow(c) || c.ended_at != null || c.status === "completed";
-}
+import { sessionDead } from "./prioritySessionRow";
 
 /**
  * When orchestrators stopped needing the experiment (ct-120892). One started before this, whose owner is not in
  * the experiment, was asleep, and Ashot ruled those be left alone: it stays asleep until its owner writes in it.
+ * Left alone means as before the change (ruled on ct-120892): its own armed triggers still fire and reach it, so a
+ * scheduler's message to one is delivered, never held, and nothing new wakes it.
  */
 export const LEFT_ASLEEP_BEFORE = Date.UTC(2026, 11, 29, 17, 30);
 
@@ -40,11 +32,6 @@ export async function orchestratorLeftAsleep(ctx: { db: any }, p: Pick<Doc<"prio
 export async function liveOrchestrator(ctx: { db: any }, p: Pick<Doc<"priorities">, "session_id">): Promise<Doc<"conversations"> | null> {
   const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
   return !conv || sessionDead(conv) || (await leftAsleep(ctx, conv)) ? null : conv;
-}
-
-/** The priority whose orchestrator this conversation is, when it is closed (sessionDead); null for a running one and every other session. */
-export async function closedOrchestratorOf(ctx: { db: any }, conv: Doc<"conversations">): Promise<Doc<"priorities"> | null> {
-  return sessionDead(conv) ? await priorityOfOwnSession(ctx, conv) : null;
 }
 
 /**
