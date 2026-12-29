@@ -9,6 +9,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { LEASE_TTL_MS } from "./ciLeases";
+import { BENCH_MS, NO_RUN_MS, POOL_RUNS_PER_HOST } from "@codecast/shared/contracts/ciQueue";
 import { post, postLease } from "./ciStatus";
 
 setDefaultTimeout(120_000);
@@ -508,5 +509,212 @@ describe("the order of what waits, and the landing gate", () => {
     expect(await as(outsider).mutation(api.ciLeases.gate, { repository: REPO })).toMatchObject({ on: false });
     await expect(as(outsider).mutation(api.ciLeases.gate, { repository: REPO, on: true })).rejects.toThrow();
     expect(await as(host).mutation(api.ciLeases.gate, { repository: "nobody/repo" })).toMatchObject({ on: false });
+  });
+});
+
+// 2026-12-29: codecast-ci-od-1 held three landings for up to 14 minutes, its heartbeat alive, with one run to show.
+describe("a host of a pool that holds its hosts to their runs", () => {
+  const OURS = "codecast-sh/codecast";
+  const world = async () => {
+    const w = await setup();
+    await w.t.run(async (ctx) => { await ctx.db.insert("github_app_installations", { installation_id: 2, account_login: "codecast-sh", account_type: "Organization", team_id: w.team } as any); });
+    const me = w.as(w.host);
+    for (const repository of [OURS, REPO]) await me.mutation(api.ciLeases.registerPool, { repository, branch: "main", lanes: ["linux"], host: "h1", name: "ci" });
+    const lease = (repository: string, sha: string, host: string) => ({ repository, sha, lane: "linux" as const, event: "pull_request" as const, host, run_id: `${sha.slice(0, 12)}-${host}` });
+    const ask = (repository: string, sha: string) => me.mutation(api.ciLeases.request, { repository, sha, landing: "land/x" });
+    return {
+      ...w, ask,
+      claim: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.claim, lease(repository, sha, host)),
+      beat: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.heartbeat, lease(repository, sha, host)),
+      show: (sha: string, host: string, done?: "success") => me.mutation(api.ciVerdicts.record, { repository: OURS, sha, name: "ci", run_kind: "landing", host, run_id: `castci-${sha.slice(0, 12)}-${host}`, started_at: Date.now(), ...(done ? { status: "completed" as const, conclusion: done } : { status: "in_progress" as const }), jobs: [] }),
+      release: (sha: string, host: string, unstarted: boolean, repository = OURS) => me.mutation(api.ciLeases.release, { ...lease(repository, sha, host), unstarted }),
+      finish: (sha: string, host: string, how: { conclusion: string; unstarted?: boolean } = { conclusion: "success" }) => me.mutation(api.ciLeases.finish, { ...lease(OURS, sha, host), ...how }),
+      age: (sha: string, ms: number, beat = false) => w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!; await ctx.db.patch(r._id, { claimed_at: Date.now() - ms, ...(beat ? { heartbeat_at: Date.now() - ms } : {}) }); }),
+      row: (sha: string) => w.t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!),
+      benched: async () => (await w.t.query(internal.ciLeases.demand, { repository: OURS }))[0].benched_hosts ?? [],
+    };
+  };
+
+  test("gets no second job while it holds one, whatever it counts; another pool's host does", async () => {
+    const w = await world();
+    for (const repo of [OURS, REPO]) for (const sha of [SHA, SHA2]) await w.ask(repo, sha);
+    expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
+    expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_full" });
+    expect(await w.claim(SHA2, "h2")).toMatchObject({ claimed: true });
+    for (const sha of [SHA, SHA2]) expect(await w.claim(sha, "h1", REPO)).toMatchObject({ claimed: true });
+  });
+
+  test("loses a job it shows no run for, heartbeat or not, and gets none until the bench ends", async () => {
+    const w = await world();
+    for (const repo of [OURS, REPO]) for (const sha of [SHA, SHA2]) await w.ask(repo, sha);
+    await w.claim(SHA, "h1");
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: true });
+    await w.age(SHA, NO_RUN_MS + 1000);
+    expect(await w.beat(SHA, "h1")).toEqual({ held: false, holder: null });
+    expect(await w.row(SHA)).toMatchObject({ status: "queued", attempts: 1, taken_from: { host: "h1" } });
+    expect(await w.benched()).toEqual(["h1"]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: true });
+    // Its run showing after all speaks neither for the host nor over the run that has the job now, before or after that one ends.
+    await w.show(SHA, "h2");
+    expect(await w.show(SHA, "h1")).toMatchObject({ written: false, run_id: `castci-${SHA.slice(0, 12)}-h2` });
+    expect(await w.benched()).toEqual(["h1"]);
+    await w.age(SHA, NO_RUN_MS + 1000);
+    expect(await w.beat(SHA, "h2")).toMatchObject({ held: true });
+    await w.finish(SHA, "h2");
+    expect(await w.show(SHA, "h1")).toMatchObject({ written: false });
+    // The bench ends by itself.
+    await w.t.run(async (ctx) => { const p = (await ctx.db.query("ci_pools").collect()).find((r) => r.repository === OURS)!; await ctx.db.patch(p._id, { benched: [{ host: "h3", at: Date.now() - BENCH_MS - 1 }, { host: "h4", at: Date.now() }] }); });
+    expect(await w.benched()).toEqual(["h4"]);
+  });
+
+  test("is benched too when its run died before one heartbeat, whether it comes back or another takes the job", async () => {
+    for (const next of ["h1", "h2"]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      await w.age(SHA, LEASE_TTL_MS + 20_000, true);
+      expect(await w.benched()).toEqual(["h1"]);
+      expect((await w.claim(next === "h1" ? SHA2 : SHA, next)).claimed).toBe(next === "h2");
+      expect(await w.benched()).toEqual(["h1"]);
+      expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    }
+    // One whose run had started died of something else: its host stays welcome.
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1");
+    await w.age(SHA, LEASE_TTL_MS + 20_000, true);
+    expect(await w.benched()).toEqual([]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: true });
+  });
+
+  test("its last allowed attempt ends the job, and the run it had speaks for it no more", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    for (const h of ["h1", "h2", "h3"]) {
+      expect(await w.claim(SHA, h)).toMatchObject({ claimed: true });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect(await w.beat(SHA, h)).toMatchObject({ held: false });
+    }
+    expect(await w.row(SHA)).toMatchObject({ status: "done", conclusion: "infra", taken_from: { host: "h3" } });
+    expect(await w.show(SHA, "h3")).toMatchObject({ written: false });
+    expect(await w.finish(SHA, "h3")).toMatchObject({ finished: false });
+    expect(await w.row(SHA)).toMatchObject({ conclusion: "infra" });
+    expect(await w.claim(SHA2, "h3")).toMatchObject({ claimed: false, reason: "host_benched" });
+  });
+
+  test("stays benched when the pool stops it, or when it says that it could not start the run; not when it hands a job on", async () => {
+    const stopped = await world();
+    await stopped.ask(OURS, SHA);
+    await stopped.claim(SHA, "h1");
+    await stopped.age(SHA, LEASE_TTL_MS + 20_000, true);
+    await stopped.t.mutation(internal.ciLeases.requeueHostLeases, { repository: OURS, hosts: ["h1"] });
+    expect(await stopped.row(SHA)).toMatchObject({ status: "queued" });
+    expect(await stopped.claim(SHA, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    for (const unstarted of [true, false]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      expect(await w.release(SHA, "h1", unstarted)).toEqual({ released: true });
+      expect(await w.row(SHA)).toMatchObject({ status: "queued" });
+      expect((await w.claim(SHA2, "h1")).claimed).toBe(!unstarted);
+    }
+  });
+
+  test("every run a job was taken from stays without a say, also once a later one finished it", async () => {
+    const w = await world();
+    await w.ask(OURS, SHA);
+    for (const h of ["h1", "h2"]) {
+      await w.claim(SHA, h);
+      await w.age(SHA, NO_RUN_MS + 1000);
+      await w.beat(SHA, h);
+    }
+    await w.claim(SHA, "h3");
+    await w.show(SHA, "h3", "success");
+    await w.finish(SHA, "h3");
+    for (const h of ["h1", "h2"]) expect(await w.show(SHA, h)).toMatchObject({ written: false, conclusion: "success" });
+  });
+
+  test("a finished run's report coming again does not lift a later bench", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1", "success");
+    await w.finish(SHA, "h1");
+    await w.claim(SHA2, "h1");
+    await w.age(SHA2, NO_RUN_MS + 1000);
+    await w.beat(SHA2, "h1");
+    expect(await w.benched()).toEqual(["h1"]);
+    await w.show(SHA, "h1", "success");
+    expect(await w.benched()).toEqual(["h1"]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+  });
+
+  test("another pool's host that keeps failing to start a run costs the job nothing: a healthy one still gets it", async () => {
+    const w = await world();
+    await w.ask(REPO, SHA);
+    for (let i = 0; i < 4; i++) {
+      expect(await w.claim(SHA, "h1", REPO)).toMatchObject({ claimed: true });
+      expect(await w.release(SHA, "h1", true, REPO)).toEqual({ released: true });
+    }
+    expect(await w.claim(SHA, "h2", REPO)).toMatchObject({ claimed: true });
+  });
+
+  test("only the lease's own run shows that it started: its team, host and kind of run", async () => {
+    const own = { workspace: "", host: "h1", run_kind: "landing" };
+    for (const [other, held] of [[{}, true], [{ workspace: "team:other" }, false], [{ host: "h9" }, false], [{ run_kind: "main" }, false]] as const) {
+      const w = await world();
+      await w.ask(OURS, SHA);
+      await w.claim(SHA, "h1");
+      // A row alone, as a lease claimed before started_at was kept has it.
+      await w.t.run(async (ctx) => { await ctx.db.insert("commit_ci", { ...own, workspace: `team:${w.team}`, repository: OURS, sha: SHA, name: "ci", kind: "runner", run_id: `castci-${SHA.slice(0, 12)}-h1`, status: "in_progress", started_at: 1, updated_at: 1, ...other } as any); });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect((await w.beat(SHA, "h1")).held).toBe(held);
+    }
+  });
+
+  test("a job that ended without a run costs its host nothing later, unless the host could not start it", async () => {
+    for (const unstarted of [false, true]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      await w.finish(SHA, "h1", { conclusion: unstarted ? "infra" : "refused", unstarted });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: false, reason: "done" });
+      expect(await w.benched()).toEqual(unstarted ? ["h1"] : []);
+      expect((await w.claim(SHA2, "h1")).claimed).toBe(!unstarted);
+    }
+  });
+
+  test("two jobs from before the limit: the one whose run starts lifts the bench the other brought", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    await w.claim(SHA, "h1");
+    await w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === SHA2)!; await ctx.db.patch(r._id, { status: "running", host: "h1", run_id: `${SHA2.slice(0, 12)}-h1`, claimed_at: Date.now(), heartbeat_at: Date.now(), attempts: 1 }); });
+    await w.age(SHA, NO_RUN_MS + 1000);
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: false });
+    expect(await w.benched()).toEqual(["h1"]);
+    await w.show(SHA2, "h1");
+    expect(await w.benched()).toEqual([]);
+  });
+
+  test("keeps a job whose run shows, however long it takes; another pool's host is asked for no run", async () => {
+    const w = await world();
+    await w.ask(OURS, SHA);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1");
+    await w.age(SHA, 60 * 60_000);
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: true });
+    await w.ask(REPO, SHA2);
+    await w.claim(SHA2, "h1", REPO);
+    await w.age(SHA2, 60 * 60_000);
+    expect(await w.beat(SHA2, "h1", REPO)).toMatchObject({ held: true });
+  });
+
+  test("codecast's limit is its ci.toml's", async () => {
+    const toml = Bun.TOML.parse(await Bun.file(new URL("../../../.codecast/ci.toml", import.meta.url)).text()) as { runs_per_host?: number };
+    expect(POOL_RUNS_PER_HOST[OURS]).toBe(toml.runs_per_host ?? 1);
   });
 });
