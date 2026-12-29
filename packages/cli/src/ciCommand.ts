@@ -199,7 +199,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
     });
 
   ci.command("judge")
-    .description("Have the repository's CI pool judge a change's commit as Land would, and wait: the change flow runs it beside the review (exit 0 green, 1 red with what failed, 3 no verdict)")
+    .description("Have the repository's CI pool judge a change's commit as Land would, after its quick tests here, and wait: the change flow runs it beside the review (exit 0 green, 1 red with what failed, 3 no verdict)")
     .argument("<ref>", "The commit, in this checkout")
     .option("--base <ref>", "The default branch as origin has it", "origin/main")
     .option("--run <id>", "The flow run asking (default: $run_id); the commit is tested from a branch of its own, deleted after")
@@ -211,8 +211,15 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
         const { checkCi } = await import("./workflow/checkCi.js");
         const { defaultExec } = await import("./lineMerge.js");
         const shaOf = (r: string) => execFileSync("git", ["rev-parse", "--verify", `${r}^{commit}`], { cwd: at, encoding: "utf-8" }).trim();
+        const { quickCheck } = await import("./workflow/quickTests.js");
+        const sha = shaOf(ref), onto = shaOf(opts.base);
+        const quick = await quickCheck({ exec: defaultExec, at, sha, onto, log: (l) => console.log(l) });
+        if (quick) {
+          console.log(quick.brief(sha));
+          process.exit(1);
+        }
         const found = await checkCi({
-          repository: repositoryOf(undefined), sha: shaOf(ref), onto: shaOf(opts.base), runId, at,
+          repository: repositoryOf(undefined), sha, onto, runId, at,
           exec: defaultExec, log: (l) => console.log(l), post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }),
         });
         console.log(found.line);

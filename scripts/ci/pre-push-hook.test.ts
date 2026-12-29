@@ -1,5 +1,5 @@
 // The tracked pre-push hook (.githooks/pre-push) warns on a push straight to
-// codecast's main and never refuses one; scripts/install-githooks.sh, run by
+// codecast's main and refuses one that fails a quick test; scripts/install-githooks.sh, run by
 // `bun install`, points git at it only where nothing else owns the hooks.
 // Real git against a bare repository whose path ends like codecast's remote.
 import { afterAll, describe, expect, test } from "bun:test";
@@ -76,6 +76,26 @@ describe("the pre-push hook", () => {
     const elsewhere = git(other.work, "push", "-q", "origin", "HEAD:main");
     expect(elsewhere.code).toBe(0);
     expect(elsewhere.stderr).not.toContain(WARNING);
+  }, GIT_TEST_MS);
+
+  test("a push to main that fails a quick test is refused, one on a branch is told, and a test that cannot run says nothing", () => {
+    const w = clone("github.com/codecast-sh/codecast.git");
+    w.install();
+    const quick = (run: string) => {
+      mkdirSync(join(w.work, ".codecast"), { recursive: true });
+      writeFileSync(join(w.work, ".codecast/quick-tests.toml"), `[[test]]\nname = "t"\nrun = "${run}"\n`);
+      git(w.work, "add", "-A");
+      git(w.work, "commit", "-qm", run);
+    };
+    quick("echo '(fail) a file over its limit'; exit 1");
+    const branch = git(w.work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    expect([branch.code, branch.stderr]).toEqual([0, expect.stringContaining("(fail) a file over its limit")]);
+    const main = git(w.work, "push", "-q", "origin", "HEAD:main");
+    expect([main.code, main.stderr]).toEqual([1, expect.stringContaining("Refused: main stays green")]);
+    expect(git(w.work, "ls-remote", "origin", "refs/heads/main").stdout).toBe("");
+    expect(run(["git", "push", "-q", "origin", "HEAD:main"], w.work, { CODECAST_ALLOW_MAIN_PUSH: "1" }).code).toBe(0);
+    quick("echo 'Cannot find module'; exit 1");
+    expect(git(w.work, "push", "-q", "origin", "HEAD:main").code).toBe(0);
   }, GIT_TEST_MS);
 });
 
