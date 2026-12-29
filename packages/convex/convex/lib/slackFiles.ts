@@ -2,6 +2,7 @@
 // can read is copied into storage and becomes a chat attachment; anything else
 // becomes a link line, which recoverLinkedFiles turns back into the media once
 // a token can read it.
+import { openToken } from "./sealed";
 import type { Doc } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import type { ChatAttachment } from "./chatAttachment";
@@ -34,8 +35,8 @@ export function slackHostedUrl(f: any): string | null {
 
 /** Read a hosted file. A redirect is handed back, not followed, so the token stays on Slack's file host. The host is
  *  one constant name, so guardedFetch's checks on a host someone else chose have nothing to add here. */
-const readHosted = (install: Doc<"slack_installations">, url: string) =>
-  fetch(url, { headers: { Authorization: `Bearer ${install.bot_token}` }, redirect: "manual" });
+const readHosted = async (install: Doc<"slack_installations">, url: string) =>
+  fetch(url, { headers: { Authorization: `Bearer ${await openToken(install.bot_token)}` }, redirect: "manual" });
 
 // Slack titles a pasted snippet "untitled": that names nothing, so the link
 // reads as the kind of file instead.

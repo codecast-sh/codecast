@@ -32,6 +32,11 @@ export const SECRET_FIELDS = {
   secret_versions: ["value_enc"],
   mod_secrets: ["value_enc"],
   issue_sync_sources: ["webhook_secret_enc"],
+  app_installations: ["access_token_enc", "refresh_token_enc", "endpoint_enc", "pending_replacement"],
+  google_installations: ["access_token_enc", "refresh_token_enc"],
+  slack_installations: ["bot_token"],
+  slack_user_tokens: ["token"],
+  data_keys: ["wrapped", "recovery"],
 } as const satisfies { [T in TableNames]?: readonly (keyof Doc<T>)[] };
 
 type SecretTable = keyof typeof SECRET_FIELDS;

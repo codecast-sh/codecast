@@ -1,19 +1,22 @@
 // GitHub's REST and GraphQL API as the approval status reads and posts it (changeApprovals.ts, lib/automaticReviewHold.ts),
 // with an installation token, and what GitHub says a person may do: own an organization, or push to a repository, asked
-// before a push token is minted for them from an installation (cloud.hostGitCredential). Imports nothing: cloud.ts and
+// before a push token is minted for them from an installation (cloud.hostGitCredential). Imports only lib/sealed: cloud.ts and
 // teams.ts load it on every call (entryClosure.test.ts).
+
+import { openToken } from "./sealed";
 
 export const GITHUB = "https://api.github.com";
 
-export function githubHeaders(token: string, accept = "application/vnd.github+json") {
-  return { Authorization: `Bearer ${token}`, Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
+/** The headers of one request. `token` is as it is stored: a sealed one is opened here, where it is used. */
+export async function githubHeaders(token: string, accept = "application/vnd.github+json") {
+  return { Authorization: `Bearer ${await openToken(token)}`, Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
 }
 
 /** One request: a 404 reads as `{ status: 404 }`, any other failure throws, `timeout_ms` without an answer included; a raw or diff `accept` answers text, else JSON. */
 export async function rest(url: string, token: string, init: { method?: string; body?: unknown; accept?: string; timeout_ms?: number } = {}): Promise<{ status: number; json?: any; text?: string }> {
   const response = await fetch(url, {
     method: init.method ?? "GET",
-    headers: { ...githubHeaders(token, init.accept), ...(init.body ? { "Content-Type": "application/json" } : {}) },
+    headers: { ...(await githubHeaders(token, init.accept)), ...(init.body ? { "Content-Type": "application/json" } : {}) },
     ...(init.body ? { body: JSON.stringify(init.body) } : {}),
     ...(init.timeout_ms ? { signal: AbortSignal.timeout(init.timeout_ms) } : {}),
   });
@@ -45,7 +48,7 @@ export const isGithubLogin = (value: string): boolean => /^[A-Za-z0-9](?:[A-Za-z
  */
 export async function githubOrgOwnership(token: string, org: string): Promise<"yes" | "no" | "expired" | "unknown"> {
   const response = await fetch(`${GITHUB}/user/memberships/orgs/${encodeURIComponent(org)}`, {
-    headers: githubHeaders(token),
+    headers: await githubHeaders(token),
     signal: AbortSignal.timeout(15_000),
   }).catch(() => null);
   if (response?.status === 404) return "no";
@@ -71,7 +74,7 @@ export async function viewerCanPush(
   if (!token) return null;
   try {
     const r = await fetchImpl(`${GITHUB}/repos/${repository}`, {
-      headers: githubHeaders(token),
+      headers: await githubHeaders(token),
     });
     if (r.status === 401) return "expired";
     if (!r.ok) return r.status === 403 || r.status === 404 ? false : null;
@@ -96,7 +99,7 @@ export async function installationSaysCanPush(
 ): Promise<boolean | null> {
   try {
     const r = await fetchImpl(`${GITHUB}/repos/${repository}/collaborators/${encodeURIComponent(viewer.login)}/permission`, {
-      headers: githubHeaders(token),
+      headers: await githubHeaders(token),
     });
     if (r.status === 404) return false;
     if (!r.ok) return null;
