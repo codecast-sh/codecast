@@ -13,7 +13,7 @@ import { isHeadOfPeopleRole, roleGrants } from "./lib/orgAccess";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
 import { withOwnersAudit } from "./lib/ownersAudit";
-import { seatPlace } from "./lib/seatPlace";
+import { SEAT_RUNNER_LEFT, seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { DECISION_DISCUSSION_GUIDANCE, bootstrapMessage, roleBootstrapOf, type RoleBootstrap } from "./lib/anchorBootstrap";
 import { installationForTeam } from "./lib/slackOutbound";
 
@@ -471,6 +471,7 @@ export async function deliverToAnchor(
   if (!anchor.conversation_id) throw new Error("The workspace's agent has no session yet");
   const conversation = await ctx.db.get(anchor.conversation_id);
   if (!conversation) throw new Error("The workspace agent's session is missing");
+  if (!(await seatRunnerStands(ctx, anchor, conversation.user_id))) throw new Error(SEAT_RUNNER_LEFT);
   await enqueuePendingMessage(ctx, conversation, conversation.user_id, {
     content: message,
     client_id: clientId,

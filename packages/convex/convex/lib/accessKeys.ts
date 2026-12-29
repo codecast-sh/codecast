@@ -292,6 +292,26 @@ export async function workspaceGrantsAccess(
 }
 
 /**
+ * Whether a workspace may hand work to this account's machine, or take its
+ * word: a person in it, or the team's own agent account, which is the team's by
+ * its team_id and may have no membership row. Asked at every use, so work stops
+ * going to someone who left. It never says what the account may read.
+ */
+export async function runsForWorkspace(ctx: AccessCtx, userId: Id<"users">, key: WorkspaceKey | null | undefined): Promise<boolean> {
+  if (await workspaceGrantsAccess(ctx, userId, key)) return true;
+  const ws = parseWorkspaceKey(key);
+  if (ws?.type !== "team") return false;
+  const account = await ctx.db.get(userId);
+  return !!account?.is_bot && String(account.team_id ?? "") === String(ws.teamId);
+}
+
+/** Whether a team's run is driven by the account of someone who left the team: it is over for that machine. */
+export async function runnerLeft(ctx: AccessCtx, run: { workspace?: string; user_id?: any } | null): Promise<boolean> {
+  return !!run && parseWorkspaceKey(run.workspace)?.type === "team" && !(await runsForWorkspace(ctx, run.user_id, run.workspace as WorkspaceKey));
+}
+export const RUNNER_LEFT = "The person whose machine drove this run left the team. Start it again from a member's machine.";
+
+/**
  * Whether everyone who reads rows of `key` may be told of another row: the two are in one workspace, or `key` is one
  * person's and they read the other too. For a row that names another: a task may move after a run or a deploy named it,
  * and those keep the readers they had (docs/architecture/changes.md CH14).

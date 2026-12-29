@@ -2,7 +2,7 @@
 // release and dispatch all go through requestTargetDeployCore; deployTargets.ts holds the mutation.
 import { personNameFor } from "./lib/personNaming";
 import type { Doc, Id } from "./_generated/dataModel";
-import { workspaceGrantsAccess } from "./lib/accessKeys";
+import { runsForWorkspace, workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { mutation } from "./functions";
@@ -68,7 +68,7 @@ export async function requestTargetDeployCore(
   // automatic send catches the throw, and refuses every send after it (codecast's cli target, 2026-12-16).
   const sender: Id<"users"> = action === "rollback" && args.paused ? t.publisher_user_id : userId;
   // A target is only its publisher's to run while they are on the team: the machine of someone who left gets nothing.
-  if (!args.here && !viaGithub && !(await workspaceGrantsAccess(ctx, sender, workspace))) throw new Error(`${name} runs on the machine of someone who left the team: publish it from a member's machine (cast line deploy targets --publish)`);
+  if (!args.here && !viaGithub && !(await runsForWorkspace(ctx, sender, workspace))) throw new Error(`${name} runs on the machine of someone who left the team: publish it from a member's machine (cast line deploy targets --publish)`);
   const notYours = (why: string) => new Error(`${name} runs on the machine that published it, ${NOT_YOUR_MACHINE}: ask its owner, or run \`cast line deploy --target ${name} --go\` there (${why})`);
   if (!args.here && !viaGithub && !(await ownDevice(ctx, sender, t.device_id!))) throw notYours("That machine is not yours: only its owner can send it commands");
   const deploys = await targetDeploys(ctx, workspace, name);

@@ -26,7 +26,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { workspaceGrantsAccess } from "./lib/access";
+import { runsForWorkspace, workspaceGrantsAccess } from "./lib/access";
 import { nextShortId } from "./counters";
 import { ownDevice } from "./lib/startQueue";
 import { scopeArgs } from "./lib/ingestScopeArgs";
@@ -126,7 +126,7 @@ export const LEASE_SCAN_MAX = 500;
 
 /** Whose machines run a judge's reviews: its publisher's, while they are in its workspace. */
 const runsJudge = async (ctx: any, userId: Id<"users">, judge: Doc<"judges"> | null): Promise<boolean> =>
-  !!judge && judge.publisher_user_id === userId && (await workspaceGrantsAccess(ctx, userId, judge.workspace));
+  !!judge && judge.publisher_user_id === userId && (await runsForWorkspace(ctx, userId, judge.workspace));
 
 /**
  * The machine's lease on up to `n` queued reviews of judges its person published, oldest first; leases nobody
