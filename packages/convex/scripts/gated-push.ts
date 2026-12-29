@@ -12,7 +12,8 @@
 //      packages/shared and platform/packages) has been quiet for QUIET_MS;
 //   2. refuse while the tree is behind origin/main (a snapshot push from a
 //      stale tree deletes newer functions from prod, the 2026-07-15 outage), and
-//      while `git fetch` fails, since only main as it is now can tell;
+//      while `git fetch` fails, since only main as it is now can tell. Asked
+//      again right before the push: main moves while the typecheck runs;
 //   3. take a signature of every file that ships;
 //   4. run the whole-program typecheck (`cast check convex`; a plain tsc when
 //      cast is not on PATH) and stop on any error;
@@ -121,6 +122,25 @@ export class Gate {
     this.retryAt = 0;
   }
 
+  /** Null when the tree holds all of main as it is now; else says why not, once, and sets the next try. */
+  private async refuseUnlessFresh(): Promise<"stale" | "unfetched" | null> {
+    const fresh = await this.io.treeIsFresh();
+    if (fresh === true) {
+      if (this.notFresh) this.io.log("Tree is fresh again.");
+      this.notFresh = null;
+      return null;
+    }
+    const base = this.io.base ?? "origin/main";
+    const why = fresh === "unfetched"
+      ? `REFUSING to push: 'git fetch' of ${base} failed, so nobody can say whether this tree is behind it. Trying again every ${STALE_RETRY_MS / 1000}s; the push resumes on its own.`
+      : `REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`;
+    if (this.notFresh !== why) this.io.log(why);
+    this.notFresh = why;
+    this.dirty = true;
+    this.retryAt = this.io.now() + STALE_RETRY_MS;
+    return fresh === "unfetched" ? "unfetched" : "stale";
+  }
+
   /** One turn of the loop. Returns what it did, for the log and the tests. */
   async tick(): Promise<"idle" | "quiet" | "stale" | "unfetched" | "errors" | "refused" | "pushed" | "failed" | "moved"> {
     if (this.busy || !this.dirty) return "idle";
@@ -128,19 +148,8 @@ export class Gate {
     if (now - this.lastChangeAt < QUIET_MS || now < this.retryAt) return "quiet";
     this.busy = true;
     try {
-      const fresh = await this.io.treeIsFresh();
-      if (fresh !== true) {
-        const base = this.io.base ?? "origin/main";
-        const why = fresh === "unfetched"
-          ? `REFUSING to push: 'git fetch' of ${base} failed, so nobody can say whether this tree is behind it. Trying again every ${STALE_RETRY_MS / 1000}s; the push resumes on its own.`
-          : `REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`;
-        if (this.notFresh !== why) this.io.log(why);
-        this.notFresh = why;
-        this.retryAt = this.io.now() + STALE_RETRY_MS;
-        return fresh === "unfetched" ? "unfetched" : "stale";
-      }
-      if (this.notFresh) this.io.log("Tree is fresh again.");
-      this.notFresh = null;
+      const old = await this.refuseUnlessFresh();
+      if (old) return old;
 
       const before = await this.io.signature();
       const check = await this.io.typecheck();
@@ -165,6 +174,9 @@ export class Gate {
         }
         return "refused";
       }
+      // Main moves while the typecheck waits its turn: the tree that was fresh above may now delete what landed since.
+      const outrun = await this.refuseUnlessFresh();
+      if (outrun) return outrun;
       this.io.log("Pushing to prod…");
       const code = await this.io.push();
       // Read the tree before recording, so a save while the record runs is not taken for a mid-push edit.
