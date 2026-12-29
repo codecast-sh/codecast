@@ -6,8 +6,15 @@
 #   exit 1  red: what failed goes to the session
 #   exit 4  no verdict, and the landing gate is off or could not be read: nothing else would test it, so the run stops
 # The cast it runs is the change's own tree's, as every script here is.
+# A carried change is marked as the Rebase station marks one it did not check (landSplit.ts UNCHECKED_FILE), naming the
+# repository whose gate was read: should the gate go off before Land, Land sends the change back to be checked.
 carry() {
-  cast ci gate --json 2>/dev/null | grep -q '"on": true' || { echo "$1 Land would not test it either: the landing gate is off, or could not be read."; exit 4; }
+  gate="$(cast ci gate --json 2>/dev/null)"
+  repository="$(printf '%s\n' "$gate" | sed -n 's/.*"repository": "\([^"]*\)".*/\1/p')"
+  { printf '%s\n' "$gate" | grep -q '"on": true' && [ -n "$repository" ] && printf '%s' "$repository" > "$run_dir/rebase-unchecked"; } || {
+    echo "$1 Land would not test it either: the landing gate is off, or could not be read."
+    exit 4
+  }
   echo "$1 Land asks CI again before anything lands."
   [ -z "$CAST_STATION_OUTCOME" ] || echo carried > "$CAST_STATION_OUTCOME"
   exit 0
@@ -18,4 +25,5 @@ grep -q 'command("judge")' packages/cli/src/ciCommand.ts 2>/dev/null || carry "C
 bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
 code=$?
 [ "$code" -eq 3 ] && carry "CI gave no verdict on the change."
+[ "$code" -eq 0 ] && rm -f "$run_dir/rebase-unchecked"
 exit "$code"

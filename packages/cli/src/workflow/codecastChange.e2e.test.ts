@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { writeFrozenChange } from "./flowChangeFile";
+import { landingRound } from "./landSplit";
 import { parseWorkflowFile } from "./parser";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
 
@@ -192,13 +193,20 @@ describe("codecast's change flow: CI and the review side by side", () => {
     }
   }, 120_000);
 
-  test("CI's script leaves a change it could not test to Land only while the landing gate is on", () => {
+  test("CI's script leaves a change it could not test to Land only while the landing gate is on, and Land sends it back if the gate goes off before it reads it", async () => {
     const script = path.resolve(import.meta.dir, "../../../../.codecast/flows/change/pool_ci.sh");
     // No worktree on this machine: the script has nothing to test.
-    const code = (gate: string) => spawnSync("sh", [script], { cwd: sandbox, env: { ...process.env, FAKE_STATE: sandbox, FAKE_WT: "", FAKE_GATE: gate, CAST_STATION_OUTCOME: "" }, encoding: "utf-8" }).status;
-    expect(code('{ "on": true }')).toBe(0);
-    expect(code('{ "on": false }')).toBe(4);
-    expect(code("")).toBe(4);
+    const ci = (on: boolean | null) => {
+      const runDir = fs.mkdtempSync(path.join(sandbox, "carry-"));
+      const gate = on === null ? "" : JSON.stringify({ on, repository: "o/r" }, null, 2);
+      const code = spawnSync("sh", [script], { cwd: sandbox, env: { ...process.env, FAKE_STATE: sandbox, FAKE_WT: "", FAKE_GATE: gate, CAST_STATION_OUTCOME: "", run_dir: runDir }, encoding: "utf-8" }).status;
+      return { code, land: (now: boolean) => landingRound({ pr: null, repository: "o/r", runDir, post: async () => ({ on: now, name: "ci" }) }) };
+    };
+    expect([ci(false).code, ci(null).code]).toEqual([4, 4]);
+    const carried = ci(true);
+    expect(carried.code).toBe(0);
+    expect(await carried.land(true)).toEqual({ gate: { on: true, name: "ci" } });
+    expect(await carried.land(false)).toMatchObject({ code: 3 });
   });
 
   test("a red CI goes back to the session even when the reviewer approves", async () => {
