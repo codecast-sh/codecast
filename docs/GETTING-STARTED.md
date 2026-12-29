@@ -265,13 +265,12 @@ It commits only the files and lines that session wrote (other sessions' edits in
 
 | Station | What it does |
 |---------|-------------|
-| Check | Typechecks the change (`cast check` on the programs it reaches) |
-| Local CI | Runs CI's own checks (`scripts/ci/local.ts`) on exactly that change, on your machine |
+| CI | Runs all of CI on that change merged onto `main`, on codecast's own CI hosts, while the review reads it |
 | Review | An independent agent reads the diff and approves, asks for changes or rejects |
 | Land | Rebases onto the newest `main`, runs the before-push steps the change touches (`.codecast/workspace.toml` `[[ship.deploy]]`), then pushes to `main` |
 | Deploy | Waits until every deploy target the change touches is live |
 
-A failure at Check or Local CI, changes asked for at Review, a conflict at Land, or red CI on `main` after landing comes back to the session as its next turn. Fix it and end the turn; the run goes on by itself, and no person is asked. `cast flow run --dry-run` shows what would run without starting anything. Outside an agent session, `cast flow run --checkout` takes everything uncommitted in the checkout instead, a commit per session that wrote it.
+A failure at CI, changes asked for at Review, a conflict at Land, or red CI on `main` after landing comes back to the session as its next turn. Fix it and end the turn; the run goes on by itself, and no person is asked. `cast flow run --dry-run` shows what would run without starting anything. Outside an agent session, `cast flow run --checkout` takes everything uncommitted in the checkout instead, a commit per session that wrote it.
 
 Land's before-push steps are the composer typing guard (`packages/web/scripts/typing-guard.sh`, for `packages/web`, `packages/shared` and `platform`) and the Convex deploy (`packages/convex/deploy.sh`, for `packages/convex`, `packages/shared` and `platform`). Convex goes out before the push because web rebuilds the moment `main` moves, and a client calling a function prod lacks breaks the page that asked for it. A commit pushed by hand gets no such step, so if you ever push one that adds a Convex function, run `packages/convex/deploy.sh` from a tree holding it first.
 

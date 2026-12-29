@@ -1,4 +1,3 @@
-import { runGraph } from "./startFacts";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -362,19 +361,6 @@ describe("machine_slot= in a flow", () => {
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_ci", no_slot="exit"`))).toEqual([]);
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", machine_slot="local_ci", no_slot="nowhere"`))).toEqual([`s [no_slot="nowhere"] names no station of this flow`]);
     expect(validateWorkflow(graph(`shape=parallelogram, script="true", no_slot="exit"`))).toEqual([`s [no_slot="exit"]: only a station that takes a machine slot (machine_slot=) can end no_slot`]);
-  });
-
-  test("Codecast's change flow runs Local CI in local_ci, beside Check and the review", () => {
-    const g = parseWorkflowFile(path.resolve(import.meta.dir, "../../../../.codecast/flows/change.cast"));
-    expect(validateWorkflow(g)).toEqual([]);
-    // Codecast ships straight to main, so the path it runs is the direct one: every station there must name only
-    // stations that path keeps (a card answered by the pull request path's reviewer refused every run).
-    expect(validateWorkflow(runGraph(g, { ship_mode: "direct" }))).toEqual([]);
-    expect(g.nodes.get("local_ci")!.machine_slot).toBe("local_ci");
-    // A branch of the fan-out: a wait that runs out ends it no_slot, and the round goes on without it.
-    expect(g.nodes.get("local_ci")!.no_slot).toBeUndefined();
-    expect(g.edges.filter((e) => e.from === "direct_checks").map((e) => e.to)).toEqual(["direct_typecheck", "local_ci", "direct_review"]);
-    expect(g.edges.filter((e) => e.from === "local_ci").map((e) => `${e.condition ?? ""} -> ${e.to}`)).toEqual([" -> direct_joined"]);
   });
 
   test("a placed station still writes no edges of its own, a no_slot route included", () => {

@@ -58,6 +58,7 @@ def stage(node):
     if n in ("direct_checks", "direct_joined"): return ("Check, Local CI and review", "work")
     if n.startswith("direct_check") or n == "direct_typecheck": return ("Check", "work")
     if n == "local_ci": return ("Local CI", "work")
+    if n == "direct_ci": return ("CI", "work")
     if n == "local_ci_fix": return ("Fix Local CI", "fix")
     if n == "checks_fix": return ("Fix findings", "fix")
     if n in ("direct_review", "review", "land__review"): return ("Review", "work")
@@ -143,7 +144,7 @@ def live_at(r, repo):
 
 PARALLEL = {"land__ci": "land__checks", "land__review": "land__checks", "land__prompt_panel": "land__checks",
             "ci": "checks", "review": "checks",
-            "direct_typecheck": "direct_checks", "local_ci": "direct_checks", "direct_review": "direct_checks"}
+            "direct_typecheck": "direct_checks", "local_ci": "direct_checks", "direct_ci": "direct_checks", "direct_review": "direct_checks"}
 
 def node_intervals(r):
     """Last-visit intervals. A station inside a parallel block keeps its FIRST visit's start (seen in the data), so it is

@@ -231,7 +231,7 @@ const NEW_LOGS: Record<string, string> = {
 
 test("a log that is started over, anywhere in the CLI, is set aside first", () => {
   const over = /\bopenSync\((?:log|logPath|logFile|LOG_FILE)\b.*"w"|\bwriteFileSync\((?:log|logPath|logFile|LOG_FILE),(?!.*flag: "a")|\bcreateWriteStream\((?:log|logPath|logFile|LOG_FILE)\b(?!.*"a")/;
-  const all = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((f) => isSource(f) && !/^(?:bench|test-helpers)\//.test(f)).concat("../../../scripts/ci/local-main-check.ts").sort();
+  const all = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((f) => isSource(f) && !/^(?:bench|test-helpers)\//.test(f)).sort();
   const found = new Set<string>();
   for (const file of all) {
     const lines = codeLines(fs.readFileSync(path.join(SRC, file), "utf-8"));

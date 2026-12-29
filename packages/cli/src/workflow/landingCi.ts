@@ -46,6 +46,12 @@ export type LandingCiArgs = {
   log: (line: string) => void;
   /** The task a red verdict is a blocker on. */
   taskId?: string;
+  /** The branch the tip is tested from: `land/<runId>`, Land's own, unless named (the round's early run, checkCi.ts). */
+  branch?: string;
+  /** How many red runs make the verdict red: two, unless the caller has a later run to settle a flaky test (checkCi.ts). */
+  maxReds?: 1 | 2;
+  /** Ask for a new run even where the tip has a finished one that did not pass. */
+  again?: boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   budgetMs?: number;
@@ -84,7 +90,7 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 const sleeping = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export type Show = { requests?: any[]; runs?: any[] };
-const landingRequest = (r: Show) => (r.requests ?? []).find((q) => q.run_kind === "landing" && (q.lane ?? "linux") === "linux");
+export const landingRequest = (r: Show) => (r.requests ?? []).find((q) => q.run_kind === "landing" && (q.lane ?? "linux") === "linux");
 
 /** CI already passed the tip: a landing run, or the default branch's own run of the same sha. */
 export function passed(r: Show, runner: string | null): boolean {
@@ -166,7 +172,8 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     }
   } catch (err) { return refuse(`could not read CI on ${short(a.tip)} (${message(err)})`); }
 
-  const branch = `land/${a.runId}`;
+  const branch = a.branch ?? `land/${a.runId}`;
+  const maxReds = a.maxReds ?? 2;
   const push = (sha: string, to: string) => {
     const pushed = git(...GIT_PUSH, "--no-verify", "--force", "origin", `${sha}:refs/heads/${to}`);
     return pushed.status === 0 ? null : `could not push ${short(sha)} to ${to} for CI (${(pushed.stderr || pushed.stdout).trim().split("\n").pop()})`;
@@ -190,7 +197,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     }
     return state;
   };
-  let reds = 0, unjudged = 0, again = false, redTests = "";
+  let reds = 0, unjudged = 0, again = a.again ?? false, redTests = "";
   // A batch's probes, asked for at its top's first red, beside the rerun: on 2026-12-22 they waited for the rerun to end
   // and the split of a red batch held the line 18 minutes. `probesOver`: the top was judged without them.
   let probing: Promise<void> | null = null, probesOver = false;
@@ -250,8 +257,8 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
           await probing;
           return { split: { top: r, reds, probes, runner } };
         }
-        if (reds >= 2) {
-          const brief = redBrief(r, a, runner);
+        if (reds >= maxReds) {
+          const brief = redBrief(r, a, runner, maxReds === 1 ? `CI (${runner}) failed on this change merged onto main (${short(a.tip)}).` : undefined);
           comment(brief, "blocker");
           return { code: 7, line: brief };
         }

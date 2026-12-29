@@ -193,6 +193,31 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       } catch (err) { fail(err); }
     });
 
+  ci.command("judge")
+    .description("Have the repository's CI pool judge a change's commit as Land would, and wait: the change flow runs it beside the review (exit 0 green, 1 red with what failed, 3 no verdict, 4 no verdict with the landing gate off)")
+    .argument("<ref>", "The commit, in this checkout")
+    .option("--base <ref>", "The default branch as origin has it", "origin/main")
+    .option("--run <id>", "The flow run asking (default: $run_id); the commit is tested from land-check/<id>, deleted after")
+    .action(async (ref, opts) => {
+      const at = process.env.CODECAST_CWD || process.cwd();
+      try {
+        const runId = opts.run || process.env.run_id || "";
+        if (!/^[\w-]+$/.test(runId)) throw new Error("Name the run asking: --run <id>.");
+        const { checkCi } = await import("./workflow/checkCi.js");
+        const { defaultExec } = await import("./lineMerge.js");
+        const shaOf = (r: string) => execFileSync("git", ["rev-parse", "--verify", `${r}^{commit}`], { cwd: at, encoding: "utf-8" }).trim();
+        const found = await checkCi({
+          repository: repositoryOf(undefined), sha: shaOf(ref), onto: shaOf(opts.base), runId, at,
+          exec: defaultExec, log: (l) => console.log(l), post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }),
+        });
+        console.log(found.line);
+        process.exit({ green: 0, red: 1, none: 3, untested: 4 }[found.verdict]);
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exit(3);
+      }
+    });
+
   ci.command("gate")
     .description("Whether Land pushes onto main only a commit this repository's CI pool passed as a landing run; on or off switches it, with no commit, so a dead pool never blocks turning it off")
     .argument("[state]", "on or off (default: print it)")

@@ -727,7 +727,7 @@ async function runPlan(plan: Plan, logDir: string): Promise<{ result: JobResult 
  * The bun CI pins (setup-bun's default), fetched once into bun's cache by `bunx` and linked as `bun` into this
  * run's directory. Every step runs on it: suites behave differently across bun versions (bun 1.3.14 under
  * --isolate hands later web files the first file's mocked modules). dir is null when this bun is that one or
- * it cannot be fetched. local-main-check.ts reruns a failing file on it too.
+ * it cannot be fetched.
  */
 export function ciBun(runDir: string): { version: string; dir: string | null } | null {
   const action = readFileSync(join(ROOT, ".github/actions/setup-bun/action.yml"), "utf8");
