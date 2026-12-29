@@ -7,7 +7,8 @@
 // A value inside base64 (`user:pass` in a Basic header) is found by decoding
 // each base64 run of the text at its four alignments and searching the bytes.
 
-import { DIGEST_RECORD_BYTES, type DigestKey, ENCODED_FORM_MIN, type Units, anchorWidth, digestKey, prefixHashes, stretchHash, tagOf, unitsOf } from "@codecast/shared/contracts/valueDigest";
+import { DIGEST_RECORD_BYTES, type DigestKey, type Units, anchorWidth, digestKey, prefixHashes, stretchHash, tagOf, unitsOf } from "@codecast/shared/contracts/valueDigest";
+import { ENCODED_FORM_MIN } from "@codecast/shared/contracts/valueForms";
 import { SECRET_REDACTION_MIN } from "@codecast/shared/contracts/secretRules";
 import { markerFor, runInPieces } from "./knownValueMatcher.js";
 
