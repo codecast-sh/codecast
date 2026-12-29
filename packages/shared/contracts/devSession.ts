@@ -9,7 +9,7 @@ export const DEV_SESSION_PATH = "/__cast/dev-session";
 /** Carries the server's secret, made anew each run. */
 export const DEV_SESSION_HEADER = "x-cast-dev-session";
 
-/** The page's sign-in function while it is signed out, null once it needs none. */
+/** The page's sign-in function while it is signed out or holds the dev server's own session, null when it takes none. */
 export const DEV_SIGN_IN_GLOBAL = "__castDevSignIn";
 
 /** The file, readable by its owner alone, where the server on `port` leaves its secret. */
