@@ -1,0 +1,26 @@
+{
+  "name": "guidance role-release-in-progress",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:role-release-in-progress"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:role-release-in-progress",
+    "title": "guidance role-release-in-progress"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/role-release-in-progress.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "75e5bbca-53fd-45b1-adce-b37c6d681d83",
+  "createdAt": "2026-12-29T12:00:00.000Z"
+}

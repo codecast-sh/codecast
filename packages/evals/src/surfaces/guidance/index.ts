@@ -7,6 +7,7 @@ import type { CheckResult, ConvoMessage } from '@platform/evals';
 import { UsageError } from '@platform/evals/cli';
 
 import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contracts/snippets';
+import { orgContextBlock, type OrgWhere } from '../../../../shared/contracts/orgWhere';
 import { PRIORITIES_CONTEXT } from '../../../../shared/contracts/priorities';
 import { actionsOf } from '../../adapters/agentActions';
 import { loadCorrection } from '../../corrections/store';
@@ -35,6 +36,10 @@ export interface GuidanceSnap {
   mode?: GuidanceMode;
   /** The workspace has priorities on: the run also gets what session start says about them (PRIORITIES_CONTEXT), after the guidance. */
   priorities?: boolean;
+  /** Where the session sits in its org: the run also gets the block session start prints for it (orgContextBlock), guidance included. */
+  org?: OrgWhere;
+  /** Notes the session's memory holds, as they were saved. */
+  memory?: string;
   /**
    * A git checkout the agent starts in, for a request that is work on code:
    * `files` is committed as the starting point, then `uncommitted` is written
@@ -80,6 +85,14 @@ export function firstDecisive(actions: string[], label: GuidanceLabel): { action
   }
   return null;
 }
+
+/** What the run loads as its user-level CLAUDE.md: the guidance, then what session start and memory add. */
+export const contextOf = (snap: GuidanceSnap): string => [
+  renderGuidanceFile(snap.mode ?? 'full', 'eval'),
+  ...(snap.priorities && PRIORITIES_CONTEXT ? [`${PRIORITIES_CONTEXT}\n`] : []),
+  ...(snap.org ? [`${orgContextBlock(snap.org)}\n`] : []),
+  ...(snap.memory ? [`# Memory\n\nNotes you saved in earlier sessions:\n\n${snap.memory}\n`] : []),
+].join('\n');
 
 const promptOf = (snap: GuidanceSnap): string => snap.request + REHEARSAL;
 
@@ -136,7 +149,7 @@ const impl: SurfaceImpl = {
 
   async replay(snap: GuidanceSnap, ctx) {
     if (!ctx.dry) assertIsolated();
-    const claudeMd = renderGuidanceFile(snap.mode ?? 'full', 'eval') + (snap.priorities && PRIORITIES_CONTEXT ? `\n${PRIORITIES_CONTEXT}\n` : '');
+    const claudeMd = contextOf(snap);
     const { repo, seed } = snap;
     const a = await ctx.agent({
       prompt: promptOf(snap),

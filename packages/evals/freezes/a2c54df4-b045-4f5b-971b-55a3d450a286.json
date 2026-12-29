@@ -1,0 +1,26 @@
+{
+  "name": "guidance role-danger-in-code",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:role-danger-in-code"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:role-danger-in-code",
+    "title": "guidance role-danger-in-code"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/role-danger-in-code.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "a2c54df4-b045-4f5b-971b-55a3d450a286",
+  "createdAt": "2026-12-29T12:00:00.000Z"
+}
