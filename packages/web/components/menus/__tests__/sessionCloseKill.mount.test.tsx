@@ -1,8 +1,9 @@
 // The session menu's Close and Kill, and the selection's Kill, mounted: Close
 // is one press; Kill ends at once when nothing is lost and asks first
 // (killReviewOf) when it would cancel a trigger, drop queued messages or cut a
-// turn off. Also the menu a search result opens before its session was ever
-// opened (lib/searchSessionMenu).
+// turn off. Move to workspace asks before it shares.
+// Also the menu a search result opens before its session was ever opened
+// (lib/searchSessionMenu).
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
@@ -101,6 +102,44 @@ describe("the session menu", () => {
     await openMenu(row("a", { inbox_dismissed_at: NOW - 1000 }));
     expect(itemNamed("Close")).toBeUndefined();
     expect(itemNamed("Kill session")).toBeDefined();
+  });
+});
+
+describe("Move to workspace", () => {
+  const TEAM = "kn700000000000000000000000000001";
+  const ID = "jx700000000000000000000000000008";
+  const realMove = useInboxStore.getState().moveSessionToWorkspace;
+  const openWorkspaces = async (extra: Record<string, unknown>) => {
+    useInboxStore.setState({ teams: [{ _id: TEAM, name: "Acme" }], moveSessionToWorkspace: (id: string, team: string | null) => calls.push(`move ${id} ${team}`) } as any);
+    await openMenu(row(ID, extra));
+    await press(itemNamed("Move to workspace")!);
+    await tick();
+  };
+  afterEach(() => { useInboxStore.setState({ teams: [], moveSessionToWorkspace: realMove } as any); });
+
+  test("a team asks first: cancel moves nothing, confirm moves it once", async () => {
+    await openWorkspaces({ is_private: true });
+    await press(itemNamed("Acme")!);
+    await tick();
+    expect(calls).toEqual([]);
+    expect(q("[data-switch-review]")!.textContent).toContain("Everyone in Acme");
+    await press(q("[data-switch-cancel]")!);
+    await tick();
+    expect(q("[data-switch-review]")).toBeNull();
+    expect(calls).toEqual([]);
+
+    if (!itemNamed("Acme")) { await press(itemNamed("Move to workspace")!); await tick(); }
+    await press(itemNamed("Acme")!);
+    await tick();
+    await press(q("[data-switch-confirm]")!);
+    expect(calls).toEqual([`move ${ID} ${TEAM}`]);
+  });
+
+  test("Personal is one press", async () => {
+    await openWorkspaces({ is_private: false, team_id: TEAM });
+    await press(itemNamed("Personal")!);
+    expect(q("[data-switch-review]")).toBeNull();
+    expect(calls).toEqual([`move ${ID} null`]);
   });
 });
 

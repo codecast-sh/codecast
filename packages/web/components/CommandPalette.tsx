@@ -246,6 +246,7 @@ import { SnoozeDateForm } from "./SnoozeDateForm";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
 import { killReviewOf } from "./consequential/killReview";
+import { useReviewedPick } from "../hooks/useReviewedPick";
 import type { TaskRow } from "./triggerTasks";
 import { permanentDeleteLedger, regulatedTeam, SESSION_REACHES } from "./consequential/deletionLedgers";
 import { teamMembersOf } from "../lib/activeTeam";
@@ -911,10 +912,11 @@ export function ActionSubmenu({
     onClose();
   };
 
+  const { pick: pickReviewed, dialog: pickReview } = useReviewedPick(onClose);
   const selectItem = useCallback((index: number) => {
     const item = items[index] as any;
     if (!item) return;
-    if (isSessionPick(mode)) { item.run(); onClose(); return; }
+    if (isSessionPick(mode)) { pickReviewed(item); return; }
     if (mode === "character") {
       const store = useInboxStore.getState();
       const ids = targets.map((t) => t._id);
@@ -1183,7 +1185,7 @@ export function ActionSubmenu({
       }
     }
     onClose();
-  }, [items, target, targets, targetType, mode, onClose, updateTask, updatePlan, updateDoc, teamMembers, search, taskStatuses, pathname, renameId, moveTargets, bulkMove]);
+  }, [items, target, targets, targetType, mode, onClose, pickReviewed, updateTask, updatePlan, updateDoc, teamMembers, search, taskStatuses, pathname, renameId, moveTargets, bulkMove]);
 
   // Launch a session per selected task with the chosen agent + initial message.
   const launchAgentRun = useCallback(() => {
@@ -1404,6 +1406,7 @@ export function ActionSubmenu({
 
   return (
     <>
+      {pickReview}
       {deleteReview && deleteTeam && (
         <SwitchReview
           ledger={permanentDeleteLedger({

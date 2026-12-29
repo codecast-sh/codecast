@@ -34,7 +34,6 @@ import {
   RefreshCw,
   Hourglass,
   Link2,
-  Lock,
   Target,
   Users,
 } from "lucide-react";
@@ -64,7 +63,8 @@ import {
 import { setTaskParent, updateTasksAsOne } from "../../lib/taskActions";
 import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
 import { gestureToast } from "../../store/undoStack";
-import { workspaceChoices } from "../../lib/sessionWorkspace";
+import { sessionPicks } from "../../lib/paletteSessionPicks";
+import { useReviewedPick } from "../../hooks/useReviewedPick";
 import { counted } from "../../store/undo/labels";
 import { copyToClipboard, shareOrigin, cn } from "../../lib/utils";
 import { openForwardToChat } from "../../lib/forwardToChat";
@@ -110,30 +110,24 @@ export function ForwardCtxItem({ url, label }: { url: string; label: string }) {
  *  checked. Only on the viewer's own session; the server checks the rest. */
 function MoveToWorkspaceSubmenu({ session }: { session: InboxSession }) {
   // One-shot snapshot, like the labels: teams don't churn while a menu is open.
-  const choices = React.useMemo(() => {
-    const s = useInboxStore.getState();
-    return workspaceChoices(session, s.teams as any, s.currentUser?._id);
-  }, [session]);
-  if (!choices || choices.length < 2) return null;
+  const picks = React.useMemo(() => sessionPicks("session_workspace", session), [session]);
+  const { pick, dialog } = useReviewedPick(React.useContext(CtxMenuClose) ?? undefined);
+  if (picks.length === 0) return null;
   return (
-    <CtxSub>
-      <CtxSubTrigger icon={Users}>Move to workspace</CtxSubTrigger>
-      <CtxSubContent className="min-w-[190px]">
-        {choices.map((c) => (
-          <CtxItem
-            key={c.teamId ?? "personal"}
-            icon={c.teamId ? Users : Lock}
-            trailing={c.current ? <Check className="size-3.5 text-sol-cyan" /> : undefined}
-            onSelect={() => {
-              if (c.current) return;
-              gestureToast(`Moved to ${c.name}`, () => useInboxStore.getState().moveSessionToWorkspace(session._id, c.teamId));
-            }}
-          >
-            {c.name}
-          </CtxItem>
-        ))}
-      </CtxSubContent>
-    </CtxSub>
+    <>
+      <CtxSub>
+        <CtxSubTrigger icon={Users}>Move to workspace</CtxSubTrigger>
+        <CtxSubContent className="min-w-[190px]">
+          {picks.map((p) => (
+            // Staying open keeps this menu, and the review it owns, mounted.
+            <CtxItem key={p.key} icon={p.icon} trailing={p.active ? <Check className="size-3.5 text-sol-cyan" /> : undefined} onSelect={(e) => { if (p.review) e.preventDefault(); pick(p); }}>
+              {p.label}
+            </CtxItem>
+          ))}
+        </CtxSubContent>
+      </CtxSub>
+      {dialog}
+    </>
   );
 }
 
