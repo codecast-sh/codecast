@@ -40,8 +40,10 @@ describe("CI beside the review", () => {
   test("the commit is judged from a branch of its own, gone after", async () => {
     const p = pool({ outcomes: ["success"] });
     expect((await p.ask()).verdict).toBe("green");
-    expect(p.asks).toEqual([{ repository: "o/r", sha: SHA, landing: "land-check/run_1", run_id: "run_1" }]);
-    expect(p.git.map((a) => a.slice(-1)[0])).toEqual([`${SHA}:refs/heads/land-check/run_1`, "land-check/run_1"]);
+    const branch = p.asks[0].landing;
+    expect(branch).toMatch(/^land-check\/run_1-\w+$/);
+    expect(p.asks).toEqual([{ repository: "o/r", sha: SHA, landing: branch, run_id: "run_1" }]);
+    expect(p.git.map((a) => a.slice(-1)[0])).toEqual([`${SHA}:refs/heads/${branch}`, branch]);
     expect(p.git[1]).toContain("--delete");
   });
 
@@ -74,8 +76,15 @@ describe("CI beside the review", () => {
     expect((await pool({ name: null }).ask()).verdict).toBe("none");
   });
 
-  test("with the landing gate off, no verdict is a change nothing would test", async () => {
-    expect((await pool({ off: true }).ask()).verdict).toBe("untested");
+  test("the pool judges a change with the landing gate off too", async () => {
     expect((await pool({ off: true, outcomes: ["success"] }).ask()).verdict).toBe("green");
+    expect((await pool({ off: true }).ask()).verdict).toBe("none");
+  });
+
+  test("two asks of one run never share a branch, so neither overwrites or deletes the other's", async () => {
+    const a = pool({ outcomes: ["success"] }), b = pool({ outcomes: ["success"] });
+    await Promise.all([a.ask(), b.ask()]);
+    expect(a.asks[0].landing).not.toBe(b.asks[0].landing);
+    for (const p of [a, b]) expect(p.git.at(-1)!.slice(-1)).toEqual([p.asks[0].landing]);
   });
 });

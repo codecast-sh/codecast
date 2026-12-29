@@ -2,11 +2,16 @@
 # beside the review. The pool runs all of ci.yml, typecheck included, in about four minutes on hosts of its own, so no
 # round waits for room on the machine the run is on. Land takes this pass when main has not moved, and runs CI on the
 # new tree when it has, so nothing lands on this verdict alone.
-#   exit 0  green; or no verdict (`carried`): Land asks the pool itself
+#   exit 0  green; or no verdict (`carried`) with the landing gate on: Land asks the pool itself
 #   exit 1  red: what failed goes to the session
-#   exit 4  no verdict, with the landing gate off: Land would test nothing, so the run stops
+#   exit 4  no verdict, and the landing gate is off or could not be read: nothing else would test it, so the run stops
 # The cast it runs is the change's own tree's, as every script here is.
-carry() { echo "$1 Land asks CI again before anything lands."; [ -z "$CAST_STATION_OUTCOME" ] || echo carried > "$CAST_STATION_OUTCOME"; exit 0; }
+carry() {
+  cast ci gate --json 2>/dev/null | grep -q '"on": true' || { echo "$1 Land would not test it either: the landing gate is off, or could not be read."; exit 4; }
+  echo "$1 Land asks CI again before anything lands."
+  [ -z "$CAST_STATION_OUTCOME" ] || echo carried > "$CAST_STATION_OUTCOME"
+  exit 0
+}
 wt="$(cast ws path $worktree 2>/dev/null)"
 { [ -n "$wt" ] && cd "$wt"; } || carry "CI did not run: the run has no worktree on this machine."
 grep -q 'command("judge")' packages/cli/src/ciCommand.ts 2>/dev/null || carry "CI did not run here: this change's tree predates cast ci judge."

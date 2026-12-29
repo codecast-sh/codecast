@@ -16,7 +16,7 @@ digraph change {
   // One fix for the whole round: the runner puts every failed branch's words and the reviewer's note in $stop_reason.
   // Five rounds is the most any change took in Dec 3-17.
   checks_fix [label="Fix findings", backend=subject, max_visits=5, prompt="@change/checks_fix.md"]
-  direct_untested [shape=Msquare, label="Not tested", machine=true, stop="CI gave no verdict and the landing gate is off, so nothing would test the change. $direct_ci.summary"]
+  direct_untested [shape=Msquare, label="Not tested", machine=true, stop="CI gave no verdict on the change. $direct_ci.summary"]
 
   start -> pr
   start -> direct_checks [condition="ship_mode = direct", label="straight to main"]
@@ -24,13 +24,13 @@ digraph change {
   direct_checks -> direct_review
   direct_ci -> direct_joined
   direct_review -> direct_joined
-  // A failed fan-out routes only on edges that name an outcome (runner.ts), so each of these does. A CI its timeout
-  // killed (exit 124) is no finding for the session: Land asks the pool itself before the change lands.
+  // A failed fan-out routes only on edges that name an outcome (runner.ts), so each of these does. Only exit 1 is
+  // a red CI (pool_ci.sh). Any other failure, its timeout included, is no verdict, and an untested change goes no further.
   direct_joined -> direct_rejected [condition="review_verdict = reject and direct_review.outcome = success", label="rejected"]
-  direct_joined -> direct_untested [condition="direct_ci.outcome = failure and direct_ci.exit_code = 4", label="not tested"]
   // The fix finds who fixes it: the session the change came from, a shared checkout's writers of the files named, or
   // with neither a hand of the run's own; a checkout's change from no session stops there with what was found.
-  direct_joined -> checks_fix [condition="(direct_ci.outcome = failure and direct_ci.exit_code != 124) or review_verdict = changes", label="found work"]
+  direct_joined -> checks_fix [condition="(direct_ci.outcome = failure and direct_ci.exit_code = 1) or review_verdict = changes", label="found work"]
+  direct_joined -> direct_untested [condition="direct_ci.outcome = failure", label="not tested"]
   direct_joined -> land [condition="review_verdict = approve and direct_review.outcome = success", label="all clear"]
   direct_joined -> direct_unreviewed [condition="outcome = failure", label="no verdict"]
   direct_joined -> direct_unreviewed [label="no verdict"]

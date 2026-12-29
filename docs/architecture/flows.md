@@ -914,8 +914,8 @@ flow-check waits a minute and asks again, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
 rather than ending the run. A `cast check` something killed is asked again the same
 way (a watcher that died, a missing tool or an exit it does not know gets one more
-ask only). In codecast's own change flow it waits up to 3 hours
-(`direct_typecheck`), and says so on its station while it does (`cast flow
+ask only). Codecast's own change flow runs none of this: its CI pool typechecks the change
+(`direct_ci`). A flow whose Check waits says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
 machine has free. When the review of the same round asks for changes while the typecheck is only queued, the wait ends there: the run goes

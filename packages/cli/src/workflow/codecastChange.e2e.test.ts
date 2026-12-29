@@ -5,7 +5,7 @@
 // The server is a fake that plays the reviewer (its verdict lands on the task) and the session, which commits its fix
 // in the run's worktree when a brief reaches it; `cast` on PATH answers what the stations ask of it.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -26,6 +26,7 @@ echo "$*" >> "$FAKE_STATE/calls.log"
 arg() { prev=""; for a in "$@"; do [ "$prev" = "$want" ] && { echo "$a"; return; }; prev="$a"; done; }
 case "$1 $2" in
   "ws path") echo "$FAKE_WT" ;;
+  "ci gate") echo "$FAKE_GATE" ;;
   "flow landed")
     want=--out; out=$(arg "$@")
     echo "{\\"sha\\": \\"$(git -C "$FAKE_ORIGIN" rev-parse main)\\"}" > "$out" ;;
@@ -178,15 +179,27 @@ describe("codecast's change flow: CI and the review side by side", () => {
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
 
-  test("a CI its timeout killed is no finding: the change goes to Land on the review, with no brief", async () => {
-    const w = world({ verdicts: ["approve"] });
-    const s = server(w);
-    const g = graph();
-    Object.assign(g.nodes.get("direct_ci")!, { script: "sleep 60", timeout: 1 });
-    expect(await run(w, g)).toBe("completed");
-    expect(s.briefs()).toEqual([]);
-    expect(s.ends("direct_ci")).toBe(1);
+  test("a CI that gave no verdict lands nothing, whatever the reviewer says", async () => {
+    for (const ci of [{ script: "sleep 60", timeout: 1 }, { script: "exit 4" }]) {
+      const w = world({ verdicts: ["approve"] });
+      const s = server(w);
+      const g = graph();
+      Object.assign(g.nodes.get("direct_ci")!, ci);
+      expect(await run(w, g)).toBe("failed");
+      expect(s.briefs()).toEqual([]);
+      expect(s.last()).toBe("direct_untested");
+      expect(git(w.origin, "show", "main:a.txt")).toBe("base");
+    }
   }, 120_000);
+
+  test("CI's script leaves a change it could not test to Land only while the landing gate is on", () => {
+    const script = path.resolve(import.meta.dir, "../../../../.codecast/flows/change/pool_ci.sh");
+    // No worktree on this machine: the script has nothing to test.
+    const code = (gate: string) => spawnSync("sh", [script], { cwd: sandbox, env: { ...process.env, FAKE_STATE: sandbox, FAKE_WT: "", FAKE_GATE: gate, CAST_STATION_OUTCOME: "" }, encoding: "utf-8" }).status;
+    expect(code('{ "on": true }')).toBe(0);
+    expect(code('{ "on": false }')).toBe(4);
+    expect(code("")).toBe(4);
+  });
 
   test("a red CI goes back to the session even when the reviewer approves", async () => {
     const w = world({ verdicts: ["approve", "approve"] });
