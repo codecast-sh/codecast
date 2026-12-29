@@ -9001,6 +9001,9 @@ export default defineSchema({
     // pushes the slug, so the run's stations, agents and supersession read this, never the row. Unset on a run
     // from before pins, which reads the row.
     graph_version_id: v.optional(v.id("workflow_versions")),
+    // The repository its library flow named when the run started (workflows.repository): where it was placed, and where
+    // a queued resume goes on, whatever the flow names by then (orgLine.planSweep). Unset when the flow named none.
+    flow_repository: v.optional(v.string()),
     // The library versions the run executes, its flow and the base it extends (flowVersions.ts).
     flow_versions: v.optional(v.array(v.object({ workflow_id: v.id("workflows"), version_id: v.id("workflow_versions") }))),
     // When a failed run was last resumed at a station as a new attempt: its

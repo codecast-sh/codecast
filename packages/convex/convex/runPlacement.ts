@@ -24,19 +24,23 @@ export async function askedCheckout(ctx: { db: any }, device: any, userId: Id<"u
 }
 
 /** Why this machine is no place for the run, or null: no sign-in for an agent its flow starts, held from line runs by an
- *  operator, or `checkout`, the repository the run would work in there, is not the flow's own. */
-export function unfitFor(device: any, o: RunNeeds & { checkout: string | null }): string | null {
-  const missing = missingAgentOn(device, o.needs, o.now);
+ *  operator, or `checkout`, the repository the run would work in there, is not known to be the flow's own. `device` is
+ *  null for an asking machine with no row, which leaves only its folder to judge. */
+export function unfitFor(device: any, o: RunNeeds & { checkout: string | null; folder?: string }): string | null {
+  const missing = device && missingAgentOn(device, o.needs, o.now);
   if (missing) return `${deviceDisplayName(device)} has no ${agentDisplayName(missing.agent)} sign-in, which ${o.flow} needs (\`${missing.login}\` there)`;
-  if (o.lineRun && device.line_hold) return `${deviceDisplayName(device)} is held from line runs (${device.line_hold.why ?? "an operator's hold"})`;
-  return o.repository && o.checkout && o.checkout !== o.repository ? `${o.flow} runs in ${o.repository}, and it was asked for from a checkout of ${o.checkout}` : null;
+  if (o.lineRun && device?.line_hold) return `${deviceDisplayName(device)} is held from line runs (${device.line_hold.why ?? "an operator's hold"})`;
+  if (!o.repository || o.checkout === o.repository) return null;
+  return `${o.flow} runs in ${o.repository}, and ${o.checkout ? `it was asked for from a checkout of ${o.checkout}` : `nothing says which repository ${o.folder || "the folder it was asked for from"} is in`}`;
 }
 
 /** The run's place on the caller's machine `target`, in its checkout of `origin`, or why it takes no part of the run. */
 export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string }): Promise<DevicePlace> {
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
-  const unfit = "refusal" in place ? null : unfitFor(place.row, { ...o, checkout: normalizeGitOrigin(o.origin ?? "") });
+  if ("refusal" in place) return place;
+  const checkout = normalizeGitOrigin(o.origin ?? "") ?? (o.repository ? await askedCheckout(ctx, place.row, userId, place.project_path) : null);
+  const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path });
   return unfit ? { refusal: unfit } : place;
 }
 

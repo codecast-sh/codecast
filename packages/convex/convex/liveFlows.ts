@@ -24,7 +24,7 @@ import { projectLeadOf } from "@codecast/shared/contracts/orgLead";
 import { flowRepository, flowRouteFor } from "./lib/flowRoute";
 import { graphOfVersion, versionToPin } from "./lib/runGraph";
 import { agentAssignee, isReadyCause, lineOwnerOf, takeAdmissible } from "./orgLine";
-import { claimSlot, freeSlots, fullWords, lineLoadFor, loadWorking, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
+import { askOfFlow, claimSlot, freeSlots, fullWords, lineLoadFor, loadWorking, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
 
 type Ctx = { db: any };
 
@@ -151,8 +151,10 @@ export async function queueRoom(ctx: Ctx, flow: any, nodes: readonly any[] | nul
 export async function planLiveFlow(ctx: Ctx, flow: any, roles: any[], now: number, room: number, loads: LineLoads): Promise<{ starts: LivePlanned[]; waiting: string | null; queue: Array<LiveCandidate & { waiting: string | null }> }> {
   const handsCap = flow.caps?.hands_per_day;
   const handsLeft = handsCap == null ? Infinity : handsCap - flowHands(flow, now);
-  // Only machines that can start every agent the flow's stations run take its problems (findLinePool): the stations of
-  // the version its runs pin when they start (lib/runGraph.ts), never the row as another checkout last pushed it.
+  // Only machines that can start every agent a problem's flow runs take it (findLinePool). One whose flow names its
+  // repository asks for that flow's own agents (askOfFlow); any other for the spine's, in the version its runs pin when
+  // they start (lib/runGraph.ts), never the row as another checkout last pushed it.
+  const reads = readOnlyPass(ctx);
   const pin = await versionToPin(ctx, flow.workflow_id);
   const nodes = (await graphOfVersion(ctx, pin))?.nodes ?? (flow.workflow_id ? (await ctx.db.get(flow.workflow_id))?.nodes : null);
   const needs = flowAgents(nodes);
@@ -172,7 +174,7 @@ export async function planLiveFlow(ctx: Ctx, flow: any, roles: any[], now: numbe
     if (!waiting && starts.length >= take) waiting = "waits for the next pass";
     let load: LineLoad | null = null;
     if (!waiting) {
-      load = await lineLoadFor(ctx, c.role, now, loads, roles, { needs, repository: flowRepository(route?.workflow) });
+      load = await lineLoadFor(ctx, c.role, now, loads, roles, { needs, ...await askOfFlow(reads, route?.workflow) });
       if (freeSlots(load) <= 0) waiting = fullWords(load, c.role);
     }
     if (!waiting && load) {

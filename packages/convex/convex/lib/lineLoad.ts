@@ -4,7 +4,9 @@
 // them admit through these.
 import type { Id } from "../_generated/dataModel";
 import { recordedRepoForFolder } from "./checkoutRepository";
-import { findLinePool, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
+import { flowRepository } from "./flowRoute";
+import { graphOfVersion, versionToPin } from "./runGraph";
+import { findLinePool, flowAgents, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
 import { poolGapWords } from "./poolGap";
 import { seatPlace } from "./seatPlace";
 
@@ -34,6 +36,18 @@ export async function seatOf(ctx: Ctx, role: any): Promise<{ runner: string; pro
 /** What a run asks of the machines it may start on: the agents its flow starts (flowAgents), and the repository its flow
  *  belongs to (flowRoute.flowRepository), when it names one. */
 export type RunAsk = { needs?: readonly string[]; repository?: string };
+
+/** The agents a run of `flow` starts: the stations of the version it pins when it starts (runGraph.ts), never the row
+ *  as another checkout last pushed it. Read once a read-only pass. */
+export const flowNeeds = (ctx: Ctx, flow: any): Promise<string[]> =>
+  readOnce(ctx, `flow_needs:${flow._id}`, async () => flowAgents((await graphOfVersion(ctx, await versionToPin(ctx, flow._id)))?.nodes ?? flow.nodes));
+
+/** What a run of `flow` asks of its machines. A flow that names no repository asks nothing: its runs start where their
+ *  role sits, as they did before flows named one. */
+export async function askOfFlow(ctx: Ctx, flow: any): Promise<RunAsk> {
+  const repository = flowRepository(flow);
+  return repository ? { repository, needs: await flowNeeds(ctx, flow) } : {};
+}
 
 /** The pool a role's runs take, or why it has none (linePlacement.findLinePool). */
 export async function rolePool(ctx: Ctx, role: any, now: number, { needs, repository }: RunAsk = {}, known?: Map<string, LineSlot>, at?: Awaited<ReturnType<typeof seatOf>>): Promise<LinePool | PoolGap> {
