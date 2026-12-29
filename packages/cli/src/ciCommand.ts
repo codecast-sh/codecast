@@ -80,6 +80,17 @@ export function showLines(r: any): string[] {
   return out;
 }
 
+type PostAnswer = { sha: string; posts: Array<{ run_kind: string; posted: boolean; state?: string; reason?: string }> };
+
+/** What `cast ci post` did, a line per run codecast holds on the commit; ok only when GitHub took every one. */
+export function postReport(r: PostAnswer): { lines: string[]; ok: boolean } {
+  if (!r.posts.length) return { lines: [`Nothing to post: codecast holds no CI run on ${r.sha.slice(0, 12)}.`], ok: false };
+  return {
+    lines: r.posts.map((p) => `${p.run_kind} run of ${r.sha.slice(0, 12)}: ${p.posted ? `posted ${p.state}` : `not posted: ${p.reason ?? "no reason given"}`}`),
+    ok: r.posts.every((p) => p.posted),
+  };
+}
+
 /** Verdicts this far before the window are read too, as the bases its first red runs are compared with. */
 const BASE_MARGIN_MS = 3 * 86_400_000;
 
@@ -241,6 +252,23 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       try {
         const r = await apiPost(deps, "/cli/ci/show", { repository: repositoryOf(opts.repo), sha }, { read: true, exitOnError: false });
         console.log(opts.json ? JSON.stringify(r, null, 2) : showLines(r).join("\n"));
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("post")
+    .description("Post a commit's stored CI state to GitHub now, within this request, when its status is late or missing (exit 0 GitHub took it, 1 it did not or nothing is stored)")
+    .argument("<sha>", "The commit (7 or more hex characters)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (sha, opts) => {
+      try {
+        const repository = repositoryOf(opts.repo);
+        const full = sha.length === 40 ? sha : (await apiPost(deps, "/cli/ci/show", { repository, sha }, { read: true, exitOnError: false })).sha;
+        if (!full) throw new Error(`No CI recorded on ${sha} in ${repository}.`);
+        const r = await apiPost(deps, "/cli/ci/post", { repository, sha: full }, { exitOnError: false });
+        const { lines, ok } = postReport(r);
+        console.log(opts.json ? JSON.stringify(r, null, 2) : lines.join("\n"));
+        if (!ok) process.exit(1);
       } catch (err) { fail(err); }
     });
 
