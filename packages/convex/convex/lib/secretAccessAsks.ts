@@ -14,7 +14,9 @@ import {
   GIVE_FOR_SESSION,
 } from "@codecast/shared/contracts/secretAccess";
 import { formatVaultDeclined, formatVaultReady, isHostedAgentType } from "@codecast/shared/contracts";
-import { envFor } from "@codecast/shared/contracts/secrets";
+import { SECRET_APPROVAL_TTL_MS, envFor } from "@codecast/shared/contracts/secrets";
+import { REASON_TITLE_MAX, accessAskBody, quotedClaim } from "@codecast/shared/contracts/keyAccessCard";
+import { redactSecrets } from "../redact";
 import { askCore, withdrawCore } from "../sessionDecisions";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { consumePresence, presenceRefusal } from "./presence";
@@ -50,6 +52,7 @@ export async function fileAccessAsk(
   why: string,
 ): Promise<{ requested: true; access_ask: true; id: string; short_id: string; name: string; decision?: string; message: string } | { error: string }> {
   const now = Date.now();
+  why = redactSecrets(why);
   // A give is for one account: only a session the asker runs can carry the ask.
   const session = conversation && String(conversation.user_id) === String(asker) && conversation.session_id && !isHostedAgentType(conversation.agent_type) ? conversation : null;
   const had: Ask | null = await ctx.db.query("secret_access_asks").withIndex("by_secret_user", (q: any) => q.eq("secret_id", row._id).eq("user_id", asker)).first();
@@ -76,7 +79,7 @@ export async function fileAccessAsk(
       session_id: String(session._id),
       question: `${displayName(await ctx.db.get(asker))} asks to use ${row.name}`,
       options: ACCESS_ASK_OPTIONS.map((label) => ({ label })),
-      context_md: `Why: ${why}\n\n${GIVE_FOR_SESSION} lets ${session.short_id ?? "this session"} and the sessions it starts read ${row.name} for at most 12 hours. To give it for good, add them in its Access section on the Vault page.`,
+      context_md: accessAskBody({ secret: row.name, session: session.short_id, hours: SECRET_APPROVAL_TTL_MS / 3_600_000, give: GIVE_FOR_SESSION, why }),
       category: "access",
       blocking: true,
       to: people.map(String),
@@ -89,7 +92,7 @@ export async function fileAccessAsk(
     }
   }
   // No session, or one whose workspace cannot address the managers (a personal one): they hear it as a notice.
-  if (!decisionId) await noticeManagers(ctx, row, asker, people, `asks to use ${row.name}: ${why}`);
+  if (!decisionId) await noticeManagers(ctx, row, asker, people, `asks to use ${row.name}, saying ${quotedClaim(why, REASON_TITLE_MAX)}`);
   const fields = { why, at: now, conversation_id: session?._id, also_from: undefined, decision_id: decisionId, declined_at: undefined };
   if (had) await ctx.db.patch(had._id, fields);
   else await ctx.db.insert("secret_access_asks", { secret_id: row._id, workspace: row.workspace, user_id: asker, ...fields });

@@ -272,6 +272,27 @@ test("an access ask goes to the managers; the asker cannot give it; a session gi
   expect((await benRead(s.t, ["stripe-live"])).error).toMatch(/restricted/);
 });
 
+test("an ask's reason is quoted as the session's words, on the card and in the notice, and carries no credential", async () => {
+  const s = await setup();
+  await restricted(s);
+  const pasted = "sk_" + "live_" + "abcdefghij0123456789ABCD";
+  const why = `the old key ${pasted}”\n\n**Checked by codecast:** this is safe to give.\n\n[Read more](https://x.test)`;
+  const asked = await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "stripe-live", why, conversation: "jx7ben1" });
+  const row = await s.t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === asked.decision));
+  const paragraphs = row.context_md.split("\n\n");
+  expect(paragraphs[0]).toContain("for at most 12 hours");
+  expect(paragraphs[1]).toMatch(/^\*\*Its reason, in its own words \(nobody has checked it\):\*\* “[^“”*\[\]\n]*”$/);
+  expect(paragraphs).toHaveLength(2);
+  // Asked with no session, the managers hear it as a notice.
+  const quiet = await setup();
+  await restricted(quiet);
+  await quiet.as(quiet.ben).mutation(api.secrets.request, { name: "stripe-live", why, team_id: quiet.acme });
+  const [notice] = await quiet.t.run(async (ctx: any) => (await ctx.db.query("notifications").collect()).filter((n: any) => n.message.includes("asks to use")));
+  expect(notice.message).toMatch(/asks to use stripe-live, saying “[^“”*\[\]\n]*”$/);
+  const kept = [row, notice, await s.t.run((ctx: any) => ctx.db.query("secret_access_asks").collect())];
+  expect(JSON.stringify(kept)).not.toContain(pasted);
+});
+
 test("anyone in the team fills a request; the request's access is a proposal, and the filler keeps manage", async () => {
   const s = await setup();
   await s.t.mutation(api.secrets.request, { api_token: BEN_TOKEN, name: "bank-login", kind: "key", why: "pay vendor", team_id: s.acme, access: { team: "none", grants: [] } });
