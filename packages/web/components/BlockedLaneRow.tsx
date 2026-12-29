@@ -109,6 +109,7 @@ export function BlockedLaneRow({
               accounts={lane.accounts}
               unavailable={lane.unavailable}
               value={target?.key ?? ""}
+              canStay={!lane.cannotStay}
               recommendedKey={recommendedKey}
               onChange={onPick}
               disabled={busy}

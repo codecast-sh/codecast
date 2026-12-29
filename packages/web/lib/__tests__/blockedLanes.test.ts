@@ -4,7 +4,7 @@
 // accounts (the line pool) are all spent, while the laptop holds accounts with
 // room that the pool keeps off those hosts on purpose.
 import { expect, test } from "bun:test";
-import { blockedLanes, restartBatches, openedDeviceIds, loginMachine, type LaneDevice, type LanePoolRow } from "../blockedLanes";
+import { blockedLanes, laneTarget, restartBatches, openedDeviceIds, loginMachine, type LaneDevice, type LanePoolRow } from "../blockedLanes";
 import { laneExecutor } from "../needsPerson";
 import { deadLoginWithRoom } from "@codecast/shared/contracts";
 
@@ -272,4 +272,49 @@ test("a signed-out machine with a login that has room always leaves something th
     }
   }
   expect(waits).toBeGreaterThan(100);
+});
+
+// Recovery found every account of these machines spent, `minutes` ago.
+const tried = (id: string, minutes: number, profiles: LaneDevice["profiles"], more: object = {}): LaneDevice => ({
+  device_id: id, label: id, is_remote: true, online: true, fleet_store: true, launch_profile: "current",
+  auto_switch_state: { exhausted_at: NOW - minutes * 60_000 }, profiles, ...more,
+});
+const read = (name: string, percent: number, minutes: number) => ({ name, email: `${name}@x.com`, usage: { fetched_at: NOW - minutes * 60_000, weekly: { percent, resets_at: NOW + 50 * H } } });
+const limitLanes = (machines: LaneDevice[]) => blockedLanes({
+  sessions: machines.map((d) => ({ _id: d.device_id, owner_device_id: d.device_id, pending_api_error_kind: "limit" })),
+  executorFor: laneExecutor(machines), loginMachineFor: loginMachine(machines, NOW), pool: [], now: NOW,
+});
+
+test("an account read between two machines' refusals takes the sessions of the earlier one only", () => {
+  const profiles = [read("current", 100, 1), read("other", 30, 10)];
+  const machines = [tried("late", 5, profiles), tried("early", 15, profiles)];
+  const lanes = limitLanes(machines);
+  expect(lanes.map((l) => [l.state, l.sessionIds])).toEqual([["switch", ["early"]], ["wait", ["late"]]]);
+  const laneOf = new Map(lanes.flatMap((l) => l.sessionIds.map((id) => [id, l] as const)));
+  expect(restartBatches(machines.map((d) => ({ _id: d.device_id })), laneOf, (l) => laneTarget(l, undefined)).map((b) => [b.target?.email, b.sessions.map((s) => s._id)])).toEqual([["other@x.com", ["early"]]]);
+  // Refused at different times by the same accounts, they still decide together.
+  expect(limitLanes([tried("a", 5, profiles), tried("b", 6, profiles)])).toHaveLength(1);
+});
+
+test("sessions cannot stay on an account recovery found spent, whatever was picked before", () => {
+  const [lane] = limitLanes([tried("host", 5, [read("current", 40, 10), read("other", 30, 1)])]);
+  expect([lane.state, lane.cannotStay]).toEqual(["switch", true]);
+  for (const chosen of [undefined, "", "email:gone@x.com"]) expect(laneTarget(lane, chosen)?.email).toBe("other@x.com");
+  // On a meter's word alone, the person may still stay.
+  const [metered] = limitLanes([{ ...tried("host", 5, [read("current", 100, 1), read("other", 30, 1)]), auto_switch_state: undefined }]);
+  expect([metered.state, metered.cannotStay, laneTarget(metered, "")]).toEqual(["switch", false, undefined]);
+});
+
+test("a sign-in is not offered for an account recovery was refused by, only for one it had to skip", () => {
+  const mac = (expiredMinutesAgo: number, ...more: LaneDevice["profiles"]) => limitLanes([tried("mac", 10, [
+    { ...read("me", 10, 60), login_expired_at: NOW - expiredMinutesAgo * 60_000 },
+    { ...read("pool", 100, 1), pool_share_id: "s1", setup_token: { expires_at: NOW + 1e10 } }, ...more,
+  ], { is_remote: false, fleet_store: undefined, launch_profile: undefined })])[0];
+  // Signed in when recovery tried it, and signed out since.
+  expect([mac(5).state, mac(5).signIn]).toEqual(["wait", undefined]);
+  // Signed out before that: recovery never tried it.
+  expect(mac(30).signIn?.email).toBe("me@x.com");
+  // Unless it was refused through the pool's copy of the same account.
+  const copy = { ...read("me", 10, 60), name: "pool-me", pool_share_id: "s2", setup_token: { expires_at: NOW + 1e10 } };
+  expect([mac(30, copy).state, mac(30, copy).signIn]).toEqual(["wait", undefined]);
 });

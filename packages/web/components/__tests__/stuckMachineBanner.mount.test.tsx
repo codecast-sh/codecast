@@ -705,6 +705,18 @@ test("nothing the person cannot end stays in the banner, and Clear all puts the 
     await act(async () => show([parked("n1", "mac"), parked("n2", "mac"), waiting("w1")]));
     expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
     expect(host.querySelector("[data-stuck-machine-lane]")).toBeNull();
+
+    // Safety stops wait for a review: beside a waiting machine, Clear leaves them listed.
+    const stop = (id: string): any => ({ ...parked(id, "mac"), pending_api_error_kind: "safety" });
+    await act(async () => useInboxStore.setState({ clientState: { ...before.clientState, dismissed: {} } }));
+    await act(async () => show([parked("q1", "mac"), parked("q2", "mac"), stop("st1"), stop("st2"), waiting("w1")]));
+    expect(button("Clear all")).toBeUndefined();
+    await act(async () => button("Clear")!.click());
+    expect(host.querySelector("[data-blocked-lane]")).toBeNull();
+    expect(host.querySelector("[data-stuck-machine-lane]")).toBeNull();
+    const left = useInboxStore.getState().sessions as any;
+    expect(["q1", "q2", "st1", "st2"].map((id) => !!left[id.padEnd(32, "0")]?.pending_api_error)).toEqual([false, false, true, true]);
+    expect(host.querySelector("[data-blocked-banner]")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     useInboxStore.setState(before, true);
