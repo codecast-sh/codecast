@@ -79,9 +79,10 @@ export async function freePort(block: PortBlock | null = ownPortBlock()): Promis
  * The root script a shared host keeps at PORT_BLOCKS_SCRIPT: gives each user
  * named a block unless they have one, then loads the rules for every block in
  * one nft transaction. A unit runs it with no names at boot, since rules do not
- * outlive one. `skuid` is the user whose socket opens the connection, so only
- * the opening packet is judged. A user whose account is gone keeps their line
- * and gets no rule.
+ * outlive one. `skuid` is the user whose socket sends the packet, so the first
+ * rule judges who opens a connection and the second who answers it: another
+ * user who listens on a port its owner let go of is never heard. A user whose
+ * account is gone keeps their line and gets no rule.
  */
 export function portBlocksScript(file = PORT_BLOCKS_FILE): string {
   return `#!/bin/bash
@@ -113,6 +114,7 @@ fi
   while read -r u first last; do
     uid=$(id -u "$u" 2>/dev/null) || continue
     echo "    oifname \\"lo\\" tcp dport $first-$last tcp flags & (syn|ack) == syn meta skuid != { 0, $uid } reject with tcp reset"
+    echo "    oifname \\"lo\\" tcp sport $first-$last tcp flags & (syn|ack) == (syn|ack) meta skuid != { 0, $uid } drop"
   done < ${file}
   echo '  }'
   echo '}'
