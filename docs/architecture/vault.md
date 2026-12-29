@@ -115,7 +115,7 @@ One row per secret in `secrets`:
 | `touch_id` | revealing it, approving an Ask first read of it and turning either guard off take a passkey (see Passkeys); independent of `ask_first` |
 | `has_otp`, `version_count` | stored when the value is written, so metadata never decrypts: whether a login holds a 2FA seed, and how many previous values `secret_versions` keeps |
 | `value_updated_at` | when the value last changed (create, rotate, fill, refresh, restore): the version a sign-in's write-back names, always past the one it replaces, so two writes in one millisecond still differ. `updated_at` also moves on a metadata edit and is for display |
-| bookkeeping | `created_by`, `updated_by`, `updated_at`, `rotated_at`, `last_used_at`, `last_used_by_session`, `use_count`, `short_id` (`sec-N`); a request's first asker in `requested_by` and `requested_from_conversation`, every later asking session in `also_requested_from` |
+| bookkeeping | `created_by`, `updated_by`, `updated_at`, `rotated_at`, `short_id` (`sec-N`); a request's first asker in `requested_by` and `requested_from_conversation`, every later asking session in `also_requested_from` |
 
 `secret_events` is the audit trail (`SECRET_EVENT_KINDS` in
 `shared/contracts/secrets.ts`): created, updated, rotated, revealed (web),
@@ -128,7 +128,7 @@ feed, once per secret, user and value; a refetch of a value already sent
 records nothing, so the activity window keeps the approvals and reads). Events carry the secret's short id, so `events` still answers after a
 delete. The detail panel and `cast vault show` read it.
 
-Three more tables hang off a secret, and a delete removes all three:
+Four more tables hang off a secret, and a delete removes all four:
 
 - `secret_values`: every ciphertext the secret holds, current or kept (AES-GCM
   of the JSON payload), one row each. The secret row and its versions point at
@@ -143,6 +143,11 @@ Three more tables hang off a secret, and a delete removes all three:
   their values. A sign-in refresh keeps none.
 - `secret_approvals`: one row per secret and conversation, `pending`,
   `approved` or `denied`, with the decision that settles it.
+- `secret_uses`: how often agents read the secret, last when and from which
+  session, counted from the read events a few seconds after a read. It is apart
+  from the secret's row because every read loads that row, and a count written
+  there failed the reads beside it on write conflicts. A secret not read since
+  the counters moved still shows the ones on its own row.
 
 ### Entries a registry owns
 

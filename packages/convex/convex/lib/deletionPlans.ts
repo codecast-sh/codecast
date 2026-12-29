@@ -213,6 +213,7 @@ function plans() {
   const secretRows = [
     under("secret_versions", "by_secret", "secret_id"),
     under("secret_values", "by_secret", "secret_id"),
+    under("secret_uses", "by_secret", "secret_id"),
     under("secret_events", "by_secret_at", "secret_id"),
     under("secret_approvals", "by_secret_conversation", "secret_id"),
     under("secret_access_asks", "by_secret_user", "secret_id"),
