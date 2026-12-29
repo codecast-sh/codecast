@@ -14,13 +14,12 @@ import { modernChip } from "../ui/modernLook";
  * The shared head of a device-scoped settings surface: optional pills to pick
  * which machine you're configuring, and a status line naming the device and
  * whether changes land now. Used by Agent Features and Provider keys as the
- * panel head, and by Devices as each machine's title line.
+ * panel head.
  */
 export function DevicePanelHeader({
   devices,
   selected,
   onSelect,
-  note = "apply",
   localDeviceId,
   className,
 }: {
@@ -28,8 +27,6 @@ export function DevicePanelHeader({
   devices?: Device[];
   selected: Device;
   onSelect?: (id: string) => void;
-  /** "apply" narrates whether changes land now; "seen" is a plain presence line. */
-  note?: "apply" | "seen";
   /** The machine this browser runs on, marked so the choice reads at a glance. */
   localDeviceId?: string | null;
   className?: string;
@@ -73,13 +70,7 @@ export function DevicePanelHeader({
           <ManagedDevicePill d={selected} />
         </div>
         <span className="shrink-0 text-meta text-sol-text-muted">
-          {note === "apply"
-            ? selected.online
-              ? "Online — changes apply now"
-              : `Offline — last seen ${relativeSeen(selected.last_seen)}`
-            : selected.online
-              ? "Online"
-              : `Last seen ${relativeSeen(selected.last_seen)}`}
+          {selected.online ? "Online — changes apply now" : `Offline — last seen ${relativeSeen(selected.last_seen)}`}
         </span>
       </div>
     </div>
