@@ -6,7 +6,7 @@ import { WORKER_SETTLE_WORDS, formatScheduledTask, isToolResultCarrier, parseUse
 import { hasUnreadWork, workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { drainFleet, releaseSubagentSlot } from "./subagentFleet";
+import { drainFleet } from "./subagentFleet";
 import { refusedStartTold, refusedStartUntold } from "./lib/refusedStart";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
@@ -71,7 +71,7 @@ export function workerSettleFrame(told: Array<Told & { ref: string }>, now: numb
   const refused = told.filter((t) => t.refused).length;
   const body = [
     ...(refused < told.length ? [`Read the result with ${read} and act on it.`] : []),
-    ...(refused ? ["A worker that could not start ran nothing, and its brief was not read. Run cast kill on it first, since its machine may start it by itself once it can; then clear the reason it gives and spawn the work again."] : []),
+    ...(refused ? [`A worker listed as could not start had run nothing at ${new Date(now).toISOString()}. Its brief is still queued and its machine may start it by itself once the reason clears, so by now it may be running or finished: look with cast sessions <id> before you decide anything about it. If it has started, leave it to its work. If it has not, clear the reason it gives. To replace it, cast kill it first, so the work is not done twice; until then it keeps its place among your running workers.`] : []),
   ].join(" ");
   return { title, workers, body };
 }
@@ -128,8 +128,6 @@ export async function performTellParent(
     if (!c.message_count) {
       const refused = await refusedStartUntold(ctx, c, now);
       if (!refused) continue;
-      // It holds a slot for a run that never began.
-      await releaseSubagentSlot(ctx, c);
       told.push({ worker: c, why: "not_started", refused });
       continue;
     }

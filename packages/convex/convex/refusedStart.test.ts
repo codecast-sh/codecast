@@ -41,7 +41,45 @@ test.each(["codex", "claude_code"])("a refused %s start reads as needing input, 
     expect(wakes).toHaveLength(1);
     expect(wakes[0].content).toContain("could not start");
     expect(wakes[0].content).toContain("could not make worktree cloud-eecdc7");
-    // Its slot goes back to the fleet: nothing runs in it.
-    expect(await ctx.db.query("subagent_slots").collect()).toEqual([]);
+    // Its machine runs the start again while the brief is queued, so it keeps its slot.
+    expect(await ctx.db.query("subagent_slots").collect()).toHaveLength(1);
   });
+});
+
+test("a refused start keeps its slot while its brief is queued, so a queued sibling never runs beside it", async () => {
+  const t = convexTest(schema, allModules);
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const user = await ctx.db.insert("users", { name: "Riley" } as any);
+    await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
+    await ctx.db.insert("devices", { user_id: user, device_id: HOST, label: "host", platform: "linux", last_seen: now, local_project_roots: ["/repo"] } as any);
+    await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: "parent-uuid", short_id: "parent0", project_path: "/repo", started_at: now, updated_at: now, message_count: 3, status: "active" } as any);
+  });
+  const spawn = (prompt: string) => t.mutation((api as any).spawn.createSessionFromCli, {
+    api_token: TOKEN, agent_type: "claude_code", prompt, device: HOST, project_path: "/repo", git_root: "/repo",
+    parent_session: "parent-uuid", subagent_caps: { per_session: 1 }, spawn_device_id: HOST,
+  });
+  const a = await spawn("first");
+  const b = await spawn("second");
+  const holders = () => t.run(async (ctx) => (await ctx.db.query("subagent_slots").collect()).map((s) => s.conversation_id));
+  expect(await holders()).toEqual([a.conversation_id]);
+
+  const [start] = await t.run((ctx) => ctx.db.query("daemon_commands").filter((q) => q.eq(q.field("command"), "start_session")).collect());
+  await t.mutation(api.users.reportCommandResult, { api_token: TOKEN, command_id: start._id, error: "Not started: no saved login for work" });
+  expect(await t.mutation(internal.workerSettle.tellParent, { conversation_id: a.conversation_id })).toEqual({ told: 1 });
+  expect(await holders()).toEqual([a.conversation_id]);
+
+  // Past the window a started worker has to register in: its machine may still run the start.
+  const user_id = await t.run(async (ctx) => {
+    const slot = (await ctx.db.query("subagent_slots").first())!;
+    await ctx.db.patch(slot._id, { at: slot.at - 60 * 60_000 });
+    return slot.user_id;
+  });
+  await t.mutation(internal.subagentFleet.drainAfterLimitChange, { user_id });
+  expect(await holders()).toEqual([a.conversation_id]);
+
+  // With its brief gone nothing starts it any more, and the sibling gets the slot.
+  await t.run((ctx) => ctx.db.patch(a.conversation_id, { has_pending_messages: false }));
+  await t.mutation(internal.subagentFleet.drainAfterLimitChange, { user_id });
+  expect(await holders()).toEqual([b.conversation_id]);
 });
