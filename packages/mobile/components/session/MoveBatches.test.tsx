@@ -5,6 +5,7 @@
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { tActive } from '@codecast/shared/i18n';
+import { landedStage } from '@codecast/shared/contracts/moveRehearsal';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({ View: host('View'), Text: host('Text'), ScrollView: host('ScrollView'), StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 } }));
@@ -74,4 +75,12 @@ test('a failed move off a busy machine opens its review', () => {
   expect(byId(root, 'move-again-mg-1')).toHaveLength(0);
   byId(root, 'move-review-mg-1')[0].props.onPress();
   expect(pushed).toEqual(['/offload/lap%20top']);
+});
+
+test('a session that landed without starting says so instead of done', () => {
+  batches = [batch([row('a', { status: 'done', stage: landedStage('box', false) }), row('b', { status: 'done', stage: 'running on the destination' })], { state: 'done' })];
+  const root = render();
+  expect(byId(root, 'move-session-a')[0].props).toMatchObject({ icon: 'clock-o', meta: undefined });
+  expect(byId(root, 'move-session-b')[0].props).toMatchObject({ icon: 'check-circle', meta: 'done' });
+  expect(root.findAll((n) => (n.type as unknown) === 'Text').map((n) => n.props.children)).toEqual(['Moved to the other machine · not started there yet, a message starts it']);
 });

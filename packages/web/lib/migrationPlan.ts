@@ -6,7 +6,8 @@
  * what the confirm dialog says. Pure, so it is testable.
  */
 
-import { isUnstartedStage, STILL_STARTING_THERE, WAITING_FOR_TURN } from "@codecast/shared/contracts/moveRehearsal";
+import { ASKED_TO_START_THERE, isUnstartedStage, ranSince, STILL_STARTING_THERE, WAITING_FOR_TURN } from "@codecast/shared/contracts/moveRehearsal";
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { tActive, type TranslateFn } from "@codecast/shared/i18n";
 import { formatElapsedClock } from "../components/workingStatus";
 
@@ -227,7 +228,7 @@ export type MigrationMoveView =
    * handed over, start it on the destination. `page` is where a move of several,
    * or one that frees a machine, is taken up again.
    */
-  | { phase: "failed"; label: string; recovery: "retry" | "restart" | null; page: string | null };
+  | { phase: "failed"; label: string; recovery: "retry" | "start" | null; page: string | null };
 
 /** The page listing every move, where one of several sessions is cancelled or retried whole. */
 export const MOVES_PAGE = "/settings/migrate";
@@ -238,6 +239,17 @@ export const MOVES_PAGE = "/settings/migrate";
  */
 export function landedUnstarted(row: Pick<MigrationBatchRow, "status" | "stage">): boolean {
   return (row.status === "done" || row.status === "failed") && isUnstartedStage(row.stage);
+}
+
+/** What a move that landed without starting the session says, in its banner and in the list of moves. */
+export function landedLabel(row: Pick<MigrationBatchRow, "stage">, dest: string, t: TranslateFn = tActive): string {
+  if (row.stage === ASKED_TO_START_THERE) return t("Moved to {dest} · asked it to start there", { dest });
+  return row.stage?.endsWith(STILL_STARTING_THERE) ? t("Moved to {dest} · still starting there", { dest }) : t("Moved to {dest} · not started there yet, a message starts it", { dest });
+}
+
+/** Whether what a failed handoff offers is out of date: the session has run since, or another machine has it now. */
+export function startSuperseded(row: MigrationBatchRow, session: { owner_device_id?: string | null; agent_status?: string | null; agent_status_updated_at?: number | null } | undefined): boolean {
+  return !!session && ((!!session.owner_device_id && session.owner_device_id !== row.to_device_id) || ranSince(session, settledAtOf(row)));
 }
 
 export const settledAtOf = (row: Pick<MigrationBatchRow, "finished_at" | "updated_at">): number => row.finished_at ?? row.updated_at;
@@ -275,10 +287,12 @@ export function migrationMoveView(
   const settledAt = settledAtOf(m.row);
   const alone = m.batch.rows.length === 1;
   // Landed on a machine that has not started it: that stays up, and never reads as running.
-  if (landedUnstarted(m.row)) {
+  // An ask that machine never took is dead once its command has expired, and can be made again.
+  const unanswered = m.row.stage === ASKED_TO_START_THERE && now - settledAt >= DAEMON_COMMAND_TTL_MS;
+  if (landedUnstarted(m.row) && !unanswered) {
     return now - settledAt < MIGRATION_FAILED_LINGER_MS ? {
       phase: "landed",
-      label: m.row.stage?.endsWith(STILL_STARTING_THERE) ? t("Moved to {dest} · still starting there", { dest }) : t("Moved to {dest} · not started there yet, a message starts it", { dest }),
+      label: landedLabel(m.row, dest, t),
     } : null;
   }
   if (status === "done") return now - settledAt < MIGRATION_DONE_LINGER_MS ? { phase: "done", label: t("Now running on {dest}", { dest }) } : null;
@@ -286,7 +300,7 @@ export function migrationMoveView(
   if (status === "failed" && m.row.handed_off) {
     // The session is the destination's now, which refuses the same move again.
     return now - settledAt < MIGRATION_FAILED_LINGER_MS
-      ? { phase: "failed", label: `${t("{dest} did not start the session", { dest })}${m.row.error ? ` · ${m.row.error}` : ""}`, recovery: "restart", page: null }
+      ? { phase: "failed", label: `${t("{dest} did not start the session", { dest })}${m.row.error ? ` · ${m.row.error}` : ""}`, recovery: "start", page: null }
       : null;
   }
   if (status === "failed") {

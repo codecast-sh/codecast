@@ -377,6 +377,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   cancelResourceOffload: MACHINE,
   retryMigrationBatch: MACHINE,
   moveMigrationNow: MACHINE,
+  startMovedSession: MACHINE,
   moveQueuedStart: QUEUE_ORDER,
   startQueuedNow: MACHINE,
   requestMoveRehearsals: MACHINE,

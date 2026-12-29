@@ -11,7 +11,7 @@ import { ActionButton, LinkRow, ObjectMissing, SectionLabel, objectStyles } from
 import { useMoveBatches } from '@codecast/web/hooks/useDeviceMoveStatus';
 import { useT } from '@codecast/web/hooks/useI18n';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { batchAwaitingEcho, effectiveRowStatus, isRowActive, ROW_STATUS_LABEL, type MigrationBatch, type MigrationBatchRow } from '@codecast/web/lib/migrationPlan';
+import { batchAwaitingEcho, effectiveRowStatus, isRowActive, landedLabel, landedUnstarted, ROW_STATUS_LABEL, type MigrationBatch, type MigrationBatchRow } from '@codecast/web/lib/migrationPlan';
 import { runsAgain } from '@codecast/shared/contracts/moveRehearsal';
 import { deviceDisplayName } from '@codecast/shared/contracts';
 
@@ -54,12 +54,14 @@ function Batch({ b }: { b: MigrationBatch }) {
       <View style={objectStyles.list}>
         {b.rows.map((r) => {
           const status = effectiveRowStatus(b, r);
-          const said = r.error ?? (isRowActive(status) ? r.stage : null);
+          // Handed over, but not running there: never drawn as done.
+          const landed = landedUnstarted(r);
+          const said = landed ? landedLabel(r, dest, t) : r.error ?? (isRowActive(status) ? r.stage : null);
           return (
             <View key={r.migration_id}>
-              <LinkRow icon={status === 'done' ? 'check-circle' : status === 'failed' ? 'times-circle' : 'circle-o'} color={tone(status)} title={titleOf(r)} meta={ROW_STATUS_LABEL[status]}
+              <LinkRow icon={landed ? 'clock-o' : status === 'done' ? 'check-circle' : status === 'failed' ? 'times-circle' : 'circle-o'} color={landed ? Theme.accent : tone(status)} title={titleOf(r)} meta={landed ? undefined : ROW_STATUS_LABEL[status]}
                 onPress={() => router.push(`/session/${r.conversation_id}` as never)} testID={`move-session-${r.conversation_id}`} />
-              {said ? <Text style={[styles.said, !!r.error && { color: Theme.red }]}>{said}</Text> : null}
+              {said ? <Text style={[styles.said, !landed && !!r.error && { color: Theme.red }]}>{said}</Text> : null}
             </View>
           );
         })}

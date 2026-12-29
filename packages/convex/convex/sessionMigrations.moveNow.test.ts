@@ -1,9 +1,10 @@
 // A person's two presses while a move waits for the turn: Move now, which
 // covers the attempt it was pressed on, and Cancel, which the server honours
-// until the session is stopped or handed over.
+// until the session is stopped or handed over. And the press after a handoff
+// its destination did not start: Start there.
 //
 // Run: bun test convex/sessionMigrations.moveNow.test.ts
-import { WAITING_FOR_TURN } from "@codecast/shared/contracts/moveRehearsal";
+import { ASKED_TO_START_THERE, WAITING_FOR_TURN } from "@codecast/shared/contracts/moveRehearsal";
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import {
@@ -15,7 +16,8 @@ import {
   performRetryFailed,
   performRunHere,
 } from "./sessionMigrations";
-import { performResumeWithoutSource } from "./sessionMigrationResume";
+import { performResumeWithoutSource, performStartThere } from "./sessionMigrationResume";
+import { settleLateResume } from "./lib/migrationReissue";
 import { performMoveNow, turnWaitOf } from "./lib/moveNow";
 
 const ME = "u".repeat(31) + "m";
@@ -171,5 +173,75 @@ describe("Cancel before the stop", () => {
     // What any runner reports next, which lifts the fence.
     expect((await performFailSession({ db }, ME as any, { migration_id: row._id, error: "handoff refused" }, NOW)).status).toBe("cancelled");
     expect(conv(db, "c3").migration).toBeUndefined();
+  });
+});
+
+describe("Start there", () => {
+  /** A Run here that handed the session to the laptop, which failed to resume it. */
+  async function refusedThere() {
+    const db = fixtures();
+    await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP });
+    const row = rowsOf(db)[0];
+    Object.assign(row, { status: "failed", attempt: 1, handed_off: true, error: "No local checkout", finished_at: NOW });
+    const session = conv(db, "c3");
+    Object.assign(session, { owner_device_id: LAPTOP, migration: undefined });
+    db._tables.daemon_commands.length = 0;
+    return { db, row, session, press: (attempt = 1, at = NOW + 1000, who = ME) => performStartThere({ db }, who as any, { migration_id: row._id, attempt }, at) };
+  }
+  const agent = (over: Record<string, unknown> = {}) => ({ _id: "ms1", user_id: ME, session_id: "s-c3", conversation_id: "c3", last_heartbeat: NOW + 900, agent_status: "working", agent_status_updated_at: NOW + 500, ...over });
+
+  test("asks the destination once with a plain resume, never a stop, and its answer settles the move", async () => {
+    const w = await refusedThere();
+    await w.press();
+    await w.press();
+    expect(commands(w.db).map((c) => [c.command, c.target_device_id])).toEqual([["resume_session", LAPTOP]]);
+    expect(w.row).toMatchObject({ status: "failed", stage: ASKED_TO_START_THERE });
+    expect(w.row.error).toBeUndefined();
+    await settleLateResume({ db: w.db }, commands(w.db)[0], NOW + 2000, "No local checkout");
+    expect(w.row.error).toContain("No local checkout");
+    await w.press(1, NOW + 3000);
+    expect(commands(w.db)).toHaveLength(2);
+    await settleLateResume({ db: w.db }, commands(w.db)[1], NOW + 4000);
+    expect(w.row).toMatchObject({ status: "done", stage: "running on the destination" });
+  });
+
+  test("an ask nobody took can be made again once its command has expired", async () => {
+    const w = await refusedThere();
+    await w.press();
+    await w.press(1, NOW + 1000 + 5 * 60_000);
+    expect(commands(w.db)).toHaveLength(2);
+  });
+
+  test("a message started the session before the press: nothing is sent to it, and the move reads done", async () => {
+    const w = await refusedThere();
+    w.db._tables.managed_sessions.push(agent());
+    await w.press();
+    expect(commands(w.db)).toEqual([]);
+    expect(w.row).toMatchObject({ status: "done", stage: "running on the destination" });
+  });
+
+  test("a status from before the failure, or of an agent that is gone, does not count as running", async () => {
+    for (const over of [{ agent_status_updated_at: NOW - 1 }, { agent_status: "stopped" }, { last_heartbeat: NOW - 60 * 60_000 }]) {
+      const w = await refusedThere();
+      w.db._tables.managed_sessions.push(agent(over));
+      await w.press();
+      expect(commands(w.db)).toHaveLength(1);
+    }
+  });
+
+  test("a stale press after the session changed machines, moved again or was retried sends nothing", async () => {
+    const owner = await refusedThere();
+    owner.session.owner_device_id = BOX;
+    await expect(owner.press()).rejects.toThrow("moved since");
+    const again = await refusedThere();
+    rowsOf(again.db).push({ ...again.row, _id: "later", created_at: again.row.created_at + 1 });
+    await expect(again.press()).rejects.toThrow("moved since");
+    const moving = await refusedThere();
+    moving.session.migration = { batch_id: "mg-2" };
+    await expect(moving.press()).rejects.toThrow("moved since");
+    const retried = await refusedThere();
+    await expect(retried.press(2)).rejects.toThrow("no longer waiting");
+    await expect(retried.press(1, NOW, "someone-else")).rejects.toThrow("no such migration");
+    for (const w of [owner, again, moving, retried]) expect(commands(w.db)).toEqual([]);
   });
 });

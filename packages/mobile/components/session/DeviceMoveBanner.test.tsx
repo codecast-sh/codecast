@@ -79,9 +79,9 @@ test('Cancel acts on the press, and a move whose runner cannot skip the wait off
 });
 
 test('a session its destination did not start offers to start it there', () => {
-  move = { phase: 'failed', stage: null, failure: 'Main Mac did not start the session', startedAt: null, retry: () => done.push('restart'), retryLabel: 'Restart there' };
+  move = { phase: 'failed', stage: null, failure: 'Main Mac did not start the session', startedAt: null, retry: () => done.push('restart'), retryLabel: 'Start there' };
   const root = render();
-  expect(textOf(root)).toContain('Restart there');
+  expect(textOf(root)).toContain('Start there');
   expect(textOf(root)).not.toContain('Try again');
   byId(root, 'device-move-retry')[0].props.onPress();
   expect(done).toEqual(['restart']);

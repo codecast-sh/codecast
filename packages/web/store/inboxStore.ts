@@ -1,5 +1,6 @@
 import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
+import { ASKED_TO_START_THERE } from "@codecast/shared/contracts/moveRehearsal";
 import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
 import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark"; import { leavesFieldsOut } from "@codecast/shared/contracts/decisionForm";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
@@ -6997,6 +6998,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   cancelResourceOffload: (batchId: string) => Promise<any>;
   retryMigrationBatch: (batchId: string) => Promise<any>;
   moveMigrationNow: (batchId: string, attempt: number) => Promise<any>;
+  startMovedSession: (batchId: string, migrationId: string, attempt: number) => Promise<any>;
   setSessionBackground: (deviceId: string, sessionId: string, background: boolean) => Promise<any>;
   requestIdlePark: (deviceId: string) => Promise<any>;
   hibernateSession: (requestId: string, convId: string, sessionId: string, ownerDeviceId: string) => Promise<any>;
@@ -12803,6 +12805,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
   moveMigrationNow: asyncAction(function (this: Draft, batchId: string, attempt: number) {
     const batch = this.migrationBatches?.find(b => b.batch_id === batchId);
     if (batch) batch.move_now_attempt = attempt;
+  }),
+
+  // Start there: the destination has the session and did not start it (sessionMigrationResume.startThere).
+  startMovedSession: asyncAction(function (this: Draft, batchId: string, migrationId: string, _attempt: number) {
+    const row = this.migrationBatches?.find(b => b.batch_id === batchId)?.rows.find(r => r.migration_id === migrationId);
+    if (row) Object.assign(row, { stage: ASKED_TO_START_THERE, error: null, finished_at: Date.now() });
   }),
 
   // A failed or cancelled move, queued again: the rows read queued at once, the
