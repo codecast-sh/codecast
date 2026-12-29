@@ -98,3 +98,47 @@ describe("one workspace keeps one task per issue", () => {
     expect((await w.rows("tasks")).map((r) => r.title)).toEqual(["Second"]);
   });
 });
+
+// An assignee reads the task, so a tracker's assignee is matched among the people of the task's own workspace.
+describe("the person a tracker names as assignee", () => {
+  const assigneeOf = async (w: Awaited<ReturnType<typeof world>>, over: Record<string, any>) => {
+    await w.apply(w.ids.north.source, w.issue("North title", 10, over));
+    return (await w.rows("tasks"))[0].assignee;
+  };
+  const addUser = (w: Awaited<ReturnType<typeof world>>, user: Record<string, any>) => w.t.run(async (ctx: any) => await ctx.db.insert("users", user)) as Promise<any>;
+
+  test("is a teammate, by address, second address or login", async () => {
+    for (const over of [{ assignee_email: "north@example.com" }, { assignee_email: "Second@Example.com" }, { assignee_login: "North-Hub" }]) {
+      const w = await world();
+      await w.patch(w.ids.north.user, { alternate_emails: ["second@example.com"], github_username: "north-hub" });
+      expect(await assigneeOf(w, over)).toBe(w.ids.north.user);
+    }
+  });
+
+  test("is nobody when only an account outside the team answers to it", async () => {
+    for (const over of [{ assignee_email: "new-hire@north.dev" }, { assignee_login: "new-hire" }]) {
+      const w = await world();
+      await addUser(w, { name: "Someone", email: "new-hire@north.dev", github_username: "new-hire" });
+      expect(await assigneeOf(w, over)).toBeUndefined();
+    }
+  });
+
+  test("is still the teammate when an outside account carries the same address", async () => {
+    const w = await world();
+    await addUser(w, { name: "Someone", email: "shared@north.dev" });
+    const mate = await addUser(w, { name: "Mate", email: "shared@north.dev" });
+    await w.t.run(async (ctx: any) => { await ctx.db.insert("team_memberships", { user_id: mate, team_id: (await ctx.db.get(w.ids.north.source)).team_id, role: "member", joined_at: 1 }); });
+    expect(await assigneeOf(w, { assignee_email: "shared@north.dev" })).toBe(mate);
+  });
+
+  test("in a personal workspace is its owner or nobody", async () => {
+    for (const [email, own] of [["north@example.com", true], ["south@example.com", false]] as const) {
+      const w = await world();
+      const mine = `user:${w.ids.north.user}`;
+      const { project_id } = await w.t.run(async (ctx: any) => await ctx.db.get(w.ids.north.source)) as any;
+      await w.patch(project_id, { team_id: undefined, workspace: mine });
+      await w.patch(w.ids.north.source, { team_id: undefined, workspace: mine });
+      expect(await assigneeOf(w, { assignee_email: email })).toBe(own ? w.ids.north.user : undefined);
+    }
+  });
+});
