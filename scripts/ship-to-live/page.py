@@ -220,6 +220,7 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 
 <h2>How this is measured</h2>
 <ul class=sub>
+<li>Counted: runs filed in the Codecast and Union teams' workspaces. Runs in someone's personal workspace are not. The page counted those too until Dec 29, 2026: leaving them out took about 4% off Codecast's runs and 3% off Union's.</li>
 <li>Start is the run's creation (the Ship press). Each station's time is its <i>last</i> visit: a run keeps one start and end per station. Earlier rounds show as "Before X: earlier rounds + waiting", together with waiting between stations. Runs with no fix round ({c['single_pass']['n']} + {u['single_pass']['n']}) break down exactly.</li>
 <li>Lease waits come from the lease ledger (from {lease_from}). CI queue and run time come from the CI pool's leases, matched by commit. Codecast deploy times come from the deploys the Deploy segment named. Union deploys come from the same deploys table (production target).</li>
 <li>Not split: Codecast Local CI slot wait vs run (kept on each runner Mac), and a fix session's queue vs work. Union's Drive runs keep one start and end for review, CI, fixes and landing together, so their rounds are not recorded. Trip counts are lower bounds for runs resumed with visits reset ({c['visits_reset_runs']} + {u['visits_reset_runs']}).</li>
