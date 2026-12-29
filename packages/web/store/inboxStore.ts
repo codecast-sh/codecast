@@ -77,6 +77,7 @@ import { current, isDraft, original } from "mutative";
 import { currentDraft } from "./currentDraft";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
+import { clearDocSyncCache } from "../lib/docSyncCache";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
 import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
@@ -10445,6 +10446,16 @@ function dropRowFieldLocks(draft: any, id: string, colls: readonly ("sessions" |
 // its first subscription, which must keep seeing the set the new config writes.
 const deferredDeletedSessions: Set<string> = ((globalThis as any).__deferredDeletedSessions ??= new Set<string>());
 
+// A doc the server no longer shows this person leaves every copy, not only the
+// list: its body (memory and disk, which the exclude authorizes), its row in the
+// mention list, and the editor's own copy.
+function forgetDocBodyInDraft(draft: Draft, id: string, now: number): void {
+  if (draft.docDetails[id]) delete draft.docDetails[id];
+  if (draft.mentionIndex?.docs?.[id]) delete draft.mentionIndex.docs[id];
+  if (isConvexId(id)) (draft.pending as any)[`docDetails:${id}`] = { type: "exclude", ts: now };
+  clearDocSyncCache(id);
+}
+
 // The one way a cached session row is dropped by hand: its three twins, its
 // pagination, and the excludes that authorize the IDB delete and block a
 // re-add. Shared by the ghost prune and the change-feed prune. An open view or
@@ -11834,6 +11845,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         const coll = (this as any)[collection] as Record<string, any> | undefined;
         if (hasRow(coll, id)) deleteRow(coll!, id);
         this.pending[`${collection}:${id}`] = { type: "exclude", ts: now };
+        if (collection === "docs") forgetDocBodyInDraft(this, id, now);
       }
     }
   }),
@@ -11883,6 +11895,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (collection === "sessions" && this.pending[`conversations:${id}`]?.type === "exclude") {
         delete this.pending[`conversations:${id}`];
       }
+      if (collection === "docs" && lockAt(this, `docDetails:${id}`, "exclude")?.type === "exclude") dropLock(this, `docDetails:${id}`, "exclude");
     }
   }),
 
@@ -13697,7 +13710,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   dropDocDetail: sync(function (this: Draft, id: string) {
-    if (this.docDetails[id]) delete this.docDetails[id];
+    forgetDocBodyInDraft(this, id, Date.now());
   }),
 
   // Local-first retire of the "assigned to you" ping: the UI clears it the

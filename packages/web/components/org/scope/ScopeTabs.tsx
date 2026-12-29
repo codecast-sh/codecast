@@ -5,9 +5,10 @@
 import { threadStateCardLine } from "@codecast/shared/contracts";
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { CheckSquare, ExternalLink, Layers, MessageCircleQuestionMark } from "lucide-react";
+import { CheckSquare, ExternalLink, Layers, Lock, MessageCircleQuestionMark } from "lucide-react";
 import { useWorkspaceCollection } from "../../../hooks/useWorkspaceCollection";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
+import { useT } from "../../../hooks/useI18n";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { useOrgSessionsUnder } from "../../../hooks/useOrgSessionsUnder";
 import type { ScopeRef } from "../../../hooks/useScopeQueries";
@@ -31,7 +32,7 @@ import { SessionIdentityLine, SessionMark } from "../../identity";
 import { ORG_STATE_META } from "../orgMeta";
 import { ORG_TOP_N, sortOrgSessions, type OrgRole, type OrgSession, type OrgTree } from "../orgTypes";
 import { boundTaskOf, groupHands, subtaskCounts } from "../../../lib/scopePage";
-import type { BriefFacts, BriefHand } from "./scopeTypes";
+import type { BriefFacts, BriefHand, RoleDocKind } from "./scopeTypes";
 import { PersonGoals } from "./PersonGoals";
 import { inScope, type ScopeIds } from "../../../hooks/useScopeIds";
 import { decisionHref } from "../../../lib/decisionLinks";
@@ -355,12 +356,25 @@ export function ScopeDecisionsTab({ ids, roleId }: { ids: ScopeIds; roleId?: str
 
 // ---------------------------------------------------------------- brief and charter
 
+/** A role's brief or charter the person looking can't open: said plainly, never shown as empty. */
+export function ClosedRoleDoc({ kind }: { kind: RoleDocKind }) {
+  const t = useT();
+  return (
+    <p className="px-2.5 flex items-center gap-1.5 text-[13px]" style={{ color: "var(--sol-text-dim)" }} data-role-doc-closed={kind}>
+      <Lock className="w-3.5 h-3.5 shrink-0" />
+      {kind === "brief" ? t("This brief is limited to its owner. You can't open it.") : t("This charter is limited to its owner. You can't open it.")}
+    </p>
+  );
+}
+
 /** A role document by id through the doc editor; the same layout /docs/[id] mounts. */
-function RoleDoc({ docId, editable, backHref }: { docId: string; editable: boolean; backHref: string }) {
-  useSyncDocDetail(docId);
+function RoleDoc({ docId, kind, closed, editable, backHref }: { docId: string; kind: RoleDocKind; closed: boolean; editable: boolean; backHref: string }) {
+  // null is the server's answer that this person can't open it, whatever a cache still holds.
+  const answer = useSyncDocDetail(docId);
   const detail = useInboxStore((s) => s.docDetails[docId]) as any;
   const listItem = useInboxStore((s) => s.docs[docId]) as any;
   const doc = detail || listItem;
+  if (closed || answer === null) return <ClosedRoleDoc kind={kind} />;
   if (!doc) return <div className="h-40 rounded-xl animate-pulse" style={{ background: "color-mix(in srgb, var(--sol-border) 14%, transparent)" }} aria-busy />;
   return (
     <div className="rounded-xl border overflow-hidden min-h-[420px] flex flex-col" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 30%, transparent)", background: "var(--sol-card)" }}>
@@ -394,7 +408,7 @@ function Fact({ label, value, sub, tone }: { label: string; value: React.ReactNo
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
-export function BriefFactsBlock({ facts, roleHandle }: { facts: BriefFacts; roleHandle: string }) {
+export function BriefFactsBlock({ facts, roleHandle, closed = false }: { facts: BriefFacts; roleHandle: string; /** The brief that holds their goals can't be opened. */ closed?: boolean }) {
   const now = useCoarseNow(30_000);
   const openLinked = useOpenLinkedSession();
   return (
@@ -426,7 +440,7 @@ export function BriefFactsBlock({ facts, roleHandle }: { facts: BriefFacts; role
       )}
       {/* The people who report to the role (R6): each one's goals from the
           narrative below, read against the live rows. */}
-      {(facts.people ?? []).map((person) => (
+      {(closed ? [] : facts.people ?? []).map((person) => (
         <section key={person.user_id} data-brief-person={person.user_id}>
           <h3 className="px-1 mb-1.5 text-mark font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--sol-text-dim)" }}>{person.name}'s focus</h3>
           <PersonGoals person={person} roleHandle={roleHandle} now={now} own={false} />
@@ -452,7 +466,7 @@ export function BriefFactsBlock({ facts, roleHandle }: { facts: BriefFacts; role
 
 /** The role's notes, under the Overview's fold: the facts it reads, then the
  *  notes in its own words. */
-export function ScopeBriefTab({ role, facts, factsProblem, narrative, canEdit, backHref, goals, template }: { role: OrgRole; facts: BriefFacts | null; factsProblem: string | null; narrative: string; canEdit: boolean; backHref: string; goals?: React.ReactNode; template?: React.ReactNode }) {
+export function ScopeBriefTab({ role, facts, factsProblem, narrative, closed = false, canEdit, backHref, goals, template }: { role: OrgRole; facts: BriefFacts | null; factsProblem: string | null; narrative: string; closed?: boolean; canEdit: boolean; backHref: string; goals?: React.ReactNode; template?: React.ReactNode }) {
   return (
     <div className="space-y-5">
       {goals && (
@@ -462,13 +476,13 @@ export function ScopeBriefTab({ role, facts, factsProblem, narrative, canEdit, b
         </section>
       )}
       {template}
-      {facts ? <BriefFactsBlock facts={facts} roleHandle={role.handle} /> : (
+      {facts ? <BriefFactsBlock facts={facts} roleHandle={role.handle} closed={closed} /> : (
         <p className="px-1 text-[12px]" style={{ color: "var(--sol-text-dim)" }}>{factsProblem ?? "Its numbers show here once they load."}</p>
       )}
       <section>
         <h3 className="px-1 mb-1.5 text-mark font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--sol-text-dim)" }}>In its own words</h3>
         {role.brief_doc_id ? (
-          <RoleDoc docId={role.brief_doc_id} editable={canEdit} backHref={backHref} />
+          <RoleDoc docId={role.brief_doc_id} kind="brief" closed={closed} editable={canEdit} backHref={backHref} />
         ) : narrative ? (
           <div className="rounded-xl border px-4 py-3" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 30%, transparent)", background: "var(--sol-card)" }}><MarkdownRenderer content={narrative} /></div>
         ) : (
@@ -480,7 +494,7 @@ export function ScopeBriefTab({ role, facts, factsProblem, narrative, canEdit, b
 }
 
 export function ScopeCharterTab({ role, charter, canEdit, backHref, onUpdateCharter }: { role: OrgRole; charter: string; canEdit: boolean; backHref: string; onUpdateCharter: (v: string) => void }) {
-  if (role.charter_doc_id) return <RoleDoc docId={role.charter_doc_id} editable={canEdit} backHref={backHref} />;
+  if (role.charter_doc_id) return <RoleDoc docId={role.charter_doc_id} kind="charter" closed={false} editable={canEdit} backHref={backHref} />;
   return (
     <div className="rounded-xl border px-4 py-3" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 30%, transparent)", background: "var(--sol-card)" }}>
             <InlineEdit canEdit={canEdit} multiline value={charter} placeholder="What this role is for, in a sentence or two." onSave={onUpdateCharter} className={cn("text-[13px] leading-relaxed")} style={{ color: "var(--sol-text-secondary)" }} />
