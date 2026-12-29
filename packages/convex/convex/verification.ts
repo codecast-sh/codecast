@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import { internalMutation, internalQuery } from "./functions";
-import { recordToolSignIn } from "./lib/accessLog";
+import { recordToolSignIn, recordToolSignOut } from "./lib/accessLog";
 import { sameTool, TOOL_SESSION_MS, toolSessionMark } from "./lib/toolSessions";
 import type { Id } from "./_generated/dataModel";
 
@@ -71,7 +71,9 @@ export const mintSession = internalAction({
 /**
  * End the sessions a tool made, by id. An id counts only when its row carries
  * the caller's own mark, so this never ends a person's sign-in or another
- * server's session, whatever ids it is handed.
+ * server's session, whatever ids it is handed. Each end is recorded before its
+ * rows go, and nothing is deleted when that fails. Only the tools call this:
+ * no cron, scheduled job or migration does.
  */
 export const endToolSessions = internalMutation({
   args: { session_ids: v.array(v.string()), made_by: toolSessionMark },
@@ -81,6 +83,7 @@ export const endToolSessions = internalMutation({
       const id = ctx.db.normalizeId("authSessions", raw);
       const session = id && (await ctx.db.get(id));
       if (!session || !sameTool(session.made_by, made_by)) continue;
+      await recordToolSignOut(ctx, { ...session, made_by });
       const refreshTokens = await ctx.db
         .query("authRefreshTokens")
         .withIndex("sessionIdAndParentRefreshTokenId", (q) => q.eq("sessionId", session._id))

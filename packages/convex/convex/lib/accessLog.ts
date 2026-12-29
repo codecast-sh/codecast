@@ -17,7 +17,7 @@ type DbCtx = { db: any };
 
 export const ACCESS_REPEAT_WINDOW_MS = 5 * 60_000;
 
-export type AccessAction = "open" | "export" | "download" | "staff_read" | "sign_in" | "delete";
+export type AccessAction = "open" | "export" | "download" | "staff_read" | "sign_in" | "sign_out" | "delete";
 export type AccessClient = "web" | "desktop" | "mobile" | "cli" | "page" | "script";
 export type AccessActor = { userId: Id<"users"> } | { label: string };
 export type AccessObject = { table: string; id: string; shortId?: string | null };
@@ -167,21 +167,36 @@ export async function recordStaffRead(
   return written;
 }
 
-/**
- * A sign-in a tool made for an account (verification.ts mintSession): one row
- * each, whoever the account is, in the staff trail like a run that names no
- * team. The session is the object, so two sign-ins are never one row. A
- * checkout from before the mark cannot say its machine.
- */
-export function recordToolSignIn(ctx: DbCtx, e: { userId: Id<"users">; sessionId: Id<"authSessions">; madeBy?: ToolSessionMark }): Promise<boolean> {
-  const { madeBy } = e;
+/** A row in the staff trail about one tool's session. The session is the object, so two sessions never share a row. */
+function insertToolSession(ctx: DbCtx, action: "sign_in" | "sign_out", sessionId: Id<"authSessions">, madeBy: ToolSessionMark | undefined, detail: string): Promise<boolean> {
   const tool = madeBy ? { dev_server: "test copy", as_user: "cast app as-user" }[madeBy.kind] : "unmarked tool";
   const where = madeBy ? `${madeBy.machine}${madeBy.port ? `:${madeBy.port}` : ""}` : "unknown machine";
   return insertAccess(ctx, undefined, {
     actor: { label: `${tool} on ${where}` },
-    action: "sign_in",
-    object: { table: "authSessions", id: String(e.sessionId) },
+    action,
+    object: { table: "authSessions", id: String(sessionId) },
     client: "script",
-    detail: `account ${e.userId}`,
+    detail,
   });
+}
+
+/**
+ * A sign-in a tool made for an account (verification.ts mintSession): one row
+ * each, whoever the account is, in the staff trail like a run that names no
+ * team. A checkout from before the mark cannot say its machine.
+ */
+export function recordToolSignIn(ctx: DbCtx, e: { userId: Id<"users">; sessionId: Id<"authSessions">; madeBy?: ToolSessionMark }): Promise<boolean> {
+  return insertToolSession(ctx, "sign_in", e.sessionId, e.madeBy, `account ${e.userId}`);
+}
+
+/**
+ * The end of a tool's session, written before its rows are deleted: with the
+ * rows gone, this line is what says whose session it was, when it was made and
+ * ended, and by which tool. Throws when it was not written, so that the
+ * deletion does not happen either.
+ */
+export async function recordToolSignOut(ctx: DbCtx, session: { _id: Id<"authSessions">; _creationTime: number; userId: Id<"users">; made_by: ToolSessionMark }): Promise<void> {
+  const made = new Date(session._creationTime).toISOString();
+  if (!(await insertToolSession(ctx, "sign_out", session._id, session.made_by, `account ${session.userId}, signed in at ${made}`)))
+    throw new Error("the end of this session could not be recorded, so it was not ended");
 }
