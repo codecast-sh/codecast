@@ -18,10 +18,27 @@ export function sessionDead(c: Pick<Doc<"conversations">, "inbox_killed_at" | "i
   return !c || c.inbox_killed_at != null || isClosedRow(c) || c.ended_at != null || c.status === "completed";
 }
 
-/** The priority's running orchestrator, or null: none was started, or it is closed (sessionDead). */
+/**
+ * When orchestrators stopped needing the experiment (ct-120892). One started before this, whose owner is not in
+ * the experiment, was asleep, and Ashot ruled those be left alone: it stays asleep until its owner writes in it.
+ */
+export const LEFT_ASLEEP_BEFORE = Date.UTC(2026, 11, 29, 17, 30);
+
+/** An orchestrator left asleep (LEFT_ASLEEP_BEFORE), closed or not: it counts as none, and its own CLI writes are refused. */
+export async function leftAsleep(ctx: { db: any }, conv: Pick<Doc<"conversations">, "user_id" | "started_at" | "last_person_turn_at">): Promise<boolean> {
+  return conv.started_at < LEFT_ASLEEP_BEFORE && (conv.last_person_turn_at ?? 0) < LEFT_ASLEEP_BEFORE && !(await hasExperiment(ctx, conv.user_id, PRIORITY_SESSIONS_EXPERIMENT));
+}
+
+/** Whether the priority's orchestrator was left asleep (leftAsleep). */
+export async function orchestratorLeftAsleep(ctx: { db: any }, p: Pick<Doc<"priorities">, "session_id">): Promise<boolean> {
+  const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+  return !!conv && (await leftAsleep(ctx, conv));
+}
+
+/** The priority's running orchestrator, or null: none was started, it is closed (sessionDead), or it was left asleep (leftAsleep). */
 export async function liveOrchestrator(ctx: { db: any }, p: Pick<Doc<"priorities">, "session_id">): Promise<Doc<"conversations"> | null> {
   const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
-  return sessionDead(conv) ? null : conv;
+  return !conv || sessionDead(conv) || (await leftAsleep(ctx, conv)) ? null : conv;
 }
 
 /**

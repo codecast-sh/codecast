@@ -13,7 +13,7 @@ import { isOpenPriority, type PriorityNoteOut, type PrioritySessionInfo, type Pr
 import { deviceWakesOnUse, formatSessionMessage, isReservedMachine } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { liveOrchestrator, sessionDead } from "./lib/prioritySessionGate";
+import { liveOrchestrator, orchestratorLeftAsleep, sessionDead } from "./lib/prioritySessionGate";
 import { hasFirstMessage } from "./lib/startBrief";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { makePermanent } from "./lib/accessKeys";
@@ -371,9 +371,10 @@ export async function notePassed(ctx: any, priorityId: Id<"priorities">, from: s
  * A merge, after doMerge moved the links: the absorbed priority's plan body
  * goes to the survivor as a note, which wakes its orchestrator if one runs, and the
  * absorbed priority's session and its subagent workers are killed, its next
- * looks cancelled first.
+ * looks cancelled first. One left asleep is left as it is.
  */
 export async function mergeSessions(ctx: any, absorbed: Priority, survivor: Priority): Promise<void> {
+  if (await orchestratorLeftAsleep(ctx, absorbed)) return;
   await cancelNextLooks(ctx, absorbed);
   const plan = await planBodyOf(ctx, absorbed);
   const person = await personOf(ctx, absorbed);

@@ -45,6 +45,7 @@ import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { markNotesSeen, sessionFieldsFor, tellPriority } from "./prioritySessions";
 import { actingPersonOf } from "./lib/userSend";
+import { orchestratorLeftAsleep } from "./lib/prioritySessionGate";
 import { priorityOfNest, priorityOfOwnSession } from "./lib/prioritySessionRow";
 
 function orThrow<T>(res: Result<T>): T {
@@ -383,7 +384,8 @@ export const cliShow = query({
  * A priority-sessions write through the CLI: its owner's own priority, and the calling session (when the CLI names one) resolved among
  * the owner's own. `own_session` says the caller is the priority's own session.
  * Refused when a teammate is driving the turn in the owner's session: their
- * words are not the owner's (actingPersonOf).
+ * words are not the owner's (actingPersonOf). Refused too from an orchestrator
+ * left asleep, or a worker nested under one (orchestratorLeftAsleep).
  */
 async function sessionWriter(ctx: any, viewer: Id<"users">, shortId: string, conversationRef: string | undefined): Promise<Result<{ p: Priority; caller: Doc<"conversations"> | null; own_session: boolean }>> {
   const p = await owned(ctx, viewer, shortId);
@@ -393,19 +395,22 @@ async function sessionWriter(ctx: any, viewer: Id<"users">, shortId: string, con
   if (own && String(actingPersonOf(caller, viewer)) !== String(viewer)) {
     return { error: `someone else is driving this session's turn; only ${p.short_id}'s owner can write to it, from a turn of their own` };
   }
+  const runs = own ? await priorityOfNest(ctx, caller) : null;
+  if (runs && (await orchestratorLeftAsleep(ctx, runs))) return { error: `priority sessions are not on for ${runs.short_id} until its owner writes in its orchestrator` };
   return { p, caller: own ? caller : null, own_session: own && String(caller!._id) === String(p.session_id ?? "") };
 }
 
 /**
  * The priority the calling session is the own session of, for the verbs any
  * caller may run (rename, done, session move, not-this): the owner's own
- * session, the owner driving its turn; else null.
+ * session, the owner driving its turn, and not one left asleep; else null.
  * The CLI names the calling session from exact evidence only.
  */
 async function callerPriority(ctx: any, viewer: Id<"users">, conversationRef: string | undefined): Promise<Priority | null> {
   const caller: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
   if (!caller || String(caller.user_id) !== String(viewer) || String(actingPersonOf(caller, viewer)) !== String(viewer)) return null;
-  return priorityOfOwnSession(ctx, caller);
+  const p = await priorityOfOwnSession(ctx, caller);
+  return p && !(await orchestratorLeftAsleep(ctx, p)) ? p : null;
 }
 
 /**

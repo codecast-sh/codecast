@@ -13,6 +13,7 @@ import { sessionVisibility, type SessionVisibility } from "./prioritySessionVisi
 import { teamOwnershipJudge } from "../sessionOwners";
 import type { PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { refsOf } from "./priorityRefs";
+import { orchestratorLeftAsleep } from "./prioritySessionGate";
 import type { Doc, Id } from "../_generated/dataModel";
 import { canReadCall } from "./callReadAccess";
 
@@ -213,9 +214,9 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       if (owners.length >= TEAMMATE_SESSIONS || window.length < n) break;
     }
     for (const c of owners.slice(0, TEAMMATE_SESSIONS)) if (await vis.listedTo(c, ws.teamId)) return true;
-    // A priority with an orchestrator, a closed one included, is listed by its work too: its transcripts stay private, so
+    // A priority with an orchestrator, a closed one included and one left asleep not, is listed by its work too: its transcripts stay private, so
     // a task or plan it links in its team's workspace, which the viewer may read, is the evidence.
-    if (!p.session_id) return false;
+    if (!p.session_id || (await orchestratorLeftAsleep(ctx, p))) return false;
     for (const ref of refsOf(p).slice(0, TEAMMATE_REFS)) if (await refShown(ref, p.workspace)) return true;
     return false;
   };

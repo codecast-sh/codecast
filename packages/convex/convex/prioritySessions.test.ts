@@ -5,6 +5,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { settleStatus } from "./lib/priorityLinks";
+import { LEFT_ASLEEP_BEFORE } from "./lib/prioritySessionGate";
 import { placeConversationRow } from "./conversations";
 import type { Id } from "./_generated/dataModel";
 import { ADA, BEA, DAY, NOW, pri, world } from "./prioritySessions.testkit";
@@ -443,34 +444,111 @@ describe("adoptPrioritySession", () => {
   });
 });
 
-describe("an owner without the priority_sessions experiment whose orchestrator still runs", () => {
-  // The experiment gates no orchestrator: one left running from when its owner had it is woken like any other.
-  // Closing it is what stops the wakes (sessionDead).
-  test("a note with wake, a settle and a due check each reach it", async () => {
+describe("an orchestrator left asleep: started before the experiment stopped gating, its owner not in it", () => {
+  const BEFORE = LEFT_ASLEEP_BEFORE - DAY;
+  /** pri-1's orchestrator from before, last written in by its owner then, and ct-5 finished on the priority's path. */
+  async function asleepWorld(fields: Record<string, unknown> = {}) {
     const w = await world();
-    const session = await w.seatSession();
-    expect((await w.t.run((ctx: any) => ctx.db.get(w.ada))).experiments).toBeUndefined();
+    const session = await w.seatSession({ started_at: BEFORE, last_person_turn_at: BEFORE, ...fields });
     const jobs = (name: string): Promise<any[]> => w.t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes(name)));
     const received = async () => (await w.pendingTo(session)).map((m) => m.content);
-
-    expect(await w.tell(ADA, { wake: true })).toMatchObject({ delivered: true, session: { state: "running", conversation_id: session } });
-    expect(await received()).toEqual([expect.stringContaining("ten people is the bar")]);
-
-    // Its last work finishing moves the priority to evaluating, for the orchestrator to judge, rather than to done.
-    await w.t.run(async (ctx: any) => {
+    const finishWork = () => w.t.run(async (ctx: any) => {
       await ctx.db.insert("tasks", { user_id: w.ada, team_id: w.acme, workspace: w.ws, short_id: "ct-5", title: "ct-5", task_type: "task", priority: "high", source: "human", status: "done", closed_at: NOW, created_at: 1, updated_at: NOW } as any);
       await ctx.db.patch(w.p1, { refs: [{ kind: "task", id: "ct-5", by: "person" }], critical_done: 0, critical_total: 1 });
       await settleStatus(ctx, w.p1);
     });
-    expect((await w.row()).status).toBe("evaluating");
-    const [settle] = await jobs("tellFromServer");
-    await w.t.mutation((internal as any).prioritySessions.tellFromServer, settle.args[0]);
-    expect((await received())[1]).toContain("Its work has stopped");
+    const settleNote = () => w.t.mutation((internal as any).prioritySessions.tellFromServer, { priority_id: w.p1, text: "Its work has stopped", wake: true, source_kind: "settle" });
+    const dueCheck = async () => {
+      await w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "evaluating", check_at: NOW + DAY }));
+      await w.t.mutation((internal as any).prioritySessions.wakeForCheck, { priority_id: w.p1, check_at: NOW + DAY });
+    };
+    const says = (user: Id<"users">, content: string) => w.t.withIdentity({ subject: `${user}|test` }).mutation((api as any).messages.addMessages, { conversation_id: session, messages: [{ role: "user", content, timestamp: NOW }] });
+    return { ...w, session, jobs, received, finishWork, settleNote, dueCheck, says };
+  }
 
-    await w.t.mutation(pri.cliCheck, { api_token: ADA, short_id: "pri-1", at: NOW + DAY, conversation_id: "uuid-jx7pri1" });
-    const [due] = await jobs("wakeForCheck");
-    expect(await w.t.mutation((internal as any).prioritySessions.wakeForCheck, due.args[0])).toEqual({ woke: true });
-    expect((await received())[2]).toContain("It is time to check whether its done condition is met");
+  test("a note with wake, a settle and a due check leave it asleep, and its priority finishes by its path", async () => {
+    const w = await asleepWorld();
+    expect((await w.t.run((ctx: any) => ctx.db.get(w.ada))).experiments).toBeUndefined();
+    expect(await w.tell(ADA, { wake: true })).toMatchObject({ delivered: false, session: { state: "none" } });
+    await w.finishWork();
+    expect((await w.row()).status).toBe("done");
+    expect(await w.jobs("tellFromServer")).toEqual([]);
+    await w.settleNote();
+    await w.dueCheck();
+    expect(await w.received()).toEqual([]);
+    // Every note is kept for when its owner brings it back.
+    expect((await w.notes()).length).toBe(3);
+  });
+
+  test("a snooze's end leaves it asleep, the time still on the row for the pass", async () => {
+    const w = await asleepWorld();
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { snoozed_until: NOW }));
+    await w.t.mutation((internal as any).prioritySessions.wakeFromSnooze, { priority_id: w.p1, snoozed_until: NOW });
+    expect(await w.received()).toEqual([]);
+    expect((await w.row()).snoozed_until).toBe(NOW);
+  });
+
+  test("the writes it, or a worker under it, makes through the CLI are refused, and a rename from it is not its session's word", async () => {
+    const w = await asleepWorld();
+    await w.t.run((ctx: any) => ctx.db.insert("conversations", {
+      user_id: w.ada, team_id: w.acme, agent_type: "claude_code", session_id: "uuid-jx7wrk1", short_id: "jx7wrk1", title: "worker",
+      started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, team_visibility: "private", status: "active", parent_conversation_id: w.session, is_subagent: true,
+    }));
+    for (const from of ["uuid-jx7pri1", "uuid-jx7wrk1"]) {
+      expect((await w.tell(ADA, { conversation_id: from })).error).toContain("not on for pri-1");
+      expect((await w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", done_when: "ten people", conversation_id: from })).error).toContain("not on for pri-1");
+      expect((await w.t.mutation(pri.cliCheck, { api_token: ADA, short_id: "pri-1", at: NOW + DAY, conversation_id: from })).error).toContain("not on for pri-1");
+    }
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
+    expect((await w.t.mutation(pri.cliRename, { api_token: ADA, short_id: "pri-1", title: "Ship it", conversation_id: "uuid-jx7pri1" })).error).toBeUndefined();
+    expect((await w.row()).written_at).toBe(1);
+    // Its owner's other sessions write as anyone's do.
+    expect((await w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", done_when: "ten people", conversation_id: "uuid-jx7ada1" })).error).toBeUndefined();
+  });
+
+  test("merging its priority away leaves it as it is", async () => {
+    const w = await asleepWorld();
+    await w.t.run(async (ctx: any) => {
+      const { _id, _creationTime, session_id, ...p } = await ctx.db.get(w.p1);
+      await ctx.db.insert("priorities", { ...p, short_id: "pri-2", title: "Other" });
+    });
+    expect((await w.t.mutation(pri.cliMerge, { api_token: ADA, short_id: "pri-1", into: "pri-2" })).error).toBeUndefined();
+    const conv: any = await w.t.run((ctx: any) => ctx.db.get(w.session));
+    expect([conv.status, conv.inbox_killed_at]).toEqual(["active", undefined]);
+  });
+
+  test("a teammate is shown its priority by its work only once it is an orchestrator again", async () => {
+    const w = await asleepWorld();
+    await w.finishWork();
+    await w.t.run((ctx: any) => ctx.db.patch(w.adaConv, { priority_id: undefined }));
+    const show = () => w.t.query(pri.cliShow, { api_token: BEA, short_id: "pri-1" });
+    expect((await show()).error).toBeTruthy();
+    await w.says(w.ada, "pick this up again");
+    expect((await show()).error).toBeUndefined();
+  });
+
+  test("a message from its owner brings it back; one another session sends does not", async () => {
+    const w = await asleepWorld();
+    await w.says(w.ada, '<session-message from="jx7ada1">carry on</session-message>');
+    expect((await w.tell(ADA, { wake: true })).delivered).toBe(false);
+    await w.says(w.ada, "pick this up again");
+    expect(await w.tell(ADA, { wake: true })).toMatchObject({ delivered: true, session: { state: "running", conversation_id: w.session } });
+    await w.finishWork();
+    expect((await w.row()).status).toBe("evaluating");
+    await w.settleNote();
+    await w.dueCheck();
+    const got = await w.received();
+    expect(got.length).toBe(3);
+    expect(got[2]).toContain("It is time to check whether its done condition is met");
+    expect((await w.tell(ADA, { conversation_id: "uuid-jx7pri1" })).error).toBeUndefined();
+  });
+
+  test("one whose owner is in the experiment, and one started since, run as any other", async () => {
+    const inIt = await asleepWorld();
+    await inIt.t.run((ctx: any) => ctx.db.patch(inIt.ada, { experiments: ["priority_sessions"] }));
+    expect((await inIt.tell(ADA, { wake: true })).delivered).toBe(true);
+    const since = await asleepWorld({ started_at: LEFT_ASLEEP_BEFORE, last_person_turn_at: undefined });
+    expect((await since.tell(ADA, { wake: true })).delivered).toBe(true);
   });
 });
 
