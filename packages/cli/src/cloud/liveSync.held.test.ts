@@ -191,11 +191,13 @@ describe("the committed version", () => {
     await syncTick(local, state, side(), opts);
     put(local, TRACKED, "laptop commit\n");
     commit(local, "mine");
+    const laptopBlob = git(local, "rev-parse", `HEAD:${TRACKED}`);
     put(local, "b.txt", "laptop\n");
     await syncTick(local, state, side(), opts);
     put(hostDir, "a.txt", "host\n");
     await syncTick(local, state, side(), opts);
     expect([read(local, TRACKED), read(hostDir, TRACKED), read(hostDir, "b.txt"), read(local, "a.txt")]).toEqual(["laptop commit\n", "committed\n", "laptop\n", "host\n"]);
+    expect(() => git(hostDir, "cat-file", "-e", laptopBlob)).toThrow();
   });
 });
 
@@ -231,15 +233,15 @@ test("one a pattern names travels both ways, and no push goes anywhere but the o
   expect(stored()).toBe(before);
 });
 
-test("a laptop copy takes them from the checkout beside it: what the project names, over no file that is there", () => {
+test("a laptop copy takes them from the checkout beside it: what the project names, over no file that is there", async () => {
   for (const f of [".env", LOOSE, "app/prod.env", "notes.txt"]) put(laptopRepo, f, `checkout ${f}\n`);
   put(laptopRepo, TRACKED, "edited in the checkout\n");
   put(local, LOOSE, "already here\n");
   // Nothing named: the usual ones.
-  expect(fillSyncCopy(laptopRepo, local)).toEqual([".env"]);
+  expect(await fillSyncCopy(laptopRepo, local)).toEqual([".env"]);
   expect([read(local, ".env"), read(local, LOOSE), read(local, "app/prod.env")]).toEqual(["checkout .env\n", "already here\n", null]);
   put(laptopRepo, ".codecast/workspace.toml", `[setup]\ncopy = ["app/prod.env", "notes.txt", "${TRACKED}", "gone.pem"]\n`);
-  expect(fillSyncCopy(laptopRepo, local)).toEqual(["app/prod.env"]);
+  expect(await fillSyncCopy(laptopRepo, local)).toEqual(["app/prod.env"]);
   expect([read(local, "notes.txt"), read(local, TRACKED)]).toEqual([null, "committed\n"]);
   // Through a link the file would land outside the copy.
   const outside = `${local}-beside`;
@@ -247,13 +249,13 @@ test("a laptop copy takes them from the checkout beside it: what the project nam
   fs.symlinkSync(outside, path.join(local, "linked"));
   put(laptopRepo, "linked/x.env", "x\n");
   put(laptopRepo, ".codecast/workspace.toml", `[setup]\ncopy = ["linked/x.env"]\n`);
-  expect(fillSyncCopy(laptopRepo, local)).toEqual([]);
+  expect(await fillSyncCopy(laptopRepo, local)).toEqual([]);
   expect(fs.readdirSync(outside)).toEqual([]);
   // Nor is a link in the checkout a way to read from elsewhere.
   fs.writeFileSync(path.join(root, "elsewhere"), "elsewhere\n");
   fs.symlinkSync(path.join(root, "elsewhere"), path.join(laptopRepo, "far.env"));
   put(laptopRepo, ".codecast/workspace.toml", `[setup]\ncopy = ["far.env"]\n`);
-  try { fillSyncCopy(laptopRepo, local); } catch { /* refused by name, and logged by the job */ }
+  try { await fillSyncCopy(laptopRepo, local); } catch { /* refused by name, and logged by the job */ }
   expect(read(local, "far.env")).toBeNull();
 });
 

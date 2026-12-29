@@ -220,7 +220,9 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
     return { kind: "synced", toLaptop: changed, toHost: [] };
   }
   if (laptopMoved && !hostMoved) {
-    const changed = await toHost(l.sha!);
+    // The filtered tree must not carry the laptop HEAD and its excluded blobs.
+    await fetchHost();
+    const changed = await toHost(await commitTree(dir, l.tree, h.head));
     if (!changed) return { kind: "retry", side: "host" };
     await keep(l.tree);
     return { kind: "synced", toLaptop: [], toHost: changed };
@@ -301,12 +303,20 @@ export async function ensureSyncWorktree(repoRoot: string, name: string): Promis
  * it: what the project's setup copy names, of those named like a credential.
  * A file already there is never written over. Returns what it copied.
  */
-export function fillSyncCopy(repoRoot: string, dir: string): string[] {
+export async function fillSyncCopy(repoRoot: string, dir: string, scope?: SyncScope): Promise<string[]> {
   const root = fs.realpathSync(repoRoot);
   const top = fs.realpathSync(dir);
   const named = manifestCopyEntries(root);
   const filled: string[] = [];
-  for (const rel of collectCopyFiles(root, named.length ? named : SETUP_COPY_FALLBACK).filter(isHeldPath)) {
+  const candidates = collectCopyFiles(root, named.length ? named : SETUP_COPY_FALLBACK).filter(isHeldPath);
+  if (!candidates.length) return [];
+  // Use the same scope-aware rule as both sync sides. Files allowed to travel
+  // belong to the cloud snapshot, including when they are absent there.
+  const { paths: travelling } = await runSide<{ tree: string; paths: string[] }>({
+    op: "unheld", cwd: dir, tree: "HEAD", paths: candidates, scope, held: true,
+  });
+  const included = new Set(travelling);
+  for (const rel of candidates.filter((rel) => !included.has(rel))) {
     const dest = path.join(top, rel);
     // A folder that is a link would put the file outside the copy.
     if (!(deepestRealPathSync(path.dirname(dest)) + path.sep).startsWith(top + path.sep)) continue;
