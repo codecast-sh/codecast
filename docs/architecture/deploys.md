@@ -470,7 +470,12 @@ one team publishing a checkout of it), and into the caller's own workspace
   records a failed deploy. Uncommitted files under the step's paths when it
   ran are counted on the deploy (`dirty`), since they went out too.
   deploy.sh leaves the mark to the ship when it runs under one (`CAST_SHIP`).
-- **deploy.sh by hand** marks HEAD and its uncommitted file count
+- **deploy.sh by hand** first waits its turn in the repository's line (`cast repo
+  lease`), behind every landing and every other machine's deploy, and ends its
+  push if it loses that turn. Land and `cast ship checkout` hold the turn
+  already and say so with `CAST_SHIP_TIP`. `DEPLOY_NO_LEASE=1` skips the line; it
+  exists to repair the backend that keeps the line, while no other machine
+  deploys. It marks HEAD and its uncommitted file count
   (`cast ship mark --dirty`). Run by a codecast deploy (`CAST_DEPLOY_ID`), it
   names the deploy (`--deploy dp-N`), and the mark finishes that deploy with
   the sha that actually went out.

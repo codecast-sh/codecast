@@ -17,9 +17,12 @@ ROOT="$(git rev-parse --show-toplevel)"
 # (scripts/convex-base-remote.sh) has no such line. The line is kept by the very
 # backend this script deploys, so while that backend answers nothing,
 # DEPLOY_NO_LEASE=1 lets its repair out.
+DRY_RUN=""
+# Argument by argument: a build command given with --cmd may hold the words --dry-run itself.
+for arg in "$@"; do [ "$arg" = "--dry-run" ] && DRY_RUN="--dry-run"; done
 [ -n "${CAST_SHIP_TIP:-}" ] && CAST_DEPLOY_LEASED=1
-case " $* " in *" --dry-run "*) CAST_DEPLOY_LEASED=1 ;; esac
-if [ -n "${DEPLOY_NO_LEASE:-}" ]; then
+[ -n "$DRY_RUN" ] && CAST_DEPLOY_LEASED=1
+if [ "${DEPLOY_NO_LEASE:-}" = "1" ]; then
     echo "warning: DEPLOY_NO_LEASE is set: a landing or a deploy on another machine may run beside this one" >&2
     CAST_DEPLOY_LEASED=1
 fi
@@ -167,7 +170,44 @@ ask_prod_for_held_list
 CODEGEN=()
 case "$ROOT" in */.codecast/worktrees/merge-scratch-*) CODEGEN=(--codegen disable) ;; esac
 
-${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@"
+# A deploy told to stop (its turn lost, or cancelled) must not leave the push
+# finishing behind it, beside whoever has the turn next. Bash alone would die
+# and leave its children, so the signal ends the whole push before this script
+# does. The push stays in this process group, which Land ends as one.
+push_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null || true); do push_tree "$child"; done
+    echo "$1"
+}
+stop_push() {
+    trap '' TERM INT HUP
+    local pids tries=0
+    if [ -n "$PUSHING" ] && [ -n "${!:-}" ]; then
+        pids="$(push_tree "$!")"
+        # shellcheck disable=SC2086
+        kill -TERM $pids 2>/dev/null || true
+        # shellcheck disable=SC2086
+        while [ "$tries" -lt 50 ] && kill -0 $pids 2>/dev/null; do sleep 0.1; tries=$((tries + 1)); done
+        # shellcheck disable=SC2086
+        kill -KILL $pids 2>/dev/null || true
+    fi
+    echo "deploy stopped by a signal; the push was ended with it" >&2
+    exit "$1"
+}
+run_push() {
+    local code=0
+    PUSHING=1
+    "$@" <&0 &
+    wait "$!" || code=$?
+    PUSHING=""
+    trap - TERM INT HUP
+    return "$code"
+}
+PUSHING=""
+trap 'stop_push 143' TERM
+trap 'stop_push 130' INT
+trap 'stop_push 129' HUP
+run_push ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@"
 restore_convex_env
 
 # Tell the Changes page the backend now runs this commit (deploy marker,
@@ -181,8 +221,6 @@ SHA="$(git rev-parse HEAD)"
 if [ "$DIRTY" != "0" ]; then
     echo "warning: deployed with $DIRTY uncommitted file(s) under the backend's sources; the marker records ${SHA:0:7}, which does not include them" >&2
 fi
-MARK_DRY=""
-case " $* " in *" --dry-run "*) MARK_DRY="--dry-run" ;; esac
 MARK_EXTRA=()
 [ "$DIRTY" != "0" ] && MARK_EXTRA+=(--dirty "$DIRTY")
 # The machine it went out from and what it changed, for a cast that knows those flags (an older one records the rest).
@@ -198,7 +236,7 @@ if [ -n "${CAST_SHIP:-}" ] && [ -z "${CAST_DEPLOY_ID:-}" ]; then
     echo "deploy marker left to the ship, which records it after the push" >&2
 elif ! command -v cast >/dev/null 2>&1; then
     echo "warning: deploy marker skipped: cast is not on PATH" >&2
-elif CAST_HTTP_TIMEOUT_MS=15000 cast ship mark --surface backend --sha "$SHA" ${MARK_EXTRA[@]+"${MARK_EXTRA[@]}"} $MARK_DRY; then
+elif CAST_HTTP_TIMEOUT_MS=15000 cast ship mark --surface backend --sha "$SHA" ${MARK_EXTRA[@]+"${MARK_EXTRA[@]}"} $DRY_RUN; then
     :
 else
     echo "warning: deploy marker for backend at ${SHA:0:7} not recorded; the deploy itself succeeded" >&2

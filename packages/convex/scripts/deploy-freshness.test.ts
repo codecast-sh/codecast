@@ -1,8 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Each test makes repositories and runs a whole deploy, which a busy machine takes more than bun's five seconds for.
+setDefaultTimeout(30_000);
 
 // Runs the real deploy.sh in a throwaway repository, with stand-ins on PATH for everything that would leave it.
 const REPO = join(import.meta.dir, "..", "..", "..");
@@ -38,9 +41,10 @@ afterAll(() => prodServer?.kill());
  *  or without the held list and a stand-in prod that has it, lacks it, cannot be read, or gets it during the typecheck;
  *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. `folder` is where the
  *  checkout stands, `args` what the script is called with, and `env` what is added to its environment. With `upstream`
- *  the checkout fetches codecast-sh/codecast, whose line `cast repo lease` grants or, with `lease: "refused"`, refuses;
- *  `leased` is how it was asked for. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean; lease?: "granted" | "refused"; env?: Record<string, string> } = {}) {
+ *  the checkout fetches codecast-sh/codecast, whose line `cast repo lease` grants or, with `lease: "refused"`, refuses, or
+ *  with `"lost"` takes back during the push, stopping the script as the real one does and then waiting long enough for a
+ *  push left behind to finish; `leased` is how it was asked for. `said` is the call it made to the Convex CLI. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean; lease?: "granted" | "refused" | "lost"; env?: Record<string, string> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -85,11 +89,13 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   if (o.passed) env.CAST_LANDING_CI_SHA = o.passed === "head" ? git(work, "rev-parse", "HEAD").toString().trim() : "0".repeat(40);
   if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
-  shim("npx", `echo "$@" > '${pushed}'`);
+  const pushing = join(dir, "pushing");
+  shim("npx", `${o.lease === "lost" ? `touch '${pushing}'; sleep 2; ` : ""}echo "$@" > '${pushed}'`);
   const leased = join(dir, "leased");
+  const lose = `while [ "$1" != -- ]; do shift; done; shift; "$@" & while [ ! -e '${pushing}' ]; do sleep 0.05; done; kill -TERM $!; wait $!; code=$?; sleep 3; exit $code`;
   if (o.signInHangs) delete env.CONVEX_SELF_HOSTED_ADMIN_KEY;
   shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac`
-    : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
+    : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : o.lease === "lost" ? lose : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8" });
   return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
@@ -131,6 +137,16 @@ describe("deploy.sh and the deploys of other machines", () => {
     expect(deploy("true", { upstream: true, lease: "refused" })).toMatchObject({ code: 75, pushed: false, checked: false });
   });
 
+  test("a turn lost during the push ends the push itself, so it cannot finish beside the next holder's", () => {
+    const r = deploy("true", { upstream: true, lease: "lost" });
+    expect(r).toMatchObject({ code: 143, pushed: false });
+    expect(r.stderr).toContain("the push was ended with it");
+  });
+
+  test("a build command that holds the words --dry-run is no dry run", () => {
+    expect(deploy("true", { upstream: true, lease: "refused", args: ["--cmd", "npm run build -- --dry-run"] })).toMatchObject({ code: 75, pushed: false });
+  });
+
   test("a landing holds the turn already, so its deploy asks for none: a second ask would wait for itself", () => {
     expect(deploy("true", { upstream: true, lease: "refused", env: { CAST_SHIP_TIP: "0".repeat(40) } })).toMatchObject({ code: 0, pushed: true, leased: null });
   });
@@ -144,6 +160,7 @@ describe("deploy.sh and the deploys of other machines", () => {
     const r = deploy("true", { upstream: true, lease: "refused", env: { DEPLOY_NO_LEASE: "1" } });
     expect(r).toMatchObject({ code: 0, pushed: true, leased: null });
     expect(r.stderr).toContain("another machine may run beside this one");
+    expect(deploy("true", { upstream: true, lease: "refused", env: { DEPLOY_NO_LEASE: "0" } })).toMatchObject({ code: 75, pushed: false });
   });
 });
 
