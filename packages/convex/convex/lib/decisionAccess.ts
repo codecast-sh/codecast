@@ -131,6 +131,15 @@ export function answerOwners(row: Handed): Id<"users">[] {
   return row.passed_to.kind === "user" && handedByHolder(row) ? [...from, ...asked] : from;
 }
 
+/**
+ * What a card asked again writes about its people. One a role holds is taken back to, and takes the Ship of, the people
+ * it asks now; whether its pass came from someone who held it was settled when they passed it.
+ */
+export function askedAgain(row: Handed, people: Id<"users">[]): Partial<Pick<DecisionRow, "asked_user_ids" | "passed_to">> {
+  if (row.passed_to?.kind !== "role") return { asked_user_ids: people };
+  return { asked_user_ids: people, passed_to: { ...row.passed_to, from: people, by_holder: handedByHolder(row) } };
+}
+
 type Shippable = Pick<DecisionRow, "options" | "workflow_run_id" | "card">;
 const canShip = (row: Shippable): boolean => !!row.workflow_run_id || !!row.card || row.options.some((o) => shipOption(o) || optionIsShip(o.label));
 

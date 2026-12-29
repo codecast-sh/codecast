@@ -5,6 +5,7 @@ import { landAgainCore, reaskRunCore } from "./workflow_runs";
 import { restartRunFresh } from "./lineTrial";
 import { MERGE_AUTHORITY_ID, checkMergeCore, clearForMergeCore, mergeAllowance, performSetLineMerge, prUrlFromEvidence, mergeProofCore, recordCiVerdictCore, recordMergeCore, recordReviewVerdictCore, recordRunLandingCore, recordRunPrCore, recordStationRebaseCore } from "./orgLineMerge";
 import { lineOfRole } from "./orgRoles";
+import { personAnswersIn, personVerdicts } from "./lib/taskVerdicts";
 import { DAY, HEAD, HOST, NOW, TEAM, card, solo } from "./orgLineMerge.testkit";
 
 // The line's merge step on the server (the-line.md L12): the allowance read
@@ -555,6 +556,22 @@ describe("a merge no role is behind", () => {
     // It does not outrank the Ship that was asked for either.
     earlier.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_0" }));
     expect(await check(earlier.ctx)).toMatchObject({ allowed: true, authorized: { user_id: HOST, why: "ship on earlier run's card sd-1" } });
+  });
+
+  test("such a Ship clears no edit to CI, and no reader of the task's verdicts sees it before the Revise it followed", async () => {
+    const outsider = { workflow_run_id: "workflow_runs_1", answered_by: { kind: "user", id: "u_out" }, asked_user_ids: [HOST], resolved_at: NOW + 1 };
+    const s = solo();
+    s.run().ci_verdict.ci_changed = true;
+    s.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_0", answer_index: 1 }), card("sd_2", outsider));
+    await expect(clear(s.ctx)).rejects.toThrow("a person must answer Ship on this run's card");
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ ci_shipped: false });
+    const seen = async () => [await personVerdicts(s.ctx, "tasks_1" as any), await personAnswersIn(s.ctx, "conversations_hand" as any)].map((vs) => vs.map((v) => [v.ref, v.ship]));
+    expect(await seen()).toEqual([[["sd-1", false]], [["sd-1", false]]]);
+    // The same Ship from the person it was asked of is one, everywhere.
+    s.tables.session_decisions[1].answered_by = { kind: "user", id: HOST };
+    expect((await seen())[0]).toEqual([["sd-2", true], ["sd-1", false]]);
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ ci_shipped: true });
+    expect(await clear(s.ctx)).toMatchObject({ node_id: "intent_gate" });
   });
 
   test("a person's dismissal is a verdict that is not Ship, on the run's own card or an earlier one", async () => {

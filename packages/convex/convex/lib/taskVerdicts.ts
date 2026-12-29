@@ -6,6 +6,7 @@
 // Revise on a card undoes an earlier "ship it" and a later "ship it" outranks it.
 import type { Id } from "../_generated/dataModel";
 import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
+import { shippedByOutsider } from "./decisionAccess";
 import { isPriorityCard } from "./priorityCardAccess";
 
 // "Approve merge" is the approval card's button and means what "Ship" did (shared/contracts/shipAnswer).
@@ -17,9 +18,10 @@ export const cardRef = (card: any): string => card.short_id ?? String(card._id);
 export const verdictAt = (card: any): number => card.resolved_at ?? card.created_at ?? 0;
 export const newestFirst = (a: any, b: any) => verdictAt(b) - verdictAt(a);
 // A person's verdict: an answer a user gave, or a dismissal a user made (a dismissal names its person in answered_by,
-// or, on older rows, only in resolved_by). A withdrawal names nobody: the asker took its own question back.
+// or, on older rows, only in resolved_by). A withdrawal names nobody: the asker took its own question back. A Ship
+// from a person whose Ship the card does not take is no verdict either (decisionAccess shippedByOutsider).
 export const byPerson = (card: any): boolean =>
-  card.answered_by ? card.answered_by.kind === "user" : card.status === "dismissed" && !!card.resolved_by;
+  card.answered_by ? card.answered_by.kind === "user" && !shippedByOutsider(card) : card.status === "dismissed" && !!card.resolved_by;
 /** The person who gave a verdict. */
 export const verdictPerson = (card: any): string | null =>
   card.answered_by?.kind === "user" ? String(card.answered_by.id) : card.resolved_by ? String(card.resolved_by) : null;
@@ -64,7 +66,7 @@ export async function personAnswersIn(ctx: any, conversationId: Id<"conversation
     .order("desc")
     .take(CARDS_PER_SESSION);
   // A priority card answered in the session is not the session's verdict on its work (lib/priorityCardAccess).
-  return rows.filter((d: any) => d.answered_by?.kind === "user" && !isPriorityCard(d)).map((d: any) => ({
+  return rows.filter((d: any) => byPerson(d) && !isPriorityCard(d)).map((d: any) => ({
     ref: cardRef(d),
     at: verdictAt(d),
     ship: isShipAnswer(d),
