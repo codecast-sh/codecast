@@ -3,6 +3,7 @@
 // internal calls run the real handlers over one fake db.
 import { afterEach, beforeEach } from "bun:test";
 import { getFunctionName } from "convex/server";
+import { makeFakeDb } from "./testDb";
 
 export const REPO = "union-ai/union-mobile";
 export const HEAD = "a".repeat(40);
@@ -85,6 +86,11 @@ export function github(opts: { judges?: string } = {}) {
 }
 
 export const installation = { _id: "inst1", installation_id: 42, account_login: "union-ai", repository_selection: "all", team_id: "team1", approval_gate: [{ repository: REPO, judges_path: "outreach/line/change/judges.txt", mode: "shadow" }] };
+
+/** The accounts the suites' runs are on ("agent", "host"), members of the installation's team as a run's account is. */
+export const runAccounts = ["agent", "host"].map((id) => ({ _id: `m_${id}`, team_id: "team1", user_id: id, role: "member", joined_at: 1 }));
+/** A fake db whose runs' accounts work on the repository. */
+export const approvalDb = (tables: Record<string, any[]>) => makeFakeDb({ ...tables, team_memberships: [...(tables.team_memberships ?? []), ...runAccounts] });
 
 /** An action ctx whose internal calls run the real handlers over one fake db. */
 export function actionCtx(db: any, permissions: Record<string, string> = { statuses: "write", contents: "write" }) {
