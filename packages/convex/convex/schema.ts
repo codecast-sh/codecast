@@ -7915,6 +7915,17 @@ export default defineSchema({
       org_role_id: v.optional(v.id("org_roles")),
       standing_role_id: v.optional(v.id("org_roles")),
     })),
+    // Who may read the session, so a list that names it can ask without
+    // reading the conversation. Absent on a row from before it existed.
+    access: v.optional(v.object({
+      user_id: v.id("users"),
+      owner_user_id: v.optional(v.id("users")),
+      team_id: v.optional(v.id("teams")),
+      is_private: v.optional(v.boolean()),
+      team_visibility: v.optional(v.string()),
+      share_token: v.optional(v.string()),
+      temporary_expired_at: v.optional(v.number()),
+    })),
   })
     .index("by_conversation", ["conversation_id"])
     .index("by_visible_team_started", ["visible_team_id", "started_at"])

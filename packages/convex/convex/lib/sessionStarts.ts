@@ -12,7 +12,9 @@ import { teamVisibleConvTeam } from "../privacy";
 
 /** The conversation fields a session_starts row derives from. */
 const CARD_FIELDS = ["title", "project_path", "character_avatar", "character_name", "drawn_icon", "org_role_id", "standing_role_id"] as const;
-const DERIVED_FROM = ["user_id", "team_id", "is_private", "auto_shared", "team_visibility", "agent_type", "started_at", "is_subagent", "parent_conversation_id", ...CARD_FIELDS];
+/** What checkConversationAccess reads of a conversation. */
+const ACCESS_FIELDS = ["user_id", "owner_user_id", "team_id", "is_private", "team_visibility", "share_token", "temporary_expired_at"] as const;
+const DERIVED_FROM = ["user_id", "team_id", "is_private", "auto_shared", "team_visibility", "agent_type", "started_at", "is_subagent", "parent_conversation_id", ...ACCESS_FIELDS, ...CARD_FIELDS];
 
 export function sessionStartFields(conv: Doc<"conversations">) {
   const visible = teamVisibleConvTeam(conv);
@@ -24,7 +26,14 @@ export function sessionStartFields(conv: Doc<"conversations">) {
     started_at: conv.started_at,
     subagent: !!(conv.is_subagent || conv.parent_conversation_id),
     card: cardOf(conv),
+    access: accessOf(conv),
   };
+}
+
+function accessOf(conv: Doc<"conversations">) {
+  const access: Record<string, any> = {};
+  for (const f of ACCESS_FIELDS) if ((conv as any)[f] !== undefined) access[f] = (conv as any)[f];
+  return access as Pick<Doc<"conversations">, (typeof ACCESS_FIELDS)[number]>;
 }
 
 // The card holds only the fields the conversation has set, so a row compares
@@ -44,7 +53,8 @@ const same = (row: any, next: ReturnType<typeof sessionStartFields>) =>
   row.agent_type === next.agent_type &&
   row.started_at === next.started_at &&
   row.subagent === next.subagent &&
-  sameCard(row.card, next.card);
+  sameCard(row.card, next.card) &&
+  !!row.access && ACCESS_FIELDS.every((f) => row.access[f] === (next.access as any)[f]);
 
 /** Re-derive one conversation's row from what it is now: write it, rewrite it, or drop it with the conversation. */
 export async function syncSessionStart(db: any, conversationId: Id<"conversations">): Promise<void> {

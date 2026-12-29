@@ -28,7 +28,7 @@ import { verifyApiToken } from "./apiTokens";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { doorOf, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
-import { checkConversationAccess, teamReadLevel } from "./privacy";
+import { canTeamMemberReadSummary, checkConversationAccess, isExpiredTemporary, teamReadLevel, type TeamReadLevel } from "./privacy";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { answersToParent, isAgentSpawnedConversation } from "./ccAccountsShared";
@@ -335,8 +335,27 @@ async function conversationCardOf(ctx: { db: any }, conversationId: Id<"conversa
     .query("session_starts")
     .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
     .first();
-  if (start?.card) return { _id: conversationId, agent_type: start.agent_type, ...start.card };
-  return await ctx.db.get(conversationId);
+  if (start?.card && start.access) {
+    return { _id: conversationId, agent_type: start.agent_type, ...start.card, access: { ...start.access, _id: conversationId, started_at: start.started_at } };
+  }
+  const conv = await ctx.db.get(conversationId);
+  return conv && { ...conv, access: conv };
+}
+
+/** The rows whose text is the session's own words (its last reply, its first prompt, what it waits on) or a comment
+ *  on it. One about something else (a task, a code comment) names that thing in entity_type and keeps its text. */
+const QUOTES_SESSION = new Set(["session_activity", "team_session_start", "session_idle", "session_error", "permission_request", "mention", "comment_reply", "conversation_comment"]);
+const quotesSession = (n: { type: string; entity_type?: string }) => QUOTES_SESSION.has(n.type) && (!n.entity_type || n.entity_type === "conversation");
+
+/**
+ * What a bell row may still say of the session it names. The row was written
+ * while its reader could open the session and is kept after: a session made
+ * private or a team left takes the name away, and with the content closed the
+ * words go too.
+ */
+async function sessionStillShown(ctx: { db: any }, userId: Id<"users">, access: any): Promise<TeamReadLevel> {
+  if ((await checkConversationAccess(ctx, userId, access)) !== "denied") return "content";
+  return !isExpiredTemporary(access) && (await canTeamMemberReadSummary(ctx, userId, access)) ? "summary" : "none";
 }
 
 export const list = query({
@@ -358,9 +377,12 @@ export const list = query({
         const actor = notification.actor_user_id
           ? await ctx.db.get(notification.actor_user_id)
           : null;
-        const conversation = notification.conversation_id
+        const named = notification.conversation_id
           ? await conversationCardOf(ctx, notification.conversation_id)
           : null;
+        const shown = named ? await sessionStillShown(ctx, userId, named.access) : "none";
+        const conversation = shown === "none" ? null : named;
+        const text = shown === "content" || !quotesSession(notification) ? notification.message : (conversation?.title ?? "Session no longer shared with you");
         // A chat line's author is not always the user on the row: Slack inbound
         // lines are stored under the workspace bridge (the snapshot, or for old
         // rows the message's external_author, is who posted), and a line a
@@ -371,7 +393,7 @@ export const list = query({
         const face = displayNotificationActor(notification, actor, message);
         return {
           ...notification,
-          message: rewriteNotificationMessage(notification.message, face.name, actor?.name),
+          message: rewriteNotificationMessage(text, face.name, actor?.name),
           actor: actor ? {
             _id: actor._id,
             name: face.name,

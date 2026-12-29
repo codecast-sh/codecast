@@ -56,6 +56,14 @@ describe("staff gate", () => {
     expect(audit[0].detail.after).toMatchObject({ command: "restart", command_id });
   });
 
+  test("staff see a machine's commands without the key to its terminal", async () => {
+    const { t, ids, as } = await setup();
+    await t.run((ctx) => ctx.db.insert("daemon_commands", { user_id: ids.founder, command: "get_terminal_endpoint", result: "bearer", executed_at: 1, created_at: 1 } as any));
+    const seen = await as(ids.operator).query(api.users.getPendingCommands, { user_id: ids.founder });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].result).toBeUndefined();
+  });
+
   test("staff cannot run code, type into panes or touch config on another user's machine", async () => {
     const { t, ids, as } = await setup();
     for (const command of ["config_write", "config_create", "config_read", "send_keys", "start_session", "resume_session", "run_workflow", "kill_session"]) {
