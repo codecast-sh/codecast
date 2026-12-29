@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "./proc.js";
-import { CLAUDE_PARSED_TYPES, TAIL_BYTES, lastWorkTime, type TranscriptKind } from "./temporaryMessageTime.js";
+import { CLAUDE_PARSED_TYPES, TAIL_BYTES, endsAtMessage, lastWorkTime, type TranscriptKind } from "./temporaryMessageTime.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-message-time-"));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -244,3 +244,45 @@ describe("only the end of a long file is read", () => {
 
 const kinds: TranscriptKind[] = ["claude", "codex"];
 test("both kinds are covered", () => expect(kinds).toEqual(["claude", "codex"]));
+
+describe("whether the transcript ends at the message the server held last", () => {
+  const at = (n: number) => new Date(Date.UTC(2026, 11, 1, 7, 0, n)).toISOString();
+  const text = (...rows: object[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  const ends = (kind: TranscriptKind, body: string, uuid = "held") => { write(body); return endsAtMessage(file, kind, uuid); };
+  const first = { type: "user", uuid: "first", timestamp: at(1), message: { role: "user", content: "hi" } };
+  const held = { type: "assistant", uuid: "held", timestamp: at(2), message: { role: "assistant", content: "hello" } };
+
+  test("Claude: alone, and with the rows it writes at the end of a turn and on exit", () => {
+    expect(ends("claude", text(first, held))).toBe(true);
+    expect(ends("claude", text(first, held, { type: "system", subtype: "turn_duration", uuid: "t", timestamp: at(3) }, { type: "queue-operation", operation: "dequeue", timestamp: at(3) },
+      { type: "attachment", uuid: "a", timestamp: at(3), attachment: { type: "hook_success" } }, { type: "last-prompt", timestamp: at(4) }, { type: "session-owner" }))).toBe(true);
+  });
+
+  test("Claude: anything after it that a person or the agent wrote, or that cannot be told, says no", () => {
+    const after: [string, string][] = [
+      ["a user message in the same second", text({ ...first, uuid: "x", timestamp: at(2) })],
+      ["a tool result", text({ type: "user", uuid: "x", timestamp: at(3), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } })],
+      ["a queued prompt that was delivered", text({ type: "attachment", uuid: "x", timestamp: at(3), attachment: { type: "queued_command", prompt: "next" } })],
+      ["a queued prompt that was not", text({ type: "queue-operation", operation: "enqueue", timestamp: at(3), content: "next" })],
+      ["a dated row of an unknown type", text({ type: "brand-new-row", timestamp: at(3) })],
+      ["a half-written row", '{"type":"user","uu'],
+    ];
+    for (const [name, rows] of after) expect(ends("claude", text(first, held) + rows), name).toBe(false);
+  });
+
+  test("Claude: a transcript without the message says no, and so does a file that is not there", () => {
+    expect(ends("claude", text(first))).toBe(false);
+    expect(ends("claude", "{}\n")).toBe(false);
+    expect(endsAtMessage(path.join(scratch, "missing.jsonl"), "claude", "held")).toBe(false);
+  });
+
+  test("Codex: the last item with its bookkeeping, and not with an item or an unknown row after it", () => {
+    const item = (id: string, n: number) => ({ type: "response_item", timestamp: at(n), payload: { type: "message", id, role: "assistant", content: [{ type: "output_text", text: "hello" }] } });
+    const tokens = { type: "event_msg", timestamp: at(9), payload: { type: "token_count" } };
+    const uuid = "codex-message-held";
+    expect(ends("codex", text(item("first", 1), item("held", 2), tokens), uuid)).toBe(true);
+    expect(ends("codex", text(item("held", 2), item("later", 2), tokens), uuid)).toBe(false);
+    expect(ends("codex", text(item("held", 2), { type: "compacted", timestamp: at(3), payload: {} }), uuid)).toBe(false);
+    expect(ends("codex", text(item("first", 1)), uuid)).toBe(false);
+  });
+});

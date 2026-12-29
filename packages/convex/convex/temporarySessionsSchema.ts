@@ -92,6 +92,9 @@ export const temporarySessionTables = {
     // server's). A Delete now soon after a message expires the session before its transcript is quiet, so the daemon bounds "written after the
     // server took it" by this time and not only by expired_at. Absent when the session had no message, and on tombstones written before it existed.
     last_message_at: v.optional(v.number()),
+    // The id that message has in the agent's transcript. The time is one for the whole session, whichever machine or earlier session id wrote it,
+    // so a daemon deletes a transcript only when it ends at this very message.
+    last_message_uuid: v.optional(v.string()),
   })
     .index("by_user_session", ["user_id", "session_id"])
     // The tombstones of temporary sessions alone, paged by the daemon (sessionDelete.temporaryTombstones).

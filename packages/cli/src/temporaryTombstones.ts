@@ -29,6 +29,8 @@ export interface DeletedEntry {
   expired_at?: number;
   /** The newest message the server held when it purged the session (the machine's clock). Absent on a tombstone from before the server recorded it. */
   last_message_at?: number;
+  /** The id of that message in the transcript it came from. */
+  last_message_uuid?: string;
   /** Set once local files were dealt with (deleted, left on purpose or none found), so a later pass leaves them be. */
   handled_at?: number;
   /** When an agent last held the session's files: later tries go behind the ones not yet tried. */
@@ -49,7 +51,7 @@ export interface TombstoneState {
 
 /** What the server's list said, read in full. */
 export interface ServerTombstones {
-  deleted: { session_id: string; conversation_id?: string; deleted_at?: number; agent_type?: string; expired_at?: number; last_message_at?: number }[];
+  deleted: { session_id: string; conversation_id?: string; deleted_at?: number; agent_type?: string; expired_at?: number; last_message_at?: number; last_message_uuid?: string }[];
 }
 
 const FILE = "temporary-tombstones.json";
@@ -170,6 +172,7 @@ export function applyServerTombstones(list: ServerTombstones): TombstoneState {
       ...(row.agent_type ? { agent_type: row.agent_type } : {}),
       ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}),
       ...(row.last_message_at !== undefined ? { last_message_at: row.last_message_at } : {}),
+      ...(row.last_message_uuid !== undefined ? { last_message_uuid: row.last_message_uuid } : {}),
     };
   }
   for (const [id, entry] of Object.entries(state.deleted)) if (!listed.has(id)) { ungate(entry); delete state.deleted[id]; }

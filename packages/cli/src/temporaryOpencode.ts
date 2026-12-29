@@ -9,7 +9,9 @@
 //   - nothing in it (the session row, a message, a part) was written after the session expired:
 //     the server revives an expired session on a write newer than its expiry, so such a write is
 //     work it never took. The bound is the same one the files use (`Cutoff`), and with no bound
-//     known the session is left,
+//     known the session is left. Its newest message must also be the last one the server held, with nothing written after that message's own
+//     time: OpenCode goes on writing into a message under the same id, so a later write may be part of an answer the server never took. An
+//     answer that took any time to write therefore stays in the store,
 //   - no OpenCode process runs (its args never carry the id, so any one counts), and
 //     nothing in it moved lately (a write in the store is the other sign that a TUI holds
 //     the session),
@@ -25,7 +27,7 @@
 
 import * as fs from "node:fs";
 import { openOpencodeDb } from "./opencodeStorageQuery.js";
-import { HELD_REASON, SWITCHED_OFF_REASON, deletingOn, writtenAfterReason, type Cutoff, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
+import { HELD_REASON, NOT_THE_LAST_REASON, SWITCHED_OFF_REASON, deletingOn, writtenAfterReason, type Cutoff, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
 import { mayDelete } from "./workspace/recordHold.js";
 
 export interface OpencodeStore {
@@ -38,8 +40,12 @@ interface Holding {
   store: OpencodeStore;
   /** Newest time_updated of the session, its messages and its parts. */
   updated: number;
+  /** The id of its newest message, null when it has none or two share the time, so neither can be called the last. */
+  last: string | null;
   children: boolean;
 }
+
+const newestMessage = ([first, second]: { id: string; at: number | null }[]) => (first && first.at !== null && first.at !== second?.at ? first.id : null);
 
 /** The stores that hold the session. A store that is there and cannot be opened throws: nothing is decided on a guess. A store file that does not exist (ENOENT) holds nothing, and one that cannot be inspected is unknown. */
 function holdersOf(id: string, stores: OpencodeStore[]): Holding[] {
@@ -60,6 +66,7 @@ function holdersOf(id: string, stores: OpencodeStore[]): Holding[] {
       out.push({
         store,
         updated: Math.max(row.time_updated ?? 0, newest("message"), newest("part")),
+        last: newestMessage(db.query<{ id: string; at: number | null }, [string]>("SELECT id, time_created AS at FROM message WHERE session_id = ? ORDER BY time_created DESC LIMIT 2").all(id)),
         children: db.query("SELECT 1 FROM session WHERE parent_id = ? LIMIT 1").get(id) != null,
       });
     } finally {
@@ -72,7 +79,7 @@ function holdersOf(id: string, stores: OpencodeStore[]): Holding[] {
 const storeName = (store: OpencodeStore) => (store.profile === null ? "opencode machine store" : `opencode profile store ${store.profile}`);
 
 /** What a read of the stores says now, to compare with the one the decision was made on. */
-const signature = (holding: Holding[]) => JSON.stringify(holding.map((h) => [h.store.path, h.store.profile, h.updated, h.children]));
+const signature = (holding: Holding[]) => JSON.stringify(holding.map((h) => [h.store.path, h.store.profile, h.updated, h.last, h.children]));
 
 /** Deal with one OpenCode session id. Null: no store holds it, so there is nothing to do. `cutoff` is the bound after which a
  *  write holds work the server never took (null: none can be named, so the session is left). */
@@ -93,8 +100,9 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   const held: Outcome = { agent, action: "busy", target: storeName(machine.store), reason: HELD_REASON };
   if (!mayDelete(machine.store.path)) return held; // asked here so the slow checks are skipped, and again right before the command
   if (machine.children) return { agent, action: "left", target: storeName(machine.store), reason: "the session has child sessions and the delete command would remove them too" };
-  if (!cutoff) return { agent, action: "left", target: storeName(machine.store), reason: "the server holds no time for the last message (or no expiry), so it may hold work the server never took" };
+  if (!cutoff) return { agent, action: "left", target: storeName(machine.store), reason: "the server names no last message (or no expiry), so it may hold work the server never took" };
   if (machine.updated > cutoff.after) return { agent, action: "left", target: storeName(machine.store), reason: writtenAfterReason(cutoff) };
+  if (machine.last !== cutoff.message.uuid || machine.updated > cutoff.message.at) return { agent, action: "left", target: storeName(machine.store), reason: NOT_THE_LAST_REASON };
   if (await deps.opencodeRunning()) return { agent, action: "busy", target: storeName(machine.store), reason: "an opencode process runs, or that could not be checked" };
   if (now - machine.updated < recentMs) return { agent, action: "busy", target: storeName(machine.store), reason: "the session was written a moment ago" };
   if (!deps.runAgent) return { agent, action: "left", target: storeName(machine.store), reason: "holds many sessions in one database and the delete command is not available" };

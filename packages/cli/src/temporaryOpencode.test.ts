@@ -12,6 +12,8 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-opencode-"));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const OC = "ses_1a2b3c4d5e6f7g8h9i0j";
+/** The message addSession puts in the session, and the last one the server held. */
+const HELD_UUID = `msg_${OC}`;
 const OLD = Date.now() - 3 * RECENT_WRITE_MS;
 
 let n = 0;
@@ -22,7 +24,7 @@ function makeStore(file: string, opts: { withParentColumn?: boolean } = {}): str
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file);
   db.run(`CREATE TABLE session (id TEXT PRIMARY KEY${opts.withParentColumn === false ? "" : ", parent_id TEXT"}, time_updated INTEGER)`);
-  db.run("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_updated INTEGER)");
+  db.run("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER)");
   db.run("CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, time_updated INTEGER)");
   db.close();
   return file;
@@ -32,7 +34,8 @@ function addSession(file: string, id: string, opts: { parent?: string; updated?:
   const hasParent = db.query("SELECT 1 FROM pragma_table_info('session') WHERE name = 'parent_id'").get() != null;
   if (hasParent) db.run("INSERT INTO session (id, parent_id, time_updated) VALUES (?, ?, ?)", [id, opts.parent ?? null, opts.updated ?? OLD]);
   else db.run("INSERT INTO session (id, time_updated) VALUES (?, ?)", [id, opts.updated ?? OLD]);
-  if (opts.messageUpdated !== undefined) db.run("INSERT INTO message (id, session_id, time_updated) VALUES (?, ?, ?)", [`msg_${id}`, id, opts.messageUpdated]);
+  const at = opts.messageUpdated ?? opts.updated ?? OLD;
+  db.run("INSERT OR REPLACE INTO message (id, session_id, time_created, time_updated) VALUES (?, ?, ?, ?)", [`msg_${id}`, id, at, at]);
   db.close();
 }
 const has = (file: string, id: string) => {
@@ -48,10 +51,10 @@ beforeEach(() => {
 
 /** The session expired 10 minutes ago: OLD (30 minutes ago) is before the expiry bound, so only the other checks decide. */
 const EXPIRED: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
-const touch = (file: string, id: string, at: number) => { const db = new Database(file); db.run("UPDATE session SET time_updated = ? WHERE id = ?", [at, id]); db.close(); };
+const touch = (file: string, id: string, at: number) => { const db = new Database(file); db.run("UPDATE session SET time_updated = ? WHERE id = ?", [at, id]); db.run("UPDATE message SET time_created = ?, time_updated = ? WHERE id = ?", [at, at, HELD_UUID]); db.close(); };
 
 /** What the tests mean by a tombstone with an expiry: the server holds a last message exactly where the old expiry-less-skew bound sat, unless the test names `last_message_at` itself (undefined included). */
-const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : info);
+const withLast = (info: SessionInfo): SessionInfo => (info.expired_at !== undefined && !("last_message_at" in info) ? { last_message_uuid: HELD_UUID, ...info, last_message_at: info.expired_at - CLOCK_SKEW_MS - TRAILING_ROWS_MS } : { last_message_uuid: HELD_UUID, ...info });
 function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
   const calls: string[][] = [];
   const stores = (): OpencodeStore[] => [{ path: machine, profile: null }, { path: profile, profile: "work" }];
@@ -202,7 +205,7 @@ describe("a session OpenCode wrote lately is waited on", () => {
     expect(first.calls).toEqual([]);
 
     const db = new Database(machine);
-    db.run("DELETE FROM message");
+    db.run("UPDATE message SET time_created = ?, time_updated = ?", [OLD, OLD]);
     db.run("UPDATE session SET time_updated = ?", [Date.now() - 1000]);
     db.close();
     expect(await run({}, AHEAD).remove()).toEqual([expect.objectContaining({ action: "busy" })]);
@@ -234,7 +237,7 @@ describe("a session written after the expiry holds work the server never took", 
   test("no known expiry or delete time leaves the session, and the command never runs", async () => {
     addSession(machine, OC);
     const { calls, remove } = run({}, {});
-    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("no time for the last message") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("names no last message") })]);
     expect(calls).toEqual([]);
     expect(has(machine, OC)).toBe(true);
   });
@@ -256,7 +259,7 @@ describe("a session written after the expiry holds work the server never took", 
     db.close();
     expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "left" })]);
     const aged = new Database(machine);
-    aged.run("DELETE FROM message");
+    aged.run("DELETE FROM message WHERE id = 'm1'");
     aged.run("INSERT INTO part (id, session_id, time_updated) VALUES ('p1', ?, ?)", [OC, expiredAt + 60_000]);
     aged.close();
     expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "left" })]);
@@ -270,7 +273,7 @@ describe("a session written after the expiry holds work the server never took", 
     const deletedAt = Date.now() - 2 * RECENT_WRITE_MS;
     addSession(machine, OC, { updated: deletedAt - 3 * 24 * 3_600_000 });
     const { calls, remove } = run({}, { deleted_at: deletedAt });
-    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("names no last message") })]);
     expect(calls).toEqual([]);
     expect(has(machine, OC)).toBe(true);
   });
@@ -325,14 +328,31 @@ describe("Delete now soon after a message: the last message the server held boun
   const expiredAt = Date.now() - 12 * 60_000;
   const lastMessage = expiredAt - 60_000;
 
-  test("a session written a few seconds after the last message the server held is deleted, and left without that time", async () => {
-    addSession(machine, OC, { updated: lastMessage + 30_000 });
+  test("a session that ends at the last message the server held is deleted, and left without that time", async () => {
+    addSession(machine, OC, { updated: lastMessage });
     const without = run({}, { expired_at: expiredAt, last_message_at: undefined });
-    expect(await without.remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no time for the last message") })]);
+    expect(await without.remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("names no last message") })]);
     expect(without.calls).toEqual([]);
     const withTime = run({}, { expired_at: expiredAt, last_message_at: lastMessage });
     expect(await withTime.remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
     expect(withTime.calls).toEqual([["opencode", "session", "delete", OC]]);
+  });
+
+  test("a message the server never took keeps the session, however soon after the last one it held", async () => {
+    addSession(machine, OC, { updated: lastMessage });
+    const db = new Database(machine);
+    db.run("INSERT INTO message (id, session_id, time_created, time_updated) VALUES ('msg_local', ?, ?, ?)", [OC, lastMessage, lastMessage]);
+    db.close();
+    const { calls, remove } = run({}, { expired_at: expiredAt, last_message_at: lastMessage });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("does not end at the last message") })]);
+    expect(calls).toEqual([]);
+  });
+
+  test("a last message that went on being written after its own time keeps the session: the server may hold only its beginning", async () => {
+    addSession(machine, OC, { updated: lastMessage + 30_000 });
+    const { calls, remove } = run({}, { expired_at: expiredAt, last_message_at: lastMessage });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("does not end at the last message") })]);
+    expect(calls).toEqual([]);
   });
 
   test("a message in the store newer than the allowance keeps it, and the log says which message", async () => {

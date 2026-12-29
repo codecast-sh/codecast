@@ -216,14 +216,14 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
   // The newest message the server holds, by the time the agent wrote it (a message's own timestamp, the machine's clock): one indexed read. The
   // rows the server writes itself (the machine and agent switch dividers) carry the server's clock and are in no transcript, so they are skipped.
-  // What this cannot tell apart is a message another machine wrote: the row names no machine.
+  // The time is one for the whole session and names no machine, so the message's id goes with it: only the transcript that ends at it is known to be here in full.
   // It reads past the dividers, newest first, up to NEWEST_LOOK_ROWS rows: a session whose newest rows are all dividers still has a last message. None
   // within that many rows leaves the field unset, and the daemon then keeps the files.
-  let newest: number | undefined;
+  let newest: { at: number; uuid?: string } | undefined;
   if (conv) {
     let looked = 0;
     for await (const m of ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc")) {
-      if (!SERVER_MINTED_SUBTYPES.has(m.subtype ?? "")) { newest = m.timestamp; break; }
+      if (!SERVER_MINTED_SUBTYPES.has(m.subtype ?? "")) { newest = { at: m.timestamp, uuid: m.message_uuid }; break; }
       if (++looked >= NEWEST_LOOK_ROWS) break;
     }
   }
@@ -235,7 +235,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
     // session it was written for, so a daemon leaves what a later session wrote under the id.
     const known = await ctx.db.query("deleted_sessions").withIndex("by_user_session", (q: any) => q.eq("user_id", row.user_id).eq("session_id", sessionId)).first();
     if (known) continue;
-    const fields = { deleted_at: Date.now(), ...(conv?.agent_type ? { agent_type: conv.agent_type } : {}), ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}), ...(newest !== undefined ? { last_message_at: newest } : {}) };
+    const fields = { deleted_at: Date.now(), ...(conv?.agent_type ? { agent_type: conv.agent_type } : {}), ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}), ...(newest !== undefined ? { last_message_at: newest.at, ...(newest.uuid ? { last_message_uuid: newest.uuid } : {}) } : {}) };
     await ctx.db.insert("deleted_sessions", { user_id: row.user_id, session_id: sessionId, conversation_id: String(row.conversation_id), temporary: true, ...fields });
   }
   if (conv) {

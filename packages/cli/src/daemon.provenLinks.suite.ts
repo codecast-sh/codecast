@@ -95,7 +95,7 @@ async function sync(r: { id: string; file: string }, answer?: string, cache: Rec
 function claudeTranscript(cwd: string, id: string, began = T0 - H, base = process.env.HOME!, opening: object[] = [{ type: "session-owner", sessionId: id }, { type: "api-request-route", sessionId: id }]) {
   const file = path.join(base, ".claude", "projects", claudeProjectDirName(cwd), `${id}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const row = (at: number, type: string) => JSON.stringify({ type, sessionId: id, cwd, timestamp: new Date(at).toISOString(), message: { role: type === "user" ? "user" : "assistant", content: "hello" } });
+  const row = (at: number, type: string) => JSON.stringify({ type, uuid: `${id}-${type}`, sessionId: id, cwd, timestamp: new Date(at).toISOString(), message: { role: type === "user" ? "user" : "assistant", content: "hello" } });
   fs.writeFileSync(file, [...opening.map((r) => JSON.stringify(r)), row(began, "user"), row(began + 1000, "assistant")].join("\n") + "\n");
   const old = new Date(Date.now() - H);
   fs.utimesSync(file, old, old);
@@ -103,7 +103,7 @@ function claudeTranscript(cwd: string, id: string, began = T0 - H, base = proces
 }
 /** The server lists the session as hard-deleted: one tombstone, and a cleanup run on this machine. */
 async function purge(id: string, conversation: string, extra: object = {}) {
-  const row = { session_id: id, conversation_id: conversation, deleted_at: Date.now() - 1_800_000, expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - H, agent_type: "codex", ...extra };
+  const row = { session_id: id, conversation_id: conversation, deleted_at: Date.now() - 1_800_000, expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - H, last_message_uuid: `${id}-assistant`, agent_type: "codex", ...extra };
   const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }), client: async () => ({ token: "t", client: { query: async () => ({ deleted: [row], next: null }) } }) as any });
   const log: string[] = [];
   await runTemporaryCleanup({ ...deps, files: { ...deps.files, deletes: () => true }, log: (l) => log.push(l) });
