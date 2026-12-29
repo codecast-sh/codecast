@@ -20,6 +20,7 @@
 // a branch name is cached for minutes, because a branch moves.
 
 import { v } from "convex/values";
+import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { action, mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import { cacheKeyFor, refreshSpec, type Refresh, type SpecParams } from "./lib/repoRefreshSpec";
@@ -1294,18 +1295,12 @@ export const getLog = query({
 
     const repository = normalizeRepository(args.repository);
     const commits = [];
+    const findCommit = finderWithin(PAGE_BYTES);
     for (const commit of cached.commits ?? []) {
-      const candidates = await ctx.db
-        .query("commits")
-        .withIndex("by_sha", (q) => q.eq("sha", commit.sha))
-        .collect();
-      let row = null;
-      for (const candidate of candidates) {
-        if (candidate.repository === repository && await canAccessCommit(ctx, userId, candidate)) {
-          row = candidate;
-          break;
-        }
-      }
+      const row = await findCommit(
+        ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", commit.sha)),
+        async (c) => c.repository === repository && (await canAccessCommit(ctx, userId, c)),
+      );
 
       const tasks = [];
       for (const taskId of row?.task_ids ?? []) {

@@ -7,6 +7,7 @@
 // regret-free merge rate and each check station's miss rate.
 
 import { v } from "convex/values";
+import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
@@ -60,10 +61,11 @@ export async function recordCore(ctx: any, userId: Id<"users">, args: { team_id:
     ? await resolveCommitSessions(ctx, userId, fresh.map((c) => ({ sha: c.sha.toLowerCase(), summary: c.subject, author_time: c.committed_at, ...(c.session ? { session: c.session } : {}) })), newResolveCaches())
     : {};
   let inserted = 0, linked = 0;
+  const findCommit = finderWithin(PAGE_BYTES);
   for (const c of fresh) {
     const sha = c.sha.toLowerCase();
     const s: any = resolved[sha];
-    const commit = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)).filter((q: any) => q.eq(q.field("repository"), repository)).first();
+    const commit = await findCommit<Doc<"commits">>(ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)), (r) => r.repository === repository);
     await ctx.db.insert("landed_changes", {
       workspace, team_id: args.team_id, repository, sha, subject: c.subject.slice(0, 300),
       landed_at: commit?.main_at ?? c.committed_at,
