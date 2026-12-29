@@ -25,7 +25,9 @@ import { goneIssue } from "./lib/issueProviders/kaneoMapping";
 import { lookAtTask } from "./lib/issueProviders/kaneoApi";
 import type { NormalizedIssue } from "./lib/issueMapping";
 import type { ProviderConn } from "./lib/issueProviders/types";
-import { connectionSecretsKey, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CONFIGURED } from "./tokenConnectors";
+import { canStoreCredentials, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CONFIGURED } from "./tokenConnectors";
+import { webhookSecretPlace } from "./lib/sealedPlaces";
+import { orKeyServiceError } from "./lib/keyService";
 
 /** The events that can change something we sync. Others (due dates, reminders) are skipped without a read. */
 const HANDLED_EVENTS = new Set([
@@ -277,14 +279,15 @@ export const setupWebhook = action({
     await ctx.runQuery(internal.issueSync.assertSourceAccess, { user_id: userId, id: args.source_id });
     const source: any = await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id });
     if (!source) return { error: "Only a Kaneo project has a webhook" };
-    const key = connectionSecretsKey();
-    if (!key) return { error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
+    if (!canStoreCredentials()) return { error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
     const site = (process.env.CONVEX_SITE_URL ?? "").replace(/\/+$/, "");
     if (!site) return { error: "This deployment does not know its own address (CONVEX_SITE_URL)" };
     const secret = randomHex(32);
+    const enc = await orKeyServiceError(() => encryptConnectionSecret(ctx, secret, webhookSecretPlace(String(args.source_id))));
+    if (typeof enc === "object") return enc;
     // A page that was open before a teammate set the webhook up must not replace a live secret by pressing Set up.
     const { stored }: { stored: boolean } = await ctx.runMutation(refs().storeWebhookSecret, {
-      source_id: args.source_id, enc: await encryptConnectionSecret(secret, key), by: userId, ...(args.rotate ? { rotate: true } : {}),
+      source_id: args.source_id, enc, by: userId, ...(args.rotate ? { rotate: true } : {}),
     });
     if (!stored) return { error: "A webhook is already set up: rotate it to get a new secret", code: "already_set" };
     return { url: `${site}/api/webhooks/kaneo?source=${args.source_id}`, secret };

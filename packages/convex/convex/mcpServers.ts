@@ -30,7 +30,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { heldKeysFor, workspaceKey, parseWorkspaceKey } from "./lib/accessKeys";
 import { isTeamAdmin } from "./privacy";
 import { MANAGED_BY_MCP_SERVER } from "./lib/managedSecret";
-import { encryptSecret, decryptSecret } from "./lib/secretCrypto";
+import { encryptSecret, decryptSecret, sealRowOf } from "./lib/secretCrypto";
+import { orKeyServiceError } from "./lib/keyService";
 import { nextShortId } from "./counters";
 import { namerFor } from "./lib/personNaming";
 import { outboundUrlRefusal, normalizeOutboundBaseUrl } from "./lib/outboundUrlGuard";
@@ -378,10 +379,11 @@ export const adminTargetById = internalQuery({
  */
 export const keyCipher = internalQuery({
   args: { secret_id: v.id("secrets"), workspace: v.string() },
-  handler: async (ctx, args): Promise<string | null> => {
+  handler: async (ctx, args): Promise<{ enc: string; seal_row: string } | null> => {
     const secret = await ctx.db.get(args.secret_id);
     if (!secret || secret.workspace !== args.workspace || secret.managed_by !== MANAGED_BY_MCP_SERVER || !secret.value_id) return null;
-    return (await ctx.db.get(secret.value_id))?.value_enc ?? null;
+    const enc = (await ctx.db.get(secret.value_id))?.value_enc;
+    return enc ? { enc, seal_row: sealRowOf(secret) } : null;
   },
 });
 
@@ -435,7 +437,7 @@ export const storeKey = internalMutation({
     if (held) {
       const valueId = await ctx.db.insert("secret_values", { secret_id: held._id, workspace: held.workspace, value_enc: args.value_enc });
       for (const old of await ctx.db.query("secret_values").withIndex("by_secret", (q: any) => q.eq("secret_id", held._id)).collect()) if (old._id !== valueId) await ctx.db.delete(old._id);
-      await ctx.db.patch(held._id, { value_id: valueId, updated_by: args.user_id, updated_at: now, value_updated_at: now });
+      await ctx.db.patch(held._id, { value_id: valueId, seal_id: String(server._id), updated_by: args.user_id, updated_at: now, value_updated_at: now });
       await ctx.db.patch(server._id, auth);
       return { replaced: true };
     }
@@ -451,6 +453,7 @@ export const storeKey = internalMutation({
       kind: "key",
       status: "ready",
       managed_by: MANAGED_BY_MCP_SERVER,
+      seal_id: String(server._id),
       ask_first: true,
       created_by: args.user_id,
       created_at: now,
@@ -478,7 +481,9 @@ async function setKeyFor(ctx: any, args: KeyArgs, find: (userId: Id<"users">) =>
   if (problem) return { error: problem };
   const target = await find(userId);
   if ("error" in target) return target;
-  const value_enc = await encryptSecret({ value: args.key }, target.workspace);
+  // Sealed for the server it opens, which has an id before its key entry does.
+  const value_enc = await orKeyServiceError(() => encryptSecret(ctx, { value: args.key }, target.workspace, String(target.id)));
+  if (typeof value_enc === "object") return value_enc;
   const stored: { replaced: boolean } | { error: string } = await ctx.runMutation(internalApi.mcpServers.storeKey, {
     user_id: userId, person: !!(await getAuthUserId(ctx)), server_id: target.id, value_enc, auth_header: header, auth_scheme: scheme,
   });
@@ -514,8 +519,9 @@ export async function keyFor(
   target: { url: string; workspace: string; auth_header: string; auth_scheme: string; key_secret_id?: Id<"secrets"> },
 ): Promise<{ endpoint: { url: string; header?: { name: string; value: string }; key?: string } } | { error: string }> {
   if (!target.key_secret_id) return { endpoint: { url: target.url } };
-  const enc: string | null = await ctx.runQuery(internalApi.mcpServers.keyCipher, { secret_id: target.key_secret_id, workspace: target.workspace });
-  const payload = enc ? await decryptSecret(enc, target.workspace) : null;
+  const held: { enc: string; seal_row: string } | null = await ctx.runQuery(internalApi.mcpServers.keyCipher, { secret_id: target.key_secret_id, workspace: target.workspace });
+  const payload = held ? await orKeyServiceError(() => decryptSecret(held.enc, target.workspace, held.seal_row)) : null;
+  if (payload && "error" in payload) return payload;
   const key = payload && "value" in payload ? payload.value : undefined;
   if (!key) return { error: "The server's key no longer decrypts: set it again with cast mcp key set" };
   // A key goes into one header line, whatever the Vault holds.
