@@ -19,6 +19,21 @@ export function useSyncProjects() {
     workspaceArgs === "skip" ? "skip" : workspaceStamp(workspaceArgs),
     { liveLoadingScope: "projects" },
   );
+  useSyncPersonalProjects();
+}
+
+const PERSONAL = { workspace: "personal" };
+
+/**
+ * The viewer's own projects, whichever workspace is open: the inbox lists and
+ * filters sessions of every workspace, so a personal project has to have its
+ * name there, and a session started under its filter its folder and workspace
+ * (store/inboxStore inheritedProjectOf). In the personal workspace this is the
+ * same floor as useSyncProjects' and is fetched once. The phone mounts it too
+ * (mobile hooks/useSyncWorkspaceData).
+ */
+export function useSyncPersonalProjects() {
+  useBootstrapCollection("projects", api.projects.webList, PERSONAL);
 }
 
 /**
