@@ -23,6 +23,7 @@ import { canvasBaseCss } from "./canvasBase";
 import { isPageCanvas } from "./isLiveCanvas";
 import { CANVAS_CHARTS_SOURCE, CANVAS_RUNTIME_SOURCE } from "./liveCanvasRuntimeSource";
 import { injectPageTheme, PAGE_ESCAPE_MESSAGE, PAGE_HEIGHT_MESSAGE, type PageThemeTokens } from "./pageTheme";
+import { defuseShadowTemplates } from "./shadowTemplates";
 
 /** A link pressed inside a canvas: codecast opens it, since the frame cannot. */
 export const CANVAS_LINK_MESSAGE = "codecast:canvas-link";
@@ -107,8 +108,7 @@ export interface LiveCanvasOptions {
 export function buildLiveCanvas(code: string, { tokens, theme, imageOrigins, inset = "0" }: LiveCanvasOptions): string {
   const policy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${attr(liveCanvasPolicy(imageOrigins))}"><meta name="viewport" content="width=device-width, initial-scale=1">`;
   const charts = code.includes("cast-chart") ? `<script>${CANVAS_CHARTS_SOURCE}</script>` : "";
-  // A declarative shadow root is the one place the runtime could not see a frame being added.
-  const body = code.replace(/shadowroot(?=[a-z]*\s*=)/gi, "data-shadowroot");
+  const body = defuseShadowTemplates(code).html;
   const inner = injectPageTheme(
     `<!doctype html><html data-codecast-theme="${theme}"><head>${policy}<script>${CANVAS_RUNTIME_SOURCE}</script>${charts}<style>${FONT_FACE}${canvasBaseCss("html")}${LIVE_CSS}${isPageCanvas(code) ? "" : `body{margin:0;padding:${inset}}`}</style></head><body>${body}</body></html>`,
     tokens,
