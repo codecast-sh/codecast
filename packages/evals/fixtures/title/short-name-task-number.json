@@ -1,0 +1,12 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic guard: a number that belongs to the name",
+ "snapshot": {
+  "mode": "short-title",
+  "shortTitle": {
+   "kind": "task",
+   "title": "Upgrade Postgres 17 to 18",
+   "context": "The old major version leaves support in the autumn; move the replicas first."
+  }
+ }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "title trigger-plain",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:trigger-plain"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:trigger-plain",
+    "title": "title trigger-plain"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/trigger-plain.json"
+  },
+  "judge": "the title names the CI check in two to five words, and the subtitle says plainly what is checked and when a person is told",
+  "notes": null,
+  "tags": [],
+  "id": "3caf8f93-d081-516f-9a4c-64c84b36152d",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

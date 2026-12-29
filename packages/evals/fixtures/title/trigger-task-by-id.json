@@ -1,0 +1,11 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic a drive of a task named by its id",
+ "snapshot": {
+  "mode": "trigger",
+  "trigger": {
+   "prompt": "Drive ct-4417 to done. ct-4417 makes refunds on annual plans pay back only the months left. Read its comments, answer the reviewer, push fixes, and tell a person when it needs a choice only they can make.",
+   "scheduleLine": "every 120 minutes"
+  }
+ }
+}

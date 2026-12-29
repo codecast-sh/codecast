@@ -1,0 +1,26 @@
+{
+  "name": "title trigger-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:trigger-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:trigger-by-id",
+    "title": "title trigger-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/trigger-by-id.json"
+  },
+  "judge": "the title names the check on refunds or annual plan refunds, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "188f567b-2970-5e81-8950-c960dd0a653a",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

@@ -1,0 +1,11 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic a check on a task named only by its id",
+ "snapshot": {
+  "mode": "trigger",
+  "trigger": {
+   "prompt": "Check whether ct-4417 is live. It makes refunds on annual plans pay back only the months left. Once it is live, read yesterday's refunds and confirm the amounts are right, then comment on ct-4417 and close it. If any refund is wrong, tell jx7abcd.",
+   "scheduleLine": "once"
+  }
+ }
+}

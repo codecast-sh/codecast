@@ -1,0 +1,26 @@
+{
+  "name": "title trigger-task-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:trigger-task-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:trigger-task-by-id",
+    "title": "title trigger-task-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/trigger-task-by-id.json"
+  },
+  "judge": "the title says it moves the change to annual plan refunds along, and carries no task, plan, session, decision or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "b7d5c045-f342-5866-a504-975421bcf630",
+  "createdAt": "2026-12-29T18:30:00.000Z"
+}

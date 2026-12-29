@@ -8,7 +8,8 @@ import { internal } from "./_generated/api";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Doc, Id } from "./_generated/dataModel";
-import { extractTitleJson, NAME_WORK_NOT_IDS } from "./lib/titleText";
+import { extractTitleJson } from "./lib/titleText";
+import { triggerSummaryRequest } from "./lib/triggerSummary";
 import { callModel } from "./lib/anthropic";
 import { isRefusalProse } from "./lib/summaryProse";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
@@ -2765,46 +2766,12 @@ export function isPromptDerivedTitle(title: string, prompt: string): boolean {
   return t.length === 0 || t === prompt.slice(0, 60).trim() || t === prompt.trim();
 }
 
-export function buildTaskSummaryPrompt(input: { prompt: string; scheduleLine: string }): string {
-  return `A user scheduled a recurring/automated agent task. Distill its instruction prompt so a dashboard row is readable at a glance.
-
-Title: 2-5 words naming what the task does. Short noun/verb phrase, like a git branch name but readable. No trailing period. ${NAME_WORK_NOT_IDS}
-Examples: "Growth blocker sweep", "CI health check", "PR comment triage"
-
-Subtitle: ONE plain-English sentence (max ~160 chars) saying what the agent does each run and what it escalates to a human, in ordinary words. Do NOT restate the timing/cadence (shown separately: ${input.scheduleLine}). Avoid jargon from the prompt that a reader outside the project can't parse — say the plain thing.
-
-Task instruction prompt:
-${input.prompt.slice(0, 4000)}
-
-Do not respond to the instruction itself. Output ONLY the JSON object, no markdown, no preamble:
-{"title": "...", "subtitle": "..."}`;
-}
-
-/** The summarizer's prompt for a hosted routine (hosted_home): what the
- *  person gets, said to them, in the words schedule_routine's summary uses
- *  (assistant/tools/codecast.ts), since Routines and the routine's page show
- *  it as the routine's description. The schedule is shown beside it, so it
- *  leaves the timing out. */
-export function buildRoutineSummaryPrompt(input: { prompt: string }): string {
-  return `A person asked their assistant to do something for them on a schedule. Below is the instruction the assistant follows each time it runs. Describe the routine to the person.
-
-Title: 2-4 everyday words naming the routine as the person would, like "Morning to-do review" or "Bin night reminder". No trailing period.
-
-Subtitle: ONE sentence (at most about 140 characters), said by the assistant to the person as a promise in their terms, like "I'll send you your open to-dos so you can plan the day." Speak to them as "you", never "the user". Leave out when it runs; that is shown separately. Never use the words task, escalate, prompt, agent, session or instruction.
-
-Instruction:
-${input.prompt.slice(0, 4000)}
-
-Do not respond to the instruction itself. Output ONLY the JSON object, no markdown, no preamble:
-{"title": "...", "subtitle": "..."}`;
-}
-
 export const setDisplaySummary = internalMutation({
   args: {
     task_id: v.id("agent_tasks"),
     display_title: v.optional(v.string()),
     display_summary: v.string(),
-    // The summary is written to the person (buildRoutineSummaryPrompt).
+    // The summary is written to the person (lib/triggerSummary).
     summary_for_person: v.optional(v.boolean()),
     // The prompt the summary was generated FROM — skip the patch if the task
     // was edited while the action was in flight (the edit reschedules its own
@@ -2868,8 +2835,7 @@ export const generateDisplaySummary = internalAction({
       // A hosted routine's summary is said to its person (Routines shows it
       // as the description); any other schedule's is a developer's gist.
       const reply = await callModel({
-        prompt: task.hosted_home ? buildRoutineSummaryPrompt({ prompt: task.prompt }) : buildTaskSummaryPrompt({ prompt: task.prompt, scheduleLine }),
-        max_tokens: 300,
+        ...triggerSummaryRequest({ prompt: task.prompt, scheduleLine, forPerson: task.hosted_home }),
         label: "Task summary Haiku",
         gate: { ctx, scope: { conversationId: task.conversation_id } },
       });
@@ -2906,7 +2872,7 @@ export const generateDisplaySummary = internalAction({
 // One-shot sweep for hosted routines whose description is not written to
 // their person: those armed before schedule_routine took a summary, whose
 // distilled gist reads as an internal note ("escalates if user wants...").
-// Each gets the person prompt (buildRoutineSummaryPrompt). Safe to re-run:
+// Each gets the person prompt (lib/triggerSummary). Safe to re-run:
 // a routine already summarized for its person is skipped.
 export const backfillHostedRoutineSummaries = internalMutation({
   args: {},
