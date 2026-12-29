@@ -15,7 +15,7 @@ import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
 import { shareTokenArg } from "../lib/shareTokenScope";
-import { httpQuery } from "../lib/httpQuery";
+import { initTailState, readFirstPage } from "./conversationFirstPage";
 import { useCleanThread } from "./useCleanThread";
 import { cleanThreadOf } from "./cleanThreadSync";
 import { cleanChatOf } from "../lib/cleanThreadCache";
@@ -23,18 +23,6 @@ import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessages
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
-
-// The tail anchor for a fresh visit: one ms below the newest cached row, so
-// the still-streaming newest row is inside the subscribed range from the first
-// frame. null = cold (no cached rows yet); the cold-open effect resolves it
-// via IDB hydration or the one-shot snapshot.
-function initTailState(conversationId: string): { id: string; anchor: number | null } {
-  const local = useInboxStore.getState().messages[conversationId];
-  return {
-    id: conversationId,
-    anchor: local && local.length > 0 ? local[local.length - 1].timestamp - 1 : null,
-  };
-}
 
 export type Message = {
   _id: string;
@@ -248,18 +236,8 @@ export function useConversationMessages(
     snapshotInFlightRef.current = request;
     setSnapshotLoading(true);
     try {
-      const args = {
-        conversation_id: convId,
-        // A clean thread reads its history from useCleanThread; this is its live end.
-        paginationOpts: { numItems: drawsClean ? WARM_TAIL_ROWS : MESSAGE_PAGE_SIZE, cursor: null },
-        ...shareTokenArg(conversationId),
-      };
-      // The initial transcript must not queue behind the window's live
-      // subscriptions. Use the same one-shot reader as message jumps;
-      // before auth is ready, the socket still owns authentication retries.
-      const res: any = await (authToken || args.share_token
-        ? httpQuery(api.conversations.listMessages, args, authToken, convex.url)
-        : convex.query(api.conversations.listMessages, args));
+      // A clean thread reads its history from useCleanThread; this is its live end.
+      const res: any = await readFirstPage(convex, conversationId, drawsClean ? WARM_TAIL_ROWS : MESSAGE_PAGE_SIZE, authToken);
       if (authTokenRef.current !== authToken || snapshotInFlightRef.current !== request) return;
       const state = useInboxStore.getState();
       const meta: any = state.conversations[conversationId] ?? state.sessions[conversationId];
@@ -282,7 +260,7 @@ export function useConversationMessages(
         setSnapshotLoading(false);
       }
     }
-  }, [convex, convId, conversationId, authToken, drawsClean]);
+  }, [convex, conversationId, authToken, drawsClean]);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.
