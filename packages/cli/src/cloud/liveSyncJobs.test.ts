@@ -39,9 +39,9 @@ function harness(extra: Partial<ConstructorParameters<typeof LiveSyncJobs>[0]> =
     log: () => {},
     jobsFile: path.join(dir, "jobs.json"),
     now: () => clock,
-    hostSide: (_spec, _h, local): HostSide => ({
-      snapshot: async () => { hostCalls++; await hooks.beforeSnapshot?.(); return runSide<SnapshotResult>({ op: "snapshot", cwd: host, commit: true, ref: "refs/codecast/sync/conv1", held: true }); },
-      land: (sha, expectTree) => { hostCalls++; return hooks.land ? hooks.land() : runSide<LandResult>({ op: "land", cwd: host, sha, expectTree, held: true }); },
+    hostSide: (_spec, _h, local, scope): HostSide => ({
+      snapshot: async () => { hostCalls++; await hooks.beforeSnapshot?.(); return runSide<SnapshotResult>({ op: "snapshot", cwd: host, scope, commit: true, ref: "refs/codecast/sync/conv1", held: true }); },
+      land: (sha, expectTree) => { hostCalls++; return hooks.land ? hooks.land() : runSide<LandResult>({ op: "land", cwd: host, scope, sha, expectTree, held: true }); },
       fetch: async () => { git(local, "fetch", "-q", host, "+refs/codecast/sync/conv1:refs/codecast/sync/conv1"); },
       send: async (sha) => { git(local, "push", "-q", "--force", host, `${sha}:refs/codecast/sync/conv1-laptop`); },
     }),
@@ -291,3 +291,17 @@ test("a file left out by name is named in the log once and again when it changes
   expect(h.reports.flatMap((r) => r.skipped ?? []).some((s) => s.path === "app.env" && s.side === "cloud")).toBe(true);
   await h.jobs.stop("conv1");
 });
+
+for (const mode of ["two_way", "from_cloud"] as const) {
+  test(`setup does not invent an explicitly synced file absent on the cloud, ${mode}`, async () => {
+    const h = harness({ scopeFor: () => ({ always: [".env.local"] }) });
+    fs.writeFileSync(path.join(dir, "laptop/.env.local"), "synthetic-neighbor-value\n");
+    await h.jobs.handleCommand({ ...spec(), mode, enable: true });
+    await h.jobs.pass();
+    expect(read(path.join(mirrorDir(), ".env.local"))).toBeNull();
+    h.advance(5_000); await h.jobs.pass();
+    expect(h.reports.at(-1)?.status).toBe("live");
+    expect(read(path.join(h.host, ".env.local"))).toBeNull();
+    await h.jobs.stop("conv1");
+  });
+}

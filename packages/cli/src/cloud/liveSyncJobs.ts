@@ -331,10 +331,10 @@ export class LiveSyncJobs {
     }
   }
 
-  private fill(job: Job): void {
+  private async fill(job: Job): Promise<void> {
     const id = job.spec.conversation_id.slice(0, 7);
     try {
-      const filled = fillSyncCopy(job.spec.local_root, job.dir!);
+      const filled = await fillSyncCopy(job.spec.local_root, job.dir!, this.scope(job));
       if (filled.length) this.deps.log(`[MIRROR] ${id}: the laptop copy got ${filled.join(", ")} from the checkout beside it`);
     } catch (err) {
       this.deps.log(`[MIRROR] ${id}: setup files not copied from the checkout beside the laptop copy: ${err instanceof Error ? err.message : String(err)}`);
@@ -352,7 +352,7 @@ export class LiveSyncJobs {
       });
       job.nextTickAt = now + (r.kind === "retry" ? MIRROR_RETRY_MS : MIRROR_TICK_MS);
       // After the first landing, so a file a pattern lets travel comes from the cloud folder.
-      if (r.kind === "synced" && r.first) this.fill(job);
+      if (r.kind === "synced" && r.first) await this.fill(job);
       if (r.kind === "synced" || r.kind === "conflict") {
         job.activeAt = now;
         job.lastLandedAt = now;
