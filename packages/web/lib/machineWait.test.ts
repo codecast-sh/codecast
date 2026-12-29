@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
-import { keepsPinAt, machineWaitDetail, machineWaitReason, machineWaitsShouldAutoOpen, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
+import { keepsPinAt, machineWaitDetail, machineWaitReason, freshMachineWaits, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
 import { moveRefusal, moveTargetsForWait } from "./machineWaitMove";
 import { sessionCardLine } from "./sessionCardLine";
 import { statusFailure, sessionStatusOf } from "./sessionStatus";
@@ -137,16 +137,16 @@ describe("the line for a machine", () => {
 
   test("auto-open surfaces fresh waits, respects snooze, and leaves multi-day waits behind the pill", () => {
     const wait = (...ages: number[]) => [{ rows: ages.map((age) => ({ row: {}, since: NOW - age })) }];
-    expect(machineWaitsShouldAutoOpen([], 0, NOW)).toBe(false);
+    expect(freshMachineWaits([], 0, NOW)).toHaveLength(0);
     // Fresh wait (< 24h, >= 15m) auto-opens when not snoozed.
-    expect(machineWaitsShouldAutoOpen(wait(2 * HOUR), 0, NOW)).toBe(true);
+    expect(freshMachineWaits(wait(2 * HOUR), 0, NOW)).toHaveLength(1);
     // Multi-day wait stays quietly tucked behind the header pill.
-    expect(machineWaitsShouldAutoOpen(wait(72 * HOUR), 0, NOW)).toBe(false);
+    expect(freshMachineWaits(wait(72 * HOUR), 0, NOW)).toHaveLength(0);
     // Active 24h snooze hides existing waits...
-    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR), NOW - HOUR, NOW)).toBe(false);
+    expect(freshMachineWaits(wait(5 * HOUR), NOW - HOUR, NOW)).toHaveLength(0);
     // ...unless a NEW session started waiting after snooze and stayed stuck >= 15m.
-    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR, 10 * MIN), NOW - HOUR, NOW)).toBe(false);
-    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR, 20 * MIN), NOW - HOUR, NOW)).toBe(true);
+    expect(freshMachineWaits(wait(5 * HOUR, 10 * MIN), NOW - HOUR, NOW)).toHaveLength(0);
+    expect(freshMachineWaits(wait(5 * HOUR, 20 * MIN), NOW - HOUR, NOW)).toHaveLength(1);
   });
 
   test("moveTargetsForWait ranks eligible machines, checks checkout overlap, and never defaults to reserved/CI boxes", () => {

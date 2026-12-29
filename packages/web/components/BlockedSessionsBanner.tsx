@@ -17,7 +17,7 @@ import { blockedLanes, loginMachine, restartBatches, type BlockedLane, type Lane
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
-import { machineWaitReason, machineWaitStatusLabel, machineWaitsShouldAutoOpen } from "../lib/machineWait";
+import { machineWaitReason, machineWaitStatusLabel, freshMachineWaits } from "../lib/machineWait";
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
@@ -57,7 +57,7 @@ const FALLBACK_WAIT_DEVICE: Pick<Device, "platform" | "is_remote"> = { platform:
  *  banner back anytime. */
 export function BlockedSessionsBanner({
   blocked,
-  waits = [],
+  waits: allWaits = [],
   onOpen,
   forced,
   onClearForced,
@@ -134,6 +134,8 @@ export function BlockedSessionsBanner({
   const busy = switchPending(switchRow, now);
 
   const hasBlocked = blocked.length > 0;
+  const freshWaits = freshMachineWaits(allWaits, waitSnoozedTs, now);
+  const waits = forced ? allWaits : freshWaits;
   const hasWaits = waits.length > 0;
   const accountSnoozed = accountSnoozedTs > 0 && now - accountSnoozedTs < 24 * 60 * 60 * 1000;
   // A switch the machine recommended and is waiting on. Asking is the whole
@@ -145,7 +147,7 @@ export function BlockedSessionsBanner({
   const askPending = !!proposal && proposal.at > accountSnoozedTs;
   if (!clientStateInitialized || (!hasBlocked && !hasWaits)) return null;
   const accountAutoOpen = hasBlocked && (askPending || (blocked.length >= 2 && !accountSnoozed));
-  const waitAutoOpen = hasWaits && machineWaitsShouldAutoOpen(waits, waitSnoozedTs, now);
+  const waitAutoOpen = freshWaits.length > 0;
   if (!forced && !accountAutoOpen && !waitAutoOpen) return null;
 
   // Subagent workers default OUT of the acted set: their parent has usually
@@ -384,6 +386,14 @@ export function BlockedSessionsBanner({
     } catch {
       // Optimistic clear stands; next server sync reconciles anything unpersisted.
     }
+  };
+
+  // Clearing the whole banner puts the waiting machines away with the blocks:
+  // they come back only when a session starts waiting after this.
+  const clearAll = () => {
+    if (hasWaits) updateDismissed("machine_waits_banner", Date.now());
+    if (hasBlocked) void handleAcknowledge(blocked.map((sess) => sess._id));
+    onClearForced?.();
   };
 
   // "3 sessions and 19 workers": the headline and each machine count the same way.
@@ -648,11 +658,11 @@ export function BlockedSessionsBanner({
               {accountActionBar}
               <button
                 type="button"
-                onClick={() => handleAcknowledge(blocked.filter((s) => laneOf.has(s._id) || isContextFull(s)).map((s) => s._id))}
-                title={t("Never restart these: clear them from this list (line steps' sessions are stopped, so their runs move on)")}
+                onClick={clearAll}
+                title={t("Don't restart these — clear all of them from this list (line steps' sessions are stopped, so their runs move on)")}
                 className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors modern:rounded-control"
               >
-                {t("Clear")}
+                {t("Clear all")}
               </button>
             </div>
           )}
@@ -773,7 +783,7 @@ export function BlockedSessionsBanner({
           {hasBlocked && (
             <button
               type="button"
-              onClick={() => handleAcknowledge(blocked.map((sess) => sess._id))}
+              onClick={clearAll}
               title={t("Don't restart these — clear all of them from this list (line steps' sessions are stopped, so their runs move on)")}
               className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors disabled:opacity-50 modern:rounded-control"
             >

@@ -647,3 +647,68 @@ test("a new machine wait starting while account blocks are open never resets unt
     void client.close();
   }
 }, 60_000);
+
+test("nothing the person cannot end stays in the banner, and Clear all puts the whole of it away", async () => {
+  const now = Date.now();
+  const HOUR = 3_600_000;
+  const before = useInboxStore.getState();
+  const mac: any = { device_id: "mac", label: "mac", display_name: "Main Mac", platform: "darwin", last_seen: now, is_remote: false, local_project_roots: ["/repo"], online: true };
+  const kept: any = { device_id: "kept", label: "kept", display_name: "Archive host", platform: "linux", last_seen: now, is_remote: true, local_project_roots: [], online: true, reserved_for: "records, until lifted" };
+  const off: any = { device_id: "off", label: "off", display_name: "Old Mac", platform: "darwin", last_seen: now - 11 * HOUR, is_remote: true, local_project_roots: [], online: false };
+  const base = { status: "active", agent_type: "claude_code", message_count: 8, user_id: VIEWER, owned_by_me: true, project_path: "/repo" };
+  const parked = (id: string, owner_device_id: string): any => ({
+    ...base, _id: id.padEnd(32, "0"), title: `Parked ${id}`, owner_device_id, updated_at: now - HOUR,
+    pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - HOUR,
+  });
+  const waiting = (id: string, more: object = {}): any => ({
+    ...base, _id: id.padEnd(32, "0"), title: `Waiting ${id}`, owner_device_id: "off",
+    updated_at: now - 11 * HOUR, agent_status: "stopped", last_heartbeat: now - 12 * HOUR,
+    has_pending: true, pending_since: now - 11 * HOUR, is_unresponsive: true,
+    thread_state: "Waiting on CI", thread_state_status: "dormant", thread_state_at: now - 12 * HOUR, ...more,
+  });
+  // A worker its own session answers for: it rides that session's card.
+  const worker = waiting("wk", { is_subagent: true, runs_in_parent: false, parent_conversation_id: "lead", owner_session_id: "lead", owned_by_me: false, owners_model: true });
+  const show = (rows: any[]) => useInboxStore.setState({ sessions: Object.fromEntries(rows.map((r) => [r._id, r])) as any });
+  const { isOwnedChildRow } = await import("../../store/inboxStore");
+  expect(isOwnedChildRow(worker, VIEWER)).toBe(true);
+  const known = accounts([machine("Main Mac", "spare", "mac"), { ...machine("Archive host", "spare", "kept"), is_remote: true }]);
+  useInboxStore.setState({
+    clientStateInitialized: true,
+    currentUser: known.currentUser,
+    machineRoster: [mac, kept, off],
+    settingsData: { ...known.settingsData, [settingsDataKey("devices", VIEWER)!]: { value: [mac, kept, off] } } as any,
+    clientState: { ...before.clientState, dismissed: {} },
+  });
+  show([parked("k1", "kept"), parked("k2", "kept"), worker]);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
+    ));
+    // The server refuses to continue the kept ones, and the worker is its lead's: nothing here is the person's.
+    expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+    expect(host.querySelector("[data-blocked-pill]")).toBeNull();
+
+    const rows = [parked("k1", "kept"), parked("p1", "mac"), parked("p2", "mac"), waiting("w1")];
+    await act(async () => show(rows));
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
+    expect(host.querySelector("[data-stuck-machine-lane='off']")).not.toBeNull();
+    const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
+    expect(button("Continue 2")).toBeDefined();
+    await act(async () => button("Clear all")!.click());
+    expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+
+    // New blocks bring the banner back without the machine that was cleared.
+    await act(async () => show([parked("n1", "mac"), parked("n2", "mac"), waiting("w1")]));
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
+    expect(host.querySelector("[data-stuck-machine-lane]")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    useInboxStore.setState(before, true);
+    host.remove();
+    void client.close();
+  }
+}, 60_000);
