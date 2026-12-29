@@ -38,7 +38,26 @@ export async function passwordHash(password: string, slug: string): Promise<stri
   return await sha256Hex(`${password}:${slug}`);
 }
 
-/** Deterministic unlock token — knowing it ≈ knowing the password, and it
+const saltedHash = async (salt: string, inner: string) => `s1.${salt}.${await sha256Hex(`${salt}:${inner}`)}`;
+
+/** Whether `password` is the one behind a stored hash, in either form: `s1.<salt>.<digest>`, or the bare digest pages
+ * kept before the salt. */
+export async function passwordMatches(stored: string, password: string, slug: string): Promise<boolean> {
+  const inner = await passwordHash(password, slug);
+  const salt = stored.startsWith("s1.") ? stored.split(".")[1] : null;
+  return stored === (salt === null ? inner : await saltedHash(salt, inner));
+}
+
+/** What a page stores for a password. The random salt is what keeps the `?k=` token (kTokenFor) from being worked out
+ * from a guessed password: only /unlock, which is rate limited, can test a guess. Setting the password a page already
+ * has returns `current`, so the links given out keep opening. */
+export async function storedPassword(password: string, slug: string, current?: string | null): Promise<string> {
+  if (current && (await passwordMatches(current, password, slug))) return current;
+  const salt = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return await saltedHash(salt, await passwordHash(password, slug));
+}
+
+/** Deterministic unlock token, derived from what the page stores for its password, so it
  * rotates when the password changes. Deterministic so the ?k= URL stays a
  * stable cache key. */
 export async function kTokenFor(password_hash: string, slug: string): Promise<string> {
