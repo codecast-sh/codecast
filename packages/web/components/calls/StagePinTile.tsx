@@ -178,6 +178,7 @@ function ProseDoc({ id }: { id: string }) {
   const onMentionQuery = useMentionQuery(useActiveMentionScope());
   const onImageUpload = useImageUpload();
   if (!detail && detailResult === undefined) return <AppLoader className="h-full" />;
+  if (detailResult === null) return <div className="h-full flex items-center justify-center text-sm text-sol-text-dim">You can&apos;t open this document</div>;
   return (
     <div className="h-full overflow-y-auto px-6 py-4">
       <div className="mx-auto max-w-[760px]">

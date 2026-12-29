@@ -275,10 +275,12 @@ export function ingestDocDetail(id: string, d: any): void {
     // for a cache that now persists (the registry hydrateRow sheds it at
     // boot; shedding here keeps it out of memory and disk in the first place).
     const { embedding: _m, ...row } = d;
+    // The server shows this doc again: an exclude left from when it did not must not hide it.
+    if ((store.pending as any)[`docDetails:${id}`]?.type === "exclude") store.clearFeedExcludes("docs", [id]);
     const prev = store.docDetails[id]?._cachedAt ?? 0;
     row._cachedAt = Date.now() - prev < CACHED_AT_GRAIN_MS ? prev : Date.now();
     store.syncRecord("docDetails", id, row as unknown as DocDetail);
-  } else if (d === null && store.docDetails[id]) {
+  } else if (d === null) {
     // Deleted or access revoked — a persisted body must not outlive the
     // server's answer, or the page renders stale content forever.
     store.dropDocDetail(id);
