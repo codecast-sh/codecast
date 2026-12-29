@@ -14670,6 +14670,7 @@ const briefCmd = program
     const brief = await cliPost("/cli/brief/get", { role_id, from_session: callingSession() });
     noteDocRevisions(docLedgerSession(), "/cli/brief/get", { role_id }, brief);
     if (!brief) { console.error("Role not found"); process.exit(1); }
+    if (options.narrative && brief.brief_closed) { console.error(brief.narrative); process.exit(1); }
     if (options.narrative) { process.stdout.write(String(brief.narrative ?? "").replace(/\s*$/, "\n")); return; }
     // The rooms the role follows, read since the same clock as `changed`.
     const follows: string[] = brief.role?.follow_channel_ids ?? [];
@@ -14716,6 +14717,7 @@ briefCmd
       // the one write path, so the budget and the state mirror apply as ever.
       const brief = await cliPost("/cli/brief/get", { role_id });
       if (!brief) { console.error("Role not found"); process.exit(1); }
+      if (brief.brief_closed) { console.error(`${brief.narrative} Nothing was written.`); process.exit(1); }
       const { patchBriefNarrative } = await import("./briefLines.js");
       const patched = patchBriefNarrative(String(brief.narrative ?? ""), options.old, options.new, !!options.all);
       if ("error" in patched) { console.error(patched.error); process.exit(1); }
@@ -19617,6 +19619,19 @@ doc
     const { unshareDoc } = await import("./docActions.js");
     await unshareDoc(cliPost, id);
     console.log(`${c.green}ok${c.reset} Share link removed`);
+  });
+
+doc
+  .command("limit")
+  .description("Limit a document you own to yourself, or open it again with --off")
+  .argument("<id>", DOC_ID_HELP, docIdArg)
+  .option("--off", "Open it again, for the workspace and readers it had")
+  .option("--yes", "Go on although a role's session loses its brief or charter")
+  .action(async (id: string, options: any) => {
+    const { limitDoc } = await import("./docActions.js");
+    const { lines, code } = await limitDoc(cliPost, id, options);
+    for (const line of lines) (code ? console.error : console.log)(line.startsWith("ok ") ? `${c.green}ok${c.reset}${line.slice(2)}` : line);
+    if (code) process.exit(code);
   });
 
 doc
