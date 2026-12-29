@@ -495,7 +495,7 @@ export async function runRecorded(ctx: any, team: Id<"teams">, a: { repository: 
     await benchHost(ctx, await poolOf(ctx, team, a.repository), a.host);
     return true;
   }
-  return !leases.some((l) => of(l.taken_from?.run_id) || l.displaced?.some(of) || (l.status === "running" && !leaseExpired(l, now)));
+  return !leases.some((l) => of(l.taken_from?.run_id) || l.displaced?.some(of));
 }
 
 /**
