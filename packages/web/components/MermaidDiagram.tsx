@@ -1,42 +1,8 @@
 import { useRef, useState } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useTheme } from "./ThemeProvider";
-import type { Mermaid } from "mermaid";
-
-let mermaidPromise: Promise<Mermaid> | null = null;
-
-function loadMermaid(): Promise<Mermaid> {
-  if (mermaidPromise) return mermaidPromise;
-  mermaidPromise = import("mermaid").then((mod) => mod.default);
-  return mermaidPromise;
-}
-
-// Mermaid's config is global, so it is set again only when the page's theme
-// differs from the one the last diagram drew in. A light page draws light
-// diagrams; the dark palette is the one this file always used.
-let configuredTheme: "dark" | "light" | null = null;
-
-function configureMermaid(m: Mermaid, theme: "dark" | "light") {
-  if (configuredTheme === theme) return;
-  configuredTheme = theme;
-  m.initialize(theme === "dark"
-    ? {
-      startOnLoad: false,
-      theme: "dark",
-      themeVariables: {
-        darkMode: true,
-        background: "#0f1117",
-        primaryColor: "#1e2535",
-        primaryTextColor: "#c9d1d9",
-        primaryBorderColor: "#30363d",
-        lineColor: "#8b949e",
-        secondaryColor: "#161b22",
-        tertiaryColor: "#21262d",
-      },
-      fontFamily: "inherit",
-    }
-    : { startOnLoad: false, theme: "default", fontFamily: "inherit" });
-}
+import { drawMermaid } from "../lib/mermaidFrame";
+import { sanitizeDiagramSvg } from "../lib/canvasSanitize";
 
 let idCounter = 0;
 
@@ -50,12 +16,14 @@ export function MermaidDiagram({ code }: { code: string }) {
     let cancelled = false;
     setError(null);
 
-    loadMermaid()
-      .then((m) => { configureMermaid(m, theme); return m.render(id.current, code); })
-      .then(({ svg }) => {
-        if (cancelled || !ref.current) return;
-        ref.current.innerHTML = svg;
-        const svgEl = ref.current.querySelector("svg");
+    drawMermaid(id.current, code, theme)
+      .then((svg) => {
+        const host = ref.current;
+        if (cancelled || !host) return;
+        // A shadow root, so a diagram's own styles reach the diagram and nothing else on the page.
+        const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+        root.innerHTML = sanitizeDiagramSvg(svg);
+        const svgEl = root.querySelector("svg");
         if (svgEl) {
           svgEl.style.maxWidth = "100%";
           svgEl.style.height = "auto";
@@ -91,7 +59,7 @@ export function MermaidDiagram({ code }: { code: string }) {
     <div
       key="diagram"
       ref={ref}
-      className="my-3 flex justify-center overflow-x-auto rounded border border-sol-border/40 bg-sol-bg-alt p-4"
+      className="my-3 flex justify-center overflow-x-auto [contain:paint] rounded border border-sol-border/40 bg-sol-bg-alt p-4"
     />
   );
 }
