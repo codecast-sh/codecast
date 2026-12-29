@@ -9,7 +9,7 @@
  */
 
 import { machineCopies, isRecordsReservation, type MachineCopies } from "@codecast/shared/contracts";
-import { hostReservations, readHosts, reservationOf, reservationThatCounts, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
+import { copiesFor, hostReservations, readHosts, reservationOf, reservationsThatCount, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { hostLoginTravels, OPT_IN_LOGINS, OPT_IN_PATHS, withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import type { RemoteHost } from "./session-move.js";
@@ -22,7 +22,8 @@ export const registeredId = (host: RemoteHost): string | undefined => registered
 
 const RENEWED_ONLY = "only the sign-ins it already has are renewed there";
 
-type Reservation = Pick<RemoteHost, "reservedFor" | "reservationKnown">;
+type Reservation = Pick<RemoteHost, "reservedFor" | "alsoForCi" | "reservationKnown">;
+const labelsThatCount = (known: Reservation[]) => reservationsThatCount(known.flatMap((k) => [k.reservedFor, k.alsoForCi]));
 export type CopiesTo = MachineCopies & { why?: string };
 
 /**
@@ -41,12 +42,13 @@ export function copiesTo(host: RemoteHost): CopiesTo {
 export const copiesToEntry = (h: CloudHost): CopiesTo => decide([reservationOf(h)], true);
 
 function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
-  const label = reservationThatCounts(known.map((k) => k.reservedFor).filter((l): l is string => !!l));
-  if (isRecordsReservation({ reserved_for: label })) return { ...machineCopies({ reserved_for: label }), why: `it is kept for its records (${label}): ${RENEWED_ONLY}` };
+  const labels = labelsThatCount(known), label = labels.reservedFor;
+  if (labels.alsoForCi) return { ...copiesFor(labels), why: `it is kept for its records (${label}) and for CI (${labels.alsoForCi}): nothing is sent there` };
+  if (isRecordsReservation({ reserved_for: label })) return { ...copiesFor(labels), why: `it is kept for its records (${label}): ${RENEWED_ONLY}` };
   if (isRegistered && !known.some((k) => k.reservationKnown)) {
     return { ...machineCopies({ reserved_for: "records" }), why: `its reservation could not be read yet, so it counts as kept for its records: ${RENEWED_ONLY}` };
   }
-  return machineCopies({ reserved_for: label });
+  return copiesFor(labels);
 }
 
 /** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read, which must have been answered. */
@@ -70,7 +72,7 @@ export async function withReservation(host: RemoteHost, rows?: Parameters<typeof
   return {
     ...rest,
     ...(logins ? { logins } : {}),
-    reservedFor: reservationThatCounts(read.map((r) => r.reservedFor).filter((l): l is string => !!l)),
+    ...labelsThatCount(read),
     reservationKnown: read.some((r) => r.reservationKnown),
   };
 }
