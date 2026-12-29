@@ -173,12 +173,20 @@ inherit this.
   `redactionPlan` plans as references, writing a `redaction_sync` the first
   time each value reaches each user (not a use), and `redactionPart` opens a
   part at a time, asking again for each batch whether the user still holds it.
+  The feed answers in salted digests, never in values (next point but one).
 - Values never sync into the web store, IndexedDB, or a transcript. The web
   reveals into component state for the copy or the eye toggle and drops it.
-- The daemon pulls the values of the secrets its user can read (version
-  gated, memory only) into known-value redaction, so a value echoed by a
-  command or pasted by a person is `[redacted:known:<NAME>]` before any
-  transcript syncs. Each value is matched as written, JSON-escaped, base64 and
+- The daemon pulls digests of the values its user can read (version gated,
+  memory only) into known-value redaction, so a value echoed by a command or
+  pasted by a person is `[redacted:known:<NAME>]` before any transcript syncs.
+  `/cli/vault/redaction-digests` sends, under a salt made for that reply, a
+  length, two rolling hashes and a SHA-256 tag for each form of each value
+  (`shared/contracts/valueDigest.ts`), and the daemon slides them over a text
+  (`cli/src/digestMatcher.ts`). A value under 16 characters is hashed whole, so
+  no part of it can be tried alone. A daemon from before the digests still asks
+  `/cli/vault/redaction-values` for the values themselves; set
+  `VAULT_VALUES_FEED=off` on the backend once no such daemon is left, and that
+  route refuses (never with 404, which a daemon reads as "no Vault"). Each value is matched as written, JSON-escaped, base64 and
   base64url encoded at every byte offset (a Basic auth header carries
   `user:pass`), and percent-encoded (a URL's userinfo). The same matcher reads
   every file a wip snapshot push would upload, and holds the push back while
@@ -395,7 +403,8 @@ marked Ask first; with a passkey on it, that holds against a hostile message.
 manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
 access on the web) files an ask (`secret_access_asks`): from a session the
 asker runs, a decision on that session addressed to the secret's managers
-(`lib/secretAccessAsks.ts`), else a notice to them. Addressing only routes it:
+(`lib/secretAccessAsks.ts`), else a notice to them. Both quote the reason as the
+session's own words, as an Ask first card does. Addressing only routes it:
 Give needs manage or the admin override, a person signed in, never the asker,
 a role, a policy or a session answering for them, with the `approve` passkey
 on a passkey secret or an override. **Give for this session** writes an
@@ -835,12 +844,13 @@ use it.
 
 ## Open edges
 
-- The redaction feed (`/cli/vault/redaction-values`) answers any holder of
-  the user's api token, and every agent shell holds it, so an agent can pull
-  in plaintext every value the feed holds for its user, Ask first values that
-  reached the user included. Each value's first copy to a user is on its
-  trail (`redaction_sync`), but a pull after the daemon's own copy adds
-  nothing new. Closing it needs a credential only the daemon holds.
+- The redaction feed answers any holder of the user's api token, and every
+  agent shell holds it. The digests carry no value, but a guess can be checked
+  against one offline, so a short or common password is only as safe as it is
+  hard to guess; a generated key is out of reach. Until
+  `VAULT_VALUES_FEED=off` is set, `/cli/vault/redaction-values` still answers
+  in plaintext, Ask first values that reached the user included. Each value's
+  first copy to a user, digest or not, is on its trail (`redaction_sync`).
 - A login password under 6 characters is stored but never redacted (below
   the matcher's floor), and a chunked value printed from inside a chunk shows
   up to 63 characters before the next chunk starts.

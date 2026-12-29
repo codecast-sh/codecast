@@ -37,6 +37,7 @@ import { notifyAsked } from "./lib/secretAskNotice";
 import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
+import { digestKey, redactionDigests } from "@codecast/shared/contracts/valueDigest";
 import { readPart, type RedactionPart, type RedactionPlan } from "./lib/redactionPages";
 import { ambiguousCallerRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
@@ -1502,12 +1503,18 @@ export const redactionHeld = internalQuery({
 });
 
 export const redactionPart = internalAction({
-  args: { user_id: v.id("users"), refs: v.array(feedRefValidator) },
-  handler: async (ctx, args): Promise<RedactionPart> =>
-    readPart(args.refs as FeedRef[], async (refs) => {
+  // With `salt`, each value goes as its digests; without, as itself (a daemon from before the digests).
+  args: { user_id: v.id("users"), refs: v.array(feedRefValidator), salt: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<RedactionPart> => {
+    const key = args.salt === undefined ? null : digestKey(args.salt);
+    return readPart(args.refs as FeedRef[], async (refs) => {
       const held: boolean[] = await ctx.runQuery(internal.secrets.redactionHeld, { user_id: args.user_id, refs });
       return loadCiphertexts(ctx, refs.map((r, i) => (held[i] ? r : {})));
-    }, openValues),
+    }, async (ref, enc) => {
+      const values = await openValues(ref, enc);
+      return key ? values.map((value) => redactionDigests(value, key)) : values;
+    });
+  },
 });
 
 /**
