@@ -2,11 +2,11 @@
 // with the charter's own. This is the one place that puts the two together, as
 // the proposal is read: every surface that shows one, or sends words from one
 // somewhere, takes it from here and names who reads it.
-import type { Doc } from "../_generated/dataModel";
 import { closeOrgProposal } from "@codecast/shared/contracts/closedProposal";
 import { describeOrgChange } from "@codecast/shared/contracts/orgProposal";
-import { limitLeavesOpen, type DocViewer } from "./limitedDoc";
+import type { DocViewer } from "./limitedDoc";
 import { allRolesInBoundary } from "./orgAccess";
+import { textLimitedFrom } from "./roleDocs";
 
 type Ctx = { db: any };
 
@@ -29,9 +29,9 @@ async function closedTo(ctx: Ctx, viewer: DocViewer, proposal: any, rows: any[])
     if (!shut.has(handle)) {
       const texts: string[] = [];
       for (const role of roles) {
-        if (!role.charter_doc_id || (role.handle !== handle && String(role.short_id).toLowerCase() !== handle && !(role.previous_handles ?? []).includes(handle))) continue;
-        const doc: Doc<"docs"> | null = await ctx.db.get(role.charter_doc_id);
-        if (doc && !(await limitLeavesOpen(ctx, doc, viewer))) texts.push(String(doc.content ?? ""));
+        if (role.handle !== handle && String(role.short_id).toLowerCase() !== handle && !(role.previous_handles ?? []).includes(handle)) continue;
+        const text = await textLimitedFrom(ctx, role, "charter", viewer);
+        if (text !== null) texts.push(text);
       }
       shut.set(handle, texts);
     }
