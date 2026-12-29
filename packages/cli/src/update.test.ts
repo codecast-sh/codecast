@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync } from "node:crypto";
 import { publicKeyToBase64, sha256Hex, signManifest, type UpdaterFs } from "@platform/cli-kit/update";
-import { DARWIN_SIGNING_TEAM, MANAGED_UPDATE_NOTE, SOURCE_UPDATE_NOTE, howToUpdate, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, ensureCastAlias, installedPath, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
+import { DARWIN_SIGNING_TEAM, MANAGED_UPDATE_NOTE, SOURCE_UPDATE_NOTE, howToUpdate, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, ensureCastAlias, installedPath, installLatest, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
 import { UPDATE_DEFER_RETRIES, UPDATE_DEFER_RETRY_MS, forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate";
 import { exclusiveUpdate, isReleaseRace, updateWithRetry } from "./updateRetry";
 
@@ -533,6 +533,32 @@ describe("darwin code signature gate", () => {
     expect(res).toEqual({ success: false, error: "platform_signature_wrong_team" });
     expect(dec.decode(files.get("/opt/codecast/codecast")!)).toBe("OLD");
     expect([...files.keys()].filter((k) => k.startsWith("/opt/codecast/codecast."))).toEqual([]);
+  });
+});
+
+describe("the version floor", () => {
+  const install = async (current: string, ...versions: string[]) => {
+    const { fs, files } = memFs({ "/opt/codecast/codecast": "OLD" });
+    const sha = await sha256Hex(NEW);
+    // The address answers with the next version each time it is read.
+    const serve = versions.map((version) => releaseFetch({ version, released: "", binaries: { "linux-x64": { url: `${RELEASE_BASE_URL}/codecast-linux-x64`, sha256: sha } } }));
+    let reads = 0;
+    const fetch = ((url: string) => serve[Math.min(url.endsWith(".sig") ? reads - 1 : reads++, serve.length - 1)]!(url)) as unknown as typeof globalThis.fetch;
+    const res = await installLatest({
+      currentVersion: current, stateDir: "/s", fetch, fs, manifestSigning: TEST_SIGNING, execPath: "/opt/codecast/codecast", platform: "linux", arch: "x64", log: () => {},
+      download: async (_u, dest) => void files.set(dest, NEW),
+    });
+    return { ...res, binary: dec.decode(files.get("/opt/codecast/codecast")!) };
+  };
+
+  it("installs a newer release and the same one again, never an older one that is still signed", async () => {
+    expect(await install("1.1.10", "1.1.11")).toMatchObject({ success: true, version: "1.1.11" });
+    expect(await install("1.1.10", "1.1.10")).toMatchObject({ success: true, version: "1.1.10" });
+    expect(await install("1.1.10", "1.1.9")).toEqual({ success: false, error: "older_release_refused", binary: "OLD" });
+  });
+
+  it("installs the manifest it judged, not one served a moment later", async () => {
+    expect(await install("1.1.10", "1.1.11", "1.1.9")).toMatchObject({ success: true, version: "1.1.11" });
   });
 });
 
