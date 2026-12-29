@@ -126,7 +126,7 @@ export function endsAtMessage(file: string, kind: TranscriptKind, uuid: string):
       // Codex rows carry no id of their own to look for, so the rows after the message are the ones dated after it: only bookkeeping may be.
       return rows.every((row) => holdsNoWork(kind, row) || (typeof row.timestamp === "string" && Date.parse(row.timestamp) <= last.timestamp));
     }
-    const at = rows.findLastIndex((row) => row.uuid === uuid);
+    const at = rows.map((row) => row.uuid).lastIndexOf(uuid);
     if (at < 0) return false;
     // Parsed from the message on, so a row whose meaning hangs on the one before it is read as the daemon reads it.
     const messages = parseSessionFile(lines.slice(at).join("\n"));
