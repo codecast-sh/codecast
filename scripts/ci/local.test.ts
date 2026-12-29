@@ -133,7 +133,6 @@ describe("planJobs", () => {
       expect(p[job].skip).toBe("nothing it gates on changed");
     }
     expect(p.verify).toBeUndefined();
-    expect(p["computer-macos"]).toBeUndefined();
   });
 
   test("a mobile screen change runs the mobile tests that scan the screens, with --isolate from packages/mobile", () => {
@@ -209,7 +208,7 @@ describe("planJobs", () => {
   });
 
   test("every ci.yml job reads locally: no step condition or expression without a local value", () => {
-    const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify", "computer-macos"].includes(job));
+    const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify"].includes(job));
     expect(localJobs()).toEqual(jobs);
     const p = plan(["scripts/new-thing.ts"], true);
     // A host missing a job's runner setup (GitHub's Ubuntu runner restricts the user namespaces Electron's sandbox

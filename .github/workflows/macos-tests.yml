@@ -1,0 +1,205 @@
+name: macOS tests
+
+# The tests that need a Mac: the `cast computer` helper (a Swift toolchain and a
+# real signed bundle) and the cli test files whose cases skip anywhere but
+# darwin, which ci.yml's ubuntu jobs run as empty shells. On pushes to main only:
+# the free plan runs five macOS jobs at once, and this on every pull request kept
+# the CLI release's macOS build queued for 5 to 10 minutes.
+#
+# A workflow of its own because it must not decide ci.yml's result (ct-121111).
+# GitHub ends a run as a failure when it found no Mac for a job within 15
+# minutes, whatever continue-on-error says, and that turned main red with every
+# test green. Here a red run means a step failed: a run that gets no Mac is
+# cancelled first (no-mac below), and a cancelled run alerts nobody.
+on:
+  push:
+    branches: [main]
+
+# Runs on main take turns and only the newest push waits, so a burst of pushes
+# takes one Mac. The push it replaces is covered by the next run (code_paths). A
+# rerun keeps a group of its own, or it would replace the push that waits.
+concurrency:
+  group: macos-tests-${{ github.run_attempt == 1 && 'main' || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  code_paths:
+    name: classify changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run_test_cli: ${{ steps.scope.outputs.run_test_cli }}
+      run_test_computer: ${{ steps.computer_scope.outputs.run_test_computer }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The history without the file contents, as in ci.yml.
+          fetch-depth: 0
+          filter: blob:none
+
+      - uses: ./.github/actions/setup-bun
+        with:
+          deps: none
+
+      # Diffed against the newest green run's commit, not the push before: what
+      # a replaced, cancelled or red run left untested stays in the list until a
+      # run passes with it. No such run, or a failed read, leaves the list empty
+      # and everything runs.
+      - name: List changed paths
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          list="$RUNNER_TEMP/changed-paths.txt"
+          : > "$list"
+          base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/macos-tests.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' || true)"
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "Diffing $base..$GITHUB_SHA (since the newest green run)"
+            git diff --name-only --no-renames "$base" "$GITHUB_SHA" > "$list.tmp" && mv "$list.tmp" "$list"
+          else
+            echo "No green run to diff against: running everything"
+          fi
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          cat "$list"
+
+      - name: Classify changed paths
+        id: scope
+        run: bun scripts/ci/changed-path-scope.ts < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Classify computer changes
+        id: computer_scope
+        run: bun scripts/ci/changed-path-scope.ts --computer-only < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
+
+  # Cancels the run when no Mac took the tests in 12 minutes. At 15 GitHub would
+  # end it as a failure, which reads as a broken main. A failed read or cancel
+  # is tried again on the next look and never fails this job: then GitHub's own
+  # verdict stands.
+  no-mac:
+    name: cancel when no Mac is free
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_test_cli == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+    steps:
+      - name: Wait for a Mac to take the tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for look in $(seq 1 28); do
+            # The attempt's own jobs: a rerun lists the first attempt's too.
+            state="$(gh api "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.name == "macos") | .status' || true)"
+            case "$state" in
+              in_progress | completed) echo "A Mac has the tests."; exit 0 ;;
+            esac
+            if [ "$look" -ge 24 ] && [ -n "$state" ]; then
+              echo "::warning::No Mac took the tests in 12 minutes. Cancelling; the next push tests these commits too."
+              gh api -X POST "$run/cancel" || true
+            fi
+            sleep 30
+          done
+
+  # The granted half of `cast computer` needs Accessibility and Screen Recording
+  # on the helper bundle, a TCC grant a human gives by hand at a fixed path:
+  # `src/computer/granted.e2e.test.ts` self-skips here and says so. no-mac finds
+  # this job by its name.
+  macos:
+    name: macos
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_test_cli == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Swift unit tests (helper core)
+        if: needs.code_paths.outputs.run_test_computer == 'true'
+        working-directory: packages/cli/native/computer-use-macos
+        run: swift test
+
+      - name: Build and sign the computer helper
+        if: needs.code_paths.outputs.run_test_computer == 'true'
+        working-directory: packages/cli
+        # No Developer ID certificate on a runner, so the helper signs ad hoc.
+        # That is the from-source case the design already describes: it runs,
+        # and its TCC grant would not survive a rebuild — which costs nothing
+        # here, because this lane never grants anything.
+        #
+        # One thing this lane therefore CANNOT catch: a signature gate that
+        # rejects Developer ID builds only. `inspectSignature` returns early on
+        # an ad-hoc signature, so ct-49662 — which failed every release build
+        # and no from-source one — was invisible from here and had to be found
+        # on a Mac holding the certificate. Anything in that class still needs
+        # `bun scripts/computer-verify.ts build` run with CODECAST_SIGN_IDENTITY
+        # set, by hand, before a release.
+        env:
+          CODECAST_SKIP_SIGN: "1"
+        run: bun scripts/computer-verify.ts build --out "$RUNNER_TEMP/helper.tar"
+
+      - name: Unit and e2e tests (cast computer, ungranted half)
+        if: needs.code_paths.outputs.run_test_computer == 'true'
+        working-directory: packages/cli
+        # Both variables point at the same build: the e2e suites take a bundle,
+        # the materialization tests take the payload it came from.
+        env:
+          CODECAST_COMPUTER_HELPER_TAR: ${{ runner.temp }}/helper.tar
+          CODECAST_COMPUTER_HELPER_APP: ${{ runner.temp }}/unpacked/codecast computer.app
+        run: bun run test:computer
+
+      # The terminal liveness case needs a tmux server as well as darwin.
+      - name: Install tmux
+        if: ${{ !cancelled() }}
+        run: brew install tmux
+
+      - name: Unit and e2e tests (cli files that only run on darwin)
+        # Its own verdict whatever the cast computer steps above did.
+        if: ${{ !cancelled() }}
+        working-directory: packages/cli
+        # Every cli test file with a case that skips anywhere but darwin, outside
+        # src/computer/ (the step above). The ci contract test finds them by
+        # their skip and fails until each is listed here. --timeout: the browser
+        # branding cases compile and copy app bundles, which overruns bun's 5s
+        # default on a loaded machine. --isolate for the same reason test-cli
+        # uses it.
+        run: >-
+          bun test --isolate --timeout=60000
+          src/antigravityLocal.test.ts
+          src/browser/appIdentity.native.test.ts
+          src/browser/bridge/host.test.ts
+          src/ccAccounts.background.test.ts
+          src/ccKeychain.callers.test.ts
+          src/cloud/reach.test.ts
+          src/config/managedPolicy.test.ts
+          src/daemon.liveness-terminal.e2e.test.ts
+          src/daemon.process-terminal.e2e.test.ts
+          src/daemon.watchdog-supervision.test.ts
+          src/desktopUpdate.test.ts
+          src/disclaim.test.ts
+          src/fs/findDirs.test.ts
+          src/heicImage.test.ts
+          src/imsg/fetch.test.ts
+          src/imsg/run.test.ts
+          src/imsg/service.test.ts
+          src/imsg/socket.test.ts
+          src/keychainLock.test.ts
+          src/psSnapshot.test.ts
+          src/remote/device.async.test.ts
+          src/resourceMonitor.parseEtime.test.ts
+          src/resourceMonitor.test.ts
+          src/sim/recovery.test.ts
+          src/sim/sim.test.ts
+          src/supervision.recovery.e2e.test.ts
+          src/syncService.uploadImageDownscale.test.ts
+          src/tmuxSessionServer.e2e.test.ts
+          src/workers/scanWatcher.test.ts

@@ -94,19 +94,6 @@ export const JOB_AREAS: Record<string, Area[]> = {
 
 export const GATED_JOBS = Object.keys(JOB_AREAS);
 
-/**
- * Jobs that report without gating: outside `verify`, `continue-on-error`, and
- * so free to be red while a feature is still landing. They reuse a gated job's
- * flag rather than earning one, because the areas that make a job worth running
- * do not change when the job stops being required.
- *
- * `computer-macos` builds and exercises the `cast computer` helper, which needs
- * a Mac and a Swift toolchain, and runs the cli test files whose cases skip
- * anywhere but darwin. It becomes a gate — moved into JOB_AREAS and into
- * verify — after ten green runs in a row (ct-49523).
- */
-export const ADVISORY_JOBS = ["computer-macos"];
-
 /** The `code_paths` output name carrying a job's gate. */
 export function jobFlag(job: string): string {
   return `run_${job.replace(/-/g, "_")}`;

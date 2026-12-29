@@ -24,9 +24,9 @@ CI_LANDING_SAVES_CACHE = "true"
 "Install tmux (e2e tests need a real tmux server)" = "the CI host image has tmux"
 "Allow the Electron sandbox, and a display for it" = "the CI host image has xvfb and allows unprivileged user namespaces"
 
-# ci.yml needs no secrets and no services. Every job counts as ci.yml says: computer-macos is continue-on-error
-# (advisory), and verify is the one check GitHub requires; it runs after every gated job and fails when any of them
-# did not end as its gate said.
+# ci.yml needs no secrets and no services. Every job counts; verify is the one check GitHub requires, and it runs
+# after every gated job and fails when any of them did not end as its gate said. The tests that need a Mac run on
+# GitHub alone (macos-tests.yml).
 
 # Each test shard's JUnit report, beside its log: `scripts/ci/test-shards.ts --record` balances the shards from them.
 [jobs.test-cli]

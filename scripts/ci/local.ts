@@ -54,7 +54,7 @@ import { LOCAL_AGENT_CLIENTS } from "../../packages/shared/contracts/agentClient
 import { jobFailures, type CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { alwaysRunFiles, SUITES } from "./always-run-tests";
 import { aloneVerdict, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
-import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
+import { classifyChangedPaths, injectionScope } from "./changed-path-scope";
 import { importClosure, jobTestFiles } from "./test-reach";
 import { shard as byTime } from "./test-shards";
 import { baseContext, condition, expandMatrix, ExprError, interpolate, runnerOs, type ExprContext, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
@@ -163,7 +163,7 @@ export const baseWords = (base: string) => (/^[0-9a-f]{10,40}$/i.test(base) ? ba
 
 /** ci.yml's code_paths outputs for these paths. */
 export function scopeFlags(changed: string[]): Record<string, boolean> {
-  return { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed), run_test_computer: computerScope(changed) };
+  return { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed) };
 }
 
 // ── which tests a change reaches ────────────────────────────────────────────
@@ -322,9 +322,9 @@ function ciStep(job: string, step: any, temp: string, matrix: Matrix = {}): Step
   return { name: `${step.name}${label}`, cwd: join(ROOT, step["working-directory"] ?? "."), argv: ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", run], env: { ...env, RUNNER_TEMP: temp } };
 }
 
-/** The jobs a run plans: ci.yml's, without the classifier, the verdict and the advisory lanes. */
+/** The jobs a run plans: ci.yml's, without the classifier and the verdict. */
 export function localJobs(workflow = WORKFLOW): string[] {
-  return Object.keys(workflow.jobs).filter((job) => job !== "code_paths" && job !== "verify" && !ADVISORY_JOBS.includes(job));
+  return Object.keys(workflow.jobs).filter((job) => job !== "code_paths" && job !== "verify");
 }
 
 /**

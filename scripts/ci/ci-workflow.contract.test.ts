@@ -4,11 +4,11 @@
 // test stops them drifting apart and quietly turning a skipped job into a pass
 // (ct-49562).
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { AREAS, ADVISORY_JOBS, GATED_JOBS, jobFlag } from "./changed-path-scope";
+import { AREAS, GATED_JOBS, jobFlag } from "./changed-path-scope";
 
 const WORKFLOW_PATH = new URL("../../.github/workflows/ci.yml", import.meta.url);
 // Bun's YAML parser: no dependency, and the same runtime CI pins.
@@ -17,6 +17,9 @@ const workflow = Bun.YAML.parse(await Bun.file(WORKFLOW_PATH).text()) as {
 };
 
 const jobs = workflow.jobs;
+
+const macWorkflow = Bun.YAML.parse(readFileSync(new URL("../../.github/workflows/macos-tests.yml", import.meta.url), "utf8")) as any;
+const macJobs = macWorkflow.jobs as Record<string, any>;
 
 const SETUP_BUN = "./.github/actions/setup-bun";
 const SETUP_DEPS = ["install", "cache", "none"];
@@ -30,13 +33,12 @@ const verifyJob = jobs.verify;
 const assertRun: string = verifyJob.steps[0].run;
 
 describe("ci.yml job graph", () => {
-  test("holds exactly the classifier, the contract, the always-run tests, the gated jobs, the advisory jobs and verify", () => {
+  test("holds exactly the classifier, the contract, the always-run tests, the gated jobs and verify", () => {
     expect(Object.keys(jobs)).toEqual([
       "code_paths",
       "ci-contract",
       "test-always",
       ...GATED_JOBS,
-      ...ADVISORY_JOBS,
       "verify",
     ]);
   });
@@ -127,7 +129,7 @@ describe("code_paths", () => {
     });
     expect(diffStep.run).toContain("--no-renames");
     expect(diffStep.run).not.toContain("set -e");
-    for (const id of ["scope", "computer_scope", "injection_scope"]) {
+    for (const id of ["scope", "injection_scope"]) {
       const classify = jobs.code_paths.steps.find((step: any) => step.id === id);
       expect(classify.run, id).toContain('bun scripts/ci/changed-path-scope.ts');
       expect(classify.run, id).toContain('< "${{ steps.diff.outputs.list }}"');
@@ -200,7 +202,7 @@ describe("code_paths", () => {
 
   test("publishes every area and every job gate the classifier emits", () => {
     const expected = [...AREAS, ...GATED_JOBS.map(jobFlag)];
-    const STEP_FLAGS = ["run_test_computer", "run_test_injection"];
+    const STEP_FLAGS = ["run_test_injection"];
     expect(Object.keys(jobs.code_paths.outputs).filter((name) => !STEP_FLAGS.includes(name))).toEqual(expected);
     for (const name of expected) {
       expect(jobs.code_paths.outputs[name]).toBe(`\${{ steps.scope.outputs.${name} }}`);
@@ -295,41 +297,6 @@ describe("gates", () => {
 });
 
 
-// An advisory job reports; it never gates. Two properties make that true, and
-// losing either one turns a lane nobody trusts yet into a merge blocker or,
-// worse, into a green that means nothing (ct-49523).
-describe("advisory jobs", () => {
-  test("carry continue-on-error, so a red one cannot fail the run", () => {
-    for (const job of ADVISORY_JOBS) {
-      expect(jobs[job]["continue-on-error"], `${job} continue-on-error`).toBe(true);
-    }
-  });
-
-  test("are absent from verify, so they can never gate a merge", () => {
-    for (const job of ADVISORY_JOBS) {
-      expect(verifyJob.needs, `${job} in verify.needs`).not.toContain(job);
-      expect(assertRun, `${job} asserted in verify`).not.toContain(job);
-    }
-  });
-
-  test("wait for the classifier and read a flag it publishes", () => {
-    for (const job of ADVISORY_JOBS) {
-      expect(jobs[job].needs, `${job} needs`).toEqual(["code_paths"]);
-      const gate = String(jobs[job].if ?? "");
-      expect(gate, `${job} if`).toMatch(/^(github\.event_name == 'push' && )?needs\.code_paths\.outputs\.(\w+) == 'true'$/);
-      expect(Object.keys(jobs.code_paths.outputs)).toContain(gate.match(/outputs\.(\w+)/)![1]);
-    }
-  });
-
-  test("run somewhere the ubuntu lanes cannot", () => {
-    // The only reason to add an advisory lane at all is work the required jobs
-    // cannot do. A second ubuntu-latest job would just be an untrusted copy.
-    for (const job of ADVISORY_JOBS) {
-      expect(jobs[job]["runs-on"], `${job} runs-on`).not.toBe("ubuntu-latest");
-    }
-  });
-});
-
 describe("verify", () => {
   const verify = verifyJob;
   const assertStep = verify.steps[0];
@@ -342,9 +309,9 @@ describe("verify", () => {
       "test-always",
       ...GATED_JOBS,
     ]);
-    // Every job is either required by verify or declared advisory. A new job
-    // that is neither would run without anything checking its result.
-    expect(Object.keys(jobs)).toEqual([...verify.needs, ...ADVISORY_JOBS, "verify"]);
+    // A job verify does not need would run without anything checking its
+    // result, and could still turn the run red (ct-121111).
+    expect(Object.keys(jobs)).toEqual([...verify.needs, "verify"]);
   });
 
   test("fails when the ungated jobs did not succeed", () => {
@@ -423,8 +390,8 @@ describe("verify", () => {
 });
 
 // A cli case that skips anywhere but darwin passes on every ubuntu lane without
-// asserting anything, so it runs only where the macOS lane names its file. The
-// list is written by hand in ci.yml; this finds the files by their skip so a
+// asserting anything, so it runs only where macos-tests.yml names its file. The
+// list there is written by hand; this finds the files by their skip so a
 // new one cannot be left off it.
 describe("darwin-only cli tests", () => {
   const CLI_SRC = new URL("../../packages/cli/src/", import.meta.url);
@@ -435,12 +402,12 @@ describe("darwin-only cli tests", () => {
     new RegExp(String.raw`\.(if|runIf)\(\s*${IS_DARWIN}\s*\)`),
     new RegExp(String.raw`\bif\s*\(\s*${NOT_DARWIN}\s*\)\s*return\b`),
   ];
-  const step = (jobs["computer-macos"].steps as any[]).find((s) =>
+  const step = (macJobs.macos.steps as any[]).find((s) =>
     String(s.name ?? "").startsWith("Unit and e2e tests (cli files that only run on darwin)"),
   );
   const listed: string[] = String(step?.run ?? "").split(/\s+/).filter((t) => t.startsWith("src/"));
 
-  test("every cli file with a darwin-only case runs on the macOS lane", () => {
+  test("every cli file with a darwin-only case runs in macos-tests.yml", () => {
     const darwinOnly = (readdirSync(CLI_SRC, { recursive: true }) as string[])
       .filter((f) => /\.test\.tsx?$/.test(f) && !f.startsWith("computer/"))
       .filter((f) => SKIPS_OFF_DARWIN.some((re) => re.test(readFileSync(new URL(f, CLI_SRC), "utf8"))))
@@ -478,6 +445,99 @@ describe("tests outside packages/", () => {
   });
 });
 
+// The tests that need a Mac report beside CI and never through it: GitHub ends a
+// run as a failure when no Mac came for a job, and in ci.yml that turned main
+// red with every test green (ct-121111).
+describe("macos-tests.yml", () => {
+  test("holds the only macOS job, and runs on pushes to main alone", () => {
+    for (const [name, job] of Object.entries(jobs)) expect(String(job["runs-on"]), name).not.toContain("macos");
+    expect(Object.keys(macJobs)).toEqual(["code_paths", "no-mac", "macos"]);
+    expect(macWorkflow.on).toEqual({ push: { branches: ["main"] } });
+    for (const [name, job] of Object.entries(macJobs)) expect(typeof job["timeout-minutes"], name).toBe("number");
+  });
+
+  test("a failed step ends the run red: nothing in it continues on error", () => {
+    expect(macJobs.macos["continue-on-error"]).toBeUndefined();
+    for (const step of macJobs.macos.steps) expect(step["continue-on-error"], step.name).toBeUndefined();
+  });
+
+  test("the tests and the wait for a Mac start on the same flag, which the classifier publishes", () => {
+    for (const job of ["macos", "no-mac"]) {
+      expect(macJobs[job].needs, job).toEqual(["code_paths"]);
+      expect(macJobs[job].if, job).toBe("needs.code_paths.outputs.run_test_cli == 'true'");
+    }
+    expect(macJobs.code_paths.outputs.run_test_cli).toBe("${{ steps.scope.outputs.run_test_cli }}");
+    for (const id of ["scope", "computer_scope"]) {
+      const classify = macJobs.code_paths.steps.find((s: any) => s.id === id);
+      expect(classify.run, id).toContain('< "${{ steps.diff.outputs.list }}"');
+      expect(classify.run, id).toContain('tee -a "$GITHUB_OUTPUT"');
+    }
+  });
+
+  test("one run at a time on main, never cancelled by a push; a rerun keeps a group of its own", () => {
+    expect(macWorkflow.concurrency).toEqual({ group: "macos-tests-${{ github.run_attempt == 1 && 'main' || github.run_id }}", "cancel-in-progress": false });
+  });
+
+  /** A step's script as the runner starts it, with `gh` and `sleep` stubbed. `gh` is a bash body over "$*". */
+  function runStep(step: any, gh: string, env: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "macos-tests-"));
+    const calls = join(dir, "calls");
+    writeFileSync(calls, "");
+    writeFileSync(join(dir, "gh"), `#!/bin/bash\necho "$*" >> "${calls}"\n${gh}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "sleep"), "#!/bin/bash\n", { mode: 0o755 });
+    const r = Bun.spawnSync(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
+      cwd: join(import.meta.dir, "..", ".."),
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "acme/app", GITHUB_RUN_ID: "7", GITHUB_RUN_ATTEMPT: "2", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), ...env },
+    });
+    const list = join(dir, "changed-paths.txt");
+    const out = { code: r.exitCode, stdout: r.stdout.toString(), calls: readFileSync(calls, "utf8").trim().split("\n"), paths: existsSync(list) ? readFileSync(list, "utf8").split("\n").filter(Boolean) : null };
+    rmSync(dir, { recursive: true, force: true });
+    return out;
+  }
+
+  const wait = macJobs["no-mac"].steps[0];
+  const CANCEL = "api -X POST repos/acme/app/actions/runs/7/cancel";
+
+  test("a run no Mac took is cancelled after 12 minutes, before GitHub fails it at 15", () => {
+    expect(macJobs["no-mac"].permissions).toEqual({ actions: "write" });
+    const r = runStep(wait, 'case "$*" in *attempts/2/jobs*) echo queued ;; esac');
+    expect(r.code).toBe(0);
+    // 23 looks, each followed by 30 seconds, come before the first cancel.
+    expect(r.calls.indexOf(CANCEL)).toBe(24);
+    expect(wait.run).toContain("sleep 30");
+    expect(wait.run).toContain(`select(.name == "${macJobs.macos.name}")`);
+  });
+
+  test("a run whose tests started, or already failed, is left to its own verdict", () => {
+    for (const state of ["in_progress", "completed"]) {
+      const r = runStep(wait, `echo ${state}`);
+      expect(r).toMatchObject({ code: 0 });
+      expect(r.calls).toHaveLength(1);
+    }
+  });
+
+  test("when GitHub's API cannot be read it cancels nothing and fails nothing", () => {
+    const r = runStep(wait, "exit 1");
+    expect(r.code).toBe(0);
+    expect(r.calls).not.toContain(CANCEL);
+  });
+
+  test("paths are listed since the newest green run; without one everything runs", () => {
+    const diff = macJobs.code_paths.steps.find((s: any) => s.id === "diff");
+    expect(macJobs.code_paths.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(macJobs.code_paths.steps[0].with["fetch-depth"]).toBe(0);
+    const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: import.meta.dir }).stdout.toString().trim();
+    const from = runStep(diff, `echo ${head}`, { GITHUB_SHA: head });
+    expect(from.stdout).toContain(`Diffing ${head}..${head}`);
+    expect(from.calls[0]).toContain("workflows/macos-tests.yml/runs?branch=main&status=success");
+    for (const gh of ["", "exit 1", `echo ${"0".repeat(40)}`]) {
+      const none = runStep(diff, gh, { GITHUB_SHA: head });
+      expect(none).toMatchObject({ code: 0, paths: [] });
+      expect(none.stdout).toContain("running everything");
+    }
+  });
+});
+
 describe("workflow concurrency", () => {
   test("a pull request's newer run cancels the older one; pushes to main share one group that never cancels a running run, and a rerun keeps its own", () => {
     const top = workflow as any;
@@ -495,14 +555,14 @@ describe("computer tests are opt-in", () => {
   });
 
   test("only computer changes build and exercise the helper in CI", () => {
-    expect(jobs.code_paths.outputs.run_test_computer).toBe("${{ steps.computer_scope.outputs.run_test_computer }}");
+    expect(macJobs.code_paths.outputs.run_test_computer).toBe("${{ steps.computer_scope.outputs.run_test_computer }}");
     // Reads the same changed-path list as the scope step (see "diff step"
     // above), where a missing base yields an empty list the classifier runs on.
-    const classify = jobs.code_paths.steps.find((step: any) => step.id === "computer_scope");
+    const classify = macJobs.code_paths.steps.find((step: any) => step.id === "computer_scope");
     expect(classify.run).toContain("--computer-only");
     expect(classify.run).toContain('< "${{ steps.diff.outputs.list }}"');
     for (const name of ["Swift unit tests (helper core)", "Build and sign the computer helper", "Unit and e2e tests (cast computer, ungranted half)"]) {
-      const step = jobs["computer-macos"].steps.find((step: any) => step.name === name);
+      const step = macJobs.macos.steps.find((step: any) => step.name === name);
       expect(step.if).toBe("needs.code_paths.outputs.run_test_computer == 'true'");
     }
   });
