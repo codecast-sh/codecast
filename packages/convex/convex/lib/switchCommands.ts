@@ -17,6 +17,7 @@ import {
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
 import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
+import { keptStopped, recordsMachines } from "./recordsHold";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
   for (const status of ["pending", "injected"] as const) {
@@ -33,7 +34,7 @@ export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: I
 // auto-switch loop: route each blocked conversation to its online owner device
 // (primary as fallback — it can reclaim sessions whose owner died, same rule
 // the command executor applies) and insert one switch_account daemon command
-// per involved device.
+// per involved device. A machine kept for its records gets none (recordsHold.ts).
 export async function insertSwitchCommands(
   ctx: { db: any },
   userId: Id<"users">,
@@ -54,6 +55,8 @@ export async function insertSwitchCommands(
     // session. Otherwise the hosts with nothing parked stay on the account
     // the loop last picked and hop again.
     switchFleetHosts?: boolean;
+    // The one session the request named by its id (recordsHold.ts).
+    only?: Id<"conversations">;
     // conversation id -> the client_id the CALLER already painted its optimistic
     // "continue" bubble with (the web's revive buttons). Handed to the daemon so
     // its post-kill enqueue carries the same id and the server echo replaces that
@@ -86,6 +89,10 @@ export async function insertSwitchCommands(
     onlineById.get(deviceId) ??
     (opts.primary?.device_id === deviceId ? opts.primary : undefined);
   const switchRequested = !!(opts.profile || opts.email);
+  const records = await recordsMachines(ctx, userId);
+  const blocked = opts.blocked.filter((c) => !keptStopped(records, c, { only: opts.only, move: switchRequested }));
+  // Such a machine changes account only for the session it lets through.
+  const staysPut = (id: string) => records.has(id) && !blocked.some((c) => c.owner_device_id === id);
   // The identity behind the request: an explicit email, or the email the
   // primary's inventory records for the named profile (absent on old daemons —
   // resolution then degrades to exact-name matching per device). With no
@@ -122,7 +129,7 @@ export async function insertSwitchCommands(
   const groups = new Map<string, Doc<"conversations">[]>();
   // Sessions of offline machines a reserved primary would have reclaimed.
   let heldBack = 0;
-  for (const conv of opts.blocked) {
+  for (const conv of blocked) {
     if (withSafetyBlock(conv).pending_api_error_kind === "safety") continue;
     // The primary reclaims a session whose owner is offline only when it is
     // unreserved: a reserved machine runs a switch for its own keychain and
@@ -158,13 +165,14 @@ export async function insertSwitchCommands(
     switchRequested &&
     opts.primary &&
     !groups.has(opts.primary.device_id) &&
-    (opts.blocked.length === 0 || heldBack > 0 || hasRemoteGroup)
+    !staysPut(opts.primary.device_id) &&
+    (blocked.length === 0 || heldBack > 0 || hasRemoteGroup)
   ) {
     groups.set(opts.primary.device_id, []);
   }
   if (opts.switchFleetHosts && switchRequested) {
     for (const device of opts.online) {
-      if (groups.has(device.device_id) || !runsOwnFleet(device)) continue;
+      if (groups.has(device.device_id) || !runsOwnFleet(device) || staysPut(device.device_id)) continue;
       if (!fleetHostFollowsSwitch(device, { profile: opts.profile, email: targetEmail })) continue;
       groups.set(device.device_id, []);
     }

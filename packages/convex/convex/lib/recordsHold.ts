@@ -1,0 +1,57 @@
+// Machines kept for their records (devices.reserved_for starts with "records"):
+// nothing starts there by itself while the reservation stands. Recovery reads
+// the rule here, where it picks stopped sessions (listBlockedConversations) and
+// where it sends commands (insertSwitchCommands). A person's own message to a
+// session there is not recovery and still goes through.
+import type { Doc, Id } from "../_generated/dataModel";
+import { internal } from "../_generated/api";
+import { isRecordsReservation } from "@codecast/shared/contracts";
+import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./blockedWorkers";
+
+type Ctx = { db: any };
+type Device = Doc<"devices">;
+type Conv = Doc<"conversations">;
+
+/** Who asks. `only`: the one session a request named by its id. `move`: to another account, not a plain continue. */
+export type RecoveryAsk = { only?: Id<"conversations">; move?: boolean };
+
+/** The person's machines kept for their records, by device id, offline ones included. */
+export async function recordsMachines(ctx: Ctx, userId: Id<"users">): Promise<Map<string, Device>> {
+  const devices: Device[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  return new Map(devices.filter(isRecordsReservation).map((d) => [d.device_id, d]));
+}
+
+/**
+ * Whether recovery leaves this session alone. The one way through is the reservation's own list (records_allow): a
+ * session on it goes on when a request names it alone, and moves to another account only when its entry says so.
+ */
+export function keptStopped(kept: ReadonlyMap<string, Device>, conv: Pick<Conv, "_id" | "owner_device_id">, ask: RecoveryAsk): boolean {
+  const device = conv.owner_device_id ? kept.get(conv.owner_device_id) : undefined;
+  if (!device) return false;
+  const entry = ask.only === conv._id ? device.records_allow?.find((a) => a.conversation_id === conv._id) : undefined;
+  return !entry || (ask.move === true && entry.move !== true);
+}
+
+/** The machines that kept sessions stopped, as a person names them, for the reply to a continue or switch by hand. */
+export function keptLabels(kept: ReadonlyMap<string, Device>, left: readonly Pick<Conv, "owner_device_id">[]): string[] {
+  const ids = new Set(left.map((c) => c.owner_device_id));
+  return [...kept.values()].filter((d) => ids.has(d.device_id)).map((d) => d.display_name ?? d.label);
+}
+
+/** Says on each session why it stays stopped. An error it already shows is left in place. */
+export async function noteKept(ctx: Ctx, left: readonly Conv[]): Promise<void> {
+  for (const c of left) if (!c.session_error) await ctx.db.patch(c._id, { session_error: RECORDS_KEPT_NOTE });
+}
+
+/**
+ * The reservation ended: the notes come off, and a recovery pass picks the stopped sessions up the normal way. Without
+ * the pass nothing would, because each stop booked its check long ago.
+ */
+export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userId: Id<"users">, deviceId: string): Promise<void> {
+  const noted: Conv[] = await ctx.db
+    .query("conversations")
+    .withIndex("by_user_pending_api_error", (q: any) => q.eq("user_id", userId).eq("pending_api_error", true))
+    .collect();
+  for (const c of noted) if (c.owner_device_id === deviceId && c.session_error === RECORDS_KEPT_NOTE) await ctx.db.patch(c._id, withoutKeptNote(c));
+  await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { user_id: userId });
+}
