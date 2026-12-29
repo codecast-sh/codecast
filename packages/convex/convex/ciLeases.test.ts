@@ -416,6 +416,26 @@ describe("the order of what waits, and the landing gate", () => {
     expect(pending.leases[1]).toMatchObject({ sha: SHA, landing: "land/run-1" });
   });
 
+  test("a run takes back its own queued landing, never a claimed one, nor what another run asked for", async () => {
+    const { t, as, host, team } = await setup();
+    const [mine, other] = await runs(t, host, team, 2);
+    const ask = (sha: string, run_id: string, again = false) => as(host).mutation(api.ciLeases.request, { repository: REPO, sha, landing: `land-check/${run_id}`, run_id, again });
+    const withdraw = (sha: string, run_id: string) => as(host).mutation(api.ciLeases.withdraw, { repository: REPO, sha, landing: `land-check/${run_id}`, run_id });
+    const claim = (sha: string) => as(host).mutation(api.ciLeases.claim, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: "r1" });
+    await ask(SHA, mine);
+    expect(await withdraw(SHA, other)).toEqual({ withdrawn: false });
+    expect(await withdraw(SHA, mine)).toEqual({ withdrawn: true });
+    expect(await claim(SHA)).toMatchObject({ claimed: false, reason: "done" });
+    // The same commit in a later round is queued afresh, and once a host has it, it stays that host's.
+    expect(await ask(SHA, mine, true)).toMatchObject({ requested: true, status: "requested" });
+    expect(await claim(SHA)).toMatchObject({ claimed: true });
+    expect(await withdraw(SHA, mine)).toEqual({ withdrawn: false });
+    // Another run asked for the same queued commit after it: that one waits on it now.
+    await ask(SHA2, mine);
+    await ask(SHA2, other);
+    expect(await withdraw(SHA2, mine)).toEqual({ withdrawn: false });
+  });
+
   // 2026-12-29: 200 waiting landings hid Union's main commit from every host for ten minutes.
   test("more waiting landings than the longest list holds hide neither the holder's landing nor main's commit", async () => {
     const { t, as, host, team } = await setup();

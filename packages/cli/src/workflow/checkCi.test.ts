@@ -93,38 +93,50 @@ describe("CI beside the review", () => {
     for (const p of [a, b]) expect(p.git.at(-1)!.slice(-1)).toEqual([p.asks[0].landing]);
   });
 
-  test("stopped by the runner while it waits for a machine, and only then: its branch goes, so no machine tests it", async () => {
+  test("taken back once the review asks for changes, unless a machine claimed it between two looks: then its verdict is told", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "check-ci-"));
     try {
-      // A pool that holds the run in one status, and git that logs its last argument.
+      // A pool of one row: `free` never gets a machine; `claimed` gets one after the look that found it waiting.
       const script = path.join(dir, "judge.ts");
       fs.writeFileSync(script, `
         import * as fs from "node:fs";
         import { checkCi } from ${JSON.stringify(path.resolve(import.meta.dir, "checkCi.ts"))};
-        const [status, log] = process.argv.slice(2);
-        let looks = 0;
-        const row = () => (status === "in_progress" && ++looks > 4 ? { status: "completed", conclusion: "success" } : { status, conclusion: null });
+        const [pool, log] = process.argv.slice(2);
+        const note = (line: string) => fs.appendFileSync(log, line + "\\n");
+        const row = { status: "requested", conclusion: null as string | null };
         let asked = false;
         const r = await checkCi({
-          repository: "o/r", sha: "a".repeat(40), onto: "b".repeat(40), runId: "run_1", at: ".", log: () => {}, sleep: () => new Promise((d) => setTimeout(d, 500)),
-          post: async (route) => route.endsWith("/gate") ? { on: true, name: "ci" } : route.endsWith("/request") ? (asked = true, row()) : { requests: asked ? [{ lane: "linux", run_kind: "landing", ...row() }] : [], runs: [] },
-          exec: (_c, args) => { fs.appendFileSync(log, (args.includes("--delete") ? "delete " : "push ") + args.at(-1) + "\\n"); return { status: 0, stdout: "", stderr: "" }; },
+          repository: "o/r", sha: "a".repeat(40), onto: "b".repeat(40), runId: "run_1", at: ".", log: () => {}, sleep: () => new Promise((d) => setTimeout(d, 300)),
+          post: async (route, body: any) => {
+            if (route.endsWith("/gate")) return { on: true, name: "ci" };
+            if (route.endsWith("/request")) { asked = true; return { ...row }; }
+            if (route.endsWith("/withdraw")) {
+              if (pool === "claimed") { row.status = "in_progress"; setTimeout(() => Object.assign(row, { status: "completed", conclusion: "success" }), 1500); }
+              const withdrawn = row.status === "requested";
+              note("withdraw " + body.landing + " " + withdrawn);
+              if (withdrawn) Object.assign(row, { status: "completed", conclusion: "superseded" });
+              return { withdrawn };
+            }
+            return { requests: asked ? [{ lane: "linux", run_kind: "landing", ...row }] : [], runs: [] };
+          },
+          exec: (_c, args) => { note((args.includes("--delete") ? "delete " : "push ") + args.at(-1)!.split("refs/heads/").at(-1)); return { status: 0, stdout: "", stderr: "" }; },
         });
         console.log(r.verdict);
       `);
-      const run = async (status: string) => {
-        const log = path.join(dir, `${status}.log`), context: Record<string, string> = {};
-        const node = { id: "ci", type: "command", timeout: 40, script: `bun ${script} ${status} ${log}` } as WorkflowNode;
-        const outcome = await executeCommand(node, context, dir, { unwanted: Promise.resolve() });
-        return { outcome, said: context.last_error ?? "", git: fs.readFileSync(log, "utf-8").trim().split("\n") };
+      const run = async (pool: string, unwanted: Promise<void>) => {
+        const log = path.join(dir, `${pool}.log`), context: Record<string, string> = {};
+        const node = { id: "ci", type: "command", timeout: 40, script: `bun ${script} ${pool} ${log}` } as WorkflowNode;
+        const outcome = await executeCommand(node, context, dir, { unwanted });
+        const [pushed, ...then] = fs.readFileSync(log, "utf-8").trim().split("\n");
+        return { outcome, said: context.last_error ?? "", output: context["ci.output"], branch: pushed.replace("push ", ""), then };
       };
-      const [waiting, working] = await Promise.all([run("requested"), run("in_progress")]);
-      expect(waiting.outcome).toBe("failure");
-      expect(waiting.said).toContain("The pooled CI did not run: it was still queued when the review asked for changes");
-      const branch = waiting.git[0].split("refs/heads/")[1];
-      expect(waiting.git.slice(1)).toEqual([`delete ${branch}`]);
-      expect(working.outcome).toBe("success");
-      expect(working.git).toHaveLength(2);
+      const [free, claimed] = await Promise.all([run("free", Promise.resolve()), run("claimed", Promise.resolve())]);
+      expect(free.outcome).toBe("failure");
+      expect(free.said).toContain("The pooled CI did not run: it was still queued when the review asked for changes");
+      expect(free.then).toEqual([`withdraw ${free.branch} true`, `delete ${free.branch}`]);
+      expect(claimed.outcome).toBe("success");
+      expect(claimed.output).toBe("green");
+      expect(claimed.then).toEqual([`withdraw ${claimed.branch} false`, `delete ${claimed.branch}`]);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 });

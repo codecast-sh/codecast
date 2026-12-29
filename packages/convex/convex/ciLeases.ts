@@ -317,6 +317,23 @@ export const request = mutation({
 });
 
 /**
+ * Take back a landing run nobody needs any more (checkCi.ts: the review asked for changes), unless a host has claimed
+ * it: the claim and this are both transactions on the row, so exactly one of them has it. Only the run that asked
+ * last, by the branch the row was queued for, so one never takes back what another waits on.
+ */
+export const withdraw = mutation({
+  args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), landing: v.string(), run_id: v.string() },
+  handler: async (ctx, args) => {
+    const { team, repository } = await teamOf(ctx, args);
+    const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane ?? "linux", "pull_request");
+    if (!row || row.status !== "queued" || row.landing !== args.landing || row.asked_run_id !== args.run_id) return { withdrawn: false };
+    await ctx.db.patch(row._id, { status: "done", conclusion: "superseded: its run no longer needs it", updated_at: Date.now() });
+    await postLeaseStatus(ctx, row._id);
+    return { withdrawn: true };
+  },
+});
+
+/**
  * Whether Land may push onto the pool's branch only a commit the pool passed as a landing run (landingCi.ts), and
  * with `on`, switch it (`cast ci gate on|off`). A switch, not a commit, so a dead pool never blocks the change that
  * would turn it off. Every landing asks, in every repository: one with no pool, no team or no access to it reads off.

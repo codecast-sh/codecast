@@ -7,6 +7,9 @@ import type { WorkflowNode } from "./types";
 
 /** The environment variable naming the file a script station keeps while it only waits in a queue. */
 export const STATION_QUEUED_ENV = "CAST_STATION_QUEUED";
+/** There once nobody waits for the station any more: one whose place in a queue is the server's to give up (checkCi.ts)
+ *  gives it up first, and marks itself only then. */
+const unwantedFile = (file: string) => `${file}.unwanted`;
 /** How often a station nobody waits for any more is asked whether it is queued. */
 const LOOK_MS = 1_000;
 
@@ -23,15 +26,23 @@ export function takeQueued(file: string): Queued | null {
   return { what: what.trim() || "check", passed: passed.split(/\s+/).filter(Boolean) };
 }
 
+/** Whether nobody waits for the station that has `file` as its mark. */
+export const unwanted = (file: string): boolean => fs.existsSync(unwantedFile(file));
+
+/** Mark a station as only waiting for `what`; renamed into place, so whoever takes the mark reads it whole. */
+export function markQueued(file: string, what: string): void {
+  try { fs.writeFileSync(`${file}.new`, `${what}\n`); fs.renameSync(`${file}.new`, file); } catch {} // unmarked, it is only waited for
+}
+
 /** What the station says of itself, in its record and in the brief. */
 export const queuedStopWords = ({ what, passed }: Queued): string =>
   `The ${what} did not ${passed.length ? `finish: ${passed.join(", ")} passed, and the rest` : "run: it"} was still queued when the review asked for changes, so it was stopped. It runs on the next round.`;
 
 /**
- * From `unwanted` on, stop the station as soon as it is queued: `stop` is called once, with its words. The returned
+ * From `nobodyWaits` on, stop the station as soon as it is queued: `stop` is called once, with its words. The returned
  * call ends the watch and removes a mark left behind.
  */
-export function stopWhileQueued(file: string, unwanted: Promise<void> | undefined, stop: (words: string) => void): () => void {
+export function stopWhileQueued(file: string, nobodyWaits: Promise<void> | undefined, stop: (words: string) => void): () => void {
   let over = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const look = () => {
@@ -40,8 +51,12 @@ export function stopWhileQueued(file: string, unwanted: Promise<void> | undefine
     if (queued === null) timer = setTimeout(look, LOOK_MS);
     else { over = true; stop(queuedStopWords(queued)); }
   };
-  void unwanted?.then(look);
-  return () => { over = true; clearTimeout(timer); for (const f of [file, `${file}.new`]) fs.rmSync(f, { force: true }); };
+  void nobodyWaits?.then(() => {
+    if (over) return;
+    try { fs.writeFileSync(unwantedFile(file), ""); } catch {}
+    look();
+  });
+  return () => { over = true; clearTimeout(timer); for (const f of [file, `${file}.new`, unwantedFile(file)]) fs.rmSync(f, { force: true }); };
 }
 
 /** The verdict the task holds from `since` on, else "none". */
