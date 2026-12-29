@@ -7,7 +7,7 @@ import { hasUnreadWork, workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
-import { refusedStartTold, refusedStartUntold } from "./lib/refusedStart";
+import { noteRefusedStart, refusedStartTold, refusedStartUntold } from "./lib/refusedStart";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
@@ -170,4 +170,10 @@ export async function performTellParent(
 export const tellParent = internalMutation({
   args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()) },
   handler: (ctx, args) => performTellParent(ctx, args),
+});
+
+/** A machine answered a start_session with an error. Called in the report's own transaction. */
+export const startRefused = internalMutation({
+  args: { start_args: v.optional(v.string()), error: v.string() },
+  handler: (ctx, args): Promise<void> => noteRefusedStart(ctx, args.start_args, args.error),
 });

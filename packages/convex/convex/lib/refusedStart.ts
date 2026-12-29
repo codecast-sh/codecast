@@ -9,23 +9,17 @@ import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isConversationSafetyBlocked } from "../conversationSafety";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "../inboxFilters";
-import { sessionRunning } from "./sessionRunning";
-import { isSpawnedWorker, type WorkerRow } from "./workerSettleTrigger";
+import { sessionRunning } from "./sessionSettle";
+import { REFUSED_START_KEY as UNTOLD, isSpawnedWorker, type WorkerRow } from "./workerSettleTrigger";
 
 // hand_wake_notified_key of a worker that never started: what it was last refused for, and whether its parent knows.
 // The reason is kept here because session_error is rewritten by others (a held delivery words it its own way). Told, it
 // reads as every settle told does, "<message_count>:<state>".
-const UNTOLD = "start-refused:";
-const TOLD = "0:start-refused:";
+const TOLD = `0:${UNTOLD}`;
 const reasonOf = (error: string) => error.split("\n")[0].slice(0, 300);
 
 /** The key of a worker whose parent has heard that its start was refused for `reason`. */
 export const refusedStartTold = (reason: string): string => TOLD + reason;
-
-/** Whether a worker's refused start may still run: its machine, or a person, can start it for as long as its brief is queued. */
-export function refusedStartPending(w: WorkerRow): boolean {
-  return !w.message_count && !!w.has_pending_messages && /^(0:)?start-refused:/.test(w.hand_wake_notified_key ?? "");
-}
 
 /** Why this worker did not start, while its parent is still to hear it, else null. */
 export async function refusedStartUntold(ctx: { db: any }, w: WorkerRow, now: number): Promise<string | null> {
