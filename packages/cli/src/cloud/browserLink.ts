@@ -21,7 +21,8 @@
  * The daemon holds a link to every host whose watchdog is version 4. A host
  * at version 3 gets just its watchdog file rewritten on the first tick that
  * finds it up (rewriteHostIdleWatchdog); an older one needs `cast hosts
- * provision`.
+ * provision`. One kept for its records (remote/recordsHost.ts) keeps the
+ * watchdog it has.
  *
  * The token is minted per host each time the link opens (bridge/hostClients.ts)
  * and only its hash stays here. The machine-wide bridge token never leaves
@@ -32,6 +33,7 @@
 import * as os from "node:os";
 import { spawn, type ChildProcess } from "../proc.js";
 import { patchHost, readHosts, hostHasLaptopGrant, reachableRemoteHost, sshReachable, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { writesRefused } from "../remote/recordsHost.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { bridgeAddressStale, heldSshArgs } from "./agentBridge.js";
 import { HeldConnections } from "./heldConnection.js";
@@ -163,6 +165,8 @@ export class BrowserLinks {
   private readonly tokens = new Map<string, string>();
   /** Hosts whose watchdog rewrite was tried by this process: one try each, so a failing host costs one ssh. */
   private readonly rewriteTried = new Set<string>();
+  /** Hosts whose watchdog stays as it is, and the reason last logged for each. */
+  private readonly watchdogKept = new Map<string, string>();
   /** When each host refused the link, so it is retried on a slow clock instead of never. */
   private readonly refusedAt = new Map<string, number>();
   /** Hosts another process holds the link to (the daemon, or a foreground link), by its pid. */
@@ -173,6 +177,7 @@ export class BrowserLinks {
     only?: string;
     explicit?: boolean;
     spawn?: typeof spawn;
+    reservations?: Parameters<typeof writesRefused>[1];
     rewriteWatchdog?: (remote: RemoteHost) => Promise<{ version: number } | { failed: string }>;
   }) {
     this.held = new HeldConnections({
@@ -215,6 +220,15 @@ export class BrowserLinks {
         const why = browserLinkRefusal(h, bridge, this.o);
         const rewrite = why !== null && this.watchdogRewritable(h, bridge);
         if (why && !rewrite) continue;
+        if (rewrite) {
+          const kept = await writesRefused(h, this.o.reservations);
+          if (kept) {
+            if (this.watchdogKept.get(h.id) !== kept) this.o.log(`[BROWSER-LINK] no link to ${h.id}, whose idle watchdog would need an update: ${kept}`);
+            this.watchdogKept.set(h.id, kept);
+            continue;
+          }
+          this.watchdogKept.delete(h.id);
+        }
         // Probed, never woken: a sleeping host has no session to serve.
         const remote = await reachableRemoteHost(h, { toRemoteHost, sshReachable });
         if (!remote) continue;

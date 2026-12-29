@@ -15,6 +15,9 @@
  * (~/.codecast/live-syncs.json). A job ends when the web or `cast sync stop`
  * stops it, when its session is gone, or when the session leaves the host; a
  * session that finished its work keeps its sync.
+ *
+ * On a machine kept for its records (remote/recordsHost.ts) no job starts, and
+ * a saved one is held with the reason, undialed, until the reservation is lifted.
  */
 
 import * as fs from "node:fs";
@@ -23,8 +26,9 @@ import { createWipSnapshot } from "../wipSnapshot.js";
 import { execFile } from "../proc.js";
 import { promisify } from "node:util";
 import type { RemoteHost } from "../remote/session-move.js";
-import { ensureSyncWorktree, fillSyncCopy, resolveConflicts, sshHostSide, syncTick, type HostSide, type SyncState, type TickResult } from "./liveSync.js";
+import { ensureSyncCopy, fillSyncCopy, resolveConflicts, sshHostSide, syncTick, type HostSide, type SyncState, type TickResult } from "./liveSync.js";
 import { runSide, type Skipped, type SnapshotResult, type SyncScope } from "./syncSide.js";
+import { deviceWritesRefused, LAST_KNOWN } from "../remote/recordsHost.js";
 import type { LocalMirrorMode, LocalMirrorStatus, MirrorResolve, SyncSkipped } from "@codecast/shared/contracts";
 
 const execFileAsync = promisify(execFile);
@@ -66,6 +70,7 @@ export interface LiveSyncJobsDeps {
   /** The person's always/never patterns for this repo. */
   scopeFor?: (spec: MirrorJobSpec) => SyncScope | undefined;
   /** Test seams. */
+  reservations?: Parameters<typeof deviceWritesRefused>[1];
   hostSide?: (spec: MirrorJobSpec, host: RemoteHost, dir: string, scope?: SyncScope) => HostSide;
   now?: () => number;
 }
@@ -76,6 +81,8 @@ export const MIRROR_TICK_MS = 3_000;
 export const MIRROR_ACTIVITY_POLL_MS = 30_000;
 /** While the session idles, how often the laptop copy is read for edits of its own. */
 export const MIRROR_LAPTOP_CHECK_MS = 15_000;
+/** How old the server's answer on a host's reservation may be when a tick dials it; between, the registry's counts. */
+export const MIRROR_RESERVATION_MS = 30_000;
 const MIRROR_RETRY_MS = 1_000;
 const MIRROR_ERROR_BACKOFF_MS = 30_000;
 const SKIPPED_REPORTED = 20;
@@ -90,6 +97,8 @@ interface Job {
   hostOnline: boolean;
   laptopCheckAt: number;
   error?: string;
+  /** Why the host may not be written to now: the job waits, and goes on once that is over. */
+  held?: string;
   nextTickAt: number;
   hostSkipped: Skipped[];
   laptopSkipped: Skipped[];
@@ -107,6 +116,8 @@ export class LiveSyncJobs {
   private activityAt = 0;
   private running: Promise<void> | null = null;
   private timerPassQueued = false;
+  /** Per host, when the server was last asked about its reservation and what that said. */
+  private asked = new Map<string, { at: number; why?: string }>();
 
   constructor(private deps: LiveSyncJobsDeps) {}
 
@@ -131,19 +142,49 @@ export class LiveSyncJobs {
     return `syncing with ${job.dir}`;
   }
 
-  async start(spec: MirrorJobSpec, state?: SyncState): Promise<Job> {
+  /** Why this host may not be written to, or undefined. */
+  private async refused(hostDeviceId: string, askServer = false): Promise<string | undefined> {
+    const at = this.now(), last = this.asked.get(hostDeviceId);
+    if (last && !askServer && at - last.at < MIRROR_RESERVATION_MS) return last.why ?? deviceWritesRefused(hostDeviceId, LAST_KNOWN);
+    const why = await deviceWritesRefused(hostDeviceId, this.deps.reservations);
+    this.asked.set(hostDeviceId, { at, why });
+    return why;
+  }
+
+  /** Whether the job must leave its host alone now, telling the web why. */
+  private async hold(job: Job, now: number): Promise<boolean> {
+    job.held = await this.refused(job.spec.host_device_id);
+    if (!job.held) return false;
+    job.nextTickAt = now + MIRROR_ERROR_BACKOFF_MS;
+    if (job.error !== job.held) this.deps.log(`[MIRROR] ${job.spec.conversation_id.slice(0, 7)} held: ${job.held}`);
+    await this.setStatus(job, "error", { error: job.held });
+    return true;
+  }
+
+  /** The job's laptop copy. One made anew holds nothing of what was agreed on before, so the host's folder is the truth again. */
+  private async readyCopy(job: Job): Promise<void> {
+    if (job.dir) return;
+    const { dir, made } = await ensureSyncCopy(job.spec.local_root, `sync-${job.spec.conversation_id.slice(0, 7)}`);
+    if (made) job.state = {};
+    job.dir = dir;
+  }
+
+  async start(spec: MirrorJobSpec, state?: SyncState, opts: { saved?: boolean } = {}): Promise<Job> {
+    const held = await this.refused(spec.host_device_id, true);
+    if (held && !opts.saved) throw new Error(held);
     const existing = this.jobs.get(spec.conversation_id);
     const job: Job = existing ?? { spec, state: state ?? {}, status: "starting", activeAt: this.now(), hostOnline: true, laptopCheckAt: 0, nextTickAt: 0, hostSkipped: [], laptopSkipped: [], heldNamed: new Map() };
     const modeChanged = !!existing && existing.spec.mode !== spec.mode;
     job.spec = spec;
     job.activeAt = this.now();
     job.nextTickAt = 0;
-    if (!job.dir) job.dir = await ensureSyncWorktree(spec.local_root, `sync-${spec.conversation_id.slice(0, 7)}`);
+    if (!held) await this.readyCopy(job);
     // Leaving watch-only after an edit there: that edit is now a change to send.
     if (modeChanged && job.status === "local_edit") job.status = "starting";
     this.jobs.set(spec.conversation_id, job);
     this.save();
-    if (!existing) await this.setStatus(job, "starting", {});
+    if (held) await this.hold(job, this.now());
+    else if (!existing) await this.setStatus(job, "starting", {});
     else if (modeChanged) await this.deps.report(spec.conversation_id, { status: job.status, path: job.dir, mode: spec.mode ?? "two_way" });
     this.ensureTimer();
     return job;
@@ -200,7 +241,7 @@ export class LiveSyncJobs {
     try { saved = JSON.parse(fs.readFileSync(this.deps.jobsFile, "utf-8")); } catch { return; }
     for (const row of saved) {
       const { spec, state } = "spec" in row ? row : { spec: row, state: undefined };
-      try { await this.start(spec, state); } catch (err) { await this.stop(spec.conversation_id, `could not resume: ${String(err)}`); }
+      try { await this.start(spec, state, { saved: true }); } catch (err) { await this.stop(spec.conversation_id, `could not resume: ${String(err)}`); }
     }
   }
 
@@ -279,6 +320,11 @@ export class LiveSyncJobs {
     }
     for (const job of [...this.jobs.values()]) {
       if (job.status === "local_edit" || now < job.nextTickAt) continue;
+      if (job.held) {
+        if (await this.hold(job, now)) continue;
+        job.activeAt = now;
+        job.status = "starting";
+      }
       if (now - job.activeAt > MIRROR_ACTIVE_WINDOW_MS && job.status !== "starting") {
         if (!(await this.laptopMoved(job, now))) {
           if (job.status !== "paused" && job.status !== "conflict") await this.setStatus(job, "paused", {});
@@ -310,6 +356,7 @@ export class LiveSyncJobs {
       job.activeAt = this.now();
       let r = await this.tick(job, this.now());
       for (let i = 0; i < 3 && r?.kind === "retry"; i++) r = await this.tick(job, this.now());
+      if (job.held) throw new Error(job.held);
       return r ?? { kind: "idle" };
     });
   }
@@ -342,6 +389,15 @@ export class LiveSyncJobs {
   }
 
   private async tick(job: Job, now: number, redialed = false): Promise<TickResult | null> {
+    if (await this.hold(job, now)) return null;
+    // A job held since it was resumed has no copy yet.
+    if (!job.dir) {
+      try { await this.readyCopy(job); this.save(); } catch (err) {
+        job.nextTickAt = now + MIRROR_ERROR_BACKOFF_MS;
+        await this.setStatus(job, "error", { error: (err instanceof Error ? err.message : String(err)).split("\n")[0]!.slice(0, 300) });
+        return null;
+      }
+    }
     const host = this.hostSide(job);
     if (!host) { await this.setStatus(job, "error", { error: "this laptop does not manage that cloud host (cast hosts ls)" }); job.nextTickAt = now + MIRROR_ERROR_BACKOFF_MS; return null; }
     try {
