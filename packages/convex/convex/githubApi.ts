@@ -8,6 +8,7 @@ import { isRevokedGithubToken } from "./lib/githubRest";
 import { internalMutation } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { githubConnectUrl } from "./lib/githubConnect";
+import { autoMergeFrom } from "./githubPrPayload";
 
 const GITHUB_API_BASE = "https://api.github.com";
 
@@ -1621,6 +1622,7 @@ export function mapPull(pull: any) {
       color: label.color as string,
     })),
     assignees: (pull.assignees ?? []).map((a: any) => a.login as string),
+    auto_merge: autoMergeFrom(pull),
     html_url: pull.html_url as string,
   };
 }
