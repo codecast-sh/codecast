@@ -12,7 +12,9 @@
 //     known the session is left,
 //   - no OpenCode process runs (its args never carry the id, so any one counts), and
 //     nothing in it moved lately (a write in the store is the other sign that a TUI holds
-//     the session).
+//     the session),
+//   - this machine's never-touch list does not cover the store's database (workspace/recordHold.ts). A
+//     held store is "busy", since the hold can end.
 // The stores are read again right before the delete command, after the process check, and a
 // change (a write, a child, a copy in another store, a row gone) stops it. The window left is the
 // command itself: the store is read, then `opencode session delete` opens it.
@@ -22,7 +24,8 @@
 
 import * as fs from "node:fs";
 import { openOpencodeDb } from "./opencodeStorageQuery.js";
-import { writtenAfterReason, type Cutoff, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
+import { HELD_REASON, writtenAfterReason, type Cutoff, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
+import { mayDelete } from "./workspace/recordHold.js";
 
 export interface OpencodeStore {
   path: string;
@@ -86,6 +89,8 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   const profile = holding.find((h) => h.store.profile !== null);
   if (profile) return { agent, action: "left", target: storeName(profile.store), reason: "a profile store belongs to its profile and is not touched" };
   const machine = holding[0];
+  const held: Outcome = { agent, action: "busy", target: storeName(machine.store), reason: HELD_REASON };
+  if (!mayDelete(machine.store.path)) return held; // asked here so the slow checks are skipped, and again right before the command
   if (machine.children) return { agent, action: "left", target: storeName(machine.store), reason: "the session has child sessions and the delete command would remove them too" };
   if (!cutoff) return { agent, action: "left", target: storeName(machine.store), reason: "the server holds no time for the last message (or no expiry), so it may hold work the server never took" };
   if (machine.updated > cutoff.after) return { agent, action: "left", target: storeName(machine.store), reason: writtenAfterReason(cutoff) };
@@ -101,6 +106,7 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   // The proof once more, right before the command: the record can change while the process check and the read-back ran.
   const lost = unproven?.();
   if (lost) return { agent, target: storeName(machine.store), ...lost };
+  if (!mayDelete(machine.store.path)) return held;
   try {
     const result = await deps.runAgent("opencode", ["session", "delete", id]);
     // A delete that timed out, exited non-zero or could not start (the binary not found, a locked store) may work next time.

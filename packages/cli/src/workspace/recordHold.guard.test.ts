@@ -12,14 +12,15 @@ import { codeLines } from "../test-helpers/sourceRegion.js";
 
 const SRC = path.resolve(import.meta.dir, "..");
 
-const DELETES = /\b(?:rmSync|rmdirSync|unlinkSync|ftruncateSync|truncateSync|rmTree)\(|\bpromises\.(?:rm|rmdir|unlink|truncate)\(|\bfsp\.(?:rm|rmdir|unlink|truncate)\(|\brm -r?f\b|"rm", "-rf"|update-ref.*-d\b/;
+const DELETES = /\b(?:rmSync|rmdirSync|unlinkSync|ftruncateSync|truncateSync|rmTree)\(|\bpromises\.(?:rm|rmdir|unlink|truncate)\(|\bfsp\.(?:rm|rmdir|unlink|truncate)\(|\brm -r?f\b|"rm", "-rf"|update-ref.*-d\b|"session", "delete"/;
 /** The question itself, on the line. */
 const ASKS = /\bmayDelete\(|\bdropRecordFile(?:Async)?\(|!keep\b|!held\(\)/;
 
 /** Folders and files whose every deletion counts. A log opened with "w" is one too, and its file is here for it. */
 const AREAS = ["logRotation.ts", "supervision.ts", "statusSpool.ts", "envCases.ts", "daemon.ts", "run", "claudeSdk", "computer", "ciRun", "browser/engineReap.ts",
   "imsg/service.ts", "tempFiles.ts", "tmux.ts", "lineDeployRunner.ts", "workflow/runResume.ts", "taskContextHook.ts", "workspace/dev.ts", "agents/runtime.ts", "browser/instance.ts", "sim/record.ts",
-  "agentReviewsHost.ts", "momentsHost.ts", "land/levelConflicts.ts", "cloud/placementProgress.ts", "checkBun.ts"];
+  "agentReviewsHost.ts", "momentsHost.ts", "land/levelConflicts.ts", "cloud/placementProgress.ts", "checkBun.ts",
+  "temporaryLocalFiles.ts", "temporaryOpencode.ts", "temporaryCleanup.ts"];
 
 /** A clean-up by age, size or number names one of these on the deletion's line or the two above it. */
 const BY_AGE = /mtimeMs|KEEP|TTL|RETENTION|LIMIT|\bslice\(/;
@@ -159,6 +160,8 @@ const LISTED: Record<string, Array<[string, number, string]>> = {
   ],
   "cloud/placementProgress.ts": [["fs.rmSync(path.join(dir, old.f)", 1, "savePlacementTimings asks on the way"]],
   "checkBun.ts": [["RESULT_KEEP_MS) fs.rmSync(old", 1, "writeBunResult asks on the way"]],
+  "temporaryLocalFiles.ts": [["fs.unlinkSync(file);", 1, "removeFile asks first and again right before this"]],
+  "temporaryOpencode.ts": [['"session", "delete", id', 1, "deleteOpencodeSession asks first and again right before this"]],
   "browser/engineReap.ts": [
     ["sock|pid|port|lock", 1, "what the browser's helper needed to run"],
     ["        fs.rmSync(dir, { recursive: true, force: true });", 1, "copies already asked about as they were listed"],
@@ -266,7 +269,7 @@ test("a station script's logs are kept before it runs again", () => {
 });
 
 test("the clean-ups that ask once still ask before their first deletion", () => {
-  for (const [file, fn] of [["daemon.ts", "sweepStatusLineStamps"], ["run/records.ts", "pruneRecords"], ["computer/screenshotFile.ts", "sweepScreenshots"], ["tempFiles.ts", "sweepTempDir"], ["momentsHost.ts", "pruneHostMoments"], ["land/levelConflicts.ts", "pruneStale"], ["cloud/placementProgress.ts", "savePlacementTimings"], ["checkBun.ts", "writeBunResult"], ["ciRun/executor.ts", "sweepStaleHomes"], ["ciRun/executor.ts", "reapWhenGone"], ["ciRun/host.ts", "clearResults"]] as const) {
+  for (const [file, fn] of [["daemon.ts", "sweepStatusLineStamps"], ["run/records.ts", "pruneRecords"], ["computer/screenshotFile.ts", "sweepScreenshots"], ["tempFiles.ts", "sweepTempDir"], ["momentsHost.ts", "pruneHostMoments"], ["land/levelConflicts.ts", "pruneStale"], ["cloud/placementProgress.ts", "savePlacementTimings"], ["checkBun.ts", "writeBunResult"], ["ciRun/executor.ts", "sweepStaleHomes"], ["ciRun/executor.ts", "reapWhenGone"], ["ciRun/host.ts", "clearResults"], ["temporaryLocalFiles.ts", "removeFile"], ["temporaryOpencode.ts", "deleteOpencodeSession"], ["temporaryCleanup.ts", "appendCleanupLog"]] as const) {
     const src = fs.readFileSync(path.join(SRC, file), "utf-8");
     const from = src.indexOf(`function ${fn}(`);
     const body = src.slice(from, src.indexOf("\n}\n", from));

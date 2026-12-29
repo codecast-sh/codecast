@@ -16,6 +16,7 @@ import { codecastPath } from "./codecastDir.js";
 import { applyServerTombstones, deletedEntry, markBusy, markHandled, markNotFound, unhandledDeleted, type ServerTombstones } from "./temporaryTombstones.js";
 import { createFileHeld, createIsRunning, createOpencodeRunning, type LsofResult } from "./temporaryLiveness.js";
 import { createRemover, type FileDeps, type Outcome, type RunResult } from "./temporaryLocalFiles.js";
+import { mayDelete, numberLog } from "./workspace/recordHold.js";
 
 interface Page extends ServerTombstones {
   next: string | null;
@@ -115,14 +116,17 @@ export async function runTemporaryCleanup(deps: CleanupDeps): Promise<CleanupRes
   return result;
 }
 
-/** Append to the local log, keeping its newest half once it grows past its limit. */
+/** Append to the local log, keeping its newest half once it grows past its limit. While the log is on the never-touch list all of it is
+ *  kept: it moves aside under a number of its own, and stays one file when it cannot be moved. */
 export function appendCleanupLog(line: string, now = Date.now()): void {
   const file = codecastPath(LOG_FILE);
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     if (fs.existsSync(file) && fs.statSync(file).size > LOG_LIMIT_BYTES) {
-      const text = fs.readFileSync(file, "utf8");
-      fs.writeFileSync(file, text.slice(text.indexOf("\n", text.length / 2) + 1), { mode: 0o600 });
+      if (mayDelete(file)) {
+        const text = fs.readFileSync(file, "utf8");
+        fs.writeFileSync(file, text.slice(text.indexOf("\n", text.length / 2) + 1), { mode: 0o600 });
+      } else try { numberLog(file); } catch { /* it grows past its limit instead */ }
     }
     fs.appendFileSync(file, `[${new Date(now).toISOString()}] ${line}\n`, { mode: 0o600 });
   } catch { /* a log that cannot be written must not stop the cleanup */ }

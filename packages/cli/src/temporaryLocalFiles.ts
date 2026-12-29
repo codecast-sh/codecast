@@ -18,7 +18,8 @@
 //
 // Nothing goes while an agent for the session runs (`isRunning`), while a process holds the
 // file open (`isHeld`, which also answers "held" when it cannot tell), or while the file was
-// written a moment ago. All three answers are "try again later", not "left for good".
+// written a moment ago. All three answers are "try again later", not "left for good". So is a file on
+// this machine's never-touch list (workspace/recordHold.ts): the hold can end, and the file goes then.
 // A file with a message written after the session expired is left for good: the server revives an
 // expired session on a write newer than its expiry, so a file that holds one holds work the server
 // never took. The newest message timestamp in the end of the file decides (temporaryMessageTime.ts):
@@ -31,6 +32,7 @@ import * as path from "node:path";
 import { deleteOpencodeSession, type OpencodeStore } from "./temporaryOpencode.js";
 import { lastWorkTime } from "./temporaryMessageTime.js";
 import { buildCodexIndex, claudeCandidates, code, codexProfileHomes, isGone, within, type CodexIndex } from "./temporaryLookup.js";
+import { mayDelete } from "./workspace/recordHold.js";
 
 export type Action = "deleted" | "left" | "refused" | "busy" | "none";
 export type Agent = "claude" | "codex" | "opencode";
@@ -90,6 +92,8 @@ export interface FileDeps {
 
 /** A transcript written within this long may still be held by an agent. */
 export const RECENT_WRITE_MS = 10 * 60 * 1000;
+/** Why a file or store the never-touch list covers waits. A list that cannot be read covers everything. */
+export const HELD_REASON = "is on this machine's never-touch list, or the list cannot be read, so it is tried again";
 /** Clocks of this machine and the server may differ: a file this close to the bound is left. */
 export const CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** An agent writes a few rows after its last message (token counts, the end of the turn), within seconds. A file whose newest row is no more than this
@@ -181,6 +185,8 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   let real: string;
   try { real = fs.realpathSync(file); } catch { return { agent, action: "refused", target: file, reason: "does not resolve" }; }
   if (!within(root, real)) return { agent, action: "refused", target: file, reason: "resolves outside the agent directory" };
+  const held: Outcome = { agent, action: "busy", target: file, reason: HELD_REASON };
+  if (!mayDelete(file)) return held; // asked here so the slow checks are skipped, and again right before the file goes
   if (!ctx.cutoff) return { agent, action: "left", target: file, reason: "the server holds no time for the last message (or no expiry), so the file may hold work the server never took" };
   // The last message decides; the file's mtime counts too when a row cannot be read or dated, or no message time can be found.
   const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
@@ -200,6 +206,8 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   // The slow checks are done: the proof is read once more, so a link that changed during them is seen before the file goes.
   const lost = ctx.recheck?.();
   if (lost) return { agent, target: file, ...lost };
+  // The list can have gained the file during the slow checks. It is read before the final lstat, so nothing stands between that and the unlink.
+  if (!mayDelete(file)) return held;
   let again: fs.BigIntStats;
   try { again = fs.lstatSync(file, { bigint: true }); } catch (err) { return isGone(err) ? null : { agent, action: "busy", target: file, reason: `cannot inspect it again (${code(err) ?? "error"})` }; }
   if (fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
