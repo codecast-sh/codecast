@@ -77,7 +77,7 @@ export type BlockedLane = {
    * offline: no machine can act on them until their owner is back.
    */
   state: "continue" | "switch" | "wait" | "offline";
-  /** Recovery already found the account they run now spent, so a restart there would only stop again. */
+  /** Recovery already found the account they run now spent, or its login is dead, so a restart there would only stop again. */
   cannotStay: boolean;
   /** The machine to sign in on, and the sessions its login stopped, which the
    *  sign-in restarts. Set while those would continue on that login, or while the
@@ -182,6 +182,14 @@ function loginSpent(d: LaneDevice, now: number, models?: readonly string[]): boo
   const logins = named.length > 0 ? named : own;
   const refused = refusedAccounts(d, now, models);
   return logins.length > 0 && logins.every((p) => isUsageExhausted(p.usage, now, models) || refused.has(emailKey(p.email) || p.name));
+}
+
+/** A sign-in brings this signed-out machine's sessions back: a login saved here
+ *  has room, or the machine holds no account at all that is known to be spent. */
+function signInRevives(d: LaneDevice, now: number, models?: readonly string[]): boolean {
+  if (!signedOutOn(d, now)) return false;
+  if (loginToRevive(d, now, models)) return true;
+  return !d.profiles.some((p) => !!p.email && usableOn(d, p, now)) && !loginSpent(d, now, models) && refusedAccounts(d, now, models).size === 0;
 }
 
 /** A machine as a switch on it is ranked: its profiles that can take its
@@ -356,7 +364,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     // Nothing runs on a dead login, so a machine a person can sign in on waits for that.
     const signInFirst = signedOut && g.sessions.some((s) => {
       const on = loginOf(s)?.device;
-      return devices.some((d) => d.device_id === on?.device_id && !!loginToRevive(d, now, modelsOn.get(d)));
+      return devices.some((d) => d.device_id === on?.device_id && signInRevives(d, now, modelsOn.get(d)));
     });
     const mustMove = signedOut ? holdsUsable || loginsRefused || signInFirst : fleetRefused || (limitOnly && fleetSpent);
     const state: BlockedLane["state"] =
@@ -364,7 +372,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     const stoppedOnLogin = g.sessions.filter((s) => s.pending_api_error_kind === "auth");
     // A live setup token carries the account whatever became of its login, so a restart is the cure there.
     const signInHelps = (d: LaneDevice) =>
-      state === "continue" ? !fleetProfilesOf(d, now).some((p) => profileHasSetupToken(p, now)) : state === "wait" && !!loginToRevive(d, now, modelsOn.get(d));
+      state === "continue" ? !fleetProfilesOf(d, now).some((p) => profileHasSetupToken(p, now)) : state === "wait" && signInRevives(d, now, modelsOn.get(d));
     const signInDevice = (state === "wait" ? g.sessions : stoppedOnLogin).map((s) => loginOf(s)?.device).find((d) => !!d && signInHelps(d));
     const signIn = signInDevice && {
       device: signInDevice,
@@ -401,7 +409,7 @@ export function blockedLanes<S extends LaneSession>(input: {
       fleetUsage,
       heldAccounts,
       state,
-      cannotStay: state === "switch" && devices.some(refused),
+      cannotStay: state === "switch" && (signedOut || devices.some(refused)),
       signIn,
       accounts,
       unavailable: [...unavailable],

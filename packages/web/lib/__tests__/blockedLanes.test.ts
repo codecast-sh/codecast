@@ -524,3 +524,17 @@ test("a signed-out machine on a spent login waits for the sign-in to its other o
     expect([kind, lane.state, lane.signIn?.email]).toEqual([kind, "wait", "spare@x.com"]);
   }
 });
+
+test("sessions cannot stay on a dead login while another account takes them", () => {
+  const mac: LaneDevice = { ...rented, active_email: "me@x.com", profiles: [{ ...read("me", 10, 1), login_expired_at: NOW - H }, rented.profiles[1]] };
+  const lane = authLane(mac);
+  expect([lane.state, lane.cannotStay, laneTarget(lane, "")?.email]).toEqual(["switch", true, "room@x.com"]);
+});
+
+test("a machine with no Claude account at all asks for a sign-in, whatever stopped its sessions", () => {
+  for (const kind of ["auth", "limit", "context"]) {
+    const mac: LaneDevice = { ...rented, profiles: [] };
+    const [lane] = blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", pending_api_error_kind: kind }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], NOW), pool: [], now: NOW });
+    expect([kind, lane.state, lane.signIn?.device.device_id]).toEqual([kind, "wait", "rented"]);
+  }
+});
