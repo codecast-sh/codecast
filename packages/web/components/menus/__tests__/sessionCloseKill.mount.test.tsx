@@ -106,10 +106,11 @@ describe("the session menu", () => {
 
 // The first right-click on a search result, with nothing about the session cached.
 describe("a search result nobody opened yet", () => {
+  // An id per test that writes: a name written to one stays held for it.
   const ID = "jx700000000000000000000000000001";
-  const hit = (isOwn: boolean) => searchSessionMenu({ conversationId: ID, title: "Found", isOwn });
+  const hit = (isOwn: boolean, id: string) => searchSessionMenu({ conversationId: id, title: "Found", isOwn });
   const store = () => useInboxStore.getState() as any;
-  const openHit = async (isOwn: boolean) => { const { session, isForeign } = hit(isOwn); await openMenu(session, isForeign); };
+  const openHit = async (isOwn: boolean, id = ID) => { const { session, isForeign } = hit(isOwn, id); await openMenu(session, isForeign); };
 
   test("a teammate's offers Rename, Pin, Label and Mark unread, and none that move the owner's card", async () => {
     await openHit(false);
@@ -127,18 +128,30 @@ describe("a search result nobody opened yet", () => {
     expect(store().clientState.ui.sidebar_pins).toEqual([{ kind: "session", id: ID, label: "Found" }]);
   });
 
-  test("Rename opens on it and the new name is written, marked as a person's", async () => {
-    for (const isOwn of [false, true]) {
-      useInboxStore.setState({ conversations: {} } as any);
-      await openHit(isOwn);
+  test("Pin on my own pins it, and the next menu unpins it", async () => {
+    const mine = "jx700000000000000000000000000002";
+    await openHit(true, mine);
+    await press(itemNamed("Pin session")!);
+    expect(store().conversations[mine].inbox_pinned_at).toBeGreaterThan(0);
+    await React.act(async () => root.render(null));
+    await openHit(true, mine);
+    expect(itemNamed("Pin session")).toBeUndefined();
+    await press(itemNamed("Unpin session")!);
+    expect(store().conversations[mine].inbox_pinned_at).toBeNull();
+    expect(store().sessions[mine]).toBeUndefined();
+  });
+
+  for (const [whose, isOwn, id] of [["a teammate's", false, "jx700000000000000000000000000003"], ["my own", true, "jx700000000000000000000000000004"]] as const) {
+    test(`Rename opens on ${whose} and the new name is written, marked as a person's`, async () => {
+      await openHit(isOwn, id);
       await press(itemNamed("Rename")!);
       expect(store().palette).toMatchObject({ open: true, initialMode: "rename", targetType: "session" });
-      expect(store().palette.targets[0]).toMatchObject({ _id: ID, title: "Found" });
-      store().renameSession(ID, "Named");
-      expect(store().conversations[ID]).toMatchObject({ title: "Named", title_is_custom: true });
+      expect(store().palette.targets[0]).toMatchObject({ _id: id, title: "Found" });
+      store().renameSession(id, "Named");
+      expect(store().conversations[id]).toMatchObject({ title: "Named", title_is_custom: true });
       store().closePalette();
-    }
-  });
+    });
+  }
 });
 
 describe("KillSelection", () => {

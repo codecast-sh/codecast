@@ -82,7 +82,6 @@ export type ShortcutAction =
   | 'msg.prev'
   | 'msg.fork'
   | 'msg.clearSelection'
-  | 'msg.queue'
   | 'msg.sendAdvance'
   | 'msg.sendDismiss'
   | 'msg.forkSend'
@@ -464,7 +463,6 @@ export const SHORTCUTS: ShortcutDef[] = [
   { key: 'alt+f', action: 'msg.fork', when: 'conversation', description: 'Fork from message' },
   // Fixed: the composer's send chords, read inside MessageInput's keydown
   // handler (they run from the focused editor; shortcuts/sendChords).
-  { key: 'ctrl+enter', action: 'msg.queue', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Queue message' },
   { key: 'alt+enter', action: 'msg.sendAdvance', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Send and advance' },
   { key: 'alt+shift+enter', action: 'msg.sendDismiss', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Send and stash' },
   { key: 'ctrl+shift+enter', mac: 'meta+shift+enter', action: 'msg.forkSend', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Fork and send' },

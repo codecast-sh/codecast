@@ -108,12 +108,13 @@ async function type(node: any, mods: Record<string, boolean>, before: string, af
 }
 
 for (const [name, mods] of [["Enter", {}], ["\u2318\u21b5", { metaKey: true }], ["Ctrl+Enter", { ctrlKey: true }]] as Array<[string, Record<string, boolean>]>) {
-  test(`${name} sends a teammate's words at once, on the session's own durable rail`, async () => {
+  // Mid-turn, for the owner and a teammate alike: the box has no queue to hold words in.
+  test(`${name} sends the words at once while the agent works, on the session's own durable rail`, async () => {
     const { MessageInput } = await import("../MessageInput");
     const dispatched: Array<[string, any]> = [];
     (useInboxStore.getState() as any)._setDispatch(async (action: string, args: any) => { dispatched.push([action, args]); });
     useInboxStore.setState({ drafts: { [CONV_ID]: { draft_message: "try the other branch" } } } as any);
-    await type(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" sendsNow />, mods, "try the other branch", "");
+    await type(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" agentStatus="working" isThinking isConversationLive onSendEscape={() => {}} />, mods, "try the other branch", "");
     const sends = dispatched.filter(([action]) => action === "sendMessage");
     expect(sends.map(([, args]) => args.slice(0, 2))).toEqual([[CONV_ID, "try the other branch"]]);
     expect(dispatched.map(([action]) => action)).not.toContain("queueMessage");
@@ -128,7 +129,7 @@ for (const [name, mods] of [["Enter", {}], ["\u2318\u21b5", { metaKey: true }], 
     const image = { storageId: "st_mate", name: "shot.png", type: "image/png", previewUrl: "blob:m" };
     useInboxStore.setState({ drafts: { [CONV_ID]: { draft_message: "look", draft_image_storage_ids: [image] } } } as any);
     useInboxStore.getState().addReviewComment(CONV_ID, { id: "q1", messageId: "m1", blockIndex: 0, quote: "the line", body: "tighten this", createdAt: 1 });
-    await type(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" sendsNow imageRefusal="words only" />, mods, "look", "look");
+    await type(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" imageRefusal="words only" />, mods, "look", "look");
     expect(dispatched).not.toContain("sendMessage");
     expect(useInboxStore.getState().reviewComments[CONV_ID]?.map((c: any) => c.id)).toEqual(["q1"]);
     expect((useInboxStore.getState().drafts[CONV_ID] as any)?.draft_image_storage_ids?.[0]?.storageId).toBe("st_mate");
