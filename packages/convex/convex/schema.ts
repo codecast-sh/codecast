@@ -9913,15 +9913,19 @@ export default defineSchema({
   }).index("by_url", ["url"]),
 
   // One row per mail of accountNotice.ts, so nobody gets it twice. Holds the address's hash, never the address.
+  // Goes with the account (accountDelete.ts).
   account_notice_mails: defineTable({
     kind: v.union(v.literal("test"), v.literal("send")),
     user_id: v.id("users"),
     address_hash: v.string(),
     sum: v.string(), // which text
-    state: v.union(v.literal("queued"), v.literal("claimed"), v.literal("sent"), v.literal("failed"), v.literal("changed")),
+    state: v.union(v.literal("queued"), v.literal("claimed"), v.literal("sent"), v.literal("failed"), v.literal("stopped"), v.literal("changed")),
+    same_address: v.optional(v.array(v.id("users"))), // other accounts with this address
+    groups: v.optional(v.array(v.string())), // the groups the send was started for
     per_day: v.optional(v.number()), // the send's daily limit
+    pass_no: v.optional(v.number()), // the one pass that may take it
     updated_at: v.number(),
-  }).index("by_kind_state", ["kind", "state"]),
+  }).index("by_kind_state", ["kind", "state"]).index("by_user", ["user_id"]),
 
   // One row per count of accountNotice.ts: numbers, and the sum of the list of test accounts it left out.
   account_notice_counts: defineTable({

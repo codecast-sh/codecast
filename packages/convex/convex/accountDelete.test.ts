@@ -22,6 +22,7 @@ describe("purgeAccountPass", () => {
       device_account_names: [{ _id: "dan1", user_id: ME, device_id: "mac", profiles: [{ name: "work", email: "me@x.org" }] }, { _id: "dan2", user_id: MATE, device_id: "mac", profiles: [] }],
       notifications: [{ _id: "n1", recipient_user_id: ME }],
       team_memberships: [{ _id: "tm1", user_id: ME }],
+      account_notice_mails: [{ _id: "an1", user_id: ME }, { _id: "an2", user_id: MATE }],
       // My side answers on a teammate's session go with my account; theirs stay.
       side_answers: [{ _id: "sa1", user_id: ME, conversation_id: "mateconv" }, { _id: "sa2", user_id: MATE, conversation_id: "mateconv" }],
       // My paired phone and my texts with codecast's line go; a teammate's stay.
@@ -48,6 +49,7 @@ describe("purgeAccountPass", () => {
     expect(rows("device_account_names").map((r: any) => r._id)).toEqual(["dan2"]);
     expect(rows("notifications")).toEqual([]);
     expect(rows("team_memberships")).toEqual([]);
+    expect(rows("account_notice_mails").map((r: any) => r._id)).toEqual(["an2"]);
     expect(rows("side_answers").map((r: any) => r._id)).toEqual(["sa2"]);
     expect(rows("session_recaps").map((r: any) => r._id)).toEqual(["sr2"]);
     expect(rows("phone_links").map((r: any) => r._id)).toEqual(["pl2"]);
