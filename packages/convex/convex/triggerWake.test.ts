@@ -476,6 +476,31 @@ describe("a project's or role's pause is judged when the session comes back", ()
   });
 });
 
+for (const wakeFirst of [false, true]) for (const clientId of [undefined, "old-send"]) {
+  test(`a stopped firing cannot enqueue after ${wakeFirst ? "wake" : "stop"}, client id ${!!clientId}`, async () => {
+    const s = await session();
+    const t = await s.trigger({ schedule_type: "once", interval_ms: undefined, run_at: T0 });
+    expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "old" })).not.toBeNull();
+    await byPerson(s);
+    if (wakeFirst) await s.person();
+    const send = () => s.t.mutation(api.pendingMessages.sendMessageToSession, {
+      conversation_id: s.id, api_token: TOKEN, origin: "scheduler", client_id: clientId,
+      content: `<scheduled-task title="check" task-id="${t}">look</scheduled-task>`,
+    });
+    expect(await send()).toBeNull();
+    expect(await s.t.run(async ctx => (await ctx.db.query("pending_messages").collect()).filter(m => m.origin === "scheduler"))).toHaveLength(0);
+    if (!wakeFirst) await s.person();
+    expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "old" })).toBe(false);
+    later(2 * MIN);
+    expect((await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map(task => task._id)).toContain(t);
+    expect(await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t, daemon_id: "new" })).not.toBeNull();
+    expect(await send()).not.toBeNull();
+    expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "new" })).toBe(true);
+    later(2 * MIN);
+    expect((await s.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN })).map(task => task._id)).not.toContain(t);
+  });
+}
+
 test("an old daemon cannot complete an undelivered firing after wake", async () => {
   const s = await session();
   const t = await s.trigger({ schedule_type: "once", interval_ms: undefined, run_at: T0 });
@@ -575,25 +600,26 @@ describe("a once trigger caught mid-firing fires once at most", () => {
     expect((await s.get(t)).status).toBe("scheduled");
   });
 
-  test("its message arrives after the stop and is what wakes the session: it stays ended", async () => {
+  test("a late scheduler message cannot wake the stop: a person rearms it", async () => {
     for (const stop of [byPerson, byRun]) {
       const s = await session();
       const t = await claimed(s), other = await s.trigger();
       later(1000);
       await stop(s);
       later(1000);
-      await fire(s, t);
+      expect(await fire(s, t)).toBeNull();
+      expect((await s.row()).inbox_killed_at).toBeNumber();
       await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t, daemon_id: "d1" } as any);
       later(HOUR);
       await s.person();
-      expect((await s.get(t)).status).toBe("completed");
+      expect((await s.get(t)).status).toBe("scheduled");
       expect((await s.get(other)).status).toBe("scheduled");
     }
   });
 
   test("a recurring one goes on at its next slot either way", async () => {
     const s = await session();
-    const t = await s.trigger({ status: "running", run_at: T0 - MIN, firing_claimed_at: T0 });
+    const t = await s.trigger({ status: "running", run_at: T0 - MIN, firing_claimed_at: T0, lease_holder: "d1", lease_expires_at: T0 + 5 * MIN });
     later(1000);
     await fire(s, t);
     await landed(s, "delivered", { delivered_at: T0 });
