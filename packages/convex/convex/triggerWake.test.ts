@@ -163,8 +163,15 @@ describe("a person's stop waits for a person", () => {
     later(MIN);
     await s.machine();
     expect((await s.get(mine)).status).toBe("completed");
+    await s.person();
+    expect((await s.get(mine)).status).toBe("completed");
+    expect((await s.row()).stop_record).toBeDefined();
     await s.t.run(async (ctx) => { await enqueuePendingMessage(ctx as any, (await ctx.db.get(s.id)) as any, owner, { content: "carry on", human: true }); });
     expect((await s.get(mine)).status).toBe("scheduled");
+    expect((await s.row()).stop_record).toBeUndefined();
+    const resumed = await s.get(mine);
+    await s.person();
+    expect(await s.get(mine)).toEqual(resumed);
   });
 
   test("a message delivered after the stop counts as the person's only when written after it", async () => {
