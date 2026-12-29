@@ -9943,7 +9943,7 @@ export default defineSchema({
   account_notice_counts: defineTable({
     test_list_sum: v.string(),
     everyone: v.object({ normal: v.number(), opted_out: v.number(), deleted: v.number(), never_signed_in: v.number() }),
-    synced: v.object({ normal: v.number(), opted_out: v.number(), deleted: v.number(), never_signed_in: v.number() }),
+    used: v.object({ normal: v.number(), opted_out: v.number(), deleted: v.number(), never_signed_in: v.number() }),
     tests: v.number(),
     no_address: v.number(),
     counted_at: v.number(),
