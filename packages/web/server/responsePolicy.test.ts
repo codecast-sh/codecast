@@ -88,28 +88,18 @@ test("the draft policy names every source the app loads from", () => {
   expect(DOCUMENT_POLICY).not.toContain("'unsafe-eval'");
 });
 
-test("a guest meeting link and a call's public page tell search engines not to list them; other shared pages stay listable", async () => {
-  const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<p>page</p>"));
-  expect((await app.request("/meet/abcDEF123456")).headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
-  expect((await app.request("/share/call/3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c")).headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
-  // Other kinds of shared page are their team's own writing, and stay listable.
-  expect((await app.request("/share/doc/3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c")).headers.get("X-Robots-Tag")).toBeNull();
-  expect((await app.request("/share/calls")).headers.get("X-Robots-Tag")).toBeNull();
-  expect((await app.request("/")).headers.get("X-Robots-Tag")).toBeNull();
-});
-
-test("a shared conversation and a shared message tell search engines not to list them; the other shared kinds stay listable", async () => {
+test("every link somebody shares tells search engines not to list it", async () => {
   const app = new Hono()
     .use("*", responsePolicy)
-    // A working conversation link answers with a redirect, which has no HTML body.
+    // A working conversation link and a published page answer with a redirect, which has no HTML body.
     .get("/share/redirects123", c => c.redirect("/conversation/jx7abc?share=redirects123", 302))
+    .get("/a/:slug", c => c.redirect("https://a.codecast.sh/abcDEF123", 302))
     .get("*", c => c.html("<p>page</p>"));
-  for (const path of ["/share/abcDEF123456", "/share/abcDEF123456/", "/share/redirects123", "/share/3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c", "/share/message/abcDEF123456"]) {
+  const kinds = ["call", "message", "doc", "plan", "task", "project", "initiative", "decision", "stack", "trigger", "run", "card"];
+  for (const path of ["/meet/abcDEF123456", "/share/abcDEF123456", "/share/abcDEF123456/", "/share/redirects123", "/a/abcDEF123", ...kinds.map(k => `/share/${k}/abcDEF123456`)]) {
     expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBe("noindex, nofollow");
   }
-  for (const kind of ["doc", "plan", "task", "project", "initiative", "decision", "stack", "trigger", "run", "card"]) {
-    expect((await app.request(`/share/${kind}/abcDEF123456`)).headers.get("X-Robots-Tag"), kind).toBeNull();
-  }
+  expect((await app.request("/")).headers.get("X-Robots-Tag")).toBeNull();
 });
 
 test("the public repo browser tells search engines not to list it; marketing pages stay listable", async () => {
@@ -131,10 +121,18 @@ test("the agent consent page cannot be framed: an enforced frame-ancestors 'none
   const consent = await app.request("/oauth/authorize?client_id=x");
   expect(consent.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'none'");
   expect(consent.headers.get("X-Frame-Options")).toBe("DENY");
-  // Other pages keep the report-only draft and stay embeddable by the app itself.
-  const inbox = await app.request("/inbox");
-  expect(inbox.headers.get("Content-Security-Policy")).toBeNull();
-  expect(inbox.headers.get("X-Frame-Options")).toBeNull();
+});
+
+test("only the app itself frames a signed-in page; pages made to travel may be embedded", async () => {
+  const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<div>app</div>"));
+  for (const path of ["/inbox", "/settings/team", "/conversation/jx7abc", "/join/abc", "/auth/cli?nonce=x", "/call-panel?room=r", "/meet/abcDEF123456"]) {
+    const res = await app.request(path);
+    expect(res.headers.get("Content-Security-Policy"), path).toBe("frame-ancestors 'self' https://local.codecast.sh");
+    expect(res.headers.get("X-Frame-Options"), path).toBeNull();
+  }
+  for (const path of ["/", "/documentation", "/share/doc/abcDEF123456", "/r/codecast-sh/codecast"]) {
+    expect((await app.request(path)).headers.get("Content-Security-Policy"), path).toBeNull();
+  }
 });
 
 test("app pages, sign-in screens, profiles and unknown paths tell search engines not to list them", async () => {
@@ -146,16 +144,14 @@ test("app pages, sign-in screens, profiles and unknown paths tell search engines
   }
 });
 
-test("every sitemap page, shared doc or card and published page stays listable", async () => {
+test("every sitemap page stays listable", async () => {
   const app = new Hono().use("*", responsePolicy).get("*", c => c.html("<p>page</p>"));
   for (const { path } of SEO_ROUTES) {
     expect(isListablePage(path), path).toBe(true);
     expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBeNull();
     if (path !== "/") expect((await app.request(`${path}/`)).headers.get("X-Robots-Tag"), `${path}/`).toBeNull();
   }
-  for (const path of ["/share/doc/abcDEF123456", "/share/card/abcDEF123456", "/a/abcDEF123", "/?utm_source=x"]) {
-    expect((await app.request(path)).headers.get("X-Robots-Tag"), path).toBeNull();
-  }
+  expect((await app.request("/?utm_source=x")).headers.get("X-Robots-Tag")).toBeNull();
 });
 
 test("non-HTML replies carry no app noindex: robots.txt, sitemaps, assets and API answers", async () => {
