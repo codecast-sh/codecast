@@ -11,7 +11,7 @@ digraph change {
   direct_check [removed]
   direct_fix [removed]
   direct_changes [removed]
-  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=900]
+  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=1200]
   // On Codex, so a release never waits on the Claude accounts the sessions share.
   direct_review [agent=codex, guide="@change/review.guide.md"]
   direct_revise [label="Fix findings", prompt="@change/review_fix.md"]

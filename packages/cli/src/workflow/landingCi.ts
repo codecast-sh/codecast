@@ -55,6 +55,8 @@ export type LandingCiArgs = {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   budgetMs?: number;
+  /** How much longer than the budget to wait once a host has started the run: giving up then wastes the run (checkCi.ts). */
+  finishMs?: number;
 };
 
 /** Whether a repository lands only what its CI pool passed, and the pool's name (readGate). */
@@ -190,7 +192,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     asked();
     a.log(`CI (${runner}) on ${short(sha)} as ${to}: ${state.status}`);
     while (state.status !== "completed") {
-      if (now() >= until || dropped()) return null;
+      if (now() >= until + (state.status === "in_progress" ? a.finishMs ?? 0 : 0) || dropped()) return null;
       await sleep(POLL_MS);
       if (dropped()) return null;
       state = landingRequest(await a.post("/cli/ci/show", { repository, sha })) ?? state;

@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, repoKeyMatches, type CastRun } from "./placedChange";
+import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, standInDevice, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
@@ -32,6 +32,32 @@ describe("flowDeviceChoice", () => {
     expect(repoKeyMatches("codecast-sh/codecast", "github.com/codecast-sh/codecast")).toBe(true);
     expect(repoKeyMatches("https://github.com/codecast-sh/codecast.git", "github.com/codecast-sh/codecast")).toBe(true);
     expect(repoKeyMatches("sh/codecast", "github.com/codecast-sh/codecast")).toBe(false);
+  });
+});
+
+describe("a default machine that cannot take the run", () => {
+  const REPO = "github.com/codecast-sh/codecast";
+  const box = (id: string, o: Partial<RunDevice> & { fetch_ok?: boolean } = {}): RunDevice => ({ device_id: id, online: true, git_plane: [{ root: `/home/${id}/codecast`, origin: ORIGIN, fetch_ok: o.fetch_ok ?? true }], ...o });
+  const run = (id: string, status: string, root = `/home/${id}/codecast`) => ({ runner_device: id, status, project_path: root });
+
+  test("offline, frozen for records, kept for CI, off, or failing to fetch is unfit; another job's reservation is not", () => {
+    expect(unfitForRuns(box("a", { online: false }), REPO)).toContain("offline");
+    for (const reserved_for of ["records, until lifted", "ci: pool", "off: blocked"]) expect(unfitForRuns(box("a", { reserved_for }), REPO)).toContain(reserved_for);
+    expect(unfitForRuns(box("a", { fetch_ok: false }), REPO)).toContain("cannot fetch");
+    expect(unfitForRuns(box("a"), REPO)).toBeNull();
+    expect(unfitForRuns(box("a", { reserved_for: "codecast runs" }), REPO)).toBeNull();
+  });
+
+  test("the stand-in has finished a run in its checkout of the repository, and the fewest going", () => {
+    const devices = [box("frozen", { reserved_for: "records" }), box("busy"), box("free"), box("unproven"), box("other-repo"), box("kept", { reserved_for: "Union line" })];
+    const runs = [
+      run("frozen", "completed"), run("kept", "completed"), run("unproven", "failed"), run("other-repo", "completed", "/home/other-repo/union"),
+      run("busy", "completed"), run("busy", "running"), run("busy", "running"),
+      run("free", "completed", "/home/free/codecast/.codecast/worktrees/x"), run("free", "running"),
+    ];
+    expect(standInDevice(devices, runs, REPO)?.device_id).toBe("free");
+    expect(standInDevice(devices.filter((d) => d.device_id !== "free"), runs, REPO)?.device_id).toBe("busy");
+    expect(standInDevice([devices[0], devices[3]], runs, REPO)).toBeNull();
   });
 });
 
@@ -264,6 +290,29 @@ describe("a change placed on another machine", () => {
     await expect(preparePlacedChange(box, runDir, { ...change, lands: true }, cast)).rejects.toThrow(`${branch} has no commits that main lacks`);
     expect(readFrozenChange(runDir)).toBeNull();
     expect((await preparePlacedChange(box, runDir, change, cast)).tip).toBe(tip);
+  });
+
+  test("a machine origin takes no push from fails the start of a change that lands, before any review", async () => {
+    const box = path.join(sandbox, "box");
+    const origin = git(box, "remote", "get-url", "origin");
+    git(box, "checkout", "-q", "-B", "no-push", "main");
+    fs.writeFileSync(path.join(box, "np.ts"), "np\n");
+    git(box, "add", "np.ts");
+    git(box, "commit", "-q", "-m", "np");
+    git(box, "push", "-q", "origin", "no-push");
+    git(box, "checkout", "-q", "--detach");
+    const tip = git(box, "rev-parse", "no-push");
+    const denied = path.join(sandbox, "denied.sh");
+    const says = (words: string) => { fs.writeFileSync(denied, `#!/bin/sh\necho '${words}' >&2\nexit 1\n`, { mode: 0o755 }); git(box, "config", "remote.origin.receivepack", denied); };
+    const change: FrozenChange = { source: "branch", base: git(box, "rev-parse", "main"), tip, branch: "no-push", worktree: "np", paths: ["np.ts"], shared: [], held: [], pushed: true, lands: true };
+    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    says("ERROR: Permission to acme/app denied to deploy key");
+    await expect(preparePlacedChange(box, path.join(sandbox, "rd4"), change, fakeCast(sandbox))).rejects.toThrow(/cannot push to origin.*denied to deploy key/);
+    // An origin that did not answer says nothing about access.
+    says("ssh: connect to host example.com port 22: Connection timed out");
+    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    git(box, "config", "--unset", "remote.origin.receivepack");
+    expect(git(box, "remote", "get-url", "origin")).toBe(origin);
   });
 
   test("a worktree the run's machine cannot make fails the run with why", async () => {

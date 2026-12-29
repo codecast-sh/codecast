@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkCi } from "./checkCi";
+import { CHECK_CI_MS, checkCi, FINISH_CI_MS } from "./checkCi";
 
 const SHA = "a".repeat(40), MAIN = "b".repeat(40);
 
@@ -74,6 +74,27 @@ describe("CI beside the review", () => {
     expect((await pool().ask()).verdict).toBe("none");
     expect((await pool({ outcomes: ["infra", "infra", "infra"] }).ask()).verdict).toBe("none");
     expect((await pool({ name: null }).ask()).verdict).toBe("none");
+  });
+
+  test("a run a host has started is waited for past the budget; one still queued is not", async () => {
+    const at = (startsAt: number, endsAt: number) => {
+      let clock = 0;
+      const row = () => (clock >= endsAt ? { status: "completed", conclusion: "success" } : { status: clock >= startsAt ? "in_progress" : "requested", conclusion: null });
+      let asked = false;
+      return checkCi({
+        repository: "o/r", sha: SHA, onto: MAIN, runId: "run_1", at: "/x", log: () => {}, now: () => clock, sleep: async (ms) => { clock += ms; },
+        exec: () => ({ status: 0, stdout: "", stderr: "" }),
+        post: async (route: string) => {
+          if (route === "/cli/ci/gate") return { on: true, name: "acme-ci" };
+          if (route === "/cli/ci/request") { asked = true; return row(); }
+          return { requests: asked ? [{ lane: "linux", run_kind: "landing", ...row() }] : [], runs: [] };
+        },
+      }).then((r) => ({ verdict: r.verdict, clock }));
+    };
+    expect((await at(CHECK_CI_MS - 60_000, CHECK_CI_MS + 4 * 60_000)).verdict).toBe("green");
+    expect(await at(CHECK_CI_MS + 60_000, CHECK_CI_MS + 5 * 60_000)).toEqual({ verdict: "none", clock: CHECK_CI_MS });
+    // A started run that never ends is still given up on.
+    expect(await at(0, Infinity)).toEqual({ verdict: "none", clock: CHECK_CI_MS + FINISH_CI_MS });
   });
 
   test("the pool judges a change with the landing gate off too", async () => {

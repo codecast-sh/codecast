@@ -9,7 +9,7 @@
 import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
-import { normalizeGitOrigin } from "@codecast/shared/contracts";
+import { isCiReservation, isRecordsReservation, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 import { runLiveVia, type RunLive } from "./liveRuns.js";
 import type { RunHands } from "../lineTrialBranch.js";
@@ -42,6 +42,35 @@ export function repoKeyMatches(key: string, repo: string): boolean {
 export function originOf(dir: string): string | null {
   const r = spawnSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf-8" });
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+}
+
+/** What choosing a machine reads of a `devices.listDevices` row. */
+export type RunDevice = {
+  device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null;
+  git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean }> | null;
+};
+const deviceName = (d: RunDevice) => d.display_name || d.label || d.hostname || d.device_id.slice(0, 8);
+const checkoutsOf = (d: RunDevice, repo: string) => (d.git_plane ?? []).filter((c) => !!c.origin && normalizeGitOrigin(c.origin) === repo);
+
+/** Why no run of `repo` can start on this machine now, or null. */
+export function unfitForRuns(d: RunDevice, repo: string): string | null {
+  if (d.online === false) return "is offline";
+  if (isRecordsReservation(d) || isCiReservation(d) || /^off(:|$)/i.test(d.reserved_for?.trim() ?? "")) return `is reserved (${d.reserved_for})`;
+  const checkouts = checkoutsOf(d, repo);
+  return checkouts.length && checkouts.every((c) => c.fetch_ok === false) ? `cannot fetch ${repo}` : null;
+}
+
+/**
+ * The machine that stands in for a default that cannot take the run: open to any work, and with a completed run in its
+ * checkout of `repo` among the recent `runs`, which proves it can fetch, push and start the agents. Of several, the
+ * one with the fewest runs going.
+ */
+export function standInDevice<D extends RunDevice>(devices: readonly D[], runs: ReadonlyArray<{ status: string; runner_device?: string | null; project_path?: string | null }>, repo: string): D | null {
+  const at = (d: D, status: string) => runs.filter((r) => r.status === status && r.runner_device === d.device_id
+    && checkoutsOf(d, repo).some((c) => r.project_path === c.root || r.project_path?.startsWith(`${c.root}/`))).length;
+  return devices
+    .filter((d) => !d.reserved_for && !unfitForRuns(d, repo) && at(d, "completed") > 0)
+    .sort((a, b) => at(a, "running") - at(b, "running") || at(b, "completed") - at(a, "completed"))[0] ?? null;
 }
 
 const behindOriginWords = (branch: string) =>
@@ -129,6 +158,8 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     if (err instanceof UnpushedCommitsError) throw err;
     throw new Error(`Could not fetch ${placed.branch} from origin into ${projectPath}: ${err instanceof Error ? err.message.trim().split("\n").pop() : err}`);
   }
+  const noPush = placed.lands ? pushDenied(projectPath, placed.branch, tip) : null;
+  if (noPush) throw new Error(`This machine cannot push to origin, so the change could not land from here (${noPush}). Start it on another machine: cast flow run --device <machine>`);
   const nothing = placed.lands ? await nothingBeyondMain(projectPath, placed.branch, tip) : null;
   if (nothing) throw new Error(nothing);
   // Origin held this tip: without that on record, the first fix sent back had the whole frozen change replayed onto it
@@ -145,6 +176,17 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
   return change;
 }
 
+/**
+ * Origin's refusal of a push from this machine, or null. Only a refusal of access counts: a slow or unreachable origin
+ * says nothing. A machine that could fetch and not push ran the whole review before Land found out (ct-121766).
+ */
+export function pushDenied(top: string, branch: string, tip: string): string | null {
+  const r = spawnSync("git", ["-C", top, ...GIT_PUSH, "--dry-run", "--no-verify", "--quiet", "origin", `+${tip}:refs/heads/${branch}`], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  // git's "correct access rights" line also ends a push that never reached origin.
+  if (r.status === 0 || r.error || /could not resolve|timed out|connection (refused|reset|closed)|network is unreachable/i.test(r.stderr ?? "")) return null;
+  return (r.stderr ?? "").split("\n").find((l) => /permission .*denied|denied to|read[- ]only|access denied|correct access rights|authentication failed|could not read username|returned error: 40[13]/i.test(l))?.trim() ?? null;
+}
+
 async function loadHelpers() {
   const { writeFrozenChange } = await import("./flowChangeFile.js");
   const { acquireFailureLine, acquireStoppedLine } = await import("../flowAcquire.js");
@@ -155,13 +197,13 @@ async function loadHelpers() {
  * The one machine of the caller's that `name` names (a device id prefix, label or hostname), with whether it is
  * online; exits listing the candidates when it names none or several, and says so when it names a teammate's machine.
  */
-export async function resolveOwnDevice(name: string, what = "--device"): Promise<{ device_id: string; name: string; online: boolean }> {
+export async function resolveOwnDevice(name: string, what = "--device"): Promise<{ device_id: string; name: string; online: boolean; row: RunDevice; devices: RunDevice[] }> {
   const { convexClient } = await import("../remote/cli.js");
   const { pickOwnDevice } = await import("../migrate/pickDevice.js");
   const { client, token, api } = await convexClient();
   const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
   const d: any = await pickOwnDevice(devices, name, what, () => client.query(api.devices.listAgentBoxes, { api_token: token }));
-  return { device_id: d.device_id, name: d.display_name || d.label || d.hostname || d.device_id.slice(0, 8), online: d.online !== false };
+  return { device_id: d.device_id, name: deviceName(d), online: d.online !== false, row: d, devices };
 }
 
 /**
@@ -189,13 +231,23 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange, si
 }
 
 /**
- * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default. Exits
- * with why when the machine is offline, or when --foreground (which runs here) meets a placement.
+ * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default, else, when
+ * that default cannot take a run (unfitForRuns), one that can (standInDevice). A machine named with --device is never
+ * swapped. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
  */
-export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground?: boolean): Promise<{ device_id: string; name: string; from: string } | null> {
-  const choice = flowDeviceChoice(explicit, config, originOf(top));
+export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>): Promise<{ device_id: string; name: string; from: string } | null> {
+  const origin = originOf(top);
+  const choice = flowDeviceChoice(explicit, config, origin);
   if (!choice) return null;
-  const target = await resolveOwnDevice(choice.name, choice.from);
+  let target = await resolveOwnDevice(choice.name, choice.from);
+  const repo = origin ? normalizeGitOrigin(origin) : null;
+  const unfit = explicit === undefined && repo ? unfitForRuns(target.row, repo) : null;
+  if (unfit) {
+    const other = standInDevice(target.devices, await recentRuns(), repo!);
+    if (!other) { console.error(`${target.name} (${choice.from}) ${unfit}, and no other machine of yours has finished a run of ${repo} lately: name one with --device, or run with --device here`); process.exit(1); }
+    console.error(`${target.name} (${choice.from}) ${unfit}, so this runs on ${deviceName(other)}`);
+    target = { ...target, device_id: other.device_id, name: deviceName(other), online: true, row: other };
+  }
   const { deviceId } = await import("../remote/device.js");
   if (target.device_id === deviceId()) return null;
   if (foreground) { console.error(`--foreground runs here, and ${choice.from} places the run on ${target.name}: pass --device here to run it here`); process.exit(1); }

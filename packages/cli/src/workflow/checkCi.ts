@@ -13,6 +13,9 @@ import { redOnlyWhereMainIs } from "./landSplit";
  *  served ahead of this one, so waiting longer only delays the change. Inside the station's own timeout (change.cast),
  *  which would read as no verdict at all. */
 export const CHECK_CI_MS = 10 * 60_000;
+/** A run a host has started is waited for this much longer. On 2026-12-29 changes waited a median 17 minutes for a host
+ *  and gave up at 20, so most runs finished with nobody waiting and Land ran them again. */
+export const FINISH_CI_MS = 7 * 60_000;
 
 export type CheckCi = { verdict: "green" | "red" | "none"; line: string };
 
@@ -35,7 +38,7 @@ export async function checkCi(a: {
   catch (err) { return none(`could not read CI on ${sha.slice(0, 10)} (${err instanceof Error ? err.message : String(err)})`); }
   const found = await landingCi({
     repository, runId: a.runId, tip: sha, onto: a.onto, at: a.at, post: a.post, exec: a.exec, log: a.log,
-    gate: { on: true, name: pool.name }, branch: `land-check/${a.runId}-${Date.now().toString(36)}${randomBytes(3).toString("hex")}`, maxReds: 1, again, budgetMs: a.budgetMs ?? CHECK_CI_MS,
+    gate: { on: true, name: pool.name }, branch: `land-check/${a.runId}-${Date.now().toString(36)}${randomBytes(3).toString("hex")}`, maxReds: 1, again, budgetMs: a.budgetMs ?? CHECK_CI_MS, finishMs: FINISH_CI_MS,
     ...(a.sleep ? { sleep: a.sleep } : {}), ...(a.now ? { now: a.now } : {}),
   });
   if (!found) return { verdict: "green", line: `CI (${pool.name}) passed ${sha.slice(0, 10)}` };
