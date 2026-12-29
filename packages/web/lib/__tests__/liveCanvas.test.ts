@@ -4,8 +4,10 @@ import { JSDOM } from "jsdom";
 import { buildCanvasRuntime } from "../../scripts/build-canvas-runtime.mjs";
 import { buildLiveCanvas } from "../../../shared/render/liveCanvas";
 import { canvasHrefToRoute } from "../canvasLinks";
-import { isLiveCanvas } from "../../../shared/render/isLiveCanvas";
+import { isLiveCanvas as decide } from "../../../shared/render/isLiveCanvas";
+import { closedPicturesDrawn } from "../canvasClosedPictures";
 
+const isLiveCanvas = (code: string) => decide(code, closedPicturesDrawn);
 const build = (code: string) => buildLiveCanvas(code, { tokens: { "sol-blue": "#123456" }, theme: "dark", imageOrigins: ["https://pictures.test"] });
 const frameOf = (doc: string) => new JSDOM(doc).window.document.querySelector("iframe")!;
 
@@ -34,6 +36,16 @@ test("a whole HTML page gets a document of its own, with its own margins, once i
   expect(inner(page).querySelector('meta[http-equiv="Content-Security-Policy"]')).not.toBeNull();
   expect(inner(page).head.innerHTML).not.toContain("body{margin:0");
   expect(inner("<p>part</p><script>1</script>").head.innerHTML).toContain("body{margin:0;padding:0}");
+});
+
+test("a page with a closed picture and no code stays a still canvas; code in it makes it live", () => {
+  const img = `<img src="https://codecast.sh/i/${"ab".repeat(16)}">`;
+  const page = (body: string) => `<!doctype html><html><head><title>t</title></head><body>${body}</body></html>`;
+  expect(isLiveCanvas(img)).toBe(false);
+  expect(isLiveCanvas(page(img))).toBe(false);
+  expect(isLiveCanvas(page(`${img}<script>1</script>`))).toBe(true);
+  expect(isLiveCanvas(page(`${img}<p onclick=go()>x</p>`))).toBe(true);
+  expect(isLiveCanvas(page('<img src="https://pictures.test/open.png">'))).toBe(true);
 });
 
 test("the canvas runs in a frame inside ours, neither with codecast's origin, and both hold the policy that keeps it there", () => {

@@ -233,3 +233,19 @@ test("a canvas with a script never gets a closed picture, whoever reads it", asy
     expect(asked).toEqual([]);
   } finally { await render(null as any); restore(); }
 });
+
+test("a whole HTML page without a script shows its closed picture, as the picture alone does", async () => {
+  const { HtmlSnippet } = await import("../HtmlSnippet");
+  const { MemoryRouter } = await import("react-router");
+  const restore = replaceGlobals({ DOMParser: dom.window.DOMParser });
+  try {
+    signIn("ada");
+    for (const wrap of [(img: string) => img, (img: string) => `<!doctype html><html><body>${img}</body></html>`]) {
+      await render(<MemoryRouter><HtmlSnippet key={next} live code={wrap(`<img src="${address(next++)}">`)} /></MemoryRouter>);
+      await scrollTo();
+      const canvas = [...box.querySelectorAll("*")].find((el) => el.shadowRoot)!.shadowRoot!;
+      expect(canvas.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
+      expect(box.querySelector("iframe")).toBeNull();
+    }
+  } finally { await render(null as any); restore(); }
+});

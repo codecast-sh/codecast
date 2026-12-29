@@ -70,6 +70,8 @@ test("fullscreen and back keep the one running canvas, never moved", async () =>
     expect(lifted).toHaveLength(1);
     expect(lifted[0]!.contains(frame)).toBe(true);
     expect(lifted[0]!.getAttribute("popover")).toBe("manual");
+    // Opaque, in the colours of its own place: the view under it can wear another theme.
+    expect((lifted[0] as HTMLElement).style.background).toBe("var(--sol-bg)");
     // The wider layout reports its own height, and the thread keeps the inline one.
     await say({ type: "codecast:height", height: 900 });
     expect(place.style.height).toBe("300px");
