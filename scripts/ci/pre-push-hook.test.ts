@@ -11,10 +11,16 @@ const REPO = new URL("../..", import.meta.url).pathname;
 const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "pre-push-hook-")));
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
 
+/** A `cast` that finds the repository's lease free, ahead of any real one: no test asks the server. */
+const freeCast = join(sandbox, "free-cast");
+mkdirSync(freeCast);
+writeFileSync(join(freeCast, "cast"), "#!/bin/sh\necho 'codecast-sh/codecast: free, 0 waiting'\n");
+chmodSync(join(freeCast, "cast"), 0o755);
+
 /** Git with no user, system or CI config in reach: CI itself sets GITHUB_ACTIONS and CI, which both scripts read. */
 const ENV: Record<string, string | undefined> = {
   ...Bun.env, HOME: sandbox, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GITHUB_ACTIONS: undefined, CI: undefined,
-  CODECAST_SHIP_PUSH: undefined, CODECAST_ALLOW_MAIN_PUSH: undefined,
+  CODECAST_SHIP_PUSH: undefined, PATH: `${freeCast}:${Bun.env.PATH}`, CODECAST_ALLOW_MAIN_PUSH: undefined,
   GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 };
 
@@ -95,6 +101,18 @@ describe("the pre-push hook", () => {
     expect(git(w.work, "ls-remote", "origin", "refs/heads/main").stdout).toBe("");
     expect(run(["git", "push", "-q", "origin", "HEAD:main"], w.work, { CODECAST_ALLOW_MAIN_PUSH: "1" }).code).toBe(0);
     quick("echo 'Cannot find module'; exit 1");
+    // A push to main waits for the landing that holds the repository's lease; its own turn at it goes out.
+    const lease = (holder: string) => {
+      const bin = join(w.dir, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "cast"), `#!/bin/sh\necho 'codecast-sh/codecast: ${holder}, 3 waiting'\n`);
+      chmodSync(join(bin, "cast"), 0o755);
+      return { PATH: `${bin}:${ENV.PATH}` };
+    };
+    const held = run(["git", "push", "-q", "origin", "HEAD:main"], w.work, lease("held by the landing of abc (run r) on host for 2m"));
+    expect([held.code, held.stderr]).toEqual([1, expect.stringContaining("cast repo lease")]);
+    expect(run(["git", "push", "-q", "origin", "HEAD:refs/heads/other"], w.work, lease("held by the landing of abc")).code).toBe(0);
+    expect(run(["git", "push", "-q", "--dry-run", "origin", "HEAD:main"], w.work, lease("held by `git push origin HEAD:main` on host")).code).toBe(0);
     expect(git(w.work, "push", "-q", "origin", "HEAD:main").code).toBe(0);
   }, GIT_TEST_MS);
 });
