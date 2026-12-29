@@ -19,6 +19,16 @@ export function finalizeArgs(inputs: FinalizeInputs): string[] {
     ...(dry_run ? { dry_run: "true" } : {}) }).flatMap(([key, value]) => ["--input", `${key}=${value}`]);
 }
 
+// The checkout already has the release's CLI. A self-update must never interrupt its handoff.
+const sourceEnv = () => ({ ...process.env, CODECAST_NO_AUTO_UPDATE: "1" });
+
+export async function queueFinalize(repo: string, inputs: FinalizeInputs): Promise<number> {
+  const deploy = process.env.CAST_DEPLOY_ID;
+  if (!deploy) throw new Error("--linux server needs a CLI deploy");
+  return Bun.spawn(["bun", join(repo, "packages/cli/src/index.ts"), "line", "deploy", "queue-finalize", deploy],
+    { cwd: repo, env: sourceEnv(), stdin: new TextEncoder().encode(JSON.stringify(inputs)), stdout: "inherit", stderr: "inherit" }).exited;
+}
+
 // The workflow runs with a temporary HOME. Keep the machine's login outside it. A
 // private socket lets only this job ask the parent to claim publication for it.
 export async function withPublishClaim(claim: () => Promise<boolean>, run: (socket: string) => Promise<number>) {
@@ -43,7 +53,7 @@ export async function withPublishClaim(claim: () => Promise<boolean>, run: (sock
 async function finalize(sha: string, deploy: string) {
   if (process.platform !== "linux" || !deploy || !/^[a-f0-9]{40}$/.test(sha)) throw new Error("Expected a Linux deploy at a main commit");
   const phase = (name: string) => Bun.spawn(["bun", "packages/cli/src/index.ts", "line", "deploy", "send-phase", deploy, name],
-    { stdout: "pipe", stderr: "inherit" });
+    { env: sourceEnv(), stdout: "pipe", stderr: "inherit" });
   const prep = phase("preparing");
   const data = await new Response(prep.stdout).text();
   if (await prep.exited !== 0) throw new Error("Could not take the Linux send");

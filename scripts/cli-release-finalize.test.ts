@@ -37,6 +37,7 @@ test.skipIf(process.platform !== "linux")("the Linux entry point runs the local 
   const sha = "a".repeat(40);
   const inputs = { version: "1.2.3", source_commit: sha, artifact_manifest: "{}", uploaded_after: "today", ci_verdict: "{}", dry_run: false };
   writeFileSync(join(root, "bun"), `#!/bin/bash
+[[ "$CODECAST_NO_AUTO_UPDATE" == 1 ]] || exit 4
 [[ "$*" == *"line deploy send-phase dp-2 preparing" ]] && { echo "$INPUTS"; exit 0; }
 [[ "$*" == *"line deploy send-phase dp-2 publishing" && "$MOVED" == no ]]
 `, { mode: 0o755 });
@@ -57,4 +58,24 @@ echo published
     expect(await new Response(child.stdout).text()).toBe(MOVED === "no" ? "published\n" : "");
     expect(await child.exited).toBe(MOVED === "no" ? 0 : 22);
   }
+});
+
+test("the Mac queue and shell phase commands disable updates only in the source CLI", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "source-cli-"));
+  const env = { HOME: root, PATH: root + ":/usr/bin:/bin", CAST_DEPLOY_ID: "dp-7", CODECAST_NO_AUTO_UPDATE: "0" };
+  writeFileSync(join(root, "bun"), `#!/bin/bash
+[[ "$CODECAST_NO_AUTO_UPDATE" == 1 ]] || exit 4
+case "$*" in
+  *"line deploy queue-finalize dp-7") [[ "$(cat)" == '{"version":"1.2.3"}' ]] ;;
+  *"line deploy send-phase dp-7 preparing") exit 0 ;;
+  *) exit 5 ;;
+esac
+`, { mode: 0o755 });
+  const queue = 'import { queueFinalize } from "./cli-release-finalize"; process.exit(await queueFinalize(process.cwd(), { version: "1.2.3" }))';
+  expect(await Bun.spawn([process.execPath, "-e", queue], { cwd: import.meta.dir, env }).exited).toBe(0);
+  const phase = 'source ./deploy-phase.sh && deploy_phase preparing && [[ "$CODECAST_NO_AUTO_UPDATE" == 0 ]]';
+  expect(await Bun.spawn(["bash", "-ec", phase], { cwd: import.meta.dir, env }).exited).toBe(0);
 });
