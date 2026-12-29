@@ -7,6 +7,7 @@ import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
 import { noteNews, pullNews } from "./lib/githubNews";
+import { autoMergeValidator } from "./githubPrPayload";
 import { authorFieldsToWrite, pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
 import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
@@ -201,6 +202,7 @@ export const syncPRFromGitHub = internalMutation({
     requested_reviewers: v.optional(v.array(v.string())),
     labels: v.optional(v.array(v.object({ name: v.string(), color: v.optional(v.string()) }))),
     assignees: v.optional(v.array(v.string())),
+    auto_merge: v.optional(autoMergeValidator),
     created_at: v.number(),
     updated_at: v.number(),
     merged_at: v.optional(v.number()),
@@ -229,6 +231,7 @@ export const syncPRFromGitHub = internalMutation({
       requested_reviewers: args.requested_reviewers,
       labels: args.labels,
       assignees: args.assignees,
+      ...(args.auto_merge !== undefined ? { auto_merge: args.auto_merge } : {}),
       updated_at: args.updated_at,
       merged_at: args.merged_at,
       closed_at: args.closed_at,

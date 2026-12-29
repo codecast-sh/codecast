@@ -44,6 +44,7 @@ export async function ingestPull(
       requested_reviewers: pull.requested_reviewers,
       labels: pull.labels,
       assignees: pull.assignees,
+      auto_merge: pull.auto_merge,
       created_at: pull.created_at ?? Date.now(),
       updated_at: pull.updated_at ?? Date.now(),
       merged_at: pull.merged_at ?? undefined,

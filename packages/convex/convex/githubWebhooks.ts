@@ -70,7 +70,7 @@ import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
 import { newestRows } from "./lib/prWakeContext";
 import { githubIdOf, storePageComment } from "./lib/prPageComments";
-import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
+import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
 import { githubProcessorOf } from "./lib/githubProcessors";
 import { headReadSince, hearNews, newsOf, noteNews, pruneNews, pullNews } from "./lib/githubNews";
@@ -389,6 +389,7 @@ export const processPROpenedEvent = internalAction({
       requested_reviewers: pull.requested_reviewers,
       labels: pull.labels,
       assignees: pull.assignees,
+      auto_merge: pull.auto_merge,
       created_at: pull.created_at ?? Date.now(),
       updated_at: pull.updated_at ?? Date.now(),
     });
@@ -444,6 +445,38 @@ export const processPROpenedEvent = internalAction({
     return { success: true, comment_posted: false, files_synced: filesSynced };
   },
 });
+
+/**
+ * Hear a pull_request delivery. Each carries the whole pull request, and the newest one shuts out all older ones, so
+ * whichever processor takes it writes all of `fields`, on every way out: what it left would be written by nothing (ct-120903).
+ * `headKnown`: a read from GitHub since brought the head, base, draft and reviewers, so those are left out.
+ */
+async function hearPull(ctx: any, event: Doc<"github_webhook_events">, payload: any, existing: Doc<"pull_requests">) {
+  const p = payload.pull_request;
+  const news: { old: boolean; state?: string } = await hearNews(ctx, event, payload);
+  const headKnown = await headReadSince(ctx, event, payload);
+  const said: Record<string, any> = news.old ? {} : {
+    title: p.title,
+    body: p.body === undefined ? undefined : p.body ?? "",
+    head_ref: p.head?.ref,
+    base_ref: p.base?.ref,
+    ...(headKnown ? {} : { head_sha: p.head?.sha, base_sha: p.base?.sha, draft: p.draft, requested_reviewers: p.requested_reviewers?.map((r: any) => r.login) }),
+    ...authorFromPayloadUser(p.user),
+    ...prMetadataFrom(p),
+    auto_merge: autoMergeFrom(p),
+  };
+  const fields = Object.fromEntries(Object.entries(said).filter(([, value]) => value !== undefined));
+  const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, p.user?.id ?? existing.author_github_id);
+  const now = { ...existing, ...fields };
+  // Read off the text as it stands, also for old news: a sync from GitHub brings a text and links no tasks.
+  const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, now.title, now.body, now.head_ref);
+  if (links.task_ids.length) fields.task_ids = links.task_ids;
+  return { ...news, headKnown, links, fields };
+}
+
+/** The tasks a pull request no longer names, let go. */
+const releaseDropped = (ctx: any, before: Doc<"pull_requests">, after: Doc<"pull_requests">) =>
+  releaseHeld(ctx, (before.task_ids ?? []).filter((id) => !after.task_ids?.includes(id)));
 
 export const processPRSynchronizeEvent = internalAction({
   args: {
@@ -544,26 +577,32 @@ export const applyPRSynchronize = internalMutation({
   handler: async (ctx, args): Promise<{ ok: boolean; taken?: boolean; old?: boolean }> => {
     const event = args.event_id ? await ctx.db.get(args.event_id) : null;
     if (event?.processed) return { ok: false, taken: true };
-    const payload = event && parsePayload(event);
-    const { old } = event ? await hearNews(ctx, event, payload) : { old: false };
     if (event) await ctx.db.patch(event._id, { processed: true });
     const held = await withPrParts(ctx, await ctx.db.get(args.pr_id), ["checks"]);
-    if (held?.head_sha !== args.head_sha && (old || (event && (await headReadSince(ctx, event, payload))))) {
+    if (!held) return { ok: false };
+    const said = event && (await hearPull(ctx, event, parsePayload(event), held));
+    const headStands = !!said && (said.old || said.headKnown);
+    if (headStands && held.head_sha !== args.head_sha) {
+      const kept = await patchPullRequest(ctx, args.pr_id, said.fields);
+      if (kept) await releaseDropped(ctx, held, kept.pr);
       // Pushed over since. GitHub is asked for the head all the same, should its times ever mislead.
       await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, { pr_id: args.pr_id, attempt: 0 });
       return { ok: false, old: true };
     }
-    // Newer news may have brought this head already (processPRMetaEvent): the push is still told, and its files read.
-    const result = await patchPullRequest(ctx, args.pr_id, old ? {} : {
-      head_sha: args.head_sha,
-      base_sha: args.base_sha,
-      draft: args.draft,
-      ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
+    // Newer news may have brought this head already (an edit, a merge): the push is still told, and its files read.
+    const result = await patchPullRequest(ctx, args.pr_id, {
+      ...(said ? said.fields : {
+        head_sha: args.head_sha,
+        base_sha: args.base_sha,
+        draft: args.draft,
+        ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
+      }),
       // CI's deliveries come by a way of their own, so checks of this head may be here before its push.
-      checks: checksOn(held?.checks, args.head_sha),
+      ...(headStands ? {} : { checks: checksOn(held.checks, args.head_sha) }),
     });
     if (!result) return { ok: false };
     const pr = result.pr;
+    await releaseDropped(ctx, held, pr);
 
     await recordExternalEvent(ctx, {
       source: "github",
@@ -620,29 +659,30 @@ export const processPRClosedEvent = internalMutation({
       return { success: false, reason: "PR not found in database" };
     }
     // A merge is final. A close is not: one from before a reopening, or before the merge, changes nothing.
-    const news = await hearNews(ctx, event, payload);
-    if (!merged && (existing.state === "merged" || (news.old && news.state !== "closed"))) {
-      await ctx.db.patch(args.event_id, { processed: true });
-      return { success: true, reason: "It has moved on" };
-    }
+    const said = await hearPull(ctx, event, payload, existing);
+    const movedOn = !merged && (existing.state === "merged" || (said.old && said.state !== "closed"));
     // A late `opened` found this end on GitHub before its own delivery was handled.
-    if (existing.state === (merged ? "merged" : "closed") && (await endWasHeard(ctx, existing))) {
+    if (movedOn || (existing.state === (merged ? "merged" : "closed") && (await endWasHeard(ctx, existing)))) {
       await ctx.db.patch(args.event_id, { processed: true });
-      return { success: true };
+      const kept = await patchPullRequest(ctx, existing._id, said.fields);
+      if (kept) await releaseDropped(ctx, existing, kept.pr);
+      return { success: true, ...(movedOn ? { reason: "It has moved on" } : {}) };
     }
 
+    const base = said.fields.base_ref ?? existing.base_ref;
     const result = await patchPullRequest(ctx, existing._id, {
+      ...said.fields,
       state: merged ? "merged" : "closed",
-      merged_off_main: merged && existing.base_ref !== payload.repository?.default_branch ? true : undefined,
+      merged_off_main: merged && base !== payload.repository?.default_branch ? true : undefined,
       merged_at: mergedAt ? new Date(mergedAt).getTime() : undefined,
       closed_at: closedAt ? new Date(closedAt).getTime() : Date.now(),
-      ...authorFromPayloadUser(prPayload.user),
       ...(merged && prPayload.merge_commit_sha ? { merge_commit_sha: String(prPayload.merge_commit_sha).toLowerCase() } : {}),
     });
     if (!result) {
       await ctx.db.patch(args.event_id, { processed: true });
       return { success: false, reason: "PR vanished" };
     }
+    await releaseDropped(ctx, existing, result.pr);
     await pullRequestEnded(ctx, result.pr, {
       previousState: existing.state,
       defaultBranch: payload.repository?.default_branch,
@@ -684,26 +724,9 @@ export const processPRMetaEvent = internalMutation({
 
     const action = event.action ?? "";
     // Older than what we hold: the row stays as it is, and what happened is still told where it holds.
-    const news = await hearNews(ctx, event, payload);
-    if (action === "reopened" && (existing.state === "merged" || (news.old && news.state !== "open"))) return { success: true, reason: "It has ended since" };
-    const said = news.old ? existing : { title: prPayload.title, body: prPayload.body, head_ref: prPayload.head?.ref };
-    const requested = (prPayload.requested_reviewers ?? []).map((r: any) => r.login);
-    const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, prPayload.user?.id ?? existing.author_github_id);
-    const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, said.title, said.body, said.head_ref);
-
-    // Its head may be older than one read from GitHub since (applyMergeState), which brought no title.
-    const headIsOld = !news.old && prPayload.head?.sha !== existing.head_sha && (await headReadSince(ctx, event, payload));
-    const patch: Record<string, any> = news.old ? {} : {
-      title: prPayload.title,
-      body: prPayload.body ?? "",
-      base_ref: prPayload.base?.ref,
-      ...(headIsOld ? {} : { draft: !!prPayload.draft, head_sha: prPayload.head?.sha, base_sha: prPayload.base?.sha, requested_reviewers: requested }),
-      ...authorFromPayloadUser(prPayload.user),
-      ...prMetadataFrom(prPayload),
-      auto_merge: autoMergeFrom(prPayload),
-      task_ids: links.task_ids.length ? links.task_ids : existing.task_ids,
-    };
-    if (action === "reopened") {
+    const { links, fields: patch, ...news } = await hearPull(ctx, event, payload, existing);
+    const ended = action === "reopened" && (existing.state === "merged" || (news.old && news.state !== "open"));
+    if (action === "reopened" && !ended) {
       patch.state = "open";
       patch.closed_at = undefined;
     }
@@ -711,6 +734,10 @@ export const processPRMetaEvent = internalMutation({
     const result = await patchPullRequest(ctx, existing._id, patch);
     if (!result) return { success: false };
     const pr = result.pr;
+    if (ended) {
+      await releaseDropped(ctx, existing, pr);
+      return { success: true, reason: "It has ended since" };
+    }
     await scheduleApprovalPost(ctx, pr.repository, pr.number);
 
     const kind =
@@ -1469,7 +1496,8 @@ export const processStatusEvent = internalMutation({
     const sha: string | undefined = payload.sha;
     const context: string | undefined = payload.context;
     if (!repository || !sha || !context) return { success: false };
-    if ((await hearNews(ctx, event, payload)).old) return { success: true, reason: "A newer status is known" };
+    // The checks and the deploy are told apart: this one's deploy may be the last recorded though a newer status is known.
+    const stands = !(await hearNews(ctx, event, payload)).old;
 
     const state: string = payload.state;
     const entry: CheckEntry = {
@@ -1481,13 +1509,13 @@ export const processStatusEvent = internalMutation({
       external_id: `status:${context}`,
     };
 
-    const prs = await prsForSha(ctx, repository, undefined, sha);
+    const prs = stands ? await prsForSha(ctx, repository, undefined, sha) : [];
     for (const pr of prs) {
       await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha }]);
     }
     // A status on main's commit can be a deploy (Railway posts one per deploy): the targets that read it record it.
     const deploy = statusEventOf(payload);
-    const deploys = deploy ? await recordGithubDeployStatus(ctx, deploy) : [];
+    const deploys = deploy ? await recordGithubDeployStatus(ctx, deploy, event._creationTime) : [];
     return { success: true, prs: prs.length, deploys };
   },
 });
@@ -1501,9 +1529,8 @@ export const processDeploymentStatusEvent = internalMutation({
     if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
     const payload = JSON.parse(event.payload);
-    if ((await hearNews(ctx, event, payload)).old) return { success: true, reason: "A newer status is known" };
     const deploy = deploymentStatusEventOf(payload);
-    return { success: true, deploys: deploy ? await recordGithubDeployStatus(ctx, deploy) : [] };
+    return { success: true, deploys: deploy ? await recordGithubDeployStatus(ctx, deploy, event._creationTime) : [] };
   },
 });
 
@@ -1910,6 +1937,7 @@ export const matchPRToConversation = internalMutation({
     requested_reviewers: v.optional(v.array(v.string())),
     labels: v.optional(v.array(v.object({ name: v.string(), color: v.optional(v.string()) }))),
     assignees: v.optional(v.array(v.string())),
+    auto_merge: v.optional(autoMergeValidator),
     created_at: v.number(),
     updated_at: v.number(),
   },
@@ -1969,6 +1997,7 @@ export const matchPRToConversation = internalMutation({
       requested_reviewers: args.requested_reviewers,
       labels: args.labels,
       assignees: args.assignees,
+      ...(args.auto_merge !== undefined ? { auto_merge: args.auto_merge } : {}),
       task_ids: links.task_ids.length ? links.task_ids : undefined,
       linked_session_ids: linkedIds,
       updated_at: args.updated_at,
@@ -2037,7 +2066,7 @@ export const matchPRToConversation = internalMutation({
     if (open) await fireTrigger(ctx, "pr_opened", pr);
     // Its close told no one, having found no row: what that close would have set off happens here.
     else if (!(await endWasHeard(ctx, pr))) await pullRequestEnded(ctx, pr, { previousState: existing?.state ?? "open", defaultBranch: args.default_branch });
-    // Its close found a row a sync had stored, with no tasks on it yet.
+    // Its close was heard before closes linked tasks (ct-120903), on a row a sync had stored.
     else if (!existing?.task_ids?.length) await landMerged(ctx, pr, args.default_branch);
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: prId,
