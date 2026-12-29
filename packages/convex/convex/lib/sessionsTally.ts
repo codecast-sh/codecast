@@ -6,10 +6,10 @@ import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
 import { agentOwnerOfRow, deviceDisplayName, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
 import { childrenRunningOf, sessionActivity as railActivityOf } from "@codecast/shared/contracts/sessionActivity";
-import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, SHIPPING_FLOWS, shipOfLiveRun, shipOfStoppedRun, stoppedShipRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
+import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, STOPPED_SHOWN_MS, shipOfLiveRun, shipOfStoppedRun, stoppedShipRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
-import { runWorkflowOf } from "./runGraph";
+import { canReadRun, feedWorkflowOf, newRunReads } from "../workflow_runs";
 import { startQueuePlaces } from "./startQueue";
 
 /** What a row is doing, as `cast sessions` shows it under the row: the rail's
@@ -44,6 +44,7 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
     const parent = s.parent_conversation_id ?? s.spawned_by_conversation_id;
     if (parent) childrenOf.set(String(parent), [...(childrenOf.get(String(parent)) ?? []), s]);
   }
+  const reads = newRunReads();
   const places = new Map<string, Promise<Map<string, number>>>();
   for (const s of dormant) {
     const id = String(s._id);
@@ -65,13 +66,28 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
       ]))).flat();
       return [...new Map(rows.map((r) => [String(r._id), r])).values()];
     };
-    const raw = await runsOf(LIVE_RUN_STATUSES, RAIL_RUN_READ);
+    // A session anyone may read can name a run its reader may not: only the viewer's own runs speak, as in the web's feeds.
+    const readable = async (r: Doc<"workflow_runs">) => !viewer || (await canReadRun(ctx as any, viewer as any, r));
     // Each stamped as the run feeds stamp it (enrichRun): whether its flow takes the session's change.
-    const runs = await Promise.all(raw.map(async (r) => ({ ...r, takes_change: sourceTakesSessionChange((await runWorkflowOf(ctx as any, r))?.source) })));
+    const stamped = async (r: Doc<"workflow_runs">) => ({ ...r, takes_change: sourceTakesSessionChange((await feedWorkflowOf(ctx as any, r, reads))?.source) });
+    const runs = [];
+    for (const r of await runsOf(LIVE_RUN_STATUSES, RAIL_RUN_READ)) if (await readable(r)) runs.push(await stamped(r));
     const run = selectSessionRun(runs);
     const runShips = !!run && runShipsChange(run);
-    // With none live, a change whose newest run stopped says where (by the flow's name: an ended run's graph is not read).
-    const stopped = run ? null : stoppedShipRun((await runsOf(["failed", "completed"], 1)).filter((r) => SHIPPING_FLOWS.has(r.workflow_name ?? "")) as ShipRunFacts[], now);
+    // With none live, a change whose newest run stopped says where. Graphs are read only when a run failed within the day.
+    let stopped: ShipRunFacts | null = null;
+    if (!run) {
+      const ended = (await runsOf(["failed", "completed"], RAIL_RUN_READ)).sort((x, y) => y.created_at - x.created_at);
+      if (ended.some((r) => r.status === "failed" && now - r.updated_at <= STOPPED_SHOWN_MS)) {
+        for (const r of ended) {
+          if (!(await readable(r))) continue;
+          const facts = (await stamped(r)) as ShipRunFacts;
+          if (!runShipsChange(facts)) continue;
+          stopped = stoppedShipRun([facts], now);
+          break;
+        }
+      }
+    }
     const gate = run?.gate_decision_id && viewer ? await ctx.db.get(run.gate_decision_id) : null;
     // The pull requests the split reads the state of: the row's own, its run's, and each trigger's.
     const ownStatus = s.pr_status && s.pr_status.state !== "merged" && s.pr_status.state !== "closed" ? s.pr_status : null;

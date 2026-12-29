@@ -39,7 +39,7 @@ type Facts = {
 };
 
 const run = (id: string, workflow: string, name: string, over: Record<string, unknown> = {}) => ({
-  _id: id, workflow_id: workflow, workflow_name: name, spawner_conversation_id: ROW, status: "running",
+  _id: id, user_id: VIEWER, workflow_id: workflow, workflow_name: name, spawner_conversation_id: ROW, status: "running",
   created_at: NOW - 30 * MIN, updated_at: NOW - MIN, node_statuses: [], ...over,
 });
 const trigger = (id: string, pr: number, repository: string, event_type = "pr_merged") => ({
@@ -140,12 +140,22 @@ const CASES: Array<[string, Facts, { state: string; words: string }]> = [
   ["a change whose run stopped, with nothing after it", {
     runs: [run("r_stop", "wf_change", "change", { status: "failed", current_node_id: "direct_rejected", fail_reason: "Stopped: the reviewer rejected it. Start over.", updated_at: NOW - MIN })],
   }, { state: "shipping", words: "Stopped at Review · the reviewer rejected it" }],
+  ["a stopped flow of the project's own that takes the change, behind a newer build that failed", {
+    runs: [run("r_own_stop", "wf_own", "land_built_change", { status: "failed", current_node_id: "land", fail_reason: null }), run("r_build", "wf_build", "build", { status: "failed", created_at: NOW })],
+  }, { state: "shipping", words: "Stopped at Land" }],
   ["a change someone else started a run for", {
     runs: [run("r_subject", "wf_change", "change", { spawner_conversation_id: undefined, subject_conversation_id: ROW, current_node_id: "direct_ci" })],
   }, { state: "shipping", words: "CI running" }],
 ];
 
 describe("cast sessions and the web rail split a row the same way", () => {
+  test("a run the viewer may not read says nothing in cast sessions, live or stopped", async () => {
+    const theirs = { user_id: "someone_else", spawner_conversation_id: undefined, subject_conversation_id: ROW };
+    for (const over of [{ current_node_id: "ci" }, { status: "failed", current_node_id: "ci", fail_reason: "secret" }]) {
+      expect((await serverSays({ runs: [run("r_theirs", "wf_change", "change", { ...theirs, ...over })] }))?.state).toBe("sleeping");
+    }
+  });
+
   for (const [name, facts, want] of CASES) {
     test(name, async () => {
       const server = await serverSays(facts);
