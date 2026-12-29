@@ -577,13 +577,14 @@ export const applyMergeState = internalMutation({
     // GitHub can answer a read with how things stood before a delivery we have worked off already.
     const read_at = args.read_at ?? Date.now();
     const said_at = args.said_at ?? read_at;
-    const moves = !!args.head_sha && args.head_sha !== before.head_sha;
-    if (!moves || !(await knownSince(ctx, pullNews(before.github_pr_id), said_at, read_at))) {
+    if (!(await knownSince(ctx, pullNews(before.github_pr_id), said_at, read_at))) {
       if (args.head_sha) patch.head_sha = args.head_sha;
       if (args.base_sha) patch.base_sha = args.base_sha;
       if (args.draft !== undefined) patch.draft = args.draft;
       if (args.requested_reviewers) patch.requested_reviewers = args.requested_reviewers;
-      // Written only when it moves the head: this runs thousands of times an hour.
+      // Written only when it changes one of them: this runs thousands of times an hour.
+      const moves = (!!args.head_sha && args.head_sha !== before.head_sha) || (args.draft !== undefined && args.draft !== !!before.draft)
+        || (!!args.requested_reviewers && JSON.stringify(args.requested_reviewers) !== JSON.stringify(before.requested_reviewers ?? []));
       if (moves) await noteNews(ctx, { about: headNews(before.github_pr_id), said_at }, read_at);
     }
     if (args.behind_by !== undefined) patch.behind_by = args.behind_by;
