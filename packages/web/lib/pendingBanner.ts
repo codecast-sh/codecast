@@ -146,6 +146,11 @@ export function serverPendingBubbleVisible(
   return window.atLiveTail && window.newestServerTs < (pending.delivered_at ?? pending.created_at) + ECHO_SKEW_MS;
 }
 
+/** Whether a user message on screen can stand for a send by its words alone. One that carries a client id is the echo of the send that id names, and never of another. */
+export function echoesByWords(message: { role?: string; content?: string; client_id?: string }): boolean {
+  return message.role === "user" && !!message.content && !message.client_id;
+}
+
 // The bubbles the timeline adds for server pending rows: every waiting message,
 // whichever device or CLI sent it, for every viewer. A row already on screen
 // (a synced message or a local optimistic copy, by client id or by content)
@@ -157,7 +162,7 @@ export function serverPendingBubbles(
   pending: ServerPendingStatus | null | undefined,
   timeline: {
     seen: Set<string>;
-    /** Each user text on screen, normalized, with the newest time it was said. */
+    /** Each user text on screen that names no send of its own (echoesByWords), normalized, with the newest time it was said. */
     seenContent: Map<string, number>;
     local: Array<{ _id: string; _clientId?: string }>;
     newestServerTs: number;
@@ -176,9 +181,11 @@ export function serverPendingBubbles(
     const norm = timeline.normalize(row.content);
     if (!norm) continue;
     // The same words said earlier are another message, not this one's echo. A
-    // held row has no echo at all: nothing has been given to the agent yet.
+    // held row has no echo at all, and a released one none from before its
+    // release. Other rows count from the send: a retry restarts deliverable_at,
+    // and the first try's echo may already be on screen.
     const saidAt = row.status === "held" ? undefined : timeline.seenContent.get(norm);
-    if (saidAt !== undefined && saidAt >= row.created_at - ECHO_SKEW_MS) continue;
+    if (saidAt !== undefined && saidAt >= (row.queued ? deliverableAt(row) : row.created_at) - ECHO_SKEW_MS) continue;
     bubbles.push({
       _id: `serverpending_${row.message_id}`,
       role: "user" as const,

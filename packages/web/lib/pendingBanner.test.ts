@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageDeliverableAt, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
+import { echoesByWords, inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageDeliverableAt, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
 
 const opts = (o: Partial<{ retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean }> = {}) => ({
   retryEligible: true,
@@ -270,6 +270,33 @@ describe("serverPendingBubbles", () => {
     expect(serverPendingBubbles({ inflight: [held] } as any, timeline(said)).map((b) => b._id)).toEqual(["serverpending_h"]);
     expect(serverPendingBubbles({ inflight: [held] } as any, timeline({ ...said, seen: new Set(["c_h"]) }))).toEqual([]);
     expect(serverPendingBubbles({ inflight: [held] } as any, timeline({ ...said, local: [{ _id: "c_h" }] }))).toEqual([]);
+  });
+
+  // "continue" at 590s, a second one sent at 600s and released at 900s.
+  test("a repeated stop and send stays on screen through its release, until its own echo lands", () => {
+    const at = (s: number) => s * 1_000;
+    const sent = { created_at: at(600), queued: true };
+    const said = (s: number) => timeline({ seenContent: new Map([["continue", at(s)]]), newestServerTs: at(s) });
+    const shown = (over: Record<string, unknown>, t: ReturnType<typeof timeline>) =>
+      serverPendingBubbles({ inflight: [row("h", "continue", { ...sent, ...over })] } as any, t).map((b) => b._id);
+    expect(shown({ status: "held" }, said(590))).toEqual(["serverpending_h"]);
+    for (const status of ["pending", "injected"]) {
+      expect(shown({ status, deliverable_at: at(900) }, said(590))).toEqual(["serverpending_h"]);
+      expect(shown({ status, deliverable_at: at(900) }, said(903))).toEqual([]);
+    }
+  });
+
+  // A retry restarts deliverable_at, and the first try's echo may be on screen already.
+  test("a retried message is still hidden by the echo of its first try", () => {
+    const retried = row("a", "continue", { created_at: 600_000, deliverable_at: 1_200_000 });
+    expect(serverPendingBubbles({ inflight: [retried] } as any, timeline({ seenContent: new Map([["continue", 603_000]]) }))).toEqual([]);
+  });
+
+  test("a message that names its own send never stands for another by its words", () => {
+    expect(echoesByWords({ role: "user", content: "continue", client_id: "c_first" })).toBe(false);
+    expect(echoesByWords({ role: "user", content: "continue" })).toBe(true);
+    expect(echoesByWords({ role: "assistant", content: "continue" })).toBe(false);
+    expect(echoesByWords({ role: "user", content: "" })).toBe(false);
   });
 
   test("a message is late from its release when it was held, else from its send", () => {
