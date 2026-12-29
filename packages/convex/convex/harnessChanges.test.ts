@@ -82,3 +82,25 @@ describe("setDeviceSnippet machine settings", () => {
     ]);
   });
 });
+
+describe("reportOpencodeProfiles", () => {
+  test("a held machine's short lists keep the models the server knew, and a full report replaces them", async () => {
+    const t = await seed();
+    const report = (profiles: Record<string, string[]>, models_short?: unknown) => t.mutation(api.harnessChanges.reportOpencodeProfiles, {
+      api_token: token, device_id: "mac",
+      report: { collected_at: 1, can_launch: true, live_profile: true, profiles: Object.entries(profiles).map(([id, models]) => ({ id, models: models.map((m) => ({ id: m })) })), ...(models_short ? { models_short } : {}) },
+    });
+    const stored = () => t.run(async (ctx) => {
+      const profiles = (await ctx.db.query("devices").first())!.opencode_profiles!.profiles;
+      return Object.fromEntries(profiles.map((p) => [p.id, p.models.map((m) => m.id)]));
+    });
+    await report({ go: ["go/one", "go/two"], work: ["w/one"], gone: ["g/one"] });
+    // `work` was listed in full, `gone` was removed, `fresh` was never known.
+    const short = { fresh: ["f/config"], go: ["go/two", "go/new"], work: ["w/two"] };
+    expect(await report(short, ["go", "fresh"])).toEqual({ recorded: true });
+    expect(await stored()).toEqual({ fresh: ["f/config"], go: ["go/one", "go/two", "go/new"], work: ["w/two"] });
+    expect(await report(short, ["go", "fresh"])).toEqual({ recorded: false });
+    await report({ go: ["go/two"] });
+    expect(await stored()).toEqual({ go: ["go/two"] });
+  });
+});

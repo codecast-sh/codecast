@@ -129,6 +129,7 @@ import {
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, assertOwnTokenName, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
+import { fullConversationId } from "./fullConversationId.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -4661,7 +4662,7 @@ accountsCmd
     "--continue",
     "also restart every limit/auth-blocked session (last 48h) on the new account and send it a 'continue' (runs via the daemon)"
   )
-  .option("--session <id>", "with --continue: restart only this session, which a machine kept for its records may allow by name")
+  .option("--session <id>", "with --continue: restart only this session. On a machine kept for its records, cast devices allow must list it as <session>:move, since this changes its account")
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
@@ -4680,6 +4681,12 @@ accountsCmd
       const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
       const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
+      // A named session that needs no revive leaves the account as it is too (requestAccountSwitch).
+      const notStopped = () => {
+        console.error(`${options.session} is not stopped on a usage limit or a sign-in, so nothing was switched or restarted.${options.includeSubagents ? "" : " If it is a subagent worker, add --include-subagents."}`);
+        process.exit(1);
+      };
+      if (options.session && count === 0) notStopped();
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
         : "";
@@ -4690,6 +4697,7 @@ accountsCmd
       }
       const result = await post(reviveArgs);
       const n = result.conversations ?? 0;
+      if (options.session && n === 0) notStopped();
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
@@ -9158,18 +9166,7 @@ async function resolveConversationFullId(
     }
     ref = resolved;
   }
-  const siteUrl = (config.convex_url ?? "").replace(".cloud", ".site");
-  const response = await cliFetchRead(`${siteUrl}/cli/read`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: config.auth_token, conversation_id: ref, start_line: 1, end_line: 1 }),
-  });
-  const result = await response.json();
-  if (result.error) {
-    console.error(`Error: ${withSessionIdHint(result.details ? `${result.error}: ${result.details}` : result.error)}`);
-    process.exit(1);
-  }
-  return result.conversation?.id ?? ref;
+  return fullConversationId({ siteUrl: (config.convex_url ?? "").replace(".cloud", ".site"), apiToken: config.auth_token }, ref);
 }
 
 program
