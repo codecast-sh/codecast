@@ -30,6 +30,28 @@ describe("retry the existing pending message", () => {
   });
 });
 
+describe("retry of a message held on a terminal screen", () => {
+  afterEach(() => useInboxStore.getState()._clearRuntimeBindings());
+  const HELD = "agy is signed out on this machine (Test Box)";
+  const id = "k17heldaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const serverRow = (send_held: string | null, updated_at: number): any => ({ _id: id, session_id: "s", title: "Held", updated_at, message_count: 0, has_pending: true, send_held });
+
+  test("lets go at once, and takes the hold again when the server still reports it", async () => {
+    useInboxStore.setState({ sessions: {}, pendingMessages: {}, pending: {}, pendingMessageStatus: { [id]: { message_id: "msg", status: "pending", hold_reason: HELD } } } as any);
+    const st = () => useInboxStore.getState();
+    st()._setDispatch(async () => "pending");
+    st().syncTable("sessions", [serverRow(HELD, 1)]);
+    expect(st().sessions[id].send_held).toBe(HELD);
+
+    const sent = st().retryPendingMessage(id, { messageId: "msg", force: true });
+    expect(st().sessions[id].send_held).toBeNull();
+    await sent;
+
+    st().syncTable("sessions", [serverRow(HELD, 2)]);
+    expect(st().sessions[id].send_held).toBe(HELD);
+  });
+});
+
 describe("cancel the existing pending message", () => {
   afterEach(() => useInboxStore.getState()._clearRuntimeBindings());
 
