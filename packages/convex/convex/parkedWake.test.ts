@@ -570,6 +570,74 @@ describe("a run stopped on the server wakes the session parked on it", () => {
   });
 });
 
+// A run that fails with nobody told: its runner never got going, or died before it could say so (runStopTell.tellFailed).
+describe("a failed run wakes the session behind it", () => {
+  const TOKEN = "cc_run_failed_token";
+  const world = async () => {
+    const s = await setup();
+    await s.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: s.user, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any));
+    const other = await s.t.run(async (ctx: any) => ctx.db.insert("conversations", { user_id: s.user, agent_type: "claude_code", started_at: NOW, updated_at: NOW, status: "active", message_count: 0 } as any));
+    /** The report a run ends failed on, and when the tell it schedules judges it from. */
+    const fail = async (run: any, fail_reason: string) => {
+      expect(await s.t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: run, current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason })).toEqual({ ok: true });
+      const scheduled = await s.t.run(async (ctx: any) => ctx.db.system.query("_scheduled_functions").collect());
+      const mine = scheduled.filter((f: any) => /runStopTell[:/.]+tellFailed/.test(f.name) && f.args[0].run === run);
+      expect(mine.length).toBe(1);
+      return mine[0].args[0] as { run: any; at: number };
+    };
+    const tell = (args: { run: any; at: number }) => s.t.mutation(internal.runStopTell.tellFailed, args);
+    const sent = (conv: any = s.conv) => s.t.run(async (ctx: any) => ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conv)).collect());
+    return { ...s, other, fail, tell, sent };
+  };
+
+  test("a run that could not start tells the session that started it, once", async () => {
+    const s = await world();
+    const args = await s.fail(await s.run({ status: "pending" }), "This machine's checkout is frozen");
+    expect(await s.tell(args)).toBe(true);
+    expect(await s.tell(args)).toBe(false);
+    const sent = await s.sent();
+    expect(sent.length).toBe(1);
+    expect(sent[0].content).toContain("could not start, so the change is not on its way any more: This machine's checkout is frozen");
+    expect(sent[0].content).toContain("cast flow run");
+  });
+
+  test("the change's own session hears it before whoever started the run, and a killed one is passed over", async () => {
+    const s = await world();
+    expect(await s.tell(await s.fail(await s.run({ subject_conversation_id: s.other }), "broke"))).toBe(true);
+    expect([(await s.sent()).length, (await s.sent(s.other)).length]).toEqual([0, 1]);
+    await s.write((db) => db.patch(s.other, { inbox_killed_at: NOW }));
+    expect(await s.tell(await s.fail(await s.run({ subject_conversation_id: s.other }), "broke again"))).toBe(true);
+    expect([(await s.sent()).length, (await s.sent(s.other)).length]).toEqual([1, 1]);
+  });
+
+  test("silent once the runner said it, the run resumed, or a newer run carries the task; a second failure is told again", async () => {
+    const s = await world();
+    const said = await s.run();
+    const args = await s.fail(said, "Stopped: rejected");
+    const word = (created_at: number) => s.t.run(async (ctx: any) => ctx.db.insert("pending_messages", { conversation_id: s.conv, from_user_id: s.user, client_id: `run:${said}:end:1a2b${created_at}`, content: "stopped", status: "delivered", created_at } as any));
+    await word(args.at + 1);
+    expect(await s.tell(args)).toBe(false);
+    // What it said about an earlier attempt is no word about this one.
+    expect(await s.tell({ run: said, at: args.at + 2 })).toBe(true);
+
+    const resumed = await s.run();
+    const again = await s.fail(resumed, "broke");
+    await s.write((db) => db.patch(resumed, { status: "running" }));
+    expect(await s.tell(again)).toBe(false);
+
+    const task = await s.task();
+    const old = await s.fail(await s.run({ task_id: task }), "broke");
+    await s.run({ task_id: task, created_at: NOW + 1 });
+    expect(await s.tell(old)).toBe(false);
+  });
+
+  test("a role's run with no session of its own tells nobody", async () => {
+    const s = await world();
+    const role = await s.t.run(async (ctx: any) => ctx.db.insert("org_roles", { name: "Line", created_at: NOW } as any));
+    expect(await s.tell(await s.fail(await s.run({ org_role_id: role }), "broke"))).toBe(false);
+  });
+});
+
 describe("parked_wake_kind backfill", () => {
   test("a dry run counts and writes nothing; a real run stamps", async () => {
     const s = await setup();

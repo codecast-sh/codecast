@@ -33,10 +33,12 @@ import {
 
 export type WorkKind = "subagents" | "workers" | "workflow" | "evals" | "command";
 export type WorkVerb = "reviewing" | "building" | "researching" | "measuring" | "testing";
-/** The ship pipeline's five segments: Check, Review, Merge, Deploy, Live. */
-export type ShipStage = "ci" | "review" | "merge" | "deploy" | "live";
+/** The ship pipeline's five segments, in the order a change passes them, as every inbox bar draws them. */
+export const SHIP_STAGES = ["review", "ci", "merge", "deploy", "live"] as const;
+export type ShipStage = (typeof SHIP_STAGES)[number];
+export const SHIP_STAGE_LABEL: Record<ShipStage, string> = { review: "Review", ci: "CI", merge: "Land", deploy: "Deploy", live: "Live" };
 
-/** Where the session's change is, as the caller resolves it (web: lib/ship/sessionShip; the server: the live change run). Only an in-flight change: a landed or stopped one is not shipping. */
+/** Where the session's change is, as the caller resolves it (web: lib/ship/sessionShip; the server: the live change run). An in-flight change, or one whose run stopped and that nothing has picked up since; a landed one is not shipping. */
 export interface ShipInput {
   stage: ShipStage;
   failed?: boolean;
@@ -174,7 +176,7 @@ const textOf = (t: { description?: string; command?: string }) => `${t.descripti
 const STAGE_FAILED: Record<ShipStage, string> = {
   ci: "CI failed · fixing",
   review: "Changes requested · fixing",
-  merge: "Merge failed · fixing",
+  merge: "Landing failed · fixing",
   deploy: "Deploy failed · fixing",
   live: "Not live · fixing",
 };
@@ -184,7 +186,7 @@ export function shipWords(ship: ShipInput): string {
   switch (ship.stage) {
     case "ci": return ship.pr ? `CI running · ${ship.pr}` : "CI running";
     case "review": return "In review";
-    case "merge": return "Merging";
+    case "merge": return "Landing";
     case "deploy": return ship.target ? `Deploying ${ship.target}` : "Deploying";
     case "live": return "Checking it's live";
   }
@@ -290,7 +292,6 @@ const EVENT_STAGE: Record<string, ShipStage> = {
   pr_changes_requested: "review",
   pr_merged: "merge",
 };
-const STAGE_ORDER: ShipStage[] = ["ci", "review", "merge", "deploy", "live"];
 
 /** A pull request as the facts name it: its number, and its repository when known. */
 export type PrRef = { repository?: string | null; number: number };
@@ -339,7 +340,7 @@ function shipOfTriggers<T extends DormantTriggerRow>(input: SessionActivityInput
   let best: ShipInput | null = null;
   for (const { stage, pr } of prTriggersOf(input.triggers, input.row)) {
     if (!samePr(pr, own)) continue;
-    if (!best || STAGE_ORDER.indexOf(stage) < STAGE_ORDER.indexOf(best.stage)) best = { stage, pr: `#${pr.number}` };
+    if (!best || SHIP_STAGES.indexOf(stage) < SHIP_STAGES.indexOf(best.stage)) best = { stage, pr: `#${pr.number}` };
   }
   return best;
 }

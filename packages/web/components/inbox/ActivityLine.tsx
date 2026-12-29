@@ -16,7 +16,7 @@
 // arrow, words and pills on one vertical centre.
 import type { ReactNode, MouseEvent } from "react";
 import { X } from "lucide-react";
-import type { SessionActivity, ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
+import { SHIP_STAGES, SHIP_STAGE_LABEL, type SessionActivity, type ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
 import { askedOfWords, askingWords } from "@codecast/shared/contracts/sessionActivityWords";
 import Link from "next/link";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
@@ -36,8 +36,7 @@ import "./activityLine.css";
 
 export type RowActivity = SessionActivity<TriggerRow>;
 
-const SHIP_STAGES = ["ci", "review", "merge", "deploy", "live"] as const;
-const SHIP_LABEL = ["Check", "Review", "Merge", "Deploy", "Live"];
+const SHIP_LABEL = SHIP_STAGES.map((s) => SHIP_STAGE_LABEL[s]);
 
 /** The PR pill's five-segment track (ChangeTrack), grey, the current segment filled; ✕ after it only on a failed step. */
 export function ShipBar({ stage, failed }: { stage: (typeof SHIP_STAGES)[number]; failed: boolean }) {

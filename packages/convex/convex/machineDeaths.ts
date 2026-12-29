@@ -24,6 +24,7 @@ import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { resumeFailedRunCore } from "./failedRunResume";
 import { lineResumes, standsForTask } from "./flowStops";
 import { requeueCore } from "./orgLine";
+import { scheduleFailedTell } from "./runStopTell";
 import { insertTaskComment } from "./tasks";
 import { projectLeadRole } from "./lib/orgAccess";
 import { runWorkflowOf } from "./lib/runGraph";
@@ -145,8 +146,11 @@ export const resumeMachineDeath = internalMutation({
       await resumeFailedRunCore(ctx, run.user_id, run._id, args.station, { queue: await lineResumes(ctx, run) });
       return true;
     } catch (e) {
-      // Its refusals (a trial's run, a station the run lacks) come before any write; the runner's blocker stands.
+      // Its refusals (a trial's run, a station the run lacks) come before any write; the runner's blocker stands, and
+      // the run's session hears that it stays stopped.
       if (!(e instanceof ConvexError)) throw e;
+      await ctx.db.patch(run._id, { machine_tries: { ...run.machine_tries, gave_up: true } });
+      await scheduleFailedTell(ctx, run._id, Date.now());
       return false;
     }
   },

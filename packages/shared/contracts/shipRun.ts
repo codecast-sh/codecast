@@ -3,7 +3,7 @@
 // `cast sessions`: which of a session's runs speaks for it, the ship stage its
 // station belongs to, and the words a held step says. Pure and isomorphic.
 import { segmentTopOf } from "./flowPool";
-import type { ShipInput, ShipStage } from "./sessionActivity";
+import { SHIP_STAGE_LABEL, type ShipInput, type ShipStage } from "./sessionActivity";
 
 /** The library flows that take a session's change and land it. */
 export const SHIPPING_FLOWS: ReadonlySet<string> = new Set(["change", "ship"]);
@@ -18,6 +18,8 @@ export type ShipRunFacts = {
   takes_change?: boolean;
   workflow_name?: string | null;
   created_at?: number;
+  updated_at?: number;
+  fail_reason?: string | null;
   waiting_on_session?: { blocked?: boolean } | null;
   gate_decision_id?: string | null;
   gate_prompt?: string | null;
@@ -46,6 +48,27 @@ export function selectSessionRun<R extends ShipRunFacts>(runs: Iterable<R>): R |
   return ship ?? other;
 }
 
+/** How long a stopped change stays in Shipping, saying where it stopped. */
+export const STOPPED_SHOWN_MS = 24 * 60 * 60_000;
+
+/** The session's newest ship run when it failed within the day: its change is on the way nowhere until someone starts it
+ *  again. Null when a newer one runs or went through, or a person cancelled it. */
+export function stoppedShipRun<R extends ShipRunFacts>(runs: Iterable<R>, now: number): R | null {
+  let newest: R | null = null;
+  for (const r of runs) if (runShipsChange(r) && (!newest || (r.created_at ?? 0) > (newest.created_at ?? 0))) newest = r;
+  if (newest?.status !== "failed" || now - (newest.updated_at ?? 0) > STOPPED_SHOWN_MS) return null;
+  return /^Cancelled\b|superseded|started again/i.test(newest.fail_reason ?? "") ? null : newest;
+}
+
+/** Where a stopped change run ended, as its row says it: "Stopped at CI · <why>". */
+export function shipOfStoppedRun(run: ShipRunFacts): ShipInput {
+  const started = !!run.current_node_id && run.current_node_id !== "start";
+  const stage = started ? shipStageOfNode(run.current_node_id, run.current_node_label) : "review";
+  const why = (run.fail_reason ?? "").replace(/^Stopped:\s*/, "").split(/\n|(?<=[a-z)])\. /)[0].trim().replace(/\.$/, "");
+  const words = `${started ? `Stopped at ${SHIP_STAGE_LABEL[stage]}` : "Did not start"}${why ? ` · ${why.length > 90 ? `${why.slice(0, 89)}…` : why}` : ""}`;
+  return { stage, failed: true, words, ...(run.pr?.number ? { pr: `#${run.pr.number}` } : {}) };
+}
+
 /**
  * The ship stage a change or ship flow's station belongs to: the library change flow (pr, local CI, CI and review,
  * verdicts, merge, deploy), the personal flow (round, check, review, land, deploy) and the deploy segment, whose
@@ -59,7 +82,7 @@ export function shipStageOfNode(nodeId: string | null | undefined, label?: strin
   if (/^go live$/i.test(label ?? "") || top === "live" || /verify/.test(top) || (/deploy/.test(top) && sub === "wait")) return "live";
   if (/deploy/.test(top) || top === "left" || top === "unverified") return "deploy";
   if (/^(merge|landed|land|moved|unshipped|rebase|ship|landcut|leftrun|after_fix|committed)$/.test(top) || (/conflict/.test(top) && !/(^|_)ci(_|$)/.test(top))) return "merge";
-  if (/review|verdict|decide|^brief$|^joined$|_fix$|_revise$/.test(top) && !/(^|_)ci(_|$)/.test(top)) return "review";
+  if (/review|verdict|decide|reject|^brief$|^joined$|_fix$|_revise$/.test(top) && !/(^|_)(ci|checks)(_|$)/.test(top)) return "review";
   return "ci";
 }
 
@@ -148,6 +171,7 @@ export type RunViewerFacts = {
 export function shipOfLiveRun(run: ShipRunFacts, facts: RunViewerFacts = {}): ShipInput {
   const stage = shipStageOfNode(run.current_node_id, run.current_node_label);
   const base: ShipInput = { stage, ...(run.pr?.number ? { pr: `#${run.pr.number}` } : {}) };
+  if (!run.current_node_id || run.current_node_id === "start") return { ...base, stage: "review", words: "Starting" };
   const wait = run.waiting_on_session;
   if (wait) {
     if (!wait.blocked || facts.askIsViewers === null) return { ...base, failed: true };

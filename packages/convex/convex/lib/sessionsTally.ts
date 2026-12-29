@@ -6,7 +6,7 @@ import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
 import { agentOwnerOfRow, deviceDisplayName, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
 import { childrenRunningOf, sessionActivity as railActivityOf } from "@codecast/shared/contracts/sessionActivity";
-import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, shipOfLiveRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
+import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, SHIPPING_FLOWS, shipOfLiveRun, shipOfStoppedRun, stoppedShipRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { runWorkflowOf } from "./runGraph";
@@ -57,13 +57,21 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
       ? (await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", s._id)).order("desc").take(RAIL_TRIGGER_READ))
         .filter((t: any) => LIVE_TRIGGER_STATUSES.has(t.status)).map((task: any) => ({ task }))
       : [];
-    // Every live run the session started, on any machine: the shared rule picks the one that speaks for it.
-    const raw: Doc<"workflow_runs">[] = (await Promise.all([...LIVE_RUN_STATUSES].map((status) =>
-      ctx.db.query("workflow_runs").withIndex("by_spawner_status", (q: any) => q.eq("spawner_conversation_id", s._id).eq("status", status)).take(RAIL_RUN_READ)))).flat();
+    // Every live run the session started or whose change is its own, on any machine: the shared rule picks the one that speaks for it.
+    const runsOf = async (statuses: Iterable<string>, take: number): Promise<Doc<"workflow_runs">[]> => {
+      const rows: Doc<"workflow_runs">[] = (await Promise.all([...statuses].flatMap((status) => [
+        ctx.db.query("workflow_runs").withIndex("by_spawner_status", (q: any) => q.eq("spawner_conversation_id", s._id).eq("status", status)).order("desc").take(take),
+        ctx.db.query("workflow_runs").withIndex("by_subject_status", (q: any) => q.eq("subject_conversation_id", s._id).eq("status", status)).order("desc").take(take),
+      ]))).flat();
+      return [...new Map(rows.map((r) => [String(r._id), r])).values()];
+    };
+    const raw = await runsOf(LIVE_RUN_STATUSES, RAIL_RUN_READ);
     // Each stamped as the run feeds stamp it (enrichRun): whether its flow takes the session's change.
     const runs = await Promise.all(raw.map(async (r) => ({ ...r, takes_change: sourceTakesSessionChange((await runWorkflowOf(ctx as any, r))?.source) })));
     const run = selectSessionRun(runs);
     const runShips = !!run && runShipsChange(run);
+    // With none live, a change whose newest run stopped says where (by the flow's name: an ended run's graph is not read).
+    const stopped = run ? null : stoppedShipRun((await runsOf(["failed", "completed"], 1)).filter((r) => SHIPPING_FLOWS.has(r.workflow_name ?? "")) as ShipRunFacts[], now);
     const gate = run?.gate_decision_id && viewer ? await ctx.db.get(run.gate_decision_id) : null;
     // The pull requests the split reads the state of: the row's own, its run's, and each trigger's.
     const ownStatus = s.pr_status && s.pr_status.state !== "merged" && s.pr_status.state !== "closed" ? s.pr_status : null;
@@ -91,7 +99,7 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
       triggers,
       childrenRunning: running.length,
       childWork: running.map((c) => c.title ?? "").filter(Boolean),
-      ship: runShips && run ? { ...shipOfLiveRun(run as ShipRunFacts, { gateIsViewers: canAnswer(gate as GateDecision | null, viewer) }), ...(pr ? { pr } : {}) } : null,
+      ship: runShips && run ? { ...shipOfLiveRun(run as ShipRunFacts, { gateIsViewers: canAnswer(gate as GateDecision | null, viewer) }), ...(pr ? { pr } : {}) } : stopped ? shipOfStoppedRun(stopped) : null,
       runShips,
       runName: run && !runShips ? run.workflow_name?.trim() || null : null,
       ownPr,

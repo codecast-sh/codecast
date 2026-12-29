@@ -13,11 +13,10 @@ import Svg, { Circle, Path } from 'react-native-svg';
 import { Text as RNText } from '@/components/Themed';
 import { EntityPill } from '@/components/EntityPill';
 import { Spacing, useTheme } from '@/constants/Theme';
-import type { ShipStage } from '@codecast/shared/contracts/sessionActivity';
+import { SHIP_STAGES, SHIP_STAGE_LABEL, type ShipStage } from '@codecast/shared/contracts/sessionActivity';
 import { activityLineParts, type ActivityLineParts, type RowActivity } from '@/lib/inboxActivity';
 
-const SHIP_STAGES: ShipStage[] = ['ci', 'review', 'merge', 'deploy', 'live'];
-const SHIP_LABEL = ['Check', 'Review', 'Merge', 'Deploy', 'Live'];
+const SHIP_LABEL = SHIP_STAGES.map((s) => SHIP_STAGE_LABEL[s]);
 
 /** The change's five segments in grey, the passed ones solid, the current one filled; ✕ after it only on a failed step. */
 function ShipBar({ stage, failed }: { stage: ShipStage; failed: boolean }) {
