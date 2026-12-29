@@ -2,7 +2,7 @@
 // (lib/stackAuthority). The card is asked of BOSS and its run is paused on it. HOST asked it, runs the role's session and
 // is no admin, so HOST's word is not the card's.
 import { describe, expect, test } from "bun:test";
-import { answerCore, askCore, GATE_PRESENT_AGAIN, handUpLapsedCore, recommendCore, refreshHolder } from "./sessionDecisions";
+import { answerCore, askCore, GATE_PRESENT_AGAIN, handUpLapsedCore, handUpStrandedCore, HOP_DEADLINE_MS, recommendCore, refreshHolder } from "./sessionDecisions";
 import { passCore, unassignCore } from "./decisionHandoff";
 import { askedAgain } from "./lib/decisionAccess";
 import { addToStackCore, applyAutoDefaultsCore, createStackCore, delegateStack } from "./decisionStacks";
@@ -112,6 +112,15 @@ describe("a card held by a role that may only recommend on it", () => {
     const lapsed = await at();
     await handUpLapsedCore(lapsed.ctx, lapsed.row()._id, NOW);
     expect(lapsed.queued()).toEqual(answers ? [] : [BOSS]);
+    // The hourly repair reads the card as its own lapse does, and only past its window.
+    const stranded = await at();
+    if (stranded.row().passed_to) stranded.row().created_at = stranded.row().passed_to.at - 1;
+    const { created_at, passed_to } = stranded.row();
+    const late = Math.max(created_at, passed_to?.at ?? 0) + HOP_DEADLINE_MS;
+    expect((await handUpStrandedCore(stranded.ctx, late)).stranded).toEqual([]);
+    expect((await handUpStrandedCore(stranded.ctx, late + 1)).stranded).toEqual(answers ? [] : ["sd-1"]);
+    expect(stranded.queued()).toEqual(answers ? [] : [BOSS]);
+    expect((await handUpStrandedCore(stranded.ctx, late + 1)).stranded).toEqual([]);
     const noted = await at();
     const said = await recommendCore(noted.ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-head", note: "Not mine to say" });
     expect(!said.error).toBe(!answers);
@@ -162,6 +171,18 @@ describe("a card held by a role that may only recommend on it", () => {
       expect((await next(w) as any).error).toBeUndefined();
       expect(!(await w.ship()).error).toBe(ladder);
     }
+  });
+
+  test("the repair reads every open card, a page at a time", async () => {
+    const w = await world();
+    onLadder(w);
+    w.tables.org_roles.find((r: any) => r._id === HEAD).trust = "understand";
+    const first = w.row();
+    first.created_at = 1000;
+    for (let i = 1; i <= 120; i++) w.tables.session_decisions.push({ ...first, _id: `session_decisions_x${i}`, short_id: `sd-x${i}`, created_at: 1000 + i });
+    const one = await handUpStrandedCore(w.ctx, NOW);
+    const two = await handUpStrandedCore(w.ctx, NOW, one.next);
+    expect([one.stranded.length, two.stranded.length, two.next]).toEqual([100, 21, undefined]);
   });
 
   test("goes up with only the role's note, which a role that can answer may not do", async () => {

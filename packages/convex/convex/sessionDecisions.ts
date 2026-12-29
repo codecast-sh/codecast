@@ -717,25 +717,33 @@ export const rehearSilent = internalMutation({
   handler: (ctx, args) => rehearSilentCore(ctx, args.decision_id, args.role_id, Date.now()),
 });
 
-// Repair for decisions asked before a lapse was scheduled: an open one a role
-// heard, past its window, that no person's queue holds yet.
+const STRANDED_PAGE = 100;
+
+// The same hand-up for a card whose lapse has come and gone: one a role heard before the lapse was scheduled, or one the
+// role could answer then and cannot now. Hourly (crons.ts), a page of open cards at a time, past their window and in no
+// person's queue; a card with a role that may answer it stays there, as handUpLapsedCore reads it.
+export async function handUpStrandedCore(ctx: Ctx, now: number, after = 0): Promise<{ stranded: string[]; next?: number }> {
+  const page: DecisionRow[] = await ctx.db
+    .query("session_decisions")
+    .withIndex("by_status_created", (q: any) => q.eq("status", "pending").gt("created_at", after).lt("created_at", now - HOP_DEADLINE_MS))
+    .take(STRANDED_PAGE);
+  const stranded: string[] = [];
+  for (const row of page) {
+    if (!row.hops?.length || (row.passed_to?.at ?? 0) >= now - HOP_DEADLINE_MS) continue;
+    const queued = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
+    if (queued || (await heldToAnswer(ctx, row))) continue;
+    stranded.push(row.short_id ?? String(row._id));
+    await handUp(ctx, row, now);
+  }
+  return { stranded, ...(page.length === STRANDED_PAGE ? { next: page[page.length - 1].created_at } : {}) };
+}
+
 export const handUpStranded = internalMutation({
-  args: { dry_run: v.optional(v.boolean()) },
+  args: { after: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const now = Date.now();
-    const open: DecisionRow[] = await ctx.db
-      .query("session_decisions")
-      .withIndex("by_status_created", (q: any) => q.eq("status", "pending").lt("created_at", now - HOP_DEADLINE_MS))
-      .collect();
-    const stranded: string[] = [];
-    for (const row of open) {
-      if (!row.hops?.length || row.holder?.kind === "role") continue;
-      const queued = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
-      if (queued) continue;
-      stranded.push(row.short_id ?? String(row._id));
-      if (!args.dry_run) await handUp(ctx, row, now);
-    }
-    return { stranded, dry_run: !!args.dry_run };
+    const done = await handUpStrandedCore(ctx, Date.now(), args.after);
+    if (done.next !== undefined) await ctx.scheduler.runAfter(0, internal.sessionDecisions.handUpStranded, { after: done.next });
+    return done;
   },
 });
 
