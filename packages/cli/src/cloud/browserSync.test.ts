@@ -141,6 +141,7 @@ describe("resolveCarryHost — the registry, then AWS state, never a wake", () =
 function carryDeps(over: Partial<CarryDeps> & { policy?: any } = {}) {
   const calls = { resolve: [] as string[], tunnel: [] as number[], provision: [] as any[] };
   const deps: CarryDeps = {
+    writesRefused: async () => undefined,
     resolveCarryHost: async (id) => { calls.resolve.push(id); return { ok: true, host: remoteOf(cloud), cloud }; },
     withCdpTunnel: async (_h, port, fn) => { calls.tunnel.push(port); return fn(45678); },
     provisionLocalLogins: async (port, url, source) => { calls.provision.push([port, url, source]); return { injected: 3, host: "github.com" }; },

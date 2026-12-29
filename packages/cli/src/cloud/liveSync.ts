@@ -291,12 +291,15 @@ export async function resolveConflicts(dir: string, state: SyncState, host: Host
   return { resolved: pick };
 }
 
-/** The laptop copy a session syncs into: created detached at the laptop repo's HEAD when missing. */
-export async function ensureSyncWorktree(repoRoot: string, name: string): Promise<string> {
+/** The laptop copy a session syncs into: created detached at the laptop repo's HEAD when missing, and `made` says it was. */
+export async function ensureSyncCopy(repoRoot: string, name: string): Promise<{ dir: string; made: boolean }> {
   const dir = path.join(repoRoot, ".codecast", "worktrees", name);
-  if (!fs.existsSync(path.join(dir, ".git"))) await git(repoRoot, ["worktree", "add", "--detach", dir, "HEAD"]);
-  return dir;
+  const made = !fs.existsSync(path.join(dir, ".git"));
+  if (made) await git(repoRoot, ["worktree", "add", "--detach", dir, "HEAD"]);
+  return { dir, made };
 }
+
+export const ensureSyncWorktree = async (repoRoot: string, name: string): Promise<string> => (await ensureSyncCopy(repoRoot, name)).dir;
 
 /**
  * Give a laptop copy the files the sync leaves out, from the checkout beside
