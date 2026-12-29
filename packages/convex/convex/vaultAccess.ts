@@ -20,7 +20,7 @@ import {
   teamOfWorkspace,
   vaultAccessFor,
 } from "./lib/secretAccess";
-import { afterAccessChange, askerKept, closesToAdmins, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
+import { VAULT_PAGE, afterAccessChange, askerKept, closesToAdmins, narrowToAdminsPage, settleLost, settleMemberPage, usersWithManage, usersWithUse, vaultAfterLeave, vaultLeaveSnapshot, writeAccess } from "./lib/secretAccessWrites";
 import { recordSecretEvent } from "./lib/secretApprovals";
 import { closeAsks } from "./lib/secretAccessAsks";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -343,7 +343,17 @@ export const deleteGroup = mutation({
 
 // ── Admins only ──────────────────────────────────────────────────────────────
 
-/** What turning on admins only would do, for its confirm: the secrets it narrows, and who loses use. An admin's. */
+type Closing = Doc<"vault_closings">;
+
+const closingOf = (ctx: any, teamId: Id<"teams">): Promise<Closing | null> =>
+  ctx.db.query("vault_closings").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).first();
+
+/**
+ * What turning on admins only would do, for its confirm: the secrets it
+ * narrows, and who loses use. Once pressed, how far that got (`closing`): the
+ * secrets still open, 0 when only following it through is left, and whether it
+ * stopped, which an admin resumes. An admin's.
+ */
 export const adminsOnlyPreview = query({
   args: { team_id: v.id("teams") },
   handler: async (ctx, args) => {
@@ -362,16 +372,22 @@ export const adminsOnlyPreview = query({
       const user = keeps.has(id) || open.every((r) => String(askerKept(r) ?? "") === id) ? null : await ctx.db.get(id as Id<"users">);
       if (user && !user.is_bot) loses.push(await namer.name(user));
     }
-    return { open: open.length, restricted: rows.length - open.length - everyone, everyone, loses, stored: open.some((r) => r.status === "ready") };
+    const row = await closingOf(ctx, args.team_id);
+    const job = row?.job ? await ctx.db.system.get(row.job) : null;
+    const closing = row ? { left: row.cursor === undefined ? 0 : open.length, stopped: job?.state.kind !== "pending" && job?.state.kind !== "inProgress" } : null;
+    const on = !!(await ctx.db.get(args.team_id))?.vault_admins_only;
+    return { on, closing, open: open.length, restricted: rows.length - open.length - everyone, everyone, loses, stored: open.some((r) => r.status === "ready") };
   },
 });
 
 /**
  * A team's Vault opens to its admins only (teams.vault_admins_only): every
  * secret open to the whole team narrows to the admins, in pages, and one added
- * later that names nobody lands the same way (defaultAccessFor). Off changes
- * only what lands next: opening a secret again is a widening, made on the
- * secret itself.
+ * later that names nobody lands the same way (defaultAccessFor). Off closes
+ * nothing further and opens nothing: opening a secret again is a widening,
+ * made on the secret itself. The same answer again resumes a closing that
+ * stopped, and with none under way changes nothing, so a secret opened since
+ * stays open.
  */
 export const setAdminsOnly = mutation({
   args: { team_id: v.id("teams"), on: v.boolean() },
@@ -384,30 +400,45 @@ export const setAdminsOnly = mutation({
       await ctx.db.patch(args.team_id, { vault_admins_only: args.on });
       await recordAuthorityEvent(ctx, { kind: "vault_admins_only_changed", actor_user_id: actor, team_id: args.team_id, detail: { before: { on: was }, after: { on: args.on } } } as any);
     }
-    // On again finishes what an interrupted run left open.
-    if (args.on) await ctx.scheduler.runAfter(0, internal.vaultAccess.narrowToAdmins, { team_id: args.team_id, actor, cursor: null });
+    const starts = args.on && !was;
+    const row = await closingOf(ctx, args.team_id);
+    if (row) {
+      // Off leaves what closed to follow through; on after off goes over every page again.
+      const cursor = !args.on ? undefined : starts ? null : row.cursor;
+      await nextStep(ctx, row._id, row.run + 1, { actor, cursor });
+    } else if (starts) {
+      const id = await ctx.db.insert("vault_closings", { team_id: args.team_id, actor, run: 0, cursor: null, ids: [], lost: [], at: { secret: 0, person: 0 } });
+      await nextStep(ctx, id, 0, {});
+    }
     return { on: args.on };
   },
 });
 
-export const narrowToAdmins = internalMutation({
-  args: { team_id: v.id("teams"), actor: v.id("users"), cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, args) => {
-    // Turned off, or the team is gone: the rest stays as it is.
-    const access = await defaultAccessFor(ctx, args.team_id);
-    if (!access) return;
-    const page = await narrowToAdminsPage(ctx, args.team_id, access, args.actor, args.cursor);
-    if (!page.done) await ctx.scheduler.runAfter(0, internal.vaultAccess.narrowToAdmins, { ...args, cursor: page.cursor });
-    if (page.lost.length) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleNarrowed, { ids: page.ids, lost: page.lost, at: { secret: 0, person: 0 } });
-  },
-});
+/** Records where a closing stands and schedules its next step, in one transaction: a step that fails leaves the row as it was, its job failed. */
+async function nextStep(ctx: any, id: Id<"vault_closings">, run: number, patch: Partial<Closing>): Promise<void> {
+  const job = await ctx.scheduler.runAfter(0, internal.vaultAccess.closeVault, { id, run });
+  await ctx.db.patch(id, { ...patch, run, job });
+}
 
-/** What follows a page of narrowing for the people who lost use, as far as one transaction goes, then on from there. */
-export const settleNarrowed = internalMutation({
-  args: { ids: v.array(v.id("secrets")), lost: v.array(v.id("users")), at: v.object({ secret: v.number(), person: v.number() }) },
+/** One step of a team's Vault closing: every page closes first, then what follows for the people who lost use, as far as one transaction goes. */
+export const closeVault = internalMutation({
+  args: { id: v.id("vault_closings"), run: v.number() },
   handler: async (ctx, args) => {
-    const at = await settleLost(ctx, args, args.at);
-    if (at) await ctx.scheduler.runAfter(0, internal.vaultAccess.settleNarrowed, { ...args, at });
+    const row: Closing | null = await ctx.db.get(args.id);
+    if (!row || row.run !== args.run) return;
+    const access = row.cursor === undefined ? null : await defaultAccessFor(ctx, row.team_id);
+    if (access) {
+      const page = await narrowToAdminsPage(ctx, row.team_id, access, row.actor, row.cursor!);
+      await nextStep(ctx, row._id, row.run, {
+        cursor: page.done ? undefined : page.cursor,
+        ...(page.lost.length ? { ids: [...row.ids, ...page.ids], lost: [...new Set([...row.lost, ...page.lost])] } : {}),
+      });
+      return;
+    }
+    const upTo = Math.min(row.at.secret + VAULT_PAGE, row.ids.length);
+    const at = (await settleLost(ctx, { ids: row.ids.slice(0, upTo), lost: row.lost }, row.at)) ?? { secret: upTo, person: 0 };
+    if (at.secret < row.ids.length) await nextStep(ctx, row._id, row.run, { cursor: undefined, at });
+    else await ctx.db.delete(row._id);
   },
 });
 

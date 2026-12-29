@@ -330,6 +330,7 @@ function plans() {
     byTeam("team_join_requests", "by_team_status"),
     byTeam("team_memberships", "by_team_id"),
     byTeam("team_groups", "by_team", { children: [under("team_group_members", "by_group", "group_id")] }),
+    byTeam("vault_closings", "by_team"),
     byTeam("directory_team_mappings", "by_team_id"),
     byTeam("call_members", "by_team"),
     byTeam("device_shares", "by_team"),

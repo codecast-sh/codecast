@@ -46,6 +46,23 @@ export const vaultAccessTables = {
     .index("by_group_user", ["group_id", "user_id"])
     .index("by_team_user", ["team_id", "user_id"]),
 
+  // A team's Vault closing to its admins, while it is under way or stopped
+  // (vaultAccess.closeVault); the row goes when everything is followed through.
+  vault_closings: defineTable({
+    team_id: v.id("teams"),
+    actor: v.id("users"),
+    // Each start or resume counts it up, so a step left from an earlier one does nothing.
+    run: v.number(),
+    // The next page to close, null for the first; absent once none is left to close.
+    cursor: v.optional(v.union(v.string(), v.null())),
+    // What closed, who lost use of it, and how far following that through got (settleLost).
+    ids: v.array(v.id("secrets")),
+    lost: v.array(v.id("users")),
+    at: v.object({ secret: v.number(), person: v.number() }),
+    // The scheduled next step: one that failed or was canceled is how the closing reads as stopped.
+    job: v.optional(v.id("_scheduled_functions")),
+  }).index("by_team", ["team_id"]),
+
   // Who besides its runner put input into a session. No longer read or written;
   // rows from before 2026-12-28 stay until the table is dropped.
   session_outside_input: defineTable({

@@ -29,6 +29,8 @@ const queries = {
   managedDevices: api.managedDevices.adminOverview,
   // Team settings > Read keys (admins only). Read on demand.
   teamReadKeys: api.teamReadKeys.list,
+  // Settings > Vault access: what Admins only would close, and how far a closing got (admins only). Read on demand.
+  vaultAdminsOnly: api.vaultAccess.adminsOnlyPreview,
   // Whether this deployment lets outside agents connect over OAuth (Settings >
   // Connected agents offers setup only when it does). Read on demand.
   agentOAuth: api.mcpAuth.oauthStatus,
@@ -68,15 +70,16 @@ function useSettingsFeed(name: SettingsDataName, requestedTeamId?: string | null
       : name === "syncProjects" ? { limit: 100 } : {};
   const select = useCallback((value: unknown) => [{ _id: key, value }], [key]);
   const result = useSyncCollection("settingsData", queries[name], args as any, { select });
-  return { key, error: result.error };
+  return { key, error: result.error, ready: result.ready, refused: result.refused, retry: result.retry };
 }
 
+/** A setting as the store holds it, and how its feed stands: `ready` once this view has the server's own answer, `refused` when that answer is no. */
 export function useSettingsData<Name extends SettingsDataName>(name: Name, teamId?: string | null) {
-  const { key, error } = useSettingsFeed(name, teamId);
+  const { key, ...feed } = useSettingsFeed(name, teamId);
   const data = useInboxStore((s) => key ? s.settingsData[key]?.value : undefined) as
     | FunctionReturnType<(typeof queries)[Name]>
     | undefined;
-  return { data, error };
+  return { data, ...feed };
 }
 
 /** Feeds the person's machines and their restart queues, for an app that mounts
