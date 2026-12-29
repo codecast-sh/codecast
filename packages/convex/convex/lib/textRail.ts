@@ -7,7 +7,7 @@
 // generated api is imported, so conversations.ts, deploys.ts and
 // lib/decisionPush.ts can stage an alert without growing their import graph.
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { sha256Hex } from "./awsSigV4";
+import { sha256Hex } from "./hash";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 
