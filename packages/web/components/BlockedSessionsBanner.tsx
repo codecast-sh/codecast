@@ -258,8 +258,8 @@ export function BlockedSessionsBanner({
   const proposalKey = proposal?.target_email ? `email:${proposal.target_email}` : null;
   const proposedLane = proposalKey ? lanes.find((lane) => lane.accounts.some((a) => a.key === proposalKey)) : undefined;
   const targetOf = (lane: BlockedLane): LaneAccount | undefined =>
-    laneTarget(lane, onAccount[lane.key] ?? (lane === proposedLane ? proposalKey! : undefined));
-  const setLaneAccount = (lane: BlockedLane, key: string) => setOnAccount((m) => ({ ...m, [lane.key]: key }));
+    laneTarget(lane, lane.devices.map((d) => onAccount[d.device_id]).find((key) => key !== undefined) ?? (lane === proposedLane ? proposalKey! : undefined));
+  const setLaneAccount = (lane: BlockedLane, key: string) => setOnAccount((m) => ({ ...m, ...Object.fromEntries(lane.devices.map((d) => [d.device_id, key])) }));
   // Only a lane that can continue has anything to restart; a waiting lane's
   // sessions are not offered as ticks that could never act.
   const actionLanes = lanes.filter((lane) => lane.state === "continue" || lane.state === "switch");

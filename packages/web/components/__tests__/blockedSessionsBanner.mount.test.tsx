@@ -180,6 +180,28 @@ test("a full context is compacted only where its machine's account can take the 
   });
 }, 60_000);
 
+test("an account picked for two machines stays picked on both when a reading on one of them splits their row", async () => {
+  const now = Date.now();
+  const mac = (label: string, three: number) => ({
+    ...machine(label, "one"),
+    profiles: Object.entries({ current: 100, one: 10, two: 20, three }).map(([name, percent]) => ({
+      name, email: name + "@example.com", usage: { fetched_at: now, weekly: { percent, resets_at: now + 3600000 } },
+    })),
+  });
+  await withBanner([mac("A", 40), mac("B", 40)], [parked("a1", "A"), parked("b1", "B")], async (host) => {
+    const button = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!;
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
+    await act(async () => button("currentone").click());
+    await act(async () => button("two").click());
+    await act(async () => useInboxStore.setState(accounts([mac("A", 40), mac("B", 100)])));
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(2);
+    const sent: any[] = [];
+    useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 2, command_ids: ["c"], unreachable: 0 }; }) as any });
+    await act(async () => button("Continue 2").click());
+    expect(sent.flatMap((a) => a.conversation_ids.map((id: string) => [id, a.email])).sort()).toEqual([["a1", "two@example.com"], ["b1", "two@example.com"]]);
+  });
+}, 60_000);
+
 test("a session signed out on another Mac continues on an account that Mac holds, not by signing in on this one", async () => {
   const now = Date.now();
   const laptop = { ...machine("Laptop", "ashley"), active_email: "laptop@example.com" };
