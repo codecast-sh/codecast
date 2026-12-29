@@ -247,7 +247,7 @@ test("a signed-out Mac that takes over an offline machine's sessions is offered 
   const offered = (l: ReturnType<typeof lane>) => [l.state, l.signIn?.device.device_id, l.signIn?.email, l.signIn?.sessionIds];
   expect(offered(lane(laptop, "auth", "old"))).toEqual(["wait", "laptop", "me@x.com", ["a"]]);
   expect(offered(lane(laptop, "limit", "old"))).toEqual(["wait", "laptop", "me@x.com", []]);
-  expect(offered(lane({ ...laptop, profiles: [me] }, "auth", "old"))).toEqual(["continue", "laptop", "me@x.com", ["a"]]);
+  expect(offered(lane({ ...laptop, profiles: [me] }, "auth", "old"))).toEqual(["wait", "laptop", "me@x.com", ["a"]]);
   // The sign-in restarts no session of a cloud host, so none is promised.
   expect(offered(lane(laptop, "auth", "host"))).toEqual(["wait", "laptop", "me@x.com", []]);
 });
@@ -353,7 +353,7 @@ test("a login recovery was refused by still waits once it has expired, whatever 
   }
   // Expired before recovery ran, it was never tried: the sign-in restarts what it stopped.
   const [skipped] = limitLanes([mac(30)], ["auth"]);
-  expect([skipped.state, skipped.signIn?.email]).toEqual(["continue", "me@x.com"]);
+  expect([skipped.state, skipped.signIn?.email]).toEqual(["wait", "me@x.com"]);
 });
 
 test("a week scoped to one model holds only the machines whose sessions run it", () => {
@@ -501,11 +501,12 @@ test("a signed-out machine whose only login is spent for its sessions' model wai
     blockedLanes({ sessions: [{ _id: "a", owner_device_id: "rented", pending_api_error_kind: kind, model }], executorFor: laneExecutor([mac]), loginMachineFor: loginMachine([mac], now), pool: [], now })[0];
   for (const kind of ["auth", "limit", "connection", "context"]) {
     expect([kind, lane(kind, "claude-fable-5-2").state, lane(kind, "claude-fable-5-2").signIn]).toEqual([kind, "wait", undefined]);
-    expect([kind, lane(kind, "claude-opus-5-6").state]).toEqual([kind, "continue"]);
+    // For a model it still has room for, the sign-in is what brings them back.
+    expect([kind, lane(kind, "claude-opus-5-6").state, lane(kind, "claude-opus-5-6").signIn?.email]).toEqual([kind, "wait", "me@x.com"]);
   }
-  // Once its week has reset, the sign-in is what brings them back.
+  // So it is once the week has reset.
   const reset = lane("auth", "claude-fable-5-2", NOW + 51 * H);
-  expect([reset.state, reset.signIn?.email]).toEqual(["continue", "me@x.com"]);
+  expect([reset.state, reset.signIn?.email]).toEqual(["wait", "me@x.com"]);
 });
 
 test("a kept-off account with a current reading for the sessions' model is offered before one without", () => {
