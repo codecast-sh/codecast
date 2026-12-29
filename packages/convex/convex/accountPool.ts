@@ -39,6 +39,7 @@ import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation, POOL_PROFILE_PREFIX, UNSAVED_LOGIN_NAME } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
 import { poolMasks } from "./lib/poolLogins";
+import { placerFor } from "./lib/accountSpread";
 
 type Ctx = { db: any };
 
@@ -700,8 +701,8 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
 }
 
 /**
- * One machine's accounts, each with the meter auto-switch ranks it on, for
- * `cast usage`. A copy the caller may no longer draw is left out.
+ * One machine's accounts for `cast usage`, each with what auto-switch ranks it on.
+ * A copy the caller may no longer draw is left out, and none tells its address.
  */
 export const poolMetersForDevice = query({
   args: { api_token: v.optional(v.string()), device_id: v.string() },
@@ -711,8 +712,8 @@ export const poolMetersForDevice = query({
     const device = (await ownerDevices(ctx, userId)).find((d) => d.device_id === args.device_id);
     const { profiles = [], active_email } = device?.cc_accounts ?? {};
     const unsaved = active_email && !profiles.some((p) => p.email === active_email) ? [{ name: UNSAVED_LOGIN_NAME, email: active_email }] : [];
-    const overlaid = await poolUsageOverlay(ctx, userId, [...profiles, ...unsaved] as typeof profiles);
-    return overlaid.map((p) => ({ name: p.name, pool_share_id: p.pool_share_id, usage: p.usage ?? null }));
+    const [place, overlaid] = [await placerFor(ctx, device, Date.now()), await poolUsageOverlay(ctx, userId, [...profiles, ...unsaved] as typeof profiles)];
+    return overlaid.map((p) => ({ name: p.name, pool_share_id: p.pool_share_id, ...(p.pool_share_id ? {} : { email: p.email }), usage: p.usage ?? null, ...place(p) }));
   },
 });
 

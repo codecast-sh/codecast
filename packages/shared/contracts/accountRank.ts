@@ -1,7 +1,7 @@
 // The order in which a machine tries the accounts it may move to
 // (fallbackProfiles, usageLimits.ts), so machines leaving a full account
 // spread out over the others.
-import { headroomScore, type CcUsage } from "./usageLimits";
+import { fallbackProfiles, headroomScore, type CcUsage } from "./usageLimits";
 
 /** The row for a login a machine is signed in to but has not saved as a profile. */
 export const UNSAVED_LOGIN_NAME = "(active login)";
@@ -38,6 +38,17 @@ export function rankPlaced<P extends AccountPlacement & { usage?: CcUsage | null
     .map((p) => ({ p, tier: tier(p), load: p.on_machines ?? 0 }))
     .sort((a, b) => a.tier - b.tier || a.load - b.load)
     .map((x) => x.p);
+}
+
+/** The accounts a machine may move to, best first, wherever they are listed for
+ *  a person: the switcher's own order when the profiles carry a placement. */
+export function switchTargets<P extends Parameters<typeof fallbackProfiles>[0][number] & AccountPlacement>(
+  profiles: readonly P[],
+  activeEmail: string | undefined,
+  now: number,
+  models?: readonly string[],
+): P[] {
+  return rankPlaced(fallbackProfiles([...profiles], activeEmail, now, models), now);
 }
 
 /** rankPlaced for profiles whose placement is still in the machine's choice. */

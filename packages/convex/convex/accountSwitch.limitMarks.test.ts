@@ -141,6 +141,14 @@ describe("a 5 hour refusal takes the account out everywhere", () => {
     expect(await listed()).toEqual([5]);
   });
 
+  test("cast usage gets each account's machines, and an address only for a login saved there", async () => {
+    const w = await pooled();
+    await w.device(w.ada, "two", [w.profile("mine", "j@x.com"), w.profile("b", "b@x.com")], { active_email: "b@x.com" });
+    const rows = async (device_id: string) => (await w.as(w.ada).query(api.accountPool.poolMetersForDevice, { device_id }))!.map((r: any) => [r.name, r.email, r.on_machines]);
+    expect(await rows("two")).toEqual([["mine", "j@x.com", 1], ["b", "b@x.com", 0]]);
+    expect(await rows("host")).toEqual([["pool-j", undefined, 0]]);
+  });
+
   test("a machine that went offline before the pass still takes the account out for the others", async () => {
     const w = await world();
     const one = await w.device(w.ada, "one", [w.profile("j", "j@x.com", w.usage(10, w.now - HOUR))], { active_email: "j@x.com" });

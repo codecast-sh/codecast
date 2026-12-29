@@ -9,7 +9,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import Link from "next/link";
 import { TriangleAlert, Hash, MessageSquare, X } from "lucide-react";
-import { describeLimitRecovery, fallbackProfiles, nextPressuredReset, switchUsagePercent } from "@codecast/shared/contracts";
+import { describeLimitRecovery, nextPressuredReset, switchTargets, switchUsagePercent } from "@codecast/shared/contracts";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { Avatar } from "../../tasks/TaskCommentStream";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
@@ -113,7 +113,7 @@ function SeatLimitNote({ standingId, deviceId, machineLabel }: { standingId: str
     ? describeLimitRecovery({
         now,
         next_reset: nextPressuredReset(device.profiles.find((p: any) => p.email && p.email === device.active_email)?.usage, now),
-        fallbacks: fallbackProfiles(device.profiles, device.active_email, now).map((p: any) => ({ name: p.name, worst: switchUsagePercent(p.usage, now) })),
+        fallbacks: switchTargets(device.profiles, device.active_email, now).map((p: any) => ({ name: p.name, worst: switchUsagePercent(p.usage, now) })),
         recovery: { auto_switch: device.auto_switch, auto_continue: device.auto_continue, mode: device.ask_first ? "ask" : undefined },
       })
     : "Codecast switches the machine to a saved account with room when it may, or continues the session when the limit resets.";
