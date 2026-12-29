@@ -18758,6 +18758,16 @@ export async function awaitTmuxComposerPayload(
       continue;
     }
 
+    // The payload's own first characters are a write the client is still
+    // reading, not foreign text. A client that stalls between two reads can show
+    // "N" of "Next message" for three ticks, and the delivery was given up as
+    // uncertain while the rest sat in the pty.
+    if (stripComposerChrome(payload).startsWith(stripComposerChrome(composer))) {
+      foreignTicks = 0;
+      await tick();
+      continue;
+    }
+
     // Foreign text at the prompt: a stale draft, probe-era residue, or a
     // render still mid-flush. Give it a few ticks to converge into a match,
     // then clear and re-paste.
