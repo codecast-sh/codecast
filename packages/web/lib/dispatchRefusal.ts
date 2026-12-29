@@ -1,4 +1,5 @@
 import { PRESENCE_REQUIRED } from "@codecast/shared/contracts/secrets";
+import { tActive } from "@codecast/shared/i18n";
 
 /**
  * The person-facing reason inside a server refusal: the last refusal in a
@@ -19,6 +20,6 @@ export function dispatchRefusalReason(message: string, fallback = "rejected by t
       .replace(`${PRESENCE_REQUIRED}: `, "")
       .trim() || fallback;
   if (/not authorized/i.test(reason)) return "you don't have access to that session";
-  if (/single function execution|Convex limit/i.test(reason)) return "the server couldn't finish it";
+  if (/single function execution|Convex limit/i.test(reason)) return tActive("the server couldn't finish it");
   return reason;
 }
