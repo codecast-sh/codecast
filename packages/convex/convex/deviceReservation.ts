@@ -26,7 +26,7 @@ export async function performSetDeviceReservation(ctx: any, userId: Id<"users">,
     if (!conv || conv.user_id !== userId || conv.owner_device_id !== deviceId) throw new Error("A session on that list does not run on this machine");
   }
   await ctx.db.patch(device._id, { reserved_for: reserved_for ?? undefined, records_allow: records ? allow ?? device.records_allow : undefined });
-  if (isRecordsReservation(device) && !records) await releaseRecordsMachine(ctx, userId, deviceId);
+  if (isRecordsReservation(device) && !records) await releaseRecordsMachine(ctx, userId, device);
   return { reserved_for };
 }
 
