@@ -42,7 +42,9 @@ WT="$(mktemp -d "${TMPDIR:-/tmp}/codecast-ota.XXXXXX")"
 cleanup() { rm -f "$WT.out"; git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
 trap cleanup EXIT
 
-git -C "$ROOT" fetch --quiet origin
+# Only the commit, and only when it is not here: a fetch of every branch moves origin/main too, and lost to another
+# deploy's fetch of it ("cannot lock ref", dp-9652).
+git -C "$ROOT" cat-file -e "$SHA^{commit}" 2>/dev/null || git -C "$ROOT" fetch --quiet --no-tags origin "$SHA"
 git -C "$ROOT" worktree add --detach "$WT" "$SHA" >/dev/null
 for f in .env .env.production; do
   if [ -f "$ROOT/packages/mobile/$f" ]; then cp "$ROOT/packages/mobile/$f" "$WT/packages/mobile/$f"; fi

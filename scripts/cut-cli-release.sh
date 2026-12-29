@@ -84,7 +84,7 @@ green_source() {
 }
 
 if [[ "$RUNNER" == "codecast" ]]; then
-  git fetch --quiet origin main
+  git fetch --quiet origin main || { sleep 3; git fetch --quiet origin main; } # another fetch may hold the ref
   if already_live; then
     echo "CLI $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
     cast ship mark --surface cli --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"
@@ -102,7 +102,7 @@ while :; do
     busy+="$(gh run list -R "$REPO" --workflow "$wf" -L 5 --json status,databaseId -q '.[] | select(.status != "completed") | "\(.databaseId) "')"
   done
   if [[ -z "$busy" ]]; then
-    git fetch --quiet origin main
+    git fetch --quiet origin main || { sleep 3; git fetch --quiet origin main; } # another fetch may hold the ref
     if already_live; then
       echo "CLI $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
       cast ship mark --surface cli --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"

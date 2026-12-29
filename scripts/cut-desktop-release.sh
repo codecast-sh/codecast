@@ -28,7 +28,7 @@ while :; do
   sleep "$POLL_SECONDS"
 done
 
-git fetch --quiet origin main
+git fetch --quiet origin main || { sleep 3; git fetch --quiet origin main; } # another fetch may hold the ref
 live=$(curl -fsSL --retry 3 -H 'Cache-Control: no-cache' https://dl.codecast.sh/desktop/release.json || true)
 live_sha=$(jq -r '.sourceCommit // ""' <<<"$live" 2>/dev/null || true)
 live_version=$(jq -r '.version // ""' <<<"$live" 2>/dev/null || true)
