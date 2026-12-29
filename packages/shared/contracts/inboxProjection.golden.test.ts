@@ -172,8 +172,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v45: a fire-and-forget session a person closed after its start is no longer
   // under its birth hide, so it files stashed (faf_closed_later, new). No older row moved.
   45: "25c4419d2d48f8dd",
-  // v46 (ct-120153): a released subagent that declared done holds no nested seat
-  // (nestedSeat). No fixture row is released from a parent, so none moved.
+  // v46 (ct-120153): a subagent its parent's end released holds no nested seat
+  // once finished (finishedChild). No fixture row is released from a parent, so none moved.
   46: "25c4419d2d48f8dd",
 };
 

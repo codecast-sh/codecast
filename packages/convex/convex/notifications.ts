@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { MID_TURN_AGENT_STATUSES, closeReturnsOnDone, finishedChild, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -1027,10 +1027,10 @@ export const checkNeedsInput = internalMutation({
 // each child under the owners model that still matters to a person (its
 // process is alive, or a wait stands), so the nested window lists a subagent
 // for its starter: one past the kill cascade's reach, or a deleted parent's,
-// which the cascade never takes. A child that declared the turn over is
-// history even while its process still heartbeats: it stays unreleased and
-// in nobody's inbox, and cannot crowd out the nested window's real releases.
-// A finished or idle child with no process is history the same way. A wait
+// which the cascade never takes. A child that is finished (declaredOver) is
+// history even while its process still heartbeats, like an idle one with no
+// process: it stays unreleased and in nobody's inbox, and cannot crowd out
+// the nested window's real releases. A wait
 // the parent was told stood "With <parent>" and rang nobody, and the
 // needs-input check runs only when the child's own status moves, so its
 // check runs again here and reaches the child's people.
@@ -1046,10 +1046,18 @@ function standingWait(child: any): boolean {
   return told || waitReachedPeople(child);
 }
 
-// The child's agent process is alive: its daemon row's heartbeat is fresh.
-async function processAlive(ctx: { db: any }, child: any, now: number): Promise<boolean> {
+// The child's daemon row while its agent process is alive (a fresh heartbeat), else null.
+async function liveProcess(ctx: { db: any }, child: any, now: number): Promise<any | null> {
   const managed = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", child._id)).first();
-  return !!managed?.last_heartbeat && now - managed.last_heartbeat < HEARTBEAT_ALIVE_MS;
+  return managed?.last_heartbeat && now - managed.last_heartbeat < HEARTBEAT_ALIVE_MS ? managed : null;
+}
+
+// A live child whose turn is over by its own word: finished as the inbox reads
+// it (shared finishedChild), or done before a machine's turn that has ended
+// since (a harness notice lands just after the pin). Mid-turn, it is at work.
+function declaredOver(child: any, live: any, releasedAt: number): boolean {
+  if (finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt })) return true;
+  return child.thread_state_status === "done" && child.last_turn_origin === "machine" && !MID_TURN_AGENT_STATUSES.has(live.agent_status ?? "");
 }
 
 export async function performReleaseDeadParentChildren(
@@ -1067,11 +1075,10 @@ export async function performReleaseDeadParentChildren(
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
     const waiting = standingWait(child);
-    // A child that declared the turn over is history. Its process often keeps
-    // heartbeating until it exits, and releasing it on that heartbeat seated
-    // finished reviewers in the starter's inbox for good.
-    if (!waiting && child.thread_state_status === "done") continue;
-    if (!waiting && !(await processAlive(ctx, child, now))) continue;
+    if (!waiting) {
+      const live = await liveProcess(ctx, child, now);
+      if (!live || declaredOver(child, live, args.released_at)) continue;
+    }
     if (child.parent_released_at == null) {
       // Its parent no longer owns it: an owners change no person made, so its
       // runner is the actor and `parent_ended` says why (lib/ownersAudit).

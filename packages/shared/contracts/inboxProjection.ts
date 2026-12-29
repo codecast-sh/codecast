@@ -159,7 +159,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 46 as const; // v46: a released subagent that declared done holds no nested seat (nestedSeat, ct-120153). v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
+export const INBOX_PROJECTION_VERSION = 46 as const; // v46: a subagent its parent's end released holds no nested seat once finished (finishedChild, ct-120153). v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -1147,8 +1147,13 @@ export interface WorkingSetRow extends InboxVisibilityRow, RollupRow {
   /** Under the owners model: when a person released it from its parent (the nested seat). */
   parent_released_at?: number | null;
   implicit_owner?: string | null;
-  /** The agent's pin. A released subagent that declared `done` is history. */
+  /** The agent's pin and the latest turn, which say whether a released subagent is finished (finishedChild). */
   thread_state_status?: string | null;
+  thread_state_at?: number | null;
+  last_turn_at?: number | null;
+  last_turn_origin?: string | null;
+  /** When someone last changed its owners; a release its parent's end brought leaves it. */
+  owners_changed_at?: number | null;
   wait_up_at?: number | null;
   wait_up_count?: number | null;
   wait_up_person?: string | null;
@@ -1295,20 +1300,30 @@ export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: numb
   return escalatedToViewer(row, viewer) && (row.wait_up_at ?? 0) >= epoch - WORKING_SET_RECENCY_MS;
 }
 
+/** A subagent its parent's end released, and which is finished: its done pin is
+ *  its word on the latest turn, no person opened that turn, and no wait of its
+ *  own reached anyone. Its process often heartbeats on until it exits, and a
+ *  dead parent's finished reviewers used to fill their starter's inbox. A turn
+ *  opened after the pin is work again, and one a person released or wrote to
+ *  is theirs, its answer to read. The server's nested window filters by the
+ *  same facts (convex scanInboxConversations). */
+export function finishedChild(row: Pick<WorkingSetRow, "thread_state_status" | "thread_state_at" | "last_turn_at" | "last_turn_origin" | "owners_changed_at" | "parent_released_at" | "wait_up_count" | "message_count" | "owners_model">): boolean {
+  return row.thread_state_status === "done"
+    && (row.last_turn_at ?? 0) <= (row.thread_state_at ?? 0)
+    && row.last_turn_origin !== "person"
+    && (row.owners_changed_at ?? 0) < (row.parent_released_at ?? 0)
+    && !waitReachedPeople(row);
+}
+
 /** The nested window's seat: a subagent the viewer runs, released from its
  *  parent (parent_released_at: a person released it, or its parent ended),
  *  that they own as its implicit starter. The server's
  *  by_user_subagent_released range reads exactly these. A child whose parent
  *  died with no release has no seat: its wait escalates to its person
- *  instead. One that declared the turn over (`done`) is history and holds
- *  no seat here: a dead parent used to seat it whenever its process still
- *  had a heartbeat, and finished reviewers filled the inbox. A wait that
- *  reached the viewer still holds the escalated seat. */
+ *  instead. A finished one (finishedChild) is history and holds no seat. */
 export function nestedSeat(row: WorkingSetRow, viewer: ViewerRef): boolean {
   if (!viewer || !underOwnersModel(row) || row.is_subagent !== true || row.parent_released_at == null) return false;
-  // A done pin holds no nested seat. A wait that reached the viewer keeps
-  // the escalated seat, which is the one that lists it.
-  if (row.thread_state_status === "done") return false;
+  if (finishedChild(row)) return false;
   const me = viewer.toString();
   return String(row.user_id ?? "") === me && String(row.implicit_owner ?? "") === me;
 }
