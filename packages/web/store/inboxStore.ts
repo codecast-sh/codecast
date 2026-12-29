@@ -6968,6 +6968,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   syncFolder: (folder: string) => void;
   snoozeWalkie: (until: number) => number;
   markNotificationRead: (id: string) => void;
+  markNotificationsRead: (ids: string[]) => void;
   markAllNotificationsRead: () => void;
   // force: "Send anyway" on a message held for a dialog (delivery_force).
   retryPendingMessage: (convId: string, ref: { messageId?: string; clientId?: string; force?: boolean }) => Promise<string>;
@@ -12583,6 +12584,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
   markNotificationRead: action(function (this: Draft, id: string) {
     const n = this.notifications[id] as any;
     if (n && !n.read) n.read = true;
+  }),
+
+  markNotificationsRead: action(function (this: Draft, ids: string[]) {
+    for (const id of ids) {
+      const n = this.notifications[id] as any;
+      if (n && !n.read) n.read = true;
+    }
   }),
 
   markAllNotificationsRead: action(function (this: Draft) {
