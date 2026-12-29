@@ -7,6 +7,7 @@
 // lib/roleDocs.guard.test.ts fails on a module that reads the rows itself.
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessDoc } from "./access";
+import { limitLeavesOpen } from "./limitedDoc";
 import { resolveWorkspaceKey, workspaceKey } from "./accessKeys";
 
 export type RoleDocKind = "brief" | "charter";
@@ -36,6 +37,15 @@ export async function readRoleDoc(ctx: { db: any }, role: RoleRow, kind: RoleDoc
     : workspaceKey({ type: "personal", userId: role.scope_user_id as Id<"users"> });
   const open = viewer ? await canAccessDoc(ctx, viewer, doc) : (await resolveWorkspaceKey(ctx, doc)) === boundary;
   return open ? { state: "open", doc } : { state: "closed" };
+}
+
+/** Whether a limit closes this text to somebody who can see the role. What is
+ *  written from it for others (a state line, a summary, a proposal) carries
+ *  none of its words then, whoever runs the write. */
+export async function roleDocLimited(ctx: { db: any }, role: RoleRow, kind: RoleDocKind): Promise<boolean> {
+  const id = kind === "brief" ? role.brief_doc_id : role.charter_doc_id;
+  const doc = id ? await ctx.db.get(id) : null;
+  return !!doc && !(await limitLeavesOpen(ctx, doc, NOBODY));
 }
 
 /** The document, or null both when there is none and when it can't be opened. */

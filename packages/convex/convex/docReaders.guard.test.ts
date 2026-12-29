@@ -119,7 +119,7 @@ describe("docs.readers is written only on a board, in one place", () => {
   test("performLimitDoc adds nobody: it keeps the doc's own readers and writes those back", () => {
     const src = body("docLimits.ts", "performLimitDoc");
     expect(src).toContain("const { workspace, readers } = doc.owner_limit!;");
-    expect(src).toContain("readers: undefined, owner_limit: { workspace: key, ...(doc.readers?.length ? { readers: doc.readers } : {}) }");
+    expect(src).toContain("readers: undefined, owner_limit: { workspace: key, ...(doc.readers?.length ? { readers: doc.readers } : {}),");
   }, 120_000);
 
   test("grantRoomBoard grants only on a board", () => {

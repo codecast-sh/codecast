@@ -16,6 +16,7 @@ import { isNavigableUserMessage, stripContextTags } from "./userMessagesFilter";
 import { ACTIVE_AGENT_STATUSES, classifyApiErrorBanner, isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { parseSettleNeed, type SettleAsk, type SettleNeed } from "@codecast/shared/contracts/settleAsk";
 import { callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, MODEL_CALL_MS, MODEL_JOB_MS, modelCallMs, type SurfaceRequest } from "./lib/anthropic";
+import { roleDocLimited } from "./lib/roleDocs";
 
 // Which rows carry human-readable conversation: real user/assistant text, not
 // tool-result carriers or machine noise (task notifications, interruption
@@ -172,7 +173,16 @@ function settleAskOf(args: { settle_verdict?: SettleVerdict; settle_need?: strin
   return { ...(need ? { need } : args.settle_stalled ? { stalled: true } : {}), text: args.idle_summary };
 }
 
+async function briefLimitedFor(ctx: any, conversationId: any): Promise<boolean> {
+  const conv = await ctx.db.get(conversationId);
+  const role = conv?.standing_role_id ? await ctx.db.get(conv.standing_role_id) : null;
+  return !!role && (await roleDocLimited(ctx, role, "brief"));
+}
+
 export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; settle_stalled?: boolean; silent?: boolean }): Promise<void> {
+  // The words come from a model that read the session, its brief's included: none stand on a role's session whose brief
+  // is limited to its owner (docLimits.ts clears the ones it had). The verdict still does.
+  if (args.idle_summary !== undefined && (await briefLimitedFor(ctx, args.conversation_id))) args = { ...args, idle_summary: undefined };
   {
     if (args.revision) {
       const current = await ctx.db.get(args.conversation_id);

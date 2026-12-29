@@ -33,6 +33,7 @@ import { pendingQueueDecisions } from "./decisionInbox";
 import { currentDecisions } from "./superseded";
 import { siteUrl } from "./siteUrl";
 import { publicPersonName } from "./personLabel";
+import { sheetIdOf } from "./limitedDoc";
 
 const { sheetTable } = dashboardData;
 
@@ -649,7 +650,7 @@ const sheet: ReaderDef = {
 };
 
 async function sheetDoc(ctx: Db, scope: ReaderScope, ref: string): Promise<Doc<"docs"> | string> {
-  const id = ctx.db.normalizeId("docs", ref.replace(/^.*\/docs\//, "").replace(/[/?#].*$/, ""));
+  const id = sheetIdOf(ctx, ref);
   const doc: Doc<"docs"> | null = id ? await ctx.db.get(id) : null;
   if (!doc || doc.doc_type !== "sheet" || doc.workspace !== scope.workspace) return `no sheet ${ref} in this workspace`;
   if (doc.archived_at) return `the sheet "${doc.title}" is archived`;
