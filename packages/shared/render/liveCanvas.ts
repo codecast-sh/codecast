@@ -70,7 +70,9 @@ export function liveCanvasPolicy(imageOrigins: readonly string[]): string {
 
 // The outer document's script. The browser counts it as activated only by a
 // press inside this frame, never by typing in the app around it, so it is what
-// vouches for a pressed link and for focus moving in. Height: a canvas laid out in vh grows each time its frame
+// vouches for a pressed link and for focus moving in. A path ("/tasks/ct-42") is
+// an address in codecast; alone in the phone's web view, where a path has
+// nothing to start from, it goes out in full. Height: a canvas laid out in vh grows each time its frame
 // does, without end. The runtime says when that is so, and the frame grows no
 // further; a canvas a script sizes to its window shows as the same growth over
 // and over, each soon after the frame's own resize.
@@ -82,7 +84,7 @@ var f=document.querySelector("iframe"),m=e.data,pressed=!!navigator.userActivati
 if(e.source===f.contentWindow){
 if(m.type===${JSON.stringify(CANVAS_TIED_MESSAGE)}){tied=true;return;}
 if(m.type===${JSON.stringify(PAGE_HEIGHT_MESSAGE)}&&m.height>innerHeight){var by=m.height-innerHeight;loops=by===step&&Date.now()-resized<1000?loops+1:0;step=by;if(tied||loops>=3)return;}
-if(m.type===${JSON.stringify(CANVAS_LINK_MESSAGE)}){if(!/^(https?:|mailto:|tel:)/i.test(String(m.href))||!pressed)return;if(alone){location.href=String(m.href);return;}}
+if(m.type===${JSON.stringify(CANVAS_LINK_MESSAGE)}){var to=String(m.href),path=/^\\/(?![\\/\\\\])/.test(to);if(!pressed||!path&&!/^(https?:|mailto:|tel:)/i.test(to))return;if(alone){location.href=(path?"https://codecast.sh":"")+to;return;}}
 else if(m.type!==${JSON.stringify(PAGE_HEIGHT_MESSAGE)}&&m.type!==${JSON.stringify(PAGE_ESCAPE_MESSAGE)})return;
 if(!alone)host.postMessage(m,"*");
 }else if(!alone&&e.source===host&&m.type===${JSON.stringify(CANVAS_FOCUS_MESSAGE)})host.postMessage({type:m.type,pressed:pressed},"*");
