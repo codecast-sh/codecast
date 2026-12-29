@@ -147,8 +147,6 @@ test("removing someone settles every secret, past one page: an admin who read on
   await add(s, s.ana, "after-he-left", { payload: { value: "value-he-never-had-222" } });
   expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("value-he-never-had-222");
 });
-  expect(JSON.stringify(await daemonFeed(s.t, BEN_TOKEN))).not.toContain("value-he-never-had-222");
-});
 
 test("the admins are a grant like any other: added and taken off one secret, and never the last manager by accident", async () => {
   const s = await setup();
