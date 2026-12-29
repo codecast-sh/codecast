@@ -71,7 +71,7 @@ async function finalize(sha: string, deploy: string) {
     if (code !== 0) {
       // cast ci prints a verdict. The failing command's output stays in the masked job log.
       const log = Bun.file(join(out, "jobs/finalize.log"));
-      const tail = await log.slice(-256_000).text().catch(() => "");
+      const tail = await log.slice(Math.max(0, log.size - 256_000)).text().catch(() => "");
       // Keep one masked diagnostic, never the job transcript or the CI exit wrapper.
       const errors = tail.split("\n").map(line => line.replace(/^\S+Z /, ""))
         .filter(line => /^(?:##\[error\]|error:|fatal:|fatal error:)/i.test(line) && !line.startsWith("##[error]Process completed with exit code "));
