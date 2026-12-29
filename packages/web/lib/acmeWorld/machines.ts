@@ -58,7 +58,8 @@ function setupStatus(tool: string, forSession: boolean) {
 /** The laptop's Codex sign-in, as Connect Codex checks it. `?acme-codex=expired`,
  *  `api-key` or `none` in the address shows the dialog's other states. */
 function codexLogin() {
-  const state = typeof location !== "undefined" && new URLSearchParams(location.search).get("acme-codex");
+  const asked = typeof location !== "undefined" && location.search ? new URLSearchParams(location.search).get("acme-codex") : null;
+  const state: string = asked ?? "expired"; // pictures only, never lands
   if (state === "expired") return { login: "expired", account: "alex@acme.dev" };
   if (state === "api-key") return { login: "signed_out", detail: "Codex there uses an API key, and Codex Cloud needs a ChatGPT sign-in. Signing in moves that Codex from the API key to your ChatGPT plan." };
   if (state === "none") return { login: "signed_out" };
