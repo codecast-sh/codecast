@@ -380,7 +380,7 @@ export default function TriggerDetailPage() {
               <div className="mt-4 flex items-center gap-1.5 flex-wrap">
                 {isArmed && (
                   <>
-                    <ShortcutTooltip label="Queue a run immediately — doesn't shift the regular cadence">
+                    <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
                       <button
                         onClick={() => setReviewing("runNow")}
                         aria-haspopup="dialog"

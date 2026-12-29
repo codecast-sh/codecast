@@ -6,7 +6,7 @@
 // every worker it watched had finished.
 
 import { parseDuration } from "@codecast/shared/time";
-import { normalizeWorkStateFilter, threadStateHeadline, WORK_STATES } from "@codecast/shared/contracts";
+import { normalizeWorkStateFilter, queuedWords, threadStateHeadline, WORK_STATES } from "@codecast/shared/contracts";
 
 // Everything but "working": the session's turn is over, whoever acts next.
 export const SETTLED_STATES: readonly string[] = WORK_STATES.filter((s) => s !== "working");
@@ -88,6 +88,12 @@ export function settleRows(rows: any[], watched: Set<string>, settled: Set<strin
     });
   }
   return out;
+}
+
+/** Where a watched row still stands when the wait runs out. A session with no machine yet reads as its card does. */
+export function pendingWords(r: any): string {
+  if (!r.start_queued) return String(r.work_state).replace("_", " ");
+  return r.activity?.flavor === "queued" ? r.activity.words : queuedWords(null);
 }
 
 // Reshape the team feed (feedForCLI) into the same {sessions, counts} shape

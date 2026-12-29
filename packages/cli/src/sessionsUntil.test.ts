@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { waitTimeout, feedToSessions, parseUntilStates, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
+import { waitTimeout, feedToSessions, parseUntilStates, pendingWords, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
 
 // Agents waited on workers with `cast sessions <id> -w --json | tail`, which
 // never returns (10 minute tool timeouts), or with sleep loops. --until exits
@@ -103,5 +103,15 @@ describe("feedToSessions", () => {
   test("keeps the server's distinct short id so team listings print the ref that reaches the row", () => {
     const out = feedToSessions({ conversations: [{ id: "jx71mcb0qea36qgd", short_id: "jx71mcb0", title: "t" }, { id: "jx7solo0aaaaaaaa", title: "u" }] });
     expect(out.sessions.map((s: any) => s.short_id)).toEqual(["jx71mcb0", undefined]);
+  });
+});
+
+describe("pendingWords", () => {
+  test("a session with no machine yet says what its card says, never queued", () => {
+    expect(pendingWords({ start_queued: true, work_state: "dormant", activity: { flavor: "queued", words: "Waiting to start · 2nd" } })).toBe("Waiting to start · 2nd");
+    expect(pendingWords({ start_queued: true, work_state: "dormant" })).toBe("Waiting to start");
+  });
+  test("any other session says its state", () => {
+    expect(pendingWords({ start_queued: false, work_state: "needs_input" })).toBe("needs input");
   });
 });
