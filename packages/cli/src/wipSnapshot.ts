@@ -48,6 +48,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { runWipPush } from "./wipPush.js";
 import { remoteReaders } from "./remoteReaders.js";
+import { fetchWipRef } from "./snapshotRefs.js";
 import { blobHere, heldBetween, heldSpecs, treeWithHeldOf } from "./snapshotFiles.js";
 
 const execFileAsync = promisify(execFile);
@@ -514,7 +515,7 @@ async function restoreFromRemote(cwd: string, opts: RestoreOptions): Promise<Res
   if (readers === "anyone") return null;
   if (readers !== "signed_in") return { notRestored: `the remote holds a snapshot of it at ${ref}, but did not say whether it still takes new ones, so this one may be old` };
   // Fetch into the same ref name locally so the object is reachable and named.
-  if ((await askAgain(() => gitTry(cwd, ["fetch", "--force", opts.remote, `${ref}:${ref}`]), (a) => a === null, pauses)) === null) {
+  if ((await askAgain(() => fetchWipRef(cwd, opts.remote, opts.conversationId).then(() => true, () => false), (a) => !a, pauses)) === false) {
     return { notRestored: `the remote holds a snapshot of it at ${ref}, but it could not be fetched` };
   }
 

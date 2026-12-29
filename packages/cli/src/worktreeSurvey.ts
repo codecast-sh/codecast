@@ -15,6 +15,7 @@ import { readHold, treeGitDir } from "./land/hold.js";
 import { mapLimit } from "./land/scan.js";
 import { spawn } from "./proc.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "./secretPatterns.js";
+import { remoteTakesRefs } from "./snapshotRefs.js";
 import { readState, type PersistedWorkspaceState } from "./workspace/contract.js";
 import { NESTED_TREE_ROOTS } from "./workspace/destroyGuard.js";
 import { heldReason } from "./workspace/treePolicy.js";
@@ -277,8 +278,7 @@ async function survey(repoRoot: string, name: string, tree: string, { idleMs, no
   if (fs.existsSync(path.join(gitDir, "index.lock"))) stay("a git command holds its index");
   if (fs.existsSync(path.join(gitDir, "config.worktree"))) stay("it has git settings of its own");
   if (await git(tree, ["for-each-ref", "refs/worktree", "refs/bisect", "refs/rewritten"])) stay("it has refs of its own");
-  const pushes = (await gitTry(repoRoot, ["config", "--get-regexp", "^remote\\..*\\.(mirror|push)$"]) ?? "").split("\n").filter(Boolean);
-  if (pushes.some((l) => /\.mirror (?!false|no|off|0$)/.test(l) || /\.push \+?refs\/(?:\*|codecast)/.test(l))) stay("a remote of this repository pushes every ref, so a record could leave this machine");
+  if (await remoteTakesRefs(repoRoot) === "push") stay("a remote of this repository pushes every ref, so a record could leave this machine");
 
   const gitState = gitStateOf(gitDir);
   const format = await git(tree, ["rev-parse", "--show-object-format"]);
