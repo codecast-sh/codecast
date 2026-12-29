@@ -49,7 +49,7 @@ import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { leaveRefusal } from "./lib/sessionMigrationPlan";
-import { moveRefusalTo, takeRefusal } from "./lib/machineChange";
+import { copyRefusalBetween, moveRefusalTo, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
 
 export { sanitizeSshHost };
@@ -197,6 +197,21 @@ export const resolveConversationBySession = query({
       title: conv.title ?? null,
       closed: isClosedSession(conv), // the daemon's fallback: a closed session is not brought back on its own
     };
+  },
+});
+
+/** Why `cast remote` may not copy this session's files between these machines, or null. Asked before the copy; the change of owner checks again. */
+export const copyRefusal = query({
+  args: { api_token: v.optional(v.string()), session_id: v.string(), from_device_ids: v.array(v.string()), to_device_ids: v.array(v.string()) },
+  handler: async (ctx, args): Promise<string | null> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const conv = await ctx.db
+      .query("conversations")
+      .withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id))
+      .filter((q: any) => q.eq(q.field("user_id"), userId))
+      .first();
+    return await copyRefusalBetween(ctx, userId, conv, args.from_device_ids, args.to_device_ids);
   },
 });
 

@@ -19,6 +19,21 @@ export async function takeRefusal(ctx: Ctx, conv: any, deviceId: string): Promis
   return await moveRefusalTo(ctx, conv, await ownDevice(ctx, conv.user_id, deviceId));
 }
 
+/** Why a session's files may not be copied from these machines to those, or null: the check a transfer asks before it
+ *  touches either one. Both ends count whoever owns the session, since both are written to; so does its owner. */
+export async function copyRefusalBetween(ctx: Ctx, userId: any, conv: any, from: string[], to: string[]): Promise<string | null> {
+  const owner: string | undefined = conv?.owner_device_id;
+  for (const id of new Set([...(owner && !to.includes(owner) ? [owner] : []), ...from])) {
+    const refusal = leaveRefusal(await ownDevice(ctx, userId, id));
+    if (refusal) return refusal;
+  }
+  for (const id of new Set(to)) {
+    const refusal = arriveRefusal(await ownDevice(ctx, userId, id));
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
 export async function requireTakeable(ctx: Ctx, conv: any, deviceId: string): Promise<void> {
   const refusal = await takeRefusal(ctx, conv, deviceId);
   if (refusal) throw new Error(`This session can't move: ${refusal}`);

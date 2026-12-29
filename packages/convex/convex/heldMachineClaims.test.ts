@@ -216,3 +216,25 @@ test("with no reservation each of them moves the session as before", async () =>
     expect((await s.after()).conv.owner_device_id).toBe("kept");
   }
 });
+
+test("a copy between two machines is refused when either end, or the machine the session is on, is held", async () => {
+  for (const [reserved_for, name] of [["records, until lifted", "Kept is kept for its records"], ["off: account blocked", "Kept is switched off on purpose"], [undefined, null]] as const) {
+    const on = async (owner_device_id: string | undefined, from: string[], to: string[], session_id = "s1") =>
+      (await setupElsewhere(reserved_for, { owner_device_id })).t.query(api.devices.copyRefusal, { api_token: TOKEN, session_id, from_device_ids: from, to_device_ids: to });
+    const refused = [
+      await on("laptop", ["laptop"], ["kept"]),
+      await on("kept", ["kept"], ["laptop"]),
+      // Its files are still copied over, or read there, whoever has the session now.
+      await on("kept", ["laptop"], ["kept"]),
+      await on("laptop", ["kept"], ["laptop"]),
+      await on("kept", ["home"], ["laptop"]),
+      // A session this account has no conversation for.
+      await on("laptop", ["laptop"], ["kept"], "unsynced"),
+    ];
+    for (const r of refused) name ? expect(r).toContain(name) : expect(r).toBeNull();
+    expect(await on("laptop", ["laptop"], ["home"])).toBeNull();
+    expect(await on(undefined, ["laptop"], ["unknown"])).toBeNull();
+  }
+  const s = await setupElsewhere(undefined);
+  await expect(s.t.query(api.devices.copyRefusal, { session_id: "s1", from_device_ids: [], to_device_ids: [] })).rejects.toThrow("Authentication required");
+});

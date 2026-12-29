@@ -67,6 +67,7 @@ async function resolveTransferHost(hostId?: string): Promise<{ host: RemoteHost;
  *  can load without this module's graph; re-exported here for every caller
  *  that already imports it from remote/cli.js. */
 import { convexClient } from "./convexClient.js";
+import { copyRefusal, hostDeviceIds } from "./holdCheck.js";
 export { convexClient };
 
 const SCALEWAY_DIR = path.join(defaultConfigDir(), "scaleway");
@@ -179,7 +180,39 @@ export async function sendMoveNotice(
   }
 }
 
-export function registerRemoteCommand(program: Command): void {
+/** What the transfer commands reach outside this file, so a test can see that a refused one copies nothing. */
+export const REMOTE_DEPS = {
+  convexClient: () => convexClient(),
+  resolveTransferHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote,
+  readCloudHosts, readMoves, writeMoves, deviceId,
+};
+
+export function registerRemoteCommand(program: Command, deps: typeof REMOTE_DEPS = REMOTE_DEPS): void {
+  const { resolveTransferHost, resolveLocalSession, pushSession, pullSession, performMoveToRemote, readCloudHosts, readMoves, writeMoves, deviceId } = deps;
+
+  type Server = Awaited<ReturnType<typeof convexClient>>;
+  /** Ends the command when either end is held, before anything there is woken or written. */
+  const refuseHeld = async (server: Server, sessionId: string, from: Array<string | undefined>, to: Array<string | undefined>) => {
+    const why = await copyRefusal(server, sessionId, from, to);
+    if (!why) return;
+    console.error(`This session can't move: ${why}. Nothing was copied.`);
+    process.exit(1);
+  };
+  /**
+   * The host of a transfer, with both ends checked: first what is known without waking it (the named host, the
+   * session's own machine), then the machine that was reached.
+   */
+  const checkedHost = async (server: Server, sessionId: string, hostId: string | undefined, direction: "out" | "home", alsoTo?: string) => {
+    const check = async (id: string | undefined, reached?: string) => {
+      const there = [...await hostDeviceIds(server, id, readCloudHosts()), reached];
+      await (direction === "out" ? refuseHeld(server, sessionId, [deviceId()], [...there, alsoTo]) : refuseHeld(server, sessionId, there, [deviceId()]));
+    };
+    await check(hostId);
+    const found = await resolveTransferHost(hostId);
+    await check(found.cloudId ?? hostId, found.deviceId);
+    return found;
+  };
+
   const remote = program
     .command("remote")
     .description(commandGroup("remote").description);
@@ -240,7 +273,7 @@ export function registerRemoteCommand(program: Command): void {
     .description("Push a session (worktree + transcript + credential) to the remote Mac")
     .option("--host <id>", "Target a specific host id")
     .action(async (sessionId: string, opts: { host?: string }) => {
-      const { host } = await resolveTransferHost(opts.host);
+      const { host } = await checkedHost(await deps.convexClient(), sessionId, opts.host, "out");
       const s = resolveLocalSession(sessionId);
       console.log(`pushing ${sessionId}\n  ${s.cwd}\n  -> ${host.user}@${host.address}`);
       const move = await pushSession(sessionId, host);
@@ -258,13 +291,13 @@ export function registerRemoteCommand(program: Command): void {
     .description("Pull the latest remote state (transcript + working tree) back to local")
     .option("--host <id>", "Target a specific host id")
     .action(async (sessionId: string, opts: { host?: string }) => {
-      const { host } = await resolveTransferHost(opts.host);
       const moves = readMoves();
       const move = moves[sessionId];
       if (!move) {
         console.error(`No recorded push for ${sessionId}. Was it pushed from this machine?`);
         process.exit(1);
       }
+      const { host } = await checkedHost(await deps.convexClient(), sessionId, opts.host, "home");
       console.log(`pulling ${sessionId} back from ${host.user}@${host.address}`);
       const r = await pullSession(sessionId, host, move);
       if (!r.ff) {
@@ -314,9 +347,10 @@ export function registerRemoteCommand(program: Command): void {
     .option("--host <id>", "Target a specific host id")
     .option("--to-device <id>", "Target a specific codecast device id (default: first online remote)")
     .action(async (sessionId: string, opts: { host?: string; toDevice?: string }) => {
-      const { host, deviceId: hostDeviceId } = await resolveTransferHost(opts.host);
+      const server = await deps.convexClient();
+      const { client, token, api } = server;
+      const { host, deviceId: hostDeviceId } = await checkedHost(server, sessionId, opts.host, "out", opts.toDevice);
       const targetDevice = opts.toDevice ?? hostDeviceId;
-      const { client, token, api } = await convexClient();
       const conv = await client.query(api.devices.resolveConversationBySession, { api_token: token, session_id: sessionId });
       if (!conv?._id) { console.error(`No conversation for session ${sessionId} (is it synced?)`); process.exit(1); }
 
@@ -347,11 +381,13 @@ export function registerRemoteCommand(program: Command): void {
         process.exit(1);
       }
 
+      await refuseHeld(server, sessionId, [deviceId()], [macDevice.device_id]);
+
       // The move merges into the host's main checkout of this repo. A shared
       // cloud session holds that checkout on a branch of its own, so ask first
       // (the server's ownership flip re-checks).
       {
-        const { gitRootOf, remoteRepoPath, resolveLocalSession } = await import("./session-move.js");
+        const { gitRootOf, remoteRepoPath } = await import("./session-move.js");
         const { fetchRootOccupant } = await import("../cloud/prepare.js");
         const { checkoutInUseMessage } = await import("@codecast/shared/contracts");
         const remoteCwd = remoteRepoPath(host, gitRootOf(resolveLocalSession(sessionId).cwd));
@@ -393,11 +429,12 @@ export function registerRemoteCommand(program: Command): void {
     .description("Bring a session back from the Mac to this machine")
     .option("--host <id>", "Target a specific host id")
     .action(async (sessionId: string, opts: { host?: string }) => {
-      const { host, deviceId: hostDeviceId } = await resolveTransferHost(opts.host);
       const moves = readMoves();
       const move = moves[sessionId];
       if (!move) { console.error(`No recorded move for ${sessionId}.`); process.exit(1); }
-      const { client, token, api } = await convexClient();
+      const server = await deps.convexClient();
+      const { client, token, api } = server;
+      const { host, deviceId: hostDeviceId } = await checkedHost(server, sessionId, opts.host, "home");
       const conv = await client.query(api.devices.resolveConversationBySession, { api_token: token, session_id: sessionId });
       if (!conv?._id) { console.error(`No conversation for ${sessionId}`); process.exit(1); }
 
