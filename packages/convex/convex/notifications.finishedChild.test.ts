@@ -1,0 +1,64 @@
+import { describe, expect, test } from "bun:test";
+import { computeInboxSessions } from "./conversations";
+import { performNeedsInputCheck, performReleaseDeadParentChildren } from "./notifications";
+import { settledIdleWorld, type Rec } from "./notifications.needsInput.testkit";
+import { makeFakeDb } from "./testDb";
+
+// A helper that finished before its parent ended is history; one still at work, or waiting, goes to
+// the person who started it (shared finishedChild, notifications declaredOver).
+describe("a finished helper whose parent has ended", () => {
+  const now = Date.now();
+  const teams = [{ _id: "team1", features: { org: true, session_owners: true } }];
+  const team_memberships = [{ _id: "tm_u1", user_id: "u1", team_id: "team1", role: "member", joined_at: 1, visibility: "full" }];
+  const done: Rec = { thread_state_status: "done", thread_state_at: now - 10 * 60_000, last_turn_at: now - 12 * 60_000, last_turn_origin: "machine" };
+  // Given more work by a machine after its pin, and a harness notice that landed just after it.
+  const later = { ...done, last_turn_at: now - 2 * 60_000 };
+  const noticed = { ...done, last_turn_at: now - 10 * 60_000 + 84 };
+  const listed = async (tables: Record<string, Rec[]>) =>
+    (await computeInboxSessions({ db: makeFakeDb(JSON.parse(JSON.stringify(tables))) } as any, "u1" as any, { includeLiveness: false })).sessions.map((r: any) => String(r._id));
+
+  // One helper with a live process in the given status, after the release job of its dead parent.
+  const afterRelease = async (pin: Rec, agent_status: string) => {
+    const tables: Record<string, Rec[]> = {
+      teams, team_memberships, users: [{ _id: "u1", name: "U" }],
+      conversations: [
+        { _id: "parent", user_id: "u1", team_id: "team1", status: "completed", inbox_killed_at: now - 5, message_count: 30, updated_at: now },
+        { _id: "helper", user_id: "u1", team_id: "team1", is_private: false, status: "active", is_subagent: true, parent_conversation_id: "parent", message_count: 5, started_at: now - 3_600_000, updated_at: now, ...pin },
+      ],
+      managed_sessions: [{ _id: "ms", conversation_id: "helper", user_id: "u1", session_id: "s", last_heartbeat: now - 1000, agent_status }],
+      session_owners: [], messages: [], session_decisions: [], decision_inbox: [],
+    };
+    const db = makeFakeDb(tables);
+    await performReleaseDeadParentChildren({ db, scheduler: { runAfter: async () => {} } } as any, { parent_id: "parent", released_at: now - 5 });
+    const released = (await db.get("helper")).parent_released_at !== undefined;
+    return { released, listed: (await listed(tables)).includes("helper") };
+  };
+
+  test("it stays out of the inbox while its process beats on, a notice after its pin or not", async () => {
+    for (const pin of [done, noticed, later]) {
+      for (const status of ["idle", "done", "stopped"]) expect([status, await afterRelease(pin, status)]).toEqual([status, { released: false, listed: false }]);
+    }
+  });
+
+  test("put back to work after its pin, it is listed in every status that says it is at work or parked", async () => {
+    for (const status of ["working", "thinking", "compacting", "permission_blocked", "waiting", "dormant", "connected", "starting", "resuming"]) {
+      expect([status, await afterRelease(later, status)]).toEqual([status, { released: true, listed: true }]);
+    }
+  });
+
+  // Its done pin says it finished, its settle verdict that it asks: the ask wins, and its person lists it.
+  test("waiting on its person, it is listed", async () => {
+    const { ctx, tables } = settledIdleWorld({
+      conv: {
+        short_id: "jx7wait", team_id: "team1", is_private: false, thread_state: "Which price band for Texas?", ...done, is_subagent: true, parent_conversation_id: "parent",
+        hand_wake_notified_key: "5:Which price band for Texas?", settle_verdict: "needs_input", settle_verdict_at: now,
+      },
+      extra: { teams, team_memberships, pending_messages: [], session_owners: [] },
+    });
+    tables.conversations.push({ _id: "parent", user_id: "u1", title: "Lead session", status: "active", team_id: "team1", message_count: 30, updated_at: now - 60_000, inbox_killed_at: now });
+    await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now });
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    expect(tables.conversations[0]).toMatchObject({ parent_released_at: now, wait_up_person: "u1", wait_up_count: 5 });
+    expect(await listed(tables)).toContain("conv1");
+  });
+});
