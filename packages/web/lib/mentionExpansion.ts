@@ -108,7 +108,7 @@ export async function expandEntityMentions(
     const exp = expanded.find(
       (e) => (m.shortId && e.shortId === m.shortId) || (m.id && e.id === m.id),
     );
-    if (exp?.markdown) result = result.replace(m.fullMatch, m.fullMatch + wrapMentionContext(exp.markdown));
+    if (exp?.markdown) result = result.replace(m.fullMatch, () => m.fullMatch + wrapMentionContext(exp.markdown!));
   }
   return result;
 }

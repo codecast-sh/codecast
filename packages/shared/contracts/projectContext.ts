@@ -5,6 +5,7 @@
 // rendered once here, injected by stable context at start and by the task
 // context hook after compaction or a resume.
 import { escapeForeignControlChars, inlineForeignText, capForeignText, fenceNonce } from "./fence";
+import { neutralizeFrameTags } from "./frameTags";
 
 export type ProjectMemoryItem = { id: string; title: string; gist: string };
 
@@ -87,7 +88,7 @@ export function projectContextBlock(p: ProjectContext, opts: { nonce?: string; i
   const lines = [`<project-context-${nonce} project="${id}">`, "The project this session works in, read at session start.", "", ...projectContextLines(p)];
 
   if (p.instructions?.trim()) {
-    const text = escapeForeignControlChars(p.instructions.trim());
+    const text = neutralizeFrameTags(escapeForeignControlChars(p.instructions.trim()));
     const room = Math.max(INSTRUCTIONS_FLOOR, Math.min(PROJECT_INSTRUCTIONS_SHOWN, opts.instructionsBytes ?? PROJECT_INSTRUCTIONS_SHOWN));
     const shown = utf8Bytes(text) > room
       ? `${capForeignTextBytes(text, room)}\nThe rest: cast project show ${id}`
@@ -99,7 +100,7 @@ export function projectContextBlock(p: ProjectContext, opts: { nonce?: string; i
   lines.push("");
   if (total) {
     lines.push(`Project memory (${total} pinned doc${total === 1 ? "" : "s"}; cast doc show <id> opens one):`);
-    for (const m of p.memory) lines.push(`  - ${m.id} ${inlineForeignText(m.title)}${m.gist ? `: ${m.gist}` : ""}`);
+    for (const m of p.memory) lines.push(`  - ${m.id} ${inlineForeignText(m.title)}${m.gist ? `: ${neutralizeFrameTags(m.gist)}` : ""}`);
     if (p.memory_more) lines.push(`  +${p.memory_more} more: cast project memory ${id}`);
   } else lines.push("Project memory: empty.");
 
