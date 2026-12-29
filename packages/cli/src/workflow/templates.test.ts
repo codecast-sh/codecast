@@ -16,6 +16,7 @@ import { lineCommandEnv, lineProfileVars, parseLineProfileText, resolveLineProfi
 import { BUILTIN_WORKFLOW_TEMPLATES, LINE_TEMPLATE_FILES, inlineTemplateFiles, resolveWorkflowSource, withTemplateIncludes } from "./templates";
 import { JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
 import type { WorkflowGraph } from "./types";
+import { codecastPath } from "../codecastDir.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { ACME_PROFILE } from "../test-helpers/acmeLineProfile";
 isolateCodecastDirEachTest("cast-wf-state-");
@@ -391,7 +392,7 @@ describe("line.cast template", () => {
       const gitDir = fs.realpathSync(path.join(repo, ".git"));
       expect(fs.realpathSync(path.dirname(path.dirname(lineRunDir(repo, "line-ct-1"))))).toBe(gitDir);
       expect(lineRunDir(repo, "line-ct-1")).toEndWith("/cast-line/line-ct-1");
-      expect(lineRunDir(path.join(os.tmpdir(), "no-such-repo-dir"), "x")).toBe(path.join(os.tmpdir(), "cast-line", "x"));
+      expect(lineRunDir(path.join(os.tmpdir(), "no-such-repo-dir"), "x")).toBe(codecastPath("cast-line", "x"));
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

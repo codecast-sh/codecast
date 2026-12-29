@@ -15,6 +15,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
+import { sweptTempDir } from "../tempFiles.js";
 import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
 import type { JobOs } from "@codecast/shared/contracts/ciWorkflow";
@@ -231,7 +232,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
       }).catch((err) => deps.log(`lease heartbeat failed: ${err instanceof Error ? err.message : String(err)}`));
     }, 30_000);
   }
-  const out = path.resolve(opts.out ?? (opts.unsandboxed ? path.join(os.tmpdir(), "castci", id) : path.join(os.homedir(), "ci", "runs", `${sha}-${lane}${opts.workflow ? `-${path.basename(opts.workflow).replace(/\.ya?ml$/, "")}` : ""}`)));
+  const out = path.resolve(opts.out ?? (opts.unsandboxed ? path.join(sweptTempDir("castci"), id) : path.join(os.homedir(), "ci", "runs", `${sha}-${lane}${opts.workflow ? `-${path.basename(opts.workflow).replace(/\.ya?ml$/, "")}` : ""}`)));
   try {
   // A sha run again here (a retry, a lease taken back) starts from an empty verdict directory: job logs append, and
   // the last run's lines would read as this run's failures.
