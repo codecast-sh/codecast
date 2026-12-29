@@ -1,13 +1,19 @@
 // Replacing the connection secrets key: reads fall back to the previous key,
 // the pass moves everything stored to the current one without losing a value,
 // and the check says when nothing needs the previous one.
-import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { connectionEnc, vaultEnc, whiskEnc } from "./credentials.testkit";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import schema from "./schema";
+import { decryptSecret, sealRowOf } from "./lib/secretCrypto";
 import { ANA_TOKEN, api, read, seed, useVaultTestEnv } from "./secrets.testkit";
 import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
+import { fakeKms, type FakeKms } from "./keyService.testkit";
+import { forgetDataKeys, openOr, openToken } from "./lib/sealed";
+import { connectionPlace, githubInstallationPlace, githubUserPlace, googlePlace, modSecretPlace, slackBotPlace, slackUserPlace, webhookSecretPlace } from "./lib/sealedPlaces";
+import { stampOf } from "./lib/tokenRefresh";
 import { decryptModSecret, MOD_SECRET_HKDF_INFO } from "./modSecrets";
-import { decryptSecret, encryptSecret } from "./lib/secretCrypto";
-import { decryptConnectionSecret, encryptConnectionSecret, SIGNED_CONNECTION } from "./tokenConnectors";
+import { openWhiskToken } from "./whisk";
+import { decryptConnectionSecret, SIGNED_CONNECTION } from "./tokenConnectors";
 
 setDefaultTimeout(60_000);
 useVaultTestEnv();
@@ -44,15 +50,15 @@ async function stocked() {
   const ids = await t.run(async (ctx: any) => {
     const ws = `team:${acme}`;
     // Rows from before secret_values: the ciphertext is inline.
-    const legacy = await ctx.db.insert("secrets", { workspace: ws, team_id: acme, short_id: "sec-900", name: "legacy", kind: "key", status: "ready", value_enc: await encryptSecret({ value: "legacy-value-444" }, ws), created_by: ana, created_at: now, updated_at: now });
-    await ctx.db.insert("secret_versions", { secret_id: legacy, workspace: ws, value_enc: await encryptSecret({ value: "legacy-kept-555" }, ws), rotated_at: now, rotated_by: ana, expires_at: now + 86_400_000 });
+    const legacy = await ctx.db.insert("secrets", { workspace: ws, team_id: acme, short_id: "sec-900", name: "legacy", kind: "key", status: "ready", value_enc: await vaultEnc({ value: "legacy-value-444" }, ws), created_by: ana, created_at: now, updated_at: now });
+    await ctx.db.insert("secret_versions", { secret_id: legacy, workspace: ws, value_enc: await vaultEnc({ value: "legacy-kept-555" }, ws), rotated_at: now, rotated_by: ana, expires_at: now + 86_400_000 });
     const mod = await ctx.db.insert("mods", { ...mine, shared: true, name: "union", manifest: {}, code: "", rev: 1, version: 0, enabled: true });
     const modSecret = await ctx.db.insert("mod_secrets", { mod_id: mod, name: "UNION_KEY", value_enc: await encryptRefreshToken("mod-value-666", OLD, MOD_SECRET_HKDF_INFO), set_by: ana, updated_at: now });
-    const kaneo = await ctx.db.insert("app_installations", { ...conn, provider: "kaneo", access_token_enc: await encryptConnectionSecret("kaneo-token-777", OLD), endpoint_enc: await encryptConnectionSecret(JSON.stringify({ base_url: "https://k.example" }), OLD) });
+    const kaneo = await ctx.db.insert("app_installations", { ...conn, provider: "kaneo", access_token_enc: await connectionEnc("kaneo-token-777", OLD), endpoint_enc: await connectionEnc(JSON.stringify({ base_url: "https://k.example" }), OLD) });
     await ctx.db.insert("app_installations", { ...conn, provider: "app", access_token_enc: SIGNED_CONNECTION });
     const linear = await ctx.db.insert("app_installations", { ...conn, provider: "linear", access_token_enc: await encryptRefreshToken("linear-token-888", OAUTH) });
     const project = await ctx.db.insert("projects", { ...mine, short_id: "pj-1", title: "P", status: "active", workspace: ws });
-    const source = await ctx.db.insert("issue_sync_sources", { ...mine, project_id: project, provider: "kaneo", kind: "kaneo_project", external_id: "p1", name: "P", status: "active", auto_spawn: false, push_new_tasks: false, workspace: ws, webhook_secret_enc: await encryptConnectionSecret("hook-secret-999", OLD) });
+    const source = await ctx.db.insert("issue_sync_sources", { ...mine, project_id: project, provider: "kaneo", kind: "kaneo_project", external_id: "p1", name: "P", status: "active", auto_spawn: false, push_new_tasks: false, workspace: ws, webhook_secret_enc: await connectionEnc("hook-secret-999", OLD) });
     return { legacy, modSecret, kaneo, linear, source };
   });
   return { ...s, ids };
@@ -63,12 +69,13 @@ const PLAIN = ["fly-first", "fly-second", "bot-password", "legacy-value", "legac
 async function opensAll(t: any, ids: any) {
   const db = await dump(t);
   const opened: string[] = [];
-  for (const r of [...db.secret_values, ...db.secrets, ...db.secret_versions]) if (r.value_enc) opened.push(JSON.stringify(await decryptSecret(r.value_enc, r.workspace)));
+  const sealRow = (id: string) => sealRowOf(db.secrets.find((r: any) => r._id === id));
+  for (const r of [...db.secret_values, ...db.secrets, ...db.secret_versions]) if (r.value_enc) opened.push(JSON.stringify(await decryptSecret(r.value_enc, r.workspace, sealRow(r.secret_id ?? r._id))));
   const row = (n: string, id: string) => db[n].find((r: any) => r._id === id);
-  opened.push(String(await decryptModSecret(row("mod_secrets", ids.modSecret).value_enc)));
-  const key = process.env[CUR]!;
+  opened.push(String(await decryptModSecret(row("mod_secrets", ids.modSecret).value_enc, modSecretPlace(String(row("mod_secrets", ids.modSecret).mod_id), "UNION_KEY"))));
   const kaneo = row("app_installations", ids.kaneo);
-  for (const enc of [kaneo.access_token_enc, kaneo.endpoint_enc, row("issue_sync_sources", ids.source).webhook_secret_enc]) opened.push(String(await decryptConnectionSecret(enc, key)));
+  for (const field of ["access_token_enc", "endpoint_enc"] as const) opened.push(String(await decryptConnectionSecret(kaneo[field], connectionPlace("kaneo", kaneo, field))));
+  opened.push(String(await decryptConnectionSecret(row("issue_sync_sources", ids.source).webhook_secret_enc, webhookSecretPlace(ids.source))));
   return opened.sort();
 }
 
@@ -80,7 +87,7 @@ test("replaced end to end: everything reads at each step, a dry run writes nothi
   // Staged: the new key is only readable. Then swapped.
   setKeys(OLD, NEW);
   expect(await opensAll(t, ids)).toEqual(before);
-  expect(await check(t)).toMatchObject({ needs_previous: 0, unreadable: 0, safe_to_remove: true });
+  expect(await check(t)).toMatchObject({ needs_older: 0, unreadable: 0, safe_to_remove: true });
   setKeys(NEW, OLD);
   expect(await opensAll(t, ids)).toEqual(before);
   await as(ana).action(api.secrets.create, { name: "after", kind: "key", payload: { value: "after-value-000" }, team_id: acme });
@@ -88,9 +95,9 @@ test("replaced end to end: everything reads at each step, a dry run writes nothi
   const stored = await dump(t);
   // 4 secret_values (one written after the swap), 2 inline values, 4 digests (one likewise), and 4 connection and mod fields.
   const dry = await run(t);
-  expect(dry).toMatchObject({ dry: true, done: true, previous_key_set: true, counts: { total: 14, current: 2, moved: 12, unreadable: 0, changed: 0 } });
+  expect(dry).toMatchObject({ dry: true, done: true, previous_key_set: true, counts: { total: 14, current: 2, moved: 12, unreadable: 0, dead: 0, changed: 0 } });
   expect(await dump(t)).toEqual(stored);
-  expect(await check(t)).toMatchObject({ needs_previous: 12, safe_to_remove: false });
+  expect(await check(t)).toMatchObject({ needs_older: 12, safe_to_remove: false });
 
   const wet = await run(t, { dry: false });
   expect(wet.counts).toEqual(dry.counts);
@@ -104,9 +111,9 @@ test("replaced end to end: everything reads at each step, a dry run writes nothi
   expect(linear(moved)).toEqual(linear(stored));
   expect(await decryptRefreshToken(linear(moved).access_token_enc, OAUTH)).toBe("linear-token-888");
 
-  expect((await run(t, { dry: false })).counts).toEqual({ total: 14, current: 14, moved: 0, unreadable: 0, changed: 0 });
+  expect((await run(t, { dry: false })).counts).toEqual({ total: 14, current: 14, moved: 0, unreadable: 0, dead: 0, changed: 0 });
   expect(await dump(t)).toEqual(moved);
-  expect(await check(t)).toMatchObject({ needs_previous: 0, unreadable: 0, safe_to_remove: true });
+  expect(await check(t)).toMatchObject({ needs_older: 0, unreadable: 0, safe_to_remove: true });
 
   setKeys(NEW);
   expect(await opensAll(t, ids)).toHaveLength(before.length + 1);
@@ -129,7 +136,7 @@ test("with no previous key set, another key's ciphertext stays unreadable, as be
   expect(await dump(t)).toEqual(stored);
   // A wrong previous key is no clean bill either.
   setKeys(NEW, "not-the-old-key");
-  expect(await check(t)).toMatchObject({ needs_previous: 0, unreadable: 12, safe_to_remove: false });
+  expect(await check(t)).toMatchObject({ needs_older: 0, unreadable: 12, safe_to_remove: false });
 });
 
 test("undone by swapping the keys back and running the pass again", async () => {
@@ -154,9 +161,9 @@ test("a tampered row is counted unreadable and left byte for byte; the rest move
     return enc;
   });
   setKeys(NEW, OLD);
-  expect((await run(t, { dry: false })).counts).toEqual({ total: 12, current: 0, moved: 11, unreadable: 1, changed: 0 });
+  expect((await run(t, { dry: false })).counts).toEqual({ total: 12, current: 0, moved: 11, unreadable: 1, dead: 0, changed: 0 });
   expect((await dump(t)).mod_secrets[0].value_enc).toBe(tampered);
-  expect(await check(t)).toMatchObject({ needs_previous: 0, unreadable: 1, safe_to_remove: false, places: { "mod_secrets.value_enc": { unreadable: 1 } } });
+  expect(await check(t)).toMatchObject({ needs_older: 0, unreadable: 1, safe_to_remove: false, places: { "mod_secrets.value_enc": { unreadable: 1 } } });
 });
 
 test("a value edited while the pass holds the old one is kept", async () => {
@@ -174,13 +181,13 @@ test("a value edited while the pass holds the old one is kept", async () => {
     return real(alg, key, data);
   }) as any);
   try {
-    expect((await run(t, { dry: false })).counts).toEqual({ total: 12, current: 1, moved: 11, unreadable: 0, changed: 0 });
+    expect((await run(t, { dry: false })).counts).toEqual({ total: 12, current: 1, moved: 11, unreadable: 0, dead: 0, changed: 0 });
   } finally {
     spy.mockRestore();
   }
   expect(edits).toBe(1);
   expect((await dump(t)).mod_secrets[0].value_enc).toBe(edited);
-  expect(await decryptModSecret(edited)).toBe("mod-edited-value");
+  expect(await decryptModSecret(edited, modSecretPlace("", ""))).toBe("mod-edited-value");
 });
 
 test("a value whose copy under the new key does not read back the same is never written", async () => {
@@ -204,7 +211,7 @@ test("many pages, and a run cut short carries its counts into the next", async (
   await t.run(async (ctx: any) => {
     const ws = `team:${acme}`;
     const secret = await ctx.db.insert("secrets", { workspace: ws, short_id: "sec-1", name: "many", kind: "key", status: "ready", created_by: ana, created_at: 1, updated_at: 1 });
-    for (let i = 0; i < 20; i++) await ctx.db.insert("secret_values", { secret_id: secret, workspace: ws, value_enc: await encryptSecret({ value: `value-number-${i}` }, ws) });
+    for (let i = 0; i < 20; i++) await ctx.db.insert("secret_values", { secret_id: secret, workspace: ws, value_enc: await vaultEnc({ value: `value-number-${i}` }, ws) });
   });
   setKeys(NEW, OLD);
   let clock = Date.now();
@@ -217,8 +224,8 @@ test("many pages, and a run cut short carries its counts into the next", async (
     spy.mockRestore();
   }
   expect(legs.length).toBeGreaterThan(3);
-  expect(legs.at(-1).counts).toEqual({ total: 20, current: 0, moved: 20, unreadable: 0, changed: 0 });
-  expect(await check(t)).toMatchObject({ needs_previous: 0, safe_to_remove: true });
+  expect(legs.at(-1).counts).toEqual({ total: 20, current: 0, moved: 20, unreadable: 0, dead: 0, changed: 0 });
+  expect(await check(t)).toMatchObject({ needs_older: 0, safe_to_remove: true });
 });
 
 test("before the pass, a digest under the previous key still names the same value and keeps its exposure mark", async () => {
@@ -239,23 +246,223 @@ test("before the pass, a digest under the previous key still names the same valu
   expect(await value(t, "bot")).toMatchObject({ username: "bot", password: "bot-password-new" });
 });
 
-test("every encrypted or digest column is moved by the pass or named here as another key's", () => {
+/** Everything a deployment stores, as it was written before the sealed format. */
+async function stockedAll() {
+  const s = await stocked();
+  const { t, ana, acme } = s;
+  const now = Date.now();
+  process.env.LINEAR_OAUTH_CLIENT_ID = process.env.GOOGLE_OAUTH_CLIENT_ID = "id";
+  process.env.LINEAR_OAUTH_CLIENT_SECRET = process.env.GOOGLE_OAUTH_CLIENT_SECRET = process.env.WHISK_APP_SECRET_CODECAST = OAUTH;
+  process.env.WHISK_CONVEX_URL = "https://whisk.example.test";
+  const more = await t.run(async (ctx: any) => {
+    await ctx.db.patch(s.ids.linear, {
+      refresh_token_enc: await encryptRefreshToken("linear-refresh-aaa", OAUTH),
+      pending_replacement: { confirm_hash: "h", initiated_by: ana, expires_at: now, access_token_enc: await encryptRefreshToken("linear-staged-bbb", OAUTH), granted_scopes: [], connected_by: ana, created_at: now },
+    });
+    const google = await ctx.db.insert("google_installations", { scope_user_id: ana, email: "ana@example.test", refresh_token_enc: await encryptRefreshToken("google-refresh-ccc", OAUTH), access_token_enc: await encryptRefreshToken("google-access-ddd", OAUTH), granted_scopes: [], created_at: now, updated_at: now });
+    await ctx.db.insert("app_installations", { provider: "whisk", scope_user_id: ana, connected_by: ana, granted_scopes: [], created_at: now, updated_at: now, access_token_enc: await whiskEnc("whisk-token-jjj", OAUTH) });
+    const slack = await ctx.db.insert("slack_installations", { workspace_id: "T1", bot_user_id: "B", bot_token: "slack-bot-eee", team_id: acme, installed_by: ana, created_at: now, updated_at: now });
+    await ctx.db.insert("slack_user_tokens", { installation_id: slack, workspace_id: "T1", user_id: ana, slack_user_id: "U1", token: "slack-person-fff", created_at: now, updated_at: now });
+    await ctx.db.insert("github_installation_tokens", { installation_id: 5, token: "github-app-ggg", expires_at: now, created_at: now });
+    await ctx.db.insert("github_installation_tokens", { installation_id: 5, repository: "o/r", token: "github-repo-hhh", expires_at: now, created_at: now });
+    await ctx.db.patch(ana, { github_id: "7", github_access_token: "github-person-iii" });
+    return { google };
+  });
+  return { ...s, ids: { ...s.ids, ...more } };
+}
+const TOKENS = ["linear-token-888", "linear-refresh-aaa", "linear-staged-bbb", "google-refresh-ccc", "google-access-ddd", "slack-bot-eee", "slack-person-fff", "github-app-ggg", "github-repo-hhh", "github-person-iii", "whisk-token-jjj"];
+const ALL = [...TABLES, "google_installations", "slack_installations", "slack_user_tokens", "github_installation_tokens", "users", "data_keys"];
+const dumpAll = (t: any) => t.run(async (ctx: any) => Object.fromEntries(await Promise.all(ALL.map(async (n) => [n, await ctx.db.query(n).collect()]))));
+/** Each token as its own reader opens it. */
+async function tokensOf(t: any) {
+  const db = await dumpAll(t);
+  const linear = db.app_installations.find((r: any) => r.provider === "linear");
+  const whisk = db.app_installations.find((r: any) => r.provider === "whisk");
+  const g = db.google_installations[0];
+  const open = (enc: string, place: any) => openOr(enc, place, () => decryptRefreshToken(enc, OAUTH));
+  return [
+    await open(linear.access_token_enc, connectionPlace("linear", linear, "access_token_enc")),
+    await open(linear.refresh_token_enc, connectionPlace("linear", linear, "refresh_token_enc")),
+    await open(linear.pending_replacement.access_token_enc, connectionPlace("linear", linear, "access_token_enc")),
+    await open(g.refresh_token_enc, googlePlace(g.scope_user_id, g.email, "refresh_token_enc")),
+    await open(g.access_token_enc, googlePlace(g.scope_user_id, g.email, "access_token_enc")),
+    await openToken(db.slack_installations[0].bot_token, slackBotPlace("T1")),
+    await openToken(db.slack_user_tokens[0].token, slackUserPlace("T1", "U1")),
+    ...(await Promise.all(db.github_installation_tokens.map((r: any) => openToken(r.token, githubInstallationPlace(5, r.repository))))),
+    await openToken(db.users.find((u: any) => u.github_id === "7").github_access_token, githubUserPlace("7")),
+    await openWhiskToken(whisk.access_token_enc, OAUTH, whisk.scope_user_id),
+  ];
+}
+
+describe("into the key service", () => {
+  let kms: FakeKms | undefined;
+  afterEach(() => {
+    kms?.restore();
+    kms = undefined;
+    for (const k of ["LINEAR_OAUTH_CLIENT_ID", "LINEAR_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "WHISK_APP_SECRET_CODECAST", "WHISK_CONVEX_URL"]) delete process.env[k];
+  });
+  const switchOn = () => { kms = fakeKms(); process.env[CUR] = OLD; };
+
+  test("everything reads at each step, a dry run writes nothing, and afterwards nothing needs the old key", async () => {
+    const { t, as, ana, acme, ids } = await stockedAll();
+    const before = await opensAll(t, ids);
+    expect(await tokensOf(t)).toEqual(TOKENS);
+    // Before the switch these are as a write leaves them: only what the deployment key holds is counted.
+    expect(await check(t)).toMatchObject({ target: "legacy", needs_older: 0, places: { "app_installations.access_token_enc": { total: 1 } } });
+
+    switchOn();
+    expect(await opensAll(t, ids)).toEqual(before);
+    expect(await tokensOf(t)).toEqual(TOKENS);
+    const stored = await dumpAll(t);
+    const dry = await run(t);
+    expect(dry).toMatchObject({ target: "kms", dry: true, done: true, counts: { total: 23, current: 0, moved: 23, unreadable: 0, dead: 0, changed: 0 } });
+    expect({ ...(await dumpAll(t)), data_keys: [] }).toEqual({ ...stored, data_keys: [] });
+    expect(await check(t)).toMatchObject({ needs_older: 23, safe_to_remove: false });
+
+    const wet = await run(t, { dry: false });
+    expect(wet.counts).toEqual(dry.counts);
+    const moved = await dumpAll(t);
+    for (const plain of [...TOKENS, "\"v1.", ...kms!.plain, ...kms!.plain.map((p) => Buffer.from(p, "base64").toString("base64url"))]) expect(JSON.stringify(moved)).not.toContain(plain);
+    expect((await run(t, { dry: false })).counts).toMatchObject({ total: 23, current: 23, moved: 0 });
+    expect(await dumpAll(t)).toEqual(moved);
+    expect(await check(t)).toMatchObject({ needs_older: 0, unreadable: 0, safe_to_remove: true });
+
+    // The old key and the apps' own secrets open nothing any more, and are not needed.
+    delete process.env[CUR];
+    forgetDataKeys();
+    expect(await opensAll(t, ids)).toEqual(before);
+    expect(await tokensOf(t)).toEqual(TOKENS);
+    await as(ana).action(api.secrets.restore, { ref: "fly" });
+    expect(await value(t, "fly")).toEqual({ value: "fly-first-value-111" });
+    expect(await as(ana).action(api.secretDigests.sameValue, { kind: "key", payload: { value: "fly-first-value-111" }, team_id: acme })).toMatchObject({ name: "fly" });
+    for (const out of [dry, wet]) for (const s of [...PLAIN, ...TOKENS, "k1."]) expect(JSON.stringify(out)).not.toContain(s);
+  });
+
+  test("the check before the switch says whether the key service works from here", async () => {
+    const { t } = await seed();
+    const ask = () => t.action(api.connectionKeyRotation.keyServiceCheck, {});
+    expect(await ask()).toMatchObject({ ok: false, reason: expect.stringContaining("VAULT_KMS_KEY_ARN") });
+    switchOn();
+    delete process.env.VAULT_KEY_SOURCE;
+    expect(await ask()).toEqual({ ok: true });
+    kms!.fail = () => new Response(JSON.stringify({ __type: "AccessDeniedException" }), { status: 400 });
+    expect(await ask()).toMatchObject({ ok: false, reason: expect.stringContaining("AccessDeniedException") });
+    expect((await dumpAll(t)).data_keys).toEqual([]);
+  });
+
+  test("a sealed value copied onto another row, field or workspace does not open", async () => {
+    const { t, as, ana, acme } = await stockedAll();
+    switchOn();
+    await run(t, { dry: false });
+    await t.run(async (ctx: any) => {
+      const [fly, bot] = ["fly", "bot"].map((name) => ctx.db.query("secrets").collect().then((rows: any[]) => rows.find((r) => r.name === name)));
+      const from = await ctx.db.get((await fly).value_id);
+      await ctx.db.patch((await bot).value_id, { value_enc: from.value_enc });
+    });
+    expect(JSON.stringify(await value(t, "bot"))).not.toContain("fly-second");
+    expect(await value(t, "fly")).toEqual({ value: "fly-second-value-222" });
+    expect(await check(t)).toMatchObject({ safe_to_remove: false });
+    void as; void ana; void acme;
+  });
+
+  test("a key service that stops answering stops the run; what moved stays moved and the rest still reads", async () => {
+    const { t, ids } = await stockedAll();
+    const before = await opensAll(t, ids);
+    switchOn();
+    let left = 3;
+    const real = kms!.calls.push.bind(kms!.calls);
+    kms!.calls.push = (...c: any[]) => { if (!left--) kms!.fail = () => new Response(JSON.stringify({ __type: "AccessDeniedException" }), { status: 400 }); return real(...c); };
+    await expect(run(t, { dry: false })).rejects.toThrow("key service");
+    kms!.fail = undefined;
+    kms!.calls.push = real;
+    expect(await opensAll(t, ids)).toEqual(before);
+    expect(await tokensOf(t)).toEqual(TOKENS);
+    await run(t, { dry: false });
+    expect(await check(t)).toMatchObject({ safe_to_remove: true });
+  });
+
+  test("a sign-in being refreshed is left alone, so the refresh can store its new pair; a later run moves it", async () => {
+    const { t, ids } = await stockedAll();
+    switchOn();
+    const lease = { refresh_lease_id: "l", refresh_lease_until: Date.now() - 60_000 }; // lapsed, but its action may still finish
+    await t.run((ctx: any) => ctx.db.patch(ids.google, lease));
+    const row = () => t.run((ctx: any) => ctx.db.get(ids.google));
+    const held: any = await row();
+    expect((await run(t, { dry: false })).counts).toMatchObject({ changed: 2, moved: 21 });
+    expect(await row()).toEqual(held);
+    const access = "k1.a.b.c.d";
+    expect(await t.mutation(api.googleOAuth.writeRefreshOutcome, { installation_id: ids.google, lease: "l", expected_enc: stampOf(held), access_token_enc: access })).toEqual({ ok: true });
+    await t.run((ctx: any) => ctx.db.patch(ids.google, { access_token_enc: undefined }));
+    expect((await run(t, { dry: false })).counts).toMatchObject({ changed: 0, moved: 1 });
+  });
+
+  test("a sign-in its own app no longer opens is counted apart and does not hold the old key", async () => {
+    const { t } = await stockedAll();
+    switchOn();
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET = "replaced-since";
+    expect((await run(t, { dry: false })).counts).toMatchObject({ dead: 2, unreadable: 0, moved: 21 });
+    expect(await check(t)).toMatchObject({ safe_to_remove: true });
+  });
+
+  test("undone: with the setting off again everything reads, and a run writes the old formats back", async () => {
+    const { t, ids } = await stockedAll();
+    const before = await opensAll(t, ids);
+    switchOn();
+    await run(t, { dry: false });
+    delete process.env.VAULT_KEY_SOURCE;
+    expect(await opensAll(t, ids)).toEqual(before);
+    expect(await tokensOf(t)).toEqual(TOKENS);
+    await run(t, { dry: false });
+    kms!.restore();
+    kms = undefined;
+    setKeys(OLD);
+    expect(JSON.stringify(await dumpAll(t).then(({ data_keys, ...db }: any) => db))).not.toContain("k1.");
+    expect(await opensAll(t, ids)).toEqual(before);
+    expect(await tokensOf(t)).toEqual(TOKENS);
+  });
+
+  test("a deployment without a key service gets the sealed format under its own key", async () => {
+    const { t, ids } = await stockedAll();
+    const before = await opensAll(t, ids);
+    process.env.VAULT_KEY_SOURCE = "env";
+    try {
+      expect((await run(t, { dry: false })).counts).toMatchObject({ total: 23, moved: 23 });
+      expect(await opensAll(t, ids)).toEqual(before);
+      expect(await tokensOf(t)).toEqual(TOKENS);
+      expect(JSON.stringify(await dumpAll(t))).not.toContain("slack-bot-eee");
+      // Its key is replaced the way it always was.
+      setKeys(NEW, OLD);
+      expect((await run(t, { dry: false })).counts).toMatchObject({ total: 23, moved: 23 });
+      expect(await check(t)).toMatchObject({ target: "env", safe_to_remove: true });
+      setKeys(NEW);
+      expect(await opensAll(t, ids)).toEqual(before);
+    } finally {
+      delete process.env.VAULT_KEY_SOURCE;
+    }
+  });
+});
+
+test("every column that holds a credential is moved by the pass or named here", () => {
   const found: string[] = [];
   for (const [table, def] of Object.entries((schema as any).tables)) {
     const walk = (validator: any, path: string) => {
       for (const [k, f] of Object.entries<any>(validator?.fields ?? {})) {
-        if (/_enc$|^value_digest$/.test(k)) found.push(`${path}.${k}`);
+        if (/_enc$|^value_digest$|_access_token$|^bot_token$|^token$/.test(k)) found.push(`${path}.${k}`);
         else if (f.kind === "object") walk(f, `${path}.${k}`);
       }
     };
     walk((def as any).validator, table);
   }
   expect(found.sort()).toEqual([
-    // Under each OAuth app's own client secret; a token connector's row has only the first and endpoint_enc.
-    "app_installations.pending_replacement.access_token_enc", "app_installations.pending_replacement.refresh_token_enc", "app_installations.refresh_token_enc",
-    "google_installations.access_token_enc", "google_installations.refresh_token_enc",
+    // Tokens codecast itself hands out, for its own doors: no other service takes them.
+    "artifact_identities.token", "call_guest_links.token", "cli_auth_requests.token", "closed_pictures.token", "conversations.cloud_placement_progress.token", "live_activities.pending_end.token",
+    "priority_pass_schedules.token", "repo_lease_grants.token", "repo_leases.token", "share_redemptions.token", "vault_upload_tickets.token",
     // connectionKeyRotation.itemsOf
-    "app_installations.access_token_enc", "app_installations.endpoint_enc", "issue_sync_sources.webhook_secret_enc", "mod_secrets.value_enc",
+    "app_installations.access_token_enc", "app_installations.endpoint_enc", "app_installations.refresh_token_enc",
+    "app_installations.pending_replacement.access_token_enc", "app_installations.pending_replacement.refresh_token_enc",
+    "google_installations.access_token_enc", "google_installations.refresh_token_enc",
+    "issue_sync_sources.webhook_secret_enc", "mod_secrets.value_enc",
     "secret_values.value_enc", "secret_versions.value_digest", "secret_versions.value_enc", "secrets.value_digest", "secrets.value_enc",
+    "slack_installations.bot_token", "slack_user_tokens.token", "github_installation_tokens.token", "users.github_access_token",
   ].sort());
 });

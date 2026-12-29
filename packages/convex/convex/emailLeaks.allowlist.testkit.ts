@@ -146,6 +146,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["commits.ts:addCommit", git(1)],
   ["commits.ts:withoutAddress", strips(1)],
   ["composerSuggestions.ts:getRecentUserInputs", read(2, "message rows through the local typed helper")],
+  ["connectionKeyRotation.ts:itemsOf", row(1, "a connected Google account, whose email names where its tokens are sealed")],
+  ["connectionKeyRotation.ts:replace", row(1, "a stored credential's row, read to replace one ciphertext")],
   ["conversations.ts:createConversation", read(1, "daemonForkFields reads only the fork origin's conversation fields, and the scan takes the origin for a users row")],
   ["conversations.ts:feedForCLI", split(read(1, "the error object { error: scope.error }, no users row"), named(3))],
   ["conversations.ts:getConversation", named(1)],
@@ -202,6 +204,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["githubWebhooks.ts:processPushEvent", git(1)],
   ["googleOAuth.ts:connectionScopesForUser", google(1)],
   ["googleOAuth.ts:googleAccessTokenForUser", google(6)],
+  ["googleOAuth.ts:getOwnedConnection", google(1)], // internal: the row a refresh reads, its email naming where its tokens are sealed
+  ["googleOAuth.ts:refreshConnection", google(3)],
   ["googleOAuth.ts:googleConnectionsOf", google(3)],
   ["googleOAuth.ts:listConnections", google(1)],
   ["googleOAuth.ts:pickConnectionForUser", google(3)],
