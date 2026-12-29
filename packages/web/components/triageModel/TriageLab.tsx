@@ -30,6 +30,7 @@ const GROUPS: Array<{ title: string; fields: Field[] }> = [
       { kind: "pick", key: "agent", label: "Status", options: [["none", "No daemon"], ["starting", "Starting"], ["working", "Working"], ["compacting", "Compacting"], ["idle", "Turn ended"], ["permission_blocked", "Permission prompt"], ["stopped", "Process died"], ["hibernated", "Hibernated"]] },
       { kind: "bool", key: "messages", label: "Has messages" },
       { kind: "bool", key: "queued", label: "Your message queued" },
+      { kind: "bool", key: "held", label: "Queued message held" },
     ],
   },
   {
