@@ -118,7 +118,7 @@ export const isWakePhase = (v: unknown): v is WakePhase => typeof v === "string"
 /** The login file on the host → the tool it belongs to (for HostReadiness.logins). */
 export function loginIdForHostPath(p: string): string {
   const rules: Array<[RegExp, string]> = [
-    [/\.codex\/auth\.json$/, "codex"], [/\.grok\/auth\.json$/, "grok"], [/\.gemini\/oauth_creds\.json$/, "gemini"],
+    [/\.codex\/auth\.json$/, "codex"], [/\.grok\/auth\.json$/, "grok"], [/\.gemini\/oauth_creds\.json$/, "gemini"], [/\.gemini\/antigravity-/, "antigravity"],
     [/opencode\/auth\.json$/, "opencode"], [/\.pi\/agent\/auth\.json$/, "pi"], [/gh\/hosts\.yml$/, "gh"],
     [/cloudflare\/config/, "cloudflare"], [/\.wrangler\//, "wrangler"], [/\.convex\//, "convex"], [/\.aws\//, "aws"],
     [/\.railway\//, "railway"], [/\.fly\//, "fly"], [/com\.vercel\.cli/, "vercel"], [/netlify/, "netlify"],
