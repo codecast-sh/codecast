@@ -291,7 +291,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/sessionsTally.ts:tallyInboxRows", server(1, "hands on `owner_email` as the namer stamped it on the row (`stampInboxViewerFields`): empty for an owner the reader may not read")],
   ["lib/switchCommands.ts:insertSwitchCommands", account(2)],
   ["lib/teamInvites.ts:recordAdminRemoval", server(1, "files the removed member's address on the team's own removal record, which only its admins read")],
-  ["lib/teamInvites.ts:removedSinceCodeIssued", match(1)],
+  ["lib/teamInvites.ts:removedSince", match(1)],
   ["lib/teamSeats.ts:countSeats", match(5)],
   ["lib/accountAccess.ts:providerProvesEmail", match(1)],
   ["lib/temporaryScan.ts:readPage", row(1, "reads only the key fields of the last row to build a cursor")],
