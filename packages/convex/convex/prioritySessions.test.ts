@@ -506,15 +506,19 @@ describe("an orchestrator left asleep: started before the experiment stopped gat
     expect((await w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", done_when: "ten people", conversation_id: "uuid-jx7ada1" })).error).toBeUndefined();
   });
 
-  test("merging its priority away leaves it as it is", async () => {
+  test("merging its priority away leaves it and its schedules as they are, and tells the survivor", async () => {
     const w = await asleepWorld();
-    await w.t.run(async (ctx: any) => {
+    const { survivor, look } = await w.t.run(async (ctx: any) => {
       const { _id, _creationTime, session_id, ...p } = await ctx.db.get(w.p1);
-      await ctx.db.insert("priorities", { ...p, short_id: "pri-2", title: "Other" });
+      const survivor = await ctx.db.insert("priorities", { ...p, short_id: "pri-2", title: "Other" });
+      const look = await ctx.db.insert("agent_tasks", { user_id: w.ada, title: "next look", prompt: "look again", originating_conversation_id: w.session, schedule_type: "once", run_at: NOW + DAY, status: "scheduled", created_at: NOW, run_count: 0, retry_count: 0, max_retries: 0 });
+      return { survivor, look };
     });
     expect((await w.t.mutation(pri.cliMerge, { api_token: ADA, short_id: "pri-1", into: "pri-2" })).error).toBeUndefined();
     const conv: any = await w.t.run((ctx: any) => ctx.db.get(w.session));
     expect([conv.status, conv.inbox_killed_at]).toEqual(["active", undefined]);
+    expect((await w.t.run((ctx: any) => ctx.db.get(look))).status).toBe("scheduled");
+    expect((await w.notes()).filter((n) => n.priority_id === survivor).map((n) => n.text)).toEqual([expect.stringContaining("Ada merged pri-1")]);
   });
 
   test("a teammate is shown its priority by its work only once it is an orchestrator again", async () => {

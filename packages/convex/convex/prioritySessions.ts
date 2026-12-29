@@ -371,16 +371,17 @@ export async function notePassed(ctx: any, priorityId: Id<"priorities">, from: s
  * A merge, after doMerge moved the links: the absorbed priority's plan body
  * goes to the survivor as a note, which wakes its orchestrator if one runs, and the
  * absorbed priority's session and its subagent workers are killed, its next
- * looks cancelled first. One left asleep is left as it is.
+ * looks cancelled first. One left asleep is left as it is; the note is saved all the same.
  */
 export async function mergeSessions(ctx: any, absorbed: Priority, survivor: Priority): Promise<void> {
-  if (await orchestratorLeftAsleep(ctx, absorbed)) return;
-  await cancelNextLooks(ctx, absorbed);
+  const asleep = await orchestratorLeftAsleep(ctx, absorbed);
+  if (!asleep) await cancelNextLooks(ctx, absorbed);
   const plan = await planBodyOf(ctx, absorbed);
   const person = await personOf(ctx, absorbed);
   const text = `${person} merged ${absorbed.short_id} "${absorbed.title}" into this priority. ` +
     (plan ? `The body of its plan ${plan.short_id}, its session's memory:\n\n${plan.body}` : "It had no plan; its tasks, plans and sessions are now linked here.");
   await tellPriority(ctx, survivor, { text, wake: true, source: { kind: "settle" }, from_name: LIFECYCLE_NAME });
+  if (asleep) return;
   const conv: Conv | null = absorbed.session_id ? await ctx.db.get(absorbed.session_id) : null;
   // killConversation takes its nested workers (cast spawn --subagent) down with it. Its queue goes too: the merge
   // moved it under the survivor, so the kill no longer sees it as a priority's own session (killRetires).
