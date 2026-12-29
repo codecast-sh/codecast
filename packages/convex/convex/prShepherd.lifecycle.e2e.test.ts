@@ -9,6 +9,7 @@ import { shepherd, watchPRs } from "./prCli";
 import { applyMergeState, bindPRToConversation, retire, wakeShepherd } from "./prShepherd";
 import { syncPRFromGitHub, updatePRState, linkPRToSession, updatePRFiles } from "./pull_requests";
 import { makeFakeDb } from "./testDb";
+import { sendMessageToSession } from "./pendingMessages";
 
 const USER = "user_1";
 const TEAM = "team_1";
@@ -33,7 +34,7 @@ async function fixture() {
     github_webhook_events: [{ _id: "event_open", processed: false }],
     pull_requests: [], agent_tasks: [], reviews: [], review_comments: [], tasks: [],
   });
-  const ctx = { db, scheduler: { runAfter: async (_delay: number, fn: any, args: any) => {
+  const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async (_delay: number, fn: any, args: any) => {
     scheduled.push({ name: getFunctionName(fn), args });
   } } } as any;
   const result = await call(matchPRToConversation, ctx, discovery);
@@ -67,6 +68,18 @@ async function fixture() {
     event_filter: { event_type: eventType, repository: REPO, pr_number: 12 },
   });
   return { ctx, db, pr, toggle, deliver, check, close, drainWatches, watch };
+}
+
+// An inline completion follows the scheduler's accepted send, not just a claim.
+async function sendClaimed(f: Awaited<ReturnType<typeof fixture>>, taskId: string, daemonId: string) {
+  const task = await f.db.get(taskId);
+  const receipt = await call(sendMessageToSession, f.ctx, {
+    api_token: TOKEN, conversation_id: CONV, origin: "scheduler",
+    content: `<scheduled-task task-id="${taskId}">${task.prompt}</scheduled-task>`,
+    trigger_claim: { task_id: taskId, generation: task.firing_generation, daemon_id: daemonId },
+  });
+  expect(receipt).not.toBeNull();
+  expect((await f.db.get(taskId)).firing_message_id).toBe(receipt);
 }
 
 describe("passive discovery and explicit shepherd lifecycle", () => {
@@ -259,7 +272,8 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
       event_filter: schedule_type === "event" ? { event_type: "pr_merged", repository: REPO } : undefined,
       originating_conversation_id: CONV,
     });
-    await f.db.patch(id, { status: "running", lease_holder: "daemon-test", lease_expires_at: Date.now() + 60_000 });
+    expect(await call(claimTask, f.ctx, { api_token: TOKEN, task_id: id, daemon_id: "daemon-test" })).toMatchObject({ status: "running" });
+    await sendClaimed(f, id, "daemon-test");
     expect(await call(completeTaskRun, f.ctx, { api_token: TOKEN, task_id: id, daemon_id: "daemon-test", conversation_id: CONV })).toBe(true);
     expect(await call(completeTaskRun, f.ctx, { api_token: TOKEN, task_id: id, summary: "Terminal condition verified: receipt saved" })).toBe(true);
     expect(await call(cancelTask, f.ctx, { api_token: TOKEN, task_id: id })).toBe(true);
@@ -396,7 +410,8 @@ describe("a comment stays listed until the message that holds it was sent", () =
   test("sent: the author's answer takes it off the list", async () => {
     const f = await started();
     await f.claim();
-    await call(completeTaskRun, f.ctx, { ...f.run, task_id: f.pr().shepherd_task_id, summary: "sent" });
+    await sendClaimed(f, f.pr().shepherd_task_id, DAEMON);
+    expect(await call(completeTaskRun, f.ctx, { ...f.run, task_id: f.pr().shepherd_task_id, summary: "sent" })).toBe(true);
     const prompt = await f.next();
     expect(prompt).not.toContain("ask C");
     expect(prompt).toContain("ask D");
