@@ -1740,6 +1740,8 @@ export const claimConversation = mutation({
     if (!convId) return;
     const conv = await ctx.db.get(convId);
     if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) return;
+    const owner = conv.owner_device_id;
+    if (owner && owner !== args.device_id && leaveRefusal(await ownDevice(ctx, userId, owner))) return { ok: false, owner };
     const device = await ownDevice(ctx, userId, args.device_id);
     await ctx.db.patch(convId, {
       owner_device_id: args.device_id,
@@ -1788,6 +1790,7 @@ export const claimConversationForStart = mutation({
       const ownerOnline =
         ownerDevice && !ownerDevice.is_remote && Date.now() - ownerDevice.last_seen < DEVICE_ONLINE_MS;
       if (ownerOnline) return { won: false as const, owner }; // another live daemon owns it
+      if (leaveRefusal(ownerDevice)) return { won: false as const, owner }; // a held machine keeps its sessions, online or not
       // Owner offline, or owner is a remote box → reclaim.
     }
     // A REMOTE device may never auto-claim a session it doesn't already own — the
@@ -1829,6 +1832,7 @@ export const setConversationOwner = mutation({
     const device = args.owner_device_id
       ? await ownDevice(ctx, userId, args.owner_device_id)
       : null;
+    await requireMovable(ctx, conv, device);
     if (args.owner_device_id) requireClaudeProfileOn(conv, device);
     await ctx.db.patch(args.conversation_id, {
       owner_device_id: args.owner_device_id,

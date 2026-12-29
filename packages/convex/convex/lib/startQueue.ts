@@ -17,6 +17,7 @@ import { activeTokenProfile } from "../ccAccountsShared";
 import { accountOffStore } from "./spawnAccount";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
+import { leaveRefusal } from "./sessionMigrationPlan";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
   const rows = await ctx.db.query("machine_resources").withIndex("by_user", q => q.eq("user_id", userId)).take(100);
@@ -423,6 +424,20 @@ export async function enqueueStartSession(
   // online) or re-home it to a laptop while cloud_placement stays pending.
   if (conv?.cloud_placement === "pending") return null;
 
+  // A held machine (kept for its records, or switched off on purpose) keeps its
+  // sessions, so their starts wait there and the row says why. A start named
+  // for another machine sends nothing; one that names none goes to its owner,
+  // which runs it as before when it is up. Messages stay queued for the owner.
+  const owner = conv?.owner_device_id ? await ownDevice(ctx, userId, conv.owner_device_id) : null;
+  const stays = leaveRefusal(owner);
+  if (stays && conv) {
+    const elsewhere = !!opts.targetDeviceId && opts.targetDeviceId !== owner.device_id;
+    if (elsewhere || Date.now() - owner.last_seen >= DEVICE_ONLINE_MS) {
+      await ctx.db.patch(opts.conversationId, { session_error: `This session waits to start: ${stays}`, updated_at: Date.now() });
+    }
+    if (elsewhere) return null;
+  }
+
   // The one place a dropdown-targeted launch from ANY client (mobile, `cast
   // spawn --device "Cloud Linux"`, the composer's reconfigure) is upgraded to
   // cloud placement: the runner's own wake-on-use host, a laptop folder, the
@@ -450,7 +465,7 @@ export async function enqueueStartSession(
     gitRoot,
     ownerDeviceId: conv?.owner_device_id ?? null,
     // A profile lives on one machine, so a restart stays on the owner rather than following a live checkout.
-    targetDeviceId: opts.targetDeviceId ?? ((opts.agentType === "claude" && conv?.claude_profile) || (opts.agentType === "codex" && conv?.codex_profile) || (opts.agentType === "opencode" && conv?.opencode_profile) ? conv.owner_device_id : null) ?? null,
+    targetDeviceId: (stays ? owner.device_id : opts.targetDeviceId) ?? ((opts.agentType === "claude" && conv?.claude_profile) || (opts.agentType === "codex" && conv?.codex_profile) || (opts.agentType === "opencode" && conv?.opencode_profile) ? conv.owner_device_id : null) ?? null,
   });
 
   // A start that lands in a folder of the cloud host's OWN roots (the

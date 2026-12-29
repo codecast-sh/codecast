@@ -14,6 +14,7 @@ import { openTaskValidator } from "./lib/openTasksValidator";
 import { internal } from "./_generated/api";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS, NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS } from "./inboxFilters";
 import { statusForStatuslessWake } from "./lib/statuslessWake";
+import { leaveRefusal } from "./lib/sessionMigrationPlan";
 import { isDaemonManagedRow } from "./lib/liveSessions";
 import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
@@ -171,7 +172,8 @@ export async function performRegisterManagedSession(
           ownerDevice &&
           !ownerDevice.is_remote &&
           Date.now() - ownerDevice.last_seen < 2 * 60 * 1000;
-        if (ownerOnline) {
+        // A machine kept for its records or switched off on purpose keeps its sessions, online or not.
+        if (ownerOnline || leaveRefusal(ownerDevice)) {
           return { notOwner: true as const, owner } as any;
         }
         // Owner offline, or owner is a remote box → fall through and reclaim (stamp below).
