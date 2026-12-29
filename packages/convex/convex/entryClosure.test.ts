@@ -21,7 +21,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // 2026-12-27: users and conversations sat at their budget again, and the one more is lib/answerRoute, a leaf over the
 // shared contracts: the rule for priority cards (lib/priorityCardAccess) reads an answer's route.
 const BUDGETS: Record<string, number> = {
-  "users.ts": 162,
+  "users.ts": 163, // 2026-12-29: main sat at 161, and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion, is the one more
   "conversations.ts": 204, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more
   "agentTasks.ts": 183, // 2026-12-30: main sat 7 into its room, and a doc limited to its owner is told in three small files (lib/docLimit, a leaf every access check reads; lib/limitedDoc; lib/roleDocs), which load nothing else new
   "messages.ts": 151,
