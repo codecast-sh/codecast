@@ -55,7 +55,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   // A Vault Approve's answer message, held until that window's own answerDecision dispatch lands.
   "store/inboxStore.ts:heldAnswerDeliveries": "window",
   // Sends another window carries out: the window that owns one must still redrive it, so the set is per window.
-  "store/inboxStore.ts:sendsOwnedElsewhere": "window",
+  "store/sendsOwnedElsewhere.ts:sendsOwnedElsewhere": "window",
   // The placement caches: each browser window keeps its own, and every key
   // checks that window's state refs, so they travel with the window and its
   // next turn may reuse them.
@@ -411,7 +411,7 @@ type InboxSlots = ReturnType<InboxBindings["get"]>;
 // The inboxStore window bindings declared as const collections: set() refills
 // them in place, and the store's own setter reassigns the rest. A binding
 // missing here is never restored, which realm.selftest's round trip catches.
-const INBOX_CONST_COLLECTIONS = ["recentlyRequestedPendingMessages", "resolvedSessionPreparations", "_userMsgsProbed", "_idbHydrating", "deferredDeletedSessions", "heldAnswerDeliveries", "sendsOwnedElsewhere", "_placedMemo", "_visibleMemo"] as const;
+const INBOX_CONST_COLLECTIONS = ["recentlyRequestedPendingMessages", "resolvedSessionPreparations", "_userMsgsProbed", "_idbHydrating", "deferredDeletedSessions", "heldAnswerDeliveries", "_placedMemo", "_visibleMemo"] as const;
 
 // inboxStore exports its live window bindings; the copying lives here. A
 // snapshot copies the const collections and both levels of _heldOverlayFacts
@@ -441,7 +441,6 @@ function inboxStoreSeam(b: InboxBindings): SlotSeam {
       _lastParityCheckAt: 0,
       deferredDeletedSessions: new Set(),
       heldAnswerDeliveries: new Map(),
-      sendsOwnedElsewhere: new Set(),
       _membershipKey: null,
       _membershipVal: null,
       _visibleMemo: new Map(),
@@ -469,6 +468,7 @@ function inboxStoreSeam(b: InboxBindings): SlotSeam {
 
 const SEAMS: Record<string, () => SlotSeam> = {
   "store/inboxStore.ts": () => inboxStoreSeam(load<typeof import("../../inboxStore")>("../../inboxStore").__inboxStoreWindowBindings),
+  "store/sendsOwnedElsewhere.ts": () => load<typeof import("../../sendsOwnedElsewhere")>("../../sendsOwnedElsewhere").__sendsOwnedElsewhereSimSlots() as SlotSeam,
   "store/gestureBridge.ts": () => load<typeof import("../../gestureBridge")>("../../gestureBridge").__gestureBridgeSimSlots() as SlotSeam,
   "store/viewNav.ts": () => load<typeof import("../../viewNav")>("../../viewNav").__viewNavSimSlots() as SlotSeam,
   "store/syncProtocol.ts": () => load<typeof import("../../syncProtocol")>("../../syncProtocol").__syncProtocolSimSlots() as SlotSeam,

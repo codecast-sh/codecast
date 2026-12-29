@@ -40,6 +40,24 @@ function emptyWindow() {
 }
 beforeEach(emptyWindow);
 
+/** One lock manager for both windows: a name is granted in turn, and
+ *  endSender stands for the popup closing or crashing. */
+const held = new Map<string, { free: () => void; done: Promise<void> }>();
+const locks = {
+  request: async (name: string, run: () => unknown) => {
+    while (held.has(name)) await held.get(name)!.done;
+    let free = () => {};
+    const done = new Promise<void>((r) => { free = r; });
+    held.set(name, { free: () => { held.delete(name); free(); }, done });
+    await Promise.race([run(), done]);
+    held.get(name)?.free();
+  },
+};
+const holdAsPopup = (clientId: string) => void locks.request(`codecast-compose-send:${clientId}`, () => new Promise(() => {}));
+const endSender = (clientId: string) => held.get(`codecast-compose-send:${clientId}`)!.free();
+beforeEach(() => { held.clear(); Object.defineProperty(navigator, "locks", { value: locks, configurable: true }); });
+const sends = () => calls.filter((c) => c.action === "sendMessage").map((c) => c.args);
+
 /** The popup: a send with a picture still uploading, its create, the upload
  *  and the expanded words landing after it. */
 async function popupSends(): Promise<{ stubId: string; clientId: string; steps: ComposeHandoff[] }> {
@@ -130,6 +148,67 @@ test("an uploaded picture crosses with its bytes, so the other window paints it 
   expect(uploadedImageSrc("kg2")).toBeUndefined();
   applyComposeHandoff({ conversationId: stubId, message: landed.message, pictures: { kg2: new Blob(["png"], { type: "image/png" }) } });
   expect(uploadedImageSrc("kg2")).toStartWith("blob:");
+});
+
+test("a follow-up typed here goes out after the popup's first message, however long its upload takes", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  holdAsPopup(clientId);
+  applyComposeHandoff(steps[0]);
+  const followUp = st().addOptimisticMessage(stubId, "and the tests") as unknown as string;
+  st().sendMessageWhenReady(stubId, "and the tests", undefined, followUp);
+  applyComposeHandoff({ conversationId: stubId, convexId: REAL_ID });
+  await tick(400);
+  expect(st().pendingMessages[REAL_ID]).toHaveLength(2);
+  expect(sends()).toEqual([]);
+  for (const s of steps.slice(1)) applyComposeHandoff(s); // uploaded, then taken by the server
+  await until(() => sends().length > 0);
+  await tick(50);
+  expect(sends()).toMatchObject([[REAL_ID, "and the tests", null, followUp]]);
+});
+
+test("a popup that ends before it sent leaves the send to this window, with its bytes and its place in line", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  holdAsPopup(clientId);
+  applyComposeHandoff({ ...steps[0], message: { ...steps[0].message!, images: undefined } });
+  applyComposeHandoff({ conversationId: stubId, message: { ...steps[0].message!, images: undefined, _dispatchContent: `${TEXT} (expanded)` } });
+  applyComposeHandoff({ conversationId: stubId, convexId: REAL_ID });
+  const followUp = st().addOptimisticMessage(REAL_ID, "and the tests") as unknown as string;
+  st().sendMessageWhenReady(REAL_ID, "and the tests", undefined, followUp);
+  await tick(1_300);
+  expect(sends()).toEqual([]); // the popup still lives
+  endSender(clientId);
+  await until(() => sends().length > 0);
+  expect(sends()[0]).toMatchObject([REAL_ID, `${TEXT} (expanded)`, null, clientId]);
+  await until(() => sends().length > 1);
+  expect(sends()[1]).toMatchObject([REAL_ID, "and the tests", null, followUp]);
+});
+
+test("a popup that ends before its create landed has this window create the session and send", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  holdAsPopup(clientId);
+  applyComposeHandoff({ ...steps[0], message: { ...steps[0].message!, images: undefined } });
+  await tick();
+  endSender(clientId);
+  land();
+  await until(() => sends().length > 0);
+  expect(calls.filter((c) => c.action === "createSession")).toHaveLength(1);
+  expect(sends()).toMatchObject([[REAL_ID, TEXT, null, clientId]]);
+});
+
+test("a picture lost with the popup fails the send in sight instead of sending without it", async () => {
+  const { stubId, clientId, steps } = await popupSends();
+  emptyWindow();
+  holdAsPopup(clientId);
+  applyComposeHandoff(steps[0]);
+  applyComposeHandoff({ conversationId: stubId, convexId: REAL_ID });
+  await tick();
+  endSender(clientId);
+  await until(() => !!st().pendingMessages[REAL_ID]?.[0]?._isFailed);
+  expect(st().pendingMessages[REAL_ID][0].images ?? []).toEqual([]);
+  expect(sends()).toEqual([]);
 });
 
 test("Retry on a handed-over message that failed sends it from this window", async () => {

@@ -240,6 +240,17 @@ export function deepLinkSessionId(path: string): string | null {
   return ref && isConvexId(ref) ? ref : null;
 }
 
+/** deepLinkSessionId, plus a session just started in the compose popup, which
+ *  this window holds under its stub id. No other reference is picked from the
+ *  store: a share link to a session held here must still reach the route that
+ *  redeems its token. */
+export function desktopLinkSessionId(path: string, sessions: Record<string, unknown>): string | null {
+  const full = deepLinkSessionId(path);
+  if (full || shareTokenInPath(path)) return full;
+  const ref = conversationRefInPath(path);
+  return ref && !isConvexId(ref) && sessions[ref] ? ref : null;
+}
+
 /** The conversation a path asks for, in any spelling and any form (a full id,
  *  a short id, a session UUID): /conversation/<ref>, with its query or anchor,
  *  or /inbox?s=<ref>. A path that names one owns the view: boot must not land
