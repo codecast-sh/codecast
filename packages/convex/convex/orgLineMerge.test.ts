@@ -574,6 +574,16 @@ describe("a merge no role is behind", () => {
     expect(await clear(s.ctx)).toMatchObject({ node_id: "intent_gate" });
   });
 
+  test("a teammate's own words on a question that ships nothing are an answer, a lone S too; on a run's card that S is a Ship", async () => {
+    const typed = { answered_by: { kind: "user", id: "u_mate" }, asked_user_ids: [HOST], answer_index: undefined, options: [{ label: "Small" }, { label: "Medium" }], workflow_run_id: undefined, task_id: undefined };
+    const s = solo();
+    s.tables.session_decisions.push(card("sd_1", { ...typed, answer_text: "S" }), card("sd_2", { ...typed, answer_text: "M" }));
+    const seen = async () => (await personAnswersIn(s.ctx, "conversations_hand" as any)).map((v) => [v.ref, v.label]).sort();
+    expect(await seen()).toEqual([["sd-1", "S"], ["sd-2", "M"]]);
+    for (const d of s.tables.session_decisions) d.workflow_run_id = "workflow_runs_1";
+    expect(await seen()).toEqual([["sd-2", "M"]]);
+  });
+
   test("a person's dismissal is a verdict that is not Ship, on the run's own card or an earlier one", async () => {
     // Probe B: the own card dismissed by a person, with an earlier Ship on the task.
     const own = solo();
