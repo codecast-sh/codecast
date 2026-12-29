@@ -158,10 +158,17 @@ describe("a 5 hour refusal takes the account out everywhere", () => {
       for (const id of order) await w.refuse(id, w.now - 5000, w.banner(w.resetIn(2)));
       await w.pass();
       expect(await marked()).toEqual([["a@x.com", w.now - 5000], ["b@x.com", w.now - 5000]]);
-      // In a later pass the marks already kept are no evidence either.
-      await w.refuse("two", w.now - 1000, w.banner(w.resetIn(2)));
-      await w.pass();
-      expect(await marked()).toEqual([["a@x.com", w.now - 5000], ["b@x.com", w.now - 1000]]);
+    });
+
+    test(`the mark kept for machine ${order[0]}'s account does not take the next machine's refusal in a later pass`, async () => {
+      const w = await world();
+      const on: Record<string, string> = { one: "a@x.com", two: "b@x.com" };
+      for (const id of order) await w.device(w.ada, id, [w.profile("a", "a@x.com"), w.profile("b", "b@x.com")], { active_email: on[id] });
+      for (const [i, id] of order.entries()) {
+        await w.refuse(id, w.now - 5000 + i, w.banner(w.resetIn(2)));
+        await w.pass();
+      }
+      expect((await w.rows("account_limits")).map((r) => [r.email, r.limit_seen_at])).toEqual(order.map((id, i) => [on[id], w.now - 5000 + i]));
     });
   }
 
