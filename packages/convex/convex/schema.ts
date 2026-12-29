@@ -6003,10 +6003,13 @@ export default defineSchema({
     // GitHub's time for it, and the stored delivery's place in the order of arrival.
     said_at: v.number(),
     arrived: v.number(),
-    // A pull request's state as that news had it: "open" or "closed".
+    // How that news had it: a pull request "open" or "closed", a review thread "resolved" or "unresolved". For a review
+    // comment not stored yet, the thread it is in.
     state: v.optional(v.string()),
     // A commit status, check run or suite, as the check it is on a pull request whose head is that commit.
     check: v.optional(prCheckValidator),
+    // The review or comment that waits for its pull request to be stored (lib/waitsForPull.ts).
+    event_id: v.optional(v.id("github_webhook_events")),
     heard_at: v.number(),
   })
     .index("by_about", ["about"])
