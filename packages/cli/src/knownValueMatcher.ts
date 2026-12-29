@@ -257,8 +257,12 @@ export function scan(text: string, matcher: KnownValueMatcher, also: KnownValueM
 
 /** A markdown table's divider row, trimmed: cells of dashes, a colon at either end, with a pipe after each (the last one's is optional). */
 const TABLE_DIVIDER_RE = /^\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?)?$/;
-/** How many cells a table row has; a pipe behind a backslash is text. */
-const cellsIn = (row: string) => row.replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).length;
+/** A pipe between cells; one behind a backslash is text. */
+const PIPE_RE = /(?<!\\)\|/;
+/** A quote that starts or ends a JSON string, with the escaped backslashes before it. */
+const JSON_QUOTE_RE = /(?<!\\)(?:\\\\)*"/;
+/** How many cells a table row has. */
+const cellsIn = (row: string) => row.replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(PIPE_RE).length;
 
 /**
  * Whether a match is part of a table's layout: it lies in a divider row that
@@ -267,29 +271,35 @@ const cellsIn = (row: string) => row.replace(/^\|/, "").replace(/(?<!\\)\|$/, ""
  * redacting it would break every table of that shape. The stored file cannot
  * tell such a row from a password of dashes and pipes; the text around the
  * match can, so anywhere else it stays redacted. A tool's input comes as one
- * line of JSON, its line breaks written `\n`.
+ * line of JSON, its line breaks written `\n`: there a quote with no backslash
+ * is where a string starts or ends, and a table's first and last row with it.
  */
 function tableLayoutIn(text: string): (at: number, value: string) => boolean {
-  const lineBreak = text.includes("\n") ? "\n" : "\\n";
+  const json = !text.includes("\n");
+  const lineBreak = json ? "\\n" : "\n";
   const lineStart = (at: number) => {
     const before = at < 0 ? -1 : text.lastIndexOf(lineBreak, at);
     return before < 0 ? 0 : before + lineBreak.length;
   };
   let from = 0;
   let to = -1;
-  let divider = false;
+  let dividerEnd = -1;
   return (at, value) => {
     if (!/^[\s|:-]+$/.test(value)) return false;
     if (at < from || at >= to) {
       from = lineStart(at - lineBreak.length);
       to = text.indexOf(lineBreak, at);
       if (to < 0) to = text.length;
-      const row = text.slice(from, to).replace(/^[\s>]+/, "").trimEnd();
+      const line = text.slice(from, to);
+      const shown = json ? line.split(JSON_QUOTE_RE, 1)[0]! : line;
+      const row = shown.replace(/^[\s>]+/, "").trimEnd();
       const above = from - lineBreak.length;
-      const header = from ? text.slice(lineStart(above - lineBreak.length), above).replace(/^(?:[\s>]|[-*+]\s|\d+[.)]\s)+/, "").trimEnd() : "";
-      divider = header !== "" && TABLE_DIVIDER_RE.test(row) && cellsIn(row) === cellsIn(header);
+      const lineAbove = from ? text.slice(lineStart(above - lineBreak.length), above) : "";
+      const header = (json ? lineAbove.split(JSON_QUOTE_RE).pop()! : lineAbove).replace(/^(?:[\s>]|[-*+]\s|\d+[.)]\s)+/, "").trimEnd();
+      // Only a pipe shows that the line above is a header: prose reads as one cell, as wide as `|---|`.
+      dividerEnd = PIPE_RE.test(header) && TABLE_DIVIDER_RE.test(row) && cellsIn(row) === cellsIn(header) ? from + shown.length : -1;
     }
-    return divider && at + value.length <= to;
+    return at + value.length <= dividerEnd;
   };
 }
 
