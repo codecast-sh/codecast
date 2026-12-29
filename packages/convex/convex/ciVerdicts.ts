@@ -16,7 +16,8 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { runnerJob } from "./deploySchema";
 import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 import { recordCiRun, type CiRun } from "./ingest";
-import { poolOf, runRecorded } from "./ciLeases";
+import { runRecorded } from "./ciLeases";
+import { poolOf, requireRunner } from "./lib/ciRunner";
 import { isRunOfKind, markRunDue } from "./ciStatus";
 import { noteRunnerMainRun } from "./mainRedRunner";
 import { storageUrl } from "./lib/storageUrl";
@@ -100,12 +101,13 @@ export const record = mutation({
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
     const { team, repository } = await routedTeamFor(ctx, userId, args.repository, args.team_id);
+    const recorded_by = await requireRunner(ctx, userId, args.api_token, team, repository);
     if (!/^[0-9a-f]{40}$/i.test(args.sha)) throw new Error(`"${args.sha}" is not a full 40-character commit sha.`);
     const [before] = (await rowsAt(ctx, team, repository, args.sha, args.name, "runner")).filter((r) => isRunOfKind(r, args.run_kind));
     const held = new Set((before?.jobs ?? []).map((j) => j.log_storage_id).filter((x): x is Id<"_storage"> => !!x));
     const claimed = await claimLogs(ctx, userId, held, args.jobs.flatMap((j) => (j.log_storage_id ? [j.log_storage_id] : [])));
     const { api_token: _t, team_id: _team, ...row } = args;
-    const outcome = (await runRecorded(ctx, team, { ...args, repository })) ? await recordCommitCi(ctx, { ...row, repository, kind: "runner" }, team) : "kept";
+    const outcome = (await runRecorded(ctx, team, { ...args, repository })) ? await recordCommitCi(ctx, { ...row, repository, kind: "runner", recorded_by }, team) : "kept";
     // A verdict the stored run stands over leaves its fresh logs unreferenced: drop them.
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
     // GitHub's readers (a deploy workflow, a branch ruleset) see the main run's verdict as the commit's `codecast/<name>`

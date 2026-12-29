@@ -32,6 +32,7 @@ export type CommitCiInput = {
   /** A landing run's: whether it ran under its sha's own runner config. */
   same_config?: boolean;
   jobs?: NonNullable<Doc<"commit_ci">["jobs"]>;
+  recorded_by?: Doc<"commit_ci">["recorded_by"];
   /** A workflow run's file (`.github/workflows/ci.yml`). */
   path?: string;
   status: string;
@@ -67,6 +68,7 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
     ...(row.run_kind ? { run_kind: row.run_kind } : {}),
     ...(row.same_config !== undefined ? { same_config: row.same_config } : {}),
     ...(row.jobs ? { jobs: row.jobs } : {}),
+    ...(row.recorded_by ? { recorded_by: row.recorded_by } : {}),
     started_at: row.started_at,
     updated_at: now,
   };

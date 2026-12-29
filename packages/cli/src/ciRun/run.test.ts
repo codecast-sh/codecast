@@ -446,7 +446,7 @@ describe("an infra run under a lease goes again once on another host", () => {
   // A green job whose verdict the store then refuses: the runner throws after the run, as a host's broken upload does.
   const GREEN_YML = "name: CI\non:\n  push: { branches: [main] }\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n";
 
-  async function leaseRun(attempt: number, o: { tag?: string; yml?: string; storeFails?: boolean; posts?: string[] } = {}) {
+  async function leaseRun(attempt: number, o: { tag?: string; yml?: string; storeFails?: boolean; posts?: string[]; byHand?: boolean } = {}) {
     const name = `requeue${o.tag ?? ""}-${attempt}`;
     const dir = path.join(tmp, name);
     mkdirSync(path.join(dir, ".github", "workflows"), { recursive: true });
@@ -465,7 +465,7 @@ describe("an infra run under a lease goes again once on another host", () => {
     const prev = process.env.HOME;
     process.env.HOME = home;
     try {
-      const code = await runCi(sha, { repo: dir, unsandboxed: true, out, config: toml, os: "linux", lease: `${sha.slice(0, 12)}-abc`, attempt }, {
+      const code = await runCi(sha, { repo: dir, unsandboxed: true, out, config: toml, os: "linux", ...(o.byHand ? {} : { lease: `${sha.slice(0, 12)}-abc`, attempt }) }, {
         readVault: async () => ({}), repositoryOf: () => "o/fixture", log: () => {},
         // A heartbeat records the in-progress verdict (logs: false); only the finished one carries its logs.
         record: async (file, r) => {
@@ -512,6 +512,13 @@ describe("an infra run under a lease goes again once on another host", () => {
     const posts: string[] = [];
     await expect(leaseRun(2, { tag: "-throw", yml: GREEN_YML, storeFails: true, posts })).rejects.toThrow("log upload returned no id");
     expect(posts.filter((p) => p !== "heartbeat")).toEqual(["finish infra"]);
+  }, 60_000);
+
+  test("a run by hand the store refuses still says how the commit did", async () => {
+    const { code, recorded, out } = await leaseRun(1, { tag: "-hand", yml: GREEN_YML, storeFails: true, byHand: true });
+    expect(code).toBe(0);
+    expect(recorded).toEqual([]);
+    expect(JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")).conclusion).toBe("success");
   }, 60_000);
 });
 

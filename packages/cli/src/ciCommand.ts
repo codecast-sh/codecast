@@ -106,6 +106,15 @@ export async function recordVerdict(deps: PublishDeps, file: string, log: (line:
   }, { exitOnError: false, retries: 2 });
 }
 
+/** `cast ci runners` as lines: whether the list is on, what it names, and each machine that spoke for the CI lately. */
+export function runnerLines(r: any): string[] {
+  if (!r.pool) return [`${r.repository} has no CI pool.`];
+  return [
+    r.on ? `${r.repository} takes CI verdicts only from machines reserved "ci: ${r.repository}"${r.runners.length ? ` and ${r.runners.map((x: any) => x.device_id.slice(0, 8)).join(", ")}` : ""}` : `${r.repository} takes CI verdicts from any machine of a team admin`,
+    ...r.spoke.map((s: any) => `  ${s.counts ? "ok  " : "NO  "} ${s.host}  ${s.device_id?.slice(0, 8) ?? "no machine"}  ${new Date(s.at).toLocaleString()}${s.counts ? "" : `  ${r.on ? "" : "with the list on: "}${s.refused}`}`),
+  ];
+}
+
 const MARK: Record<string, string> = { success: "ok  ", failure: "FAIL", skipped: "skip", infra: "INFR" };
 
 /** A commit's CI as lines: each runner verdict with its jobs and failing tests, then every other run in one line each. */
@@ -300,6 +309,29 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
         const r = await apiPost(deps, "/cli/ci/gate", { repository: repositoryOf(opts.repo), ...(state ? { on: state === "on" } : {}) }, { exitOnError: false });
         const since = r.at ? `, since ${new Date(r.at).toLocaleString()} (${r.by})` : "";
         console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.repository}: ${r.on ? `lands only on a green ${r.name ?? "CI"} landing run` : "lands without waiting on CI"}${since}`);
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("runners")
+    .description("Which machines may speak for this repository's CI; --on takes verdicts only from machines reserved \"ci: <owner/name>\" and those added, --off from any machine of a team admin")
+    .option("--on", "Take verdicts only from the listed machines")
+    .option("--off", "Take verdicts from any machine of a team admin")
+    .option("--add <device>", "Add a machine of yours by its device id (cast machines); repeat for each", (d: string, acc: string[] = []) => [...acc, d])
+    .option("--remove <device>", "Take a machine off the list; repeat for each", (d: string, acc: string[] = []) => [...acc, d])
+    .option("--force", "Even though a machine that ran the CI in the last 7 days would be refused")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (opts) => {
+      try {
+        if (opts.on && opts.off) throw new Error("--on or --off, not both.");
+        const repository = repositoryOf(opts.repo);
+        if (opts.on || opts.off || opts.add || opts.remove) {
+          await apiPost(deps, "/cli/ci/runners/set", {
+            repository, ...(opts.on ? { on: true } : opts.off ? { on: false } : {}), ...(opts.add ? { add: opts.add } : {}), ...(opts.remove ? { remove: opts.remove } : {}), ...(opts.force ? { force: true } : {}),
+          }, { exitOnError: false });
+        }
+        const r = await apiPost(deps, "/cli/ci/runners", { repository }, { read: true, exitOnError: false });
+        console.log(opts.json ? JSON.stringify(r, null, 2) : runnerLines(r).join("\n"));
       } catch (err) { fail(err); }
     });
 
