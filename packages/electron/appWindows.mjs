@@ -121,3 +121,37 @@ export function placeRoute(path, here, open) {
   if (here && app !== here) return "main";
   return "here";
 }
+
+/**
+ * Routes that are a whole window of the shell's own (the call, the palette, the
+ * ring card and the rest). The shell opens them; a link or an installed app
+ * naming one goes nowhere.
+ */
+export const SHELL_WINDOW_ROUTES = /** @type {const} */ ([
+  "/palette",
+  "/people",
+  "/faces",
+  "/call-panel",
+  "/call-ring",
+  "/meeting-offer",
+  "/share-cursors",
+  "/agent-dock",
+  "/agent-box",
+  "/apps/consent",
+]);
+
+/**
+ * True for a path the router would draw as one of those windows. The path is
+ * read the way the router reads it: resolved, decoded, and in any case.
+ * @param {string} path
+ */
+export function isShellWindowRoute(path) {
+  let clean;
+  try {
+    clean = decodeURIComponent(new URL(path, "https://codecast.sh").pathname);
+  } catch {
+    return true;
+  }
+  clean = clean.toLowerCase().replace(/\/{2,}/g, "/");
+  return SHELL_WINDOW_ROUTES.some((route) => clean === route || clean.startsWith(route + "/"));
+}

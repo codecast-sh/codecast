@@ -22,6 +22,9 @@ import {
   type CallWindowSize,
 } from "../../lib/desktop";
 import { VoiceHostPanel } from "./VoiceHostPanel";
+import { useRoomDescription } from "../../hooks/useCallRoom";
+import { useT } from "../../hooks/useI18n";
+import { Button } from "../ui/button";
 
 /**
  * The call, in a window of its own — in whichever of its four shapes.
@@ -92,7 +95,27 @@ export function CallPanel() {
   // (VoiceHostPanel). Everything below is the older shell's per-call window
   // with its circle sizes, kept until every desktop has updated.
   if (isVoiceHost()) return <VoiceHostPanel urlRoom={roomKey} params={params} />;
+  // Only the shell's own window for a call carries a call to take over. In any
+  // other window this address is a link somebody followed.
+  if (roomKey && !isCallPanelWindow()) return <LinkedCall roomKey={roomKey} />;
   return <LegacyCallPanel roomKey={roomKey} params={params} />;
+}
+
+/** A room named by a link: joining it is the reader's press, and starts with
+ *  the microphone and the camera off whatever the link asked for. */
+function LinkedCall({ roomKey }: { roomKey: string }) {
+  const t = useT();
+  const { label } = useRoomDescription(roomKey);
+  const [joinParams, setJoinParams] = useState<URLSearchParams | null>(null);
+  if (joinParams) return <LegacyCallPanel roomKey={roomKey} params={joinParams} />;
+  return (
+    <div className="flex h-screen flex-col items-center justify-center gap-4 bg-sol-bg px-8 text-center">
+      <span className="max-w-full truncate font-mono text-sm text-sol-text">{label}</span>
+      <Button variant="violet" onClick={() => setJoinParams(new URLSearchParams({ room: roomKey }))}>
+        {t("Join")}
+      </Button>
+    </div>
+  );
 }
 
 function LegacyCallPanel({ roomKey, params }: { roomKey: string | null; params: URLSearchParams }) {
