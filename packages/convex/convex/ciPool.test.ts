@@ -78,6 +78,14 @@ describe("planCiPool", () => {
     expect(planCiPool([up, host("codecast-ci-2")], { ...none, queued: 1 }, now)).toEqual({ candidates: [], want: 0, stop: [] });
   });
 
+  test("a benched host is no free one: another wakes for the queue, and it stops unless a run of it is still going", () => {
+    const stuck = host("codecast-ci-od-1", { market: "on-demand", state: "running", startedAt: now });
+    const asleep = host("codecast-ci-2"), benchedAsleep = host("codecast-ci-4");
+    const benched = ["codecast-ci-od-1", "codecast-ci-4"];
+    expect(planCiPool([stuck, asleep, benchedAsleep], { ...none, queued: 1, benched }, now)).toMatchObject({ candidates: [asleep.id], want: 1, stop: [stuck.id] });
+    expect(planCiPool([stuck, asleep], { ...none, queued: 1, busy: ["codecast-ci-od-1"], benched }, now)).toMatchObject({ candidates: [asleep.id], stop: [] });
+  });
+
   test("a busy host does not count as free", () => {
     const up = host("codecast-ci-1", { state: "running" });
     expect(planCiPool([up, host("codecast-ci-2")], { queued: 1, busy: ["codecast-ci-1"], lastActivity: {} }, now).want).toBe(1);
