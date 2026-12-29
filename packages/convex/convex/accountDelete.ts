@@ -7,6 +7,7 @@ import type { MutationCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
 import { noteRequestedLogDelete } from "./lib/recordsKept";
 import { forgetVoice } from "./lib/voiceForget";
+import { forgetNoticeAccount } from "./accountNoticeLog";
 
 // Deleting an account runs in budgeted background passes: an account with a
 // few hundred sessions holds far more rows than one mutation can delete inside
@@ -52,7 +53,6 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["team_memberships", "by_user_id", "user_id"],
   ["directory_team_mappings", "by_user_id", "user_id"],
   ["client_state", "by_user_id", "user_id"],
-  ["account_notice_mails", "by_user", "user_id"],
   ["authAccounts", "userIdAndProvider", "userId"],
 ];
 
@@ -148,6 +148,7 @@ export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): P
   budget = await deleteOwned(ctx, userId, AFTER_CONVERSATIONS, budget);
   if (budget <= 0) return true;
 
+  await forgetNoticeAccount(ctx, userId);
   if (await ctx.db.get(userId)) await ctx.db.delete(userId);
   return false;
 }

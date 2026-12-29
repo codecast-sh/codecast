@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { assertApprovedText, personalBody, textSum } from "./accountNotice";
 import { sha256Hex } from "./lib/hash";
+import { purgeAccountPass } from "./accountDelete";
 
 setDefaultTimeout(120_000);
 
@@ -243,6 +244,24 @@ describe("send", () => {
   });
 
   const optOut = (t: any, id: any) => t.run((ctx: any) => ctx.db.patch(id, { notification_preferences: { email_notifications: false } }));
+
+  test("an account deleted while its mail is on its way does not stop the send", async () => {
+    const { t, ids, text, settled } = await tested(seven);
+    const plain = globalThis.fetch;
+    let deleted = false;
+    globalThis.fetch = (async (url: string, init: any) => {
+      if (JSON.parse(init.body).to[0] === "p2@people.dev" && !deleted) {
+        deleted = true;
+        await t.run(async (ctx) => { while (await purgeAccountPass(ctx as any, ids[1])); });
+      }
+      return plain(url, init);
+    }) as unknown as typeof fetch;
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 7 });
+    await settled();
+    expect(deleted).toBe(true);
+    expect(mails).toHaveLength(7);
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 6, queued: 0, claimed: 0, total: 6 });
+  });
 
   test("who left the named groups while waiting gets nothing", async () => {
     const { t, ids, text, settled } = await tested([...seven.slice(0, 4), { email: "P4@people.dev" }]);
