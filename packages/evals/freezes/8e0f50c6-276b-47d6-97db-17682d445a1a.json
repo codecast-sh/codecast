@@ -1,0 +1,26 @@
+{
+  "name": "card-until wrong-time",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:wrong-time"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-until:wrong-time",
+    "title": "card-until wrong-time"
+  },
+  "asOf": "2026-12-14T13:00:00.000Z",
+  "trigger": {
+    "type": "card-until"
+  },
+  "meta": {
+    "surface": "card-until",
+    "visibility": "public",
+    "snapshot": "fixtures/card-until/wrong-time.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "8e0f50c6-276b-47d6-97db-17682d445a1a",
+  "createdAt": "2026-12-29T22:59:43.318Z"
+}

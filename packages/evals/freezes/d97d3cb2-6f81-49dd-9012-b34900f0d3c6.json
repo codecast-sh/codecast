@@ -1,0 +1,26 @@
+{
+  "name": "card-until moved-before-delivery",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:moved-before-delivery"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-until:moved-before-delivery",
+    "title": "card-until moved-before-delivery"
+  },
+  "asOf": "2026-12-14T13:00:00.000Z",
+  "trigger": {
+    "type": "card-until"
+  },
+  "meta": {
+    "surface": "card-until",
+    "visibility": "public",
+    "snapshot": "fixtures/card-until/moved-before-delivery.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d97d3cb2-6f81-49dd-9012-b34900f0d3c6",
+  "createdAt": "2026-12-29T22:59:37.717Z"
+}
