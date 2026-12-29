@@ -242,14 +242,15 @@ export const syncPRFromGitHub = internalMutation({
     if (existing) {
       if (args.app_served && existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
       // A webhook may have moved the row past what the list says (a merge that
-      // landed between the list call and this write); never rewind it.
-      if (existing.updated_at > args.updated_at) {
+      // landed between the list call and this write); never rewind it. Newer
+      // news can leave the row untouched (a reopening whose close is still to
+      // come), so its time alone does not say.
+      if (existing.updated_at > args.updated_at || (await noteNews(ctx, news)).old) {
         // Newer than the list, but a row without the id still gets it, with the login it was listed under.
         if (!existing.author_github_id && args.author_github_id) await ctx.db.patch(existing._id, author);
         return { pr_id: existing._id, created: false };
       }
       const previousState = existing.state;
-      await noteNews(ctx, news);
       await patchPullRequest(ctx, existing._id, fields);
       await recordPRMergedActivity(
         ctx,
