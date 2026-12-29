@@ -407,6 +407,17 @@ describe("SyncService.addMessages remote reconciliation", () => {
     expect([...rows]).toEqual([["u1", "the whole answer"]]);
   });
 
+  it("sends a line that grows also when the server has it, and only its text", async () => {
+    const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+    const sent: any[] = [];
+    (sync as any).client = {
+      query: async () => ["u1", "u2"],
+      mutation: async (_n: string, args: any) => { sent.push(...args.messages); return { inserted: args.messages.length, ids: [] }; },
+    };
+    await sync.addMessages({ conversationId: "convA", messages: [{ ...msg("u1"), content: "whole", grows: true }, msg("u2")], reconcileRemoteExisting: true });
+    expect(sent.map((m) => [m.message_uuid, m.content, "grows" in m])).toEqual([["u1", "whole", false]]);
+  });
+
   it("skips the mutation entirely when every message already exists remotely", async () => {
     const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
     let mutations = 0;

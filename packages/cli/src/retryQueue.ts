@@ -110,6 +110,10 @@ function definedOnly<T extends object>(value: T): Partial<T> {
 const messageUuidOf = (msg: unknown): string | undefined =>
   msg && typeof msg === "object" ? (msg as { messageUuid?: string }).messageUuid : undefined;
 
+/** The lines among `messages` that grow under one uuid (`grows` in syncService.ts), whose newest copy is the one to send. */
+export const growingUuids = (messages: unknown[]): Set<string> =>
+  new Set(messages.flatMap((m) => (m as { grows?: boolean } | null)?.grows ? messageUuidOf(m) ?? [] : []));
+
 const conversationIdOf = (op: { params: Record<string, unknown> }): string | null =>
   typeof op.params.conversationId === "string" ? op.params.conversationId : null;
 
@@ -432,6 +436,16 @@ export class RetryQueue {
     return uuids;
   }
 
+  /** Takes the older copies of lines that grow out of the queue, the one being sent included: should that fail, only the newest copy is tried again. */
+  private supersede(conversationId: string, uuids: Set<string>): void {
+    if (uuids.size === 0) return;
+    for (const op of this.getPendingOperations()) {
+      if (!isAddMessagesFor(op, conversationId) || !Array.isArray(op.params.messages)) continue;
+      const rest = op.params.messages.filter((m) => !uuids.has(messageUuidOf(m) ?? ""));
+      if (rest.length < op.params.messages.length) op.params = { ...op.params, messages: rest };
+    }
+  }
+
   add(type: RetryOperationType, params: Record<string, unknown>, error?: string): string {
     const scope = this.scopeOf?.(params);
     if (scope) params = { ...params, scope };
@@ -446,6 +460,7 @@ export class RetryQueue {
     // messages 12x. Server-side addMessages dedups by message_uuid anyway, so
     // dropping already-queued uuids here is purely a queue-size guard.
     if (Array.isArray(msgs) && typeof conversationId === "string") {
+      this.supersede(conversationId, growingUuids(msgs));
       const pending = this.pendingMessageUuids(conversationId);
       if (pending.size > 0) {
         const before = msgs.length;

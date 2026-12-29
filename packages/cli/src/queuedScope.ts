@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import { codecastPath } from "./codecastDir.js";
 import type { Config } from "./config/types.js";
 import { writeFileAtomic } from "./fsAtomic.js";
-import type { RetryOperation, RetryQueue } from "./retryQueue.js";
+import { growingUuids, type RetryOperation, type RetryQueue } from "./retryQueue.js";
 import { transcriptScopeRefusal, wasLaunched } from "./syncScope.js";
 
 export interface PassScope {
@@ -94,6 +94,16 @@ export function holdLiveTurn(turnId: string, write: Record<string, unknown> & { 
   } catch {
     queue.add("addMessages", params, refusal);
   }
+}
+
+/** Forgets the held copies of lines that grow, once newer ones go out: released later, they would shorten what the server has. */
+export function dropHeldCopies(conversationId: string, messages: unknown[]): void {
+  const newer = growingUuids(messages);
+  const older = (op: RetryOperation) => op.params.conversationId === conversationId && Array.isArray(op.params.messages) && op.params.messages.some((m) => newer.has(m?.messageUuid));
+  try {
+    if (!held().some(older)) return;
+    keep(held().map((op) => older(op) ? { ...op, params: { ...op.params, messages: (op.params.messages as Array<{ messageUuid?: string }>).filter((m) => !newer.has(m.messageUuid ?? "")) } } : op));
+  } catch {} // a file that cannot be read or written never stops the live line
 }
 
 /** Queues the held writes whose folder syncs again, and answers how many. */

@@ -382,7 +382,7 @@ import {
 import { SubagentFinishTracker } from "./subagentFinish.js";
 import { holdForInProcessSubagent } from "./subagentPromotionGate.js";
 import { TEST_SCRATCH_DIRNAME, geminiWorkspace, isTestArtifactPath, isProjectAllowedToSync, launchScopeRefusal, markLaunched, takeExcludedPaths, transcriptScopeRefusal, wasLaunched, watchDirFilter, watchFilter } from "./syncScope.js";
-import { holdLiveTurn, holdWrite, liveScopeRefusal, notePassScope, passScope, queuedScopeRefusal, releaseHeldWrites } from "./queuedScope.js";
+import { dropHeldCopies, holdLiveTurn, holdWrite, liveScopeRefusal, notePassScope, passScope, queuedScopeRefusal, releaseHeldWrites } from "./queuedScope.js";
 import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
@@ -11500,7 +11500,7 @@ async function commitTranscriptIngest(result: {messages: RawMessage[]}, sessionI
   }
 }
 
-export type RawMessage = { uuid?: string; role: string; content: string; timestamp: number; thinking?: string; toolCalls?: any; toolResults?: any; images?: any; files?: any; subtype?: string; model?: string };
+export type RawMessage = { uuid?: string; role: string; content: string; timestamp: number; thinking?: string; toolCalls?: any; toolResults?: any; images?: any; files?: any; subtype?: string; model?: string; grows?: boolean };
 
 // A cached conversation_id can become invalid against the current api_token in two ways:
 // the conversation was deleted (Convex returns "Conversation not found") or the auth token
@@ -11511,9 +11511,10 @@ function mapRole(role: string): "human" | "assistant" | "system" {
   return role === "user" ? "human" : role === "system" ? "system" : "assistant";
 }
 
-function prepMessageForSync(msg: RawMessage): { messageUuid?: string; role: "human" | "assistant" | "system"; content: string; timestamp: number; thinking?: string; toolCalls?: any; toolResults?: any; images?: any; files?: any; subtype?: string; model?: string; usage?: ParsedMessage["usage"]; apiMessageId?: string; sourceUuid?: string } {
+function prepMessageForSync(msg: RawMessage): { messageUuid?: string; role: "human" | "assistant" | "system"; content: string; timestamp: number; thinking?: string; toolCalls?: any; toolResults?: any; images?: any; files?: any; subtype?: string; model?: string; usage?: ParsedMessage["usage"]; apiMessageId?: string; sourceUuid?: string; grows?: boolean } {
   return {
     messageUuid: msg.uuid,
+    grows: msg.grows,
     sourceUuid: (msg as ParsedMessage).sourceUuid,
     role: mapRole(msg.role),
     content: redactSecrets(msg.content),
@@ -21101,9 +21102,8 @@ export async function syncAppServerTurnMessagesIfChanged(
   const progress = appServerTurnProgress.get(turnId);
   if (!progress) return;
   const previous = progress.syncChain ?? Promise.resolve();
-  messages = messages.map(message => message.role === "assistant" && !message.model
-    ? { ...message, model: progress.model }
-    : message);
+  // A message takes in more items under one uuid until the turn moves on.
+  messages = messages.map(message => ({ ...message, grows: true, model: message.role === "assistant" ? message.model || progress.model : message.model }));
   const run = previous.catch(() => {}).then(async () => {
     const current = appServerTurnProgress.get(turnId);
     if (!current) return;
@@ -21117,6 +21117,7 @@ export async function syncAppServerTurnMessagesIfChanged(
       log(`[codex-app-server] holding ${messages.length} messages for thread ${threadIdForLog}: ${refusal}`);
       return;
     }
+    dropHeldCopies(conversationId, messages.map((message) => ({ messageUuid: message.uuid, grows: true })));
     const batchResult = await syncMessagesBatch(messages, conversationId, syncService, retryQueue);
     if (!batchResult.authExpired && !batchResult.conversationNotFound) {
       current.lastSyncedSignature = signature;
