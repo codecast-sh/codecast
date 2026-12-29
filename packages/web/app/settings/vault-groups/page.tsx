@@ -181,7 +181,7 @@ export default function VaultGroupsPage() {
 
   return (
     <SettingsPanel>
-      <VaultAdminsOnly key={teamId} teamId={teamId} edits={edits} onError={(e) => setError(errorText(e))} />
+      <VaultAdminsOnly key={teamId} teamId={teamId} edits={edits} onError={(e) => setError(e === null ? null : errorText(e))} />
       {edits && (
         <form
           className="flex items-center gap-2"

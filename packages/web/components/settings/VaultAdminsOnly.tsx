@@ -14,7 +14,7 @@ import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./ui";
 
-export function VaultAdminsOnly({ teamId, edits, onError }: { teamId: string; edits: boolean; onError: (e: unknown) => void }) {
+export function VaultAdminsOnly({ teamId, edits, onError }: { teamId: string; edits: boolean; onError: (e: unknown | null) => void }) {
   const t = useT();
   const on = useInboxStore((s) => !!s.teams.find((x: any) => x?._id === teamId)?.vault_admins_only);
   const teamName = useInboxStore((s) => s.teams.find((x: any) => x?._id === teamId)?.name ?? "Team");
@@ -23,6 +23,7 @@ export function VaultAdminsOnly({ teamId, edits, onError }: { teamId: string; ed
   const [saving, setSaving] = useState(false);
   const save = async (next: boolean) => {
     setSaving(true);
+    onError(null);
     try { await setOn(teamId, next); } catch (e) { onError(e); } finally { setSaving(false); }
   };
   return (
