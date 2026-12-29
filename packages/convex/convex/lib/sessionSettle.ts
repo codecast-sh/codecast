@@ -3,7 +3,7 @@
 // mutation) can read it as well as the worker report and the waits on a
 // session (workerSettle.ts, lib/waitingOn.ts).
 
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, threadStateFreshness } from "@codecast/shared/contracts";
 
 type SettleRow = Pick<Doc<"conversations">, "thread_state" | "thread_state_status" | "thread_state_at" | "thread_state_msg_count" | "message_count">;
@@ -36,4 +36,12 @@ export async function sessionSettledWhy(ctx: { db: any }, conv: Doc<"conversatio
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
   const why = workerSettleWhy(conv, session?.agent_status, now);
   return why && hasUnreadWork(conv, session?.agent_status_updated_at) ? null : why;
+}
+
+const RUNNING_MS = 2 * 60_000;
+/** Whether an agent runs a conversation on some machine now. What a machine says of a start it could not make is stale,
+ *  or another machine's, once one does. */
+export async function sessionRunning(ctx: { db: any }, conversationId: Id<"conversations">, now: number): Promise<boolean> {
+  const sessions = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).collect();
+  return sessions.some((s: any) => now - (s.last_heartbeat ?? 0) < RUNNING_MS);
 }

@@ -73,7 +73,6 @@ import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
 import { publicPersonLabel, refusesName, settleName } from "./lib/personNaming";
-import { noteRefusedStart } from "./lib/refusedStart";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -904,7 +903,7 @@ export const reportCommandResult = mutation({
       // applied it; the ciphertext has no further use.
       ...(command.command === "set_provider_key" ? { args: undefined } : {}),
     });
-    if (command.command === "start_session") await (args.error ? noteRefusedStart(ctx, command.args, args.error) : stampStarted(ctx, command.args, args.result));
+    if (command.command === "start_session") await (args.error ? ctx.runMutation(internal.workerSettle.startRefused, { start_args: command.args, error: args.error }) : stampStarted(ctx, command.args, args.result));
     if (command.command === "resume_session") await settleLateResume(ctx, command, undefined, args.error);
     await noteStopDone(ctx, command, args);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
