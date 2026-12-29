@@ -106,7 +106,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["auth.ts:codecastAuthConfig", self(3)],
   ["billing.ts:checkoutContext", server(1, "an internal query that hands the caller's own address to the checkout")],
   ["billing.ts:startCheckout", server(1, "the caller's own address, sent to the payment page")],
-  ["callChat.ts:list", named(1)],
+  ["callChat.ts:shapeRows", named(1)],
   ["callGuests.ts:guestKnocks", named(1)],
   ["callGuests.ts:listGuestLinks", named(1)],
   ["calls.ts:getMyCalls", named(2)],
