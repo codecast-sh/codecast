@@ -6,8 +6,8 @@
 // Settings (Convex env): CI_POOL_IDLE_MINUTES, the idle window (default 5: a stopped host is ready again ~21s after
 // a start, and on main's push pattern each idle minute costs about $5 a month per host, while only 18% of pushes
 // come within 5 minutes of the last); CI_POOL_ON_DEMAND_HOURS, the on-demand hours a calendar month may use (default
-// 40, $142 at $3.55/h). Every tick adds the on-demand hosts' awake time to ci_pool_usage; once the month's hours
-// are spent no on-demand host starts and an idle one stops at once, so CI waits for spot instead. An on-demand host
+// 40, $142 at $3.55/h; a month in MONTH_ON_DEMAND_HOURS has its own). Every tick adds the on-demand hosts' awake
+// time to ci_pool_usage; once the month's hours are spent no on-demand host starts and an idle one stops at once, so CI waits for spot instead. An on-demand host
 // stops after ON_DEMAND_IDLE_MS whatever the window: at $3.55/h an idle minute costs more than a cold start.
 //
 // Demand: the queue is ci_leases (ciLeases.demand: rows queued by GitHub's push and pull_request webhooks, or held
@@ -42,6 +42,9 @@ export const IDLE_MS = 5 * 60_000;
 export const ON_DEMAND_IDLE_MS = 60_000;
 /** On-demand hours a calendar month may use, unless CI_POOL_ON_DEMAND_HOURS says otherwise. */
 export const ON_DEMAND_HOURS = 40;
+/** Months with an allowance of their own. December 2026: spot capacity was short for weeks and the 40 hours were gone
+ *  by the 18th, so 15 more, about $53 (@infra, 2026-12-29). */
+const MONTH_ON_DEMAND_HOURS: Record<string, number> = { "2026-12": 55 };
 /** A tick counts at most this much awake time (a missed tick is not billed as the whole gap). */
 const MAX_TICK_MS = 2 * 60_000;
 /** An in-progress runner row untouched this long no longer keeps its host busy (a run that died with its host). */
@@ -82,10 +85,10 @@ export type PoolSettings = {
   onDemand: boolean;
 };
 
-/** The pool's settings out of the deployment's environment. Pure, for tests. */
-export function poolSettings(env: Record<string, string | undefined>, onDemandSecondsThisMonth: number): PoolSettings & { onDemandHours: number } {
+/** The pool's settings for `month` (usageMonth) out of the deployment's environment. Pure, for tests. */
+export function poolSettings(env: Record<string, string | undefined>, onDemandSecondsThisMonth: number, month: string): PoolSettings & { onDemandHours: number } {
   const num = (v: string | undefined, d: number) => (v !== undefined && v.trim() !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
-  const onDemandHours = num(env.CI_POOL_ON_DEMAND_HOURS, ON_DEMAND_HOURS);
+  const onDemandHours = num(env.CI_POOL_ON_DEMAND_HOURS, MONTH_ON_DEMAND_HOURS[month] ?? ON_DEMAND_HOURS);
   return { idleMs: num(env.CI_POOL_IDLE_MINUTES, IDLE_MS / 60_000) * 60_000, onDemand: onDemandSecondsThisMonth < onDemandHours * 3600, onDemandHours };
 }
 
@@ -397,7 +400,7 @@ export const tick = internalAction({
     const onDemandAwake = hosts.filter((h) => h.market === "on-demand" && awake(h)).length;
     if (onDemandAwake) await ctx.runMutation(internal.ciPool.recordOnDemand, { month, awake: onDemandAwake });
     const used = await ctx.runQuery(internal.ciPool.onDemandUsage, { month });
-    const settings = poolSettings(process.env, used);
+    const settings = poolSettings(process.env, used, month);
     const plan = planCiPool(hosts, want, Date.now(), settings);
     const on_demand_hours = Math.round(used / 36) / 100;
     const lines: string[] = [];

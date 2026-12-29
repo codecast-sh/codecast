@@ -78,7 +78,7 @@ describe("a landing no host picks up", () => {
     for (const [, text] of first) {
       expect(text).toContain(`${"a".repeat(10)} (land/a), asked for 5 minutes ago. 2 landings waiting`);
       expect(text).toContain("last pass, 1 minute ago: codecast-ci-4 refused to start (InsufficientInstanceCapacity)");
-      expect(text).toContain("40.24 used of 40 approved");
+      expect(text).toContain("40.24 used of 55 approved");
     }
 
     // The outage goes on, and another landing joins it: nobody is told again.
@@ -153,7 +153,7 @@ describe("a landing no host picks up", () => {
     expect(await w.check(T0 + 5 * MIN)).toBe("raised");
     expect((await w.told()).map(([to]) => to)).toEqual(["release"]);
     expect((await w.told())[0]![1]).toContain("has recorded none yet: it is off, or stops before it can record");
-    expect((await w.told())[0]![1]).toContain("0 used of 40 approved");
+    expect((await w.told())[0]![1]).toContain("0 used of 55 approved");
 
     const nobody = await world([]);
     await nobody.lease("a", T0);

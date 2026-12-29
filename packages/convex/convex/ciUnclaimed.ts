@@ -62,7 +62,7 @@ async function alertText(ctx: any, pool: Doc<"ci_pools">, oldest: Doc<"ci_leases
   return [
     `No CI host has picked up a ${pool.repository} landing: ${named(oldest)}, asked for ${minutes(now - oldest.queued_at)} ago. ${waiting} landing${waiting === 1 ? "" : "s"} waiting, no run in progress, so nothing lands.`,
     `${controller}.`,
-    `On-demand hours in ${month}: ${hours(used / 3600)} used of ${poolSettings(process.env, used).onDemandHours} approved.`,
+    `On-demand hours in ${month}: ${hours(used / 3600)} used of ${poolSettings(process.env, used, month).onDemandHours} approved.`,
     "This is said once; a note follows when a host claims again.",
   ].join("\n");
 }

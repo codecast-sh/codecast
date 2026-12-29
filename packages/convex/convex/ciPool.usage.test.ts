@@ -23,6 +23,6 @@ describe("on-demand usage", () => {
     expect(await t.query(internal.ciPool.onDemandUsage, { month: "2026-11" })).toBe(60 + 60 + 120 + 120);
     await at(Date.parse("2026-12-01T00:00:30Z"), 1);
     expect(await t.query(internal.ciPool.onDemandUsage, { month: "2026-12" })).toBe(60);
-    expect(poolSettings({ CI_POOL_ON_DEMAND_HOURS: "0.1" }, 360).onDemand).toBe(false);
+    expect(poolSettings({ CI_POOL_ON_DEMAND_HOURS: "0.1" }, 360, "2026-11").onDemand).toBe(false);
   });
 });

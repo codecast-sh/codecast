@@ -220,9 +220,17 @@ describe("idle window and on-demand cap", () => {
   const quiet = (names: string[], ago: number) => ({ ...none, lastActivity: Object.fromEntries(names.map((n) => [n, now - ago])) });
 
   test("settings come from the environment, with defaults for absent or bad values", () => {
-    expect(poolSettings({}, 0)).toEqual({ idleMs: IDLE_MS, onDemand: true, onDemandHours: ON_DEMAND_HOURS });
-    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "2", CI_POOL_ON_DEMAND_HOURS: "10" }, 10 * 3600)).toEqual({ idleMs: 120_000, onDemand: false, onDemandHours: 10 });
-    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "soon", CI_POOL_ON_DEMAND_HOURS: "-1" }, 0)).toMatchObject({ idleMs: IDLE_MS, onDemandHours: ON_DEMAND_HOURS });
+    expect(poolSettings({}, 0, "2026-11")).toEqual({ idleMs: IDLE_MS, onDemand: true, onDemandHours: ON_DEMAND_HOURS });
+    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "2", CI_POOL_ON_DEMAND_HOURS: "10" }, 10 * 3600, "2026-11")).toEqual({ idleMs: 120_000, onDemand: false, onDemandHours: 10 });
+    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "soon", CI_POOL_ON_DEMAND_HOURS: "-1" }, 0, "2026-11")).toMatchObject({ idleMs: IDLE_MS, onDemandHours: ON_DEMAND_HOURS });
+  });
+
+  test("December 2026 has 55 on-demand hours, January is back at the default, and the environment wins in both", () => {
+    const used = 40.24 * 3600;
+    expect(poolSettings({}, used, "2026-12")).toMatchObject({ onDemand: true, onDemandHours: 55 });
+    expect(poolSettings({}, 55 * 3600, "2026-12").onDemand).toBe(false);
+    expect(poolSettings({}, used, "2027-01")).toMatchObject({ onDemand: false, onDemandHours: ON_DEMAND_HOURS });
+    for (const month of ["2026-12", "2027-01"]) expect(poolSettings({ CI_POOL_ON_DEMAND_HOURS: "10" }, used, month)).toMatchObject({ onDemand: false, onDemandHours: 10 });
   });
 
   test("a spot host stops at the configured window, an on-demand host after a minute", () => {
