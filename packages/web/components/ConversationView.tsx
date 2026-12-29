@@ -379,10 +379,10 @@ const ConversationViewInner = (
   }, [simpleViewPref]);
   // Feed-rendering density: story/summary swap the feed out entirely, so the
   // virtualizer (and its height cache keys) only ever sees the first three.
-  const feedDensity: MessageFeedDensity = density === "condensed" || density === "compact" ? density : "full";
+  // Clean chat picks its own rows, so it folds nothing by density.
+  const feedDensity: MessageFeedDensity = !foldWorkingTurns && (density === "condensed" || density === "compact") ? density : "full";
   const condensedFeed = feedDensity !== "full";
-  // Turn level folding is compact's own. Fold mode hides machine prompts but
-  // never a reply: every text the agent wrote stays on screen.
+  // Turn level folding is compact's own.
   const foldTurns = feedDensity === "compact";
   // Disclosure state for the condensed/compact feeds. Compact keys by TURN (the
   // first-assistant message id): opening expands the collapsed turn to full.

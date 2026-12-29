@@ -392,3 +392,34 @@ for (const isOwner of [true, false]) test(`a session with clean chat on reads ${
     expect(text.includes("Told them the cause.")).toBe(!isOwner);
   } finally { await act(() => root.unmount()); host.remove(); }
 });
+
+// Clean chat draws its own rows, so no density folds one away or swaps its
+// words for the stored ones. The density picked is back once it is off.
+for (const density of ["full", "condensed", "compact"] as const) test(`clean chat shows every answer at ${density} density, and turning it off restores that density`, async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const say = (id: string, words: string) => [{ id, name: "Bash", input: JSON.stringify({ command: `cast say "${words}"` }) }];
+  const session = {
+    ...conversation, _id: `clean-${density}` as any, session_id: "a1b2c3d4-0000-0000-0000-000000000001", agent_type: "claude_code", message_count: 6,
+    messages: [
+      { _id: `${density}-1`, role: "user", timestamp: 1_000_000, content: "How is the badge fix going?" },
+      { _id: `${density}-2`, role: "assistant", timestamp: 1_001_000, content: "", tool_calls: say("say-1", "The badge counts stashed rows.") },
+      { _id: `${density}-3`, role: "assistant", timestamp: 1_002_000, content: "Told them the cause." },
+      { _id: `${density}-4`, role: "user", timestamp: 1_003_000, content: "Is it tested?" },
+      { _id: `${density}-5`, role: "assistant", timestamp: 1_004_000, content: "Noting the test.", tool_calls: say("say-2", "The test passes.") },
+    ],
+  } as ConversationData;
+  const show = (clean_chat: boolean) => act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={{ ...session, clean_chat } as ConversationData} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner initialDensity={density} /></MemoryRouter></ConvexProviderWithAuth>); });
+  try {
+    await show(true);
+    await opened();
+    let text = host.textContent ?? "";
+    for (const words of ["How is the badge fix going?", "The badge counts stashed rows.", "Is it tested?", "The test passes."]) expect(text).toContain(words);
+    for (const note of ["Told them the cause.", "Noting the test."]) expect(text).not.toContain(note);
+    await show(false);
+    await opened();
+    text = host.textContent ?? "";
+    for (const note of ["Told them the cause.", "Noting the test."]) expect(text).toContain(note);
+    expect(host.querySelector("[data-sv-feed]")!.getAttribute("data-cc-density")).toBe(density);
+  } finally { await act(() => root.unmount()); host.remove(); }
+});
