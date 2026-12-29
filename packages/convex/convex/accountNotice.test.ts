@@ -303,7 +303,7 @@ describe("send", () => {
   });
 
   test("an account deleted between the list and the queue leaves nothing in the log", async () => {
-    const { t, ids, text } = await tested([...seven.slice(0, 3), { email: "P3@people.dev" }]); // the first got the test copy
+    const { t, ids, text, settled } = await tested([...seven.slice(0, 3), { email: "P3@people.dev" }]); // the first got the test copy
     const listed = await Promise.all([[ids[1]], [ids[2], ids[3]]].map(async (user_ids, i) => ({ user_ids, address_hash: await sha256Hex(`p${i + 2}@people.dev`) })));
     await purge(t, ids[1]);
     await purge(t, ids[2]);
@@ -313,6 +313,7 @@ describe("send", () => {
     expect(started).toEqual({ queued: 1 });
     const rows = await t.run((ctx) => ctx.db.query("account_notice_mails").collect());
     expect(rows.filter((r) => r.kind === "send").map((r) => [r.user_id, r.same_address])).toEqual([[ids[3], []]]);
+    await settled(); // start schedules a pass; left running, it mails inside the next test
   });
 
   test("an address whose only account in scope is gone gets nothing", async () => {
