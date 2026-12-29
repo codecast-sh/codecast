@@ -1,64 +1,89 @@
 // Asking GitHub with the app's own token whether a person may push, for the machines on the fixed list
-// (lib/hostPushAccess.ts). The answer hands a push login to a machine, so most cases are refusals. GitHub is a stub
-// here and the listed machine, person and repository are invented.
+// (lib/hostPushAccess.ts). The answer hands a push login to a machine, so most cases are refusals. The registered
+// functions run against the schema; GitHub is a stub, and the listed machine, person and repository are invented.
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getFunctionName } from "convex/server";
+import { convexTest } from "convex-test";
 import { isMachineSetting, snippetBySlug } from "@codecast/shared/contracts";
-import { makeFakeDb } from "./testDb";
+import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { hostGitAnswer, hostGitCredential } from "./cloud";
-import { performSetDeviceSnippet, setDeviceSnippet } from "./devices";
-import { forgetRevokedGithubToken } from "./githubApi";
-import { APP_PUSH_MACHINES, setAppPush, setAppPushOn, type AppPushEntry } from "./lib/hostPushAccess";
+import { APP_PUSH_MACHINES, type AppPushEntry } from "./lib/hostPushAccess";
 import { sha256Hex } from "./lib/hash";
-import { unlinkGitHub } from "./users";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
 
-const USER = "users_1" as any;
-const OTHER = "users_2" as any;
-const TEAM = "teams_1" as any;
+setDefaultTimeout(60_000);
+
 const HOST = "box-0001-full-device-id";
+const BOX_2 = "box-0002-full-device-id";
 const REPO = "acme/widgets";
-// A bound login travels with the device it is bound to.
+// A bound login travels with the device it is bound to. UNBOUND is the same person's, bound to none.
 const BOUND = `cast-bound-here.${HOST}`;
+const BOUND_2 = `cast-bound-to-2.${BOX_2}`;
+const UNBOUND = "cast-one";
 const BASIC = "gho_basic";
 const READ_TOKEN = "ghs_metadata_only";
 const PUSH_TOKEN = "ghs_push";
-let ENTRIES: AppPushEntry[] = [];
 
 const SIGN_IN = "Sign in with GitHub once in codecast (the basic sign-in is enough, no repo access needed), then retry";
 const UNCLEAR = `GitHub could not confirm that you may push to ${REPO}. Retry in a moment`;
 const CANNOT = `your GitHub account (mona) cannot push to ${REPO}, so the acme installation will not push for you`;
 const TODAY_BASIC = `the acme installation covers ${REPO}, but GitHub could not confirm that you may push there. Allow repo access in Settings > Accounts and retry`;
 
-const person = (over: Record<string, any> = {}) => ({
-  _id: USER, email: "a@example.com", github_id: "77", github_username: "stored-login",
-  github_access_token: BASIC, github_scopes: ["read:user", "user:email"], ...over,
-});
-const host = (over: Record<string, any> = {}) => ({ _id: "dev_host", user_id: USER, device_id: HOST, is_remote: true, last_seen: 1, app_push: true, ...over });
-const installation = (over: Record<string, any> = {}) => ({
-  _id: "install_1", installation_id: 4242, account_login: "acme", account_type: "Organization", account_id: 1,
-  repository_selection: "all", created_at: 0, updated_at: 0, team_id: TEAM, ...over,
-});
+// The fixed list, which a test fills with its invented machine and hands back as it was.
+const list = APP_PUSH_MACHINES as AppPushEntry[];
+const shipped = [...list];
+const listOnly = (...entries: AppPushEntry[]) => { list.splice(0, list.length, ...entries); };
 
-async function database(over: Record<string, any[]> = {}) {
-  return makeFakeDb({
-    users: [person(), person({ _id: OTHER })],
-    api_tokens: [
-      { _id: "tok_1", user_id: USER, token_hash: await hashToken("cast-one") },
-      { _id: "tok_2", user_id: OTHER, token_hash: await hashToken("cast-two") },
-      { _id: "tok_3", user_id: USER, token_hash: await hashToken("cast-bound-here"), device_id: HOST },
-      { _id: "tok_4", user_id: USER, token_hash: await hashToken("cast-bound-elsewhere"), device_id: "box-2" },
-    ],
-    devices: [host()],
-    team_memberships: [{ _id: "mem_1", user_id: USER, team_id: TEAM, role: "member" }, { _id: "mem_2", user_id: OTHER, team_id: TEAM, role: "member" }],
-    github_app_installations: [installation()],
-    ...over,
+/**
+ * A person with a listed cloud host (switched on), a second one that is on no list, a teammate, and their team's
+ * installation. `person`, `host` and `installation` change the rows; `own` makes the installation the person's own.
+ */
+async function world(over: { person?: Record<string, any>; host?: Record<string, any>; installation?: Record<string, any>; own?: boolean } = {}) {
+  const t = convexTest(schema, allModules);
+  const ids = await t.run(async (ctx) => {
+    const signedIn = {
+      email: "a@example.com", github_id: "77", github_username: "stored-login",
+      github_access_token: BASIC, github_scopes: ["read:user", "user:email"],
+    };
+    const user = await ctx.db.insert("users", { ...signedIn, ...over.person });
+    const other = await ctx.db.insert("users", { ...signedIn, email: "b@example.com" });
+    const team = await ctx.db.insert("teams", { name: "Acme", created_at: 1, invite_code: "acme" });
+    for (const id of [user, other]) await ctx.db.insert("team_memberships", { user_id: id, team_id: team, role: "member", joined_at: 1 });
+    const token = async (user_id: typeof user, secret: string, device_id?: string) =>
+      ctx.db.insert("api_tokens", { user_id, token_hash: await hashToken(secret), name: "cli", created_at: 1, last_used_at: 1, ...(device_id ? { device_id } : {}) });
+    await token(user, UNBOUND);
+    await token(user, "cast-bound-here", HOST);
+    await token(user, "cast-bound-to-2", BOX_2);
+    await token(other, "cast-two");
+    await token(other, "cast-two-bound", HOST);
+    const device = { user_id: user, label: "Box", platform: "linux", is_remote: true, last_seen: 1 };
+    const host = await ctx.db.insert("devices", { ...device, device_id: HOST, app_push: true, ...over.host });
+    const second = await ctx.db.insert("devices", { ...device, device_id: BOX_2 });
+    await ctx.db.insert("github_app_installations", {
+      installation_id: 4242, account_login: "acme", account_type: "Organization", account_id: 1,
+      repository_selection: "all", created_at: 0, updated_at: 0,
+      ...(over.own ? { scope_user_id: user } : { team_id: team }), ...over.installation,
+    });
+    return { user, other, host, second };
   });
+  listOnly({ repository: REPO, hash: await sha256Hex(`${HOST}:${ids.user}`) });
+  const row = (id: any) => t.run((ctx) => ctx.db.get(id)) as Promise<any>;
+  return {
+    t, ...ids,
+    person: () => row(ids.user),
+    device: (id = ids.host) => row(id),
+    /** `cast devices set <device> app_push on|off`. */
+    turn: (enabled: boolean, args: Record<string, any> = {}) =>
+      t.mutation(api.devices.setDeviceSnippet, { api_token: UNBOUND, device_id: HOST, snippet: "app_push", enabled, ...args }),
+    /** The push logins the server kept. */
+    kept: () => t.run(async (ctx) => (await ctx.db.query("github_installation_tokens").collect()).map((r) => r.token)),
+  };
 }
+type World = Awaited<ReturnType<typeof world>>;
 
 type Reply = { status?: number; json?: any } | "hang" | "down";
 /** GitHub's side: one reply per question, and every request it got. */
@@ -78,8 +103,7 @@ const env = { GITHUB_APP_ID: process.env.GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY: 
 const printed: string[] = [];
 const spies = (["log", "warn", "error", "info", "debug"] as const).map((k) => spyOn(console, k).mockImplementation((...a: any[]) => { printed.push(a.map(String).join(" ")); }));
 
-beforeAll(async () => {
-  ENTRIES = [{ repository: REPO, hash: await sha256Hex(`${HOST}:${USER}`) }];
+beforeAll(() => {
   process.env.GITHUB_APP_ID = "1";
   process.env.GITHUB_APP_PRIVATE_KEY = btoa(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string);
 });
@@ -100,45 +124,33 @@ beforeEach(() => {
     return new Response(JSON.stringify(reply.json ?? { message: `no ${READ_TOKEN}` }), { status: reply.status ?? 200 });
   }) as any;
 });
-afterEach(() => { AbortSignal.timeout = realTimeout; });
+afterEach(() => {
+  AbortSignal.timeout = realTimeout;
+  listOnly(...shipped);
+});
 afterAll(() => {
   globalThis.fetch = realFetch;
   spies.forEach((s) => s.mockRestore());
   for (const [name, value] of Object.entries(env)) value === undefined ? delete process.env[name] : (process.env[name] = value);
 });
 
-/** One request of a machine's git helper, with the invented list in place of the fixed one. */
-async function login(db: any, args: Record<string, any> = {}, entries = ENTRIES) {
-  const writes: { name: string; args: any }[] = [];
-  const answer: any = await (hostGitCredential as any)._handler({
-    runQuery: async (ref: any, a: any) => {
-      const name = getFunctionName(ref);
-      if (name === "cloud:hostGitInstallation") return hostGitAnswer({ db, auth: { getUserIdentity: async () => null } }, a, entries);
-      if (name === "githubApp:getCachedToken") return null;
-      throw new Error(`unexpected query ${name}`);
-    },
-    runMutation: async (ref: any, a: any) => {
-      const name = getFunctionName(ref);
-      writes.push({ name, args: a });
-      if (name === "githubApi:forgetRevokedGithubToken") return (forgetRevokedGithubToken as any)._handler({ db }, a);
-      if (name === "githubApp:cacheToken") return null;
-      throw new Error(`unexpected mutation ${name}`);
-    },
-  }, { api_token: BOUND, device_id: HOST, repository: REPO, ...args });
-  return { answer, writes };
-}
-const reasonOf = async (db: any, args?: Record<string, any>) => {
-  const { answer } = await login(db, args);
+/** One request of a machine's git helper. */
+const login = (w: World, args: Record<string, any> = {}): Promise<any> =>
+  w.t.action(api.cloud.hostGitCredential, { api_token: BOUND, device_id: HOST, repository: REPO, ...args });
+const reasonOf = async (w: World, args?: Record<string, any>) => {
+  const answer = await login(w, args);
   expect(answer.password).toBeUndefined();
   expect(asked()).not.toContain("push");
   return answer.reason as string;
 };
-const user = (db: any) => db.get(USER);
+/** What the credential's query says about a request, before GitHub is asked. */
+const resolved = (w: World, args: Record<string, any> = {}, as: { query: World["t"]["query"] } = w.t): Promise<any> =>
+  as.query(internal.cloud.hostGitInstallation, { device_id: HOST, repository: REPO, ...args });
 
 describe("a listed machine asks GitHub with the app's own token", () => {
   test("a person who may write gets a login for that one repository", async () => {
-    const { answer, writes } = await login(await database());
-    expect(answer).toEqual({ username: "x-access-token", password: PUSH_TOKEN, expires_at: Date.parse("2030-01-01T00:00:00Z"), installation_id: 4242 });
+    const w = await world();
+    expect(await login(w)).toEqual({ username: "x-access-token", password: PUSH_TOKEN, expires_at: Date.parse("2030-01-01T00:00:00Z"), installation_id: 4242 });
     expect(asked()).toEqual(["user", "read", "access", "push"]);
     const [me, read, access, push] = seen;
     expect(me.init.headers.Authorization).toBe(`Bearer ${BASIC}`);
@@ -148,21 +160,21 @@ describe("a listed machine asks GitHub with the app's own token", () => {
     expect(access.init.headers.Authorization).toBe(`Bearer ${READ_TOKEN}`);
     expect(JSON.parse(push.init.body).repositories).toEqual(["widgets"]);
     // The push login is the only token that is kept.
-    expect(writes.map((w) => [w.name, w.args.token])).toEqual([["githubApp:cacheToken", PUSH_TOKEN]]);
+    expect(await w.kept()).toEqual([PUSH_TOKEN]);
   });
 
   test("admin is a yes; read, none, triage and a missing answer are not", async () => {
     github.access = { json: { permission: "admin", user: { id: 77 } } };
-    expect((await login(await database())).answer.password).toBe(PUSH_TOKEN);
+    expect((await login(await world())).password).toBe(PUSH_TOKEN);
     for (const permission of ["read", "none", "triage", "WRITE", ""]) {
       seen = [];
       github.access = { json: { permission, user: { id: 77 } } };
-      expect(await reasonOf(await database())).toBe(CANNOT);
+      expect(await reasonOf(await world())).toBe(CANNOT);
     }
     for (const json of [{ user: { id: 77 } }, { user: { id: 77 }, permission: true }, { user: { id: 77 }, role_name: "admin" }]) {
       seen = [];
       github.access = { json };
-      expect(await reasonOf(await database())).toBe(CANNOT);
+      expect(await reasonOf(await world())).toBe(CANNOT);
     }
   });
 
@@ -170,39 +182,39 @@ describe("a listed machine asks GitHub with the app's own token", () => {
     for (const id of [78, "77", null, undefined, 7.7]) {
       seen = [];
       github = { ...yes(), user: { json: { id, login: "mona" } } };
-      expect(await reasonOf(await database())).toContain("is not the account linked to you");
+      expect(await reasonOf(await world())).toContain("is not the account linked to you");
       expect(asked()).toEqual(["user"]);
     }
     for (const [id, reason] of [[78, CANNOT], [7.7, CANNOT], ["mona", CANNOT], [null, UNCLEAR], [undefined, UNCLEAR]] as const) {
       seen = [];
       github = { ...yes(), access: { json: { permission: "admin", user: { id, login: "mona" } } } };
-      expect(await reasonOf(await database())).toBe(reason);
+      expect(await reasonOf(await world())).toBe(reason);
     }
     github = { ...yes(), access: { json: { permission: "admin" } } };
-    expect(await reasonOf(await database())).toBe(UNCLEAR);
+    expect(await reasonOf(await world())).toBe(UNCLEAR);
   });
 
   test("a renamed login is asked about under its new name, and an answer without one asks nothing", async () => {
     github.user = { json: { id: 77, login: "new/name" } };
-    expect((await login(await database())).answer.password).toBe(PUSH_TOKEN);
+    expect((await login(await world())).password).toBe(PUSH_TOKEN);
     expect(seen[2].url).toBe(`https://api.github.com/repos/${REPO}/collaborators/new%2Fname/permission`);
     for (const loginName of [undefined, "", 5]) {
       seen = [];
       github.user = { json: { id: 77, login: loginName } };
-      expect(await reasonOf(await database())).toBe(UNCLEAR);
+      expect(await reasonOf(await world())).toBe(UNCLEAR);
       expect(asked()).toEqual(["user"]);
     }
   });
 
   test("a sign-in GitHub refuses is forgotten, and the next request is refused too", async () => {
     github.user = { status: 401 };
-    const db = await database();
-    expect(await reasonOf(db)).toBe(`GitHub no longer accepts the sign-in codecast holds for you, so it cannot confirm you may push to ${REPO}. ${SIGN_IN}`);
-    expect((await user(db)).github_access_token).toBeUndefined();
-    expect((await user(db)).github_id).toBe("77");
+    const w = await world();
+    expect(await reasonOf(w)).toBe(`GitHub no longer accepts the sign-in codecast holds for you, so it cannot confirm you may push to ${REPO}. ${SIGN_IN}`);
+    expect((await w.person()).github_access_token).toBeUndefined();
+    expect((await w.person()).github_id).toBe("77");
     seen = [];
     github = yes();
-    expect(await reasonOf(db)).toBe(`codecast holds no GitHub sign-in of yours, so GitHub cannot confirm that you may push to ${REPO}. ${SIGN_IN}`);
+    expect(await reasonOf(w)).toBe(`codecast holds no GitHub sign-in of yours, so GitHub cannot confirm that you may push to ${REPO}. ${SIGN_IN}`);
     expect(asked()).toEqual([]);
   });
 
@@ -213,11 +225,11 @@ describe("a listed machine asks GitHub with the app's own token", () => {
       for (const reply of bad.map((r) => (typeof r === "object" && r.status === 204 ? { json: null } : r))) {
         seen = [];
         github = { ...yes(), [step]: reply };
-        const db = await database();
+        const w = await world();
         // No such collaborator, or a repository the app cannot see: GitHub's 404 there is a plain no.
         const no = step === "access" && typeof reply === "object" && reply.status === 404 ? CANNOT : UNCLEAR;
-        expect(await reasonOf(db)).toBe(no);
-        expect((await user(db)).github_access_token).toBe(BASIC);
+        expect(await reasonOf(w)).toBe(no);
+        expect((await w.person()).github_access_token).toBe(BASIC);
       }
     }
   });
@@ -227,16 +239,16 @@ describe("a listed machine asks GitHub with the app's own token", () => {
     AbortSignal.timeout = (ms) => { limits.push(ms); return realTimeout.call(AbortSignal, 20); };
     for (const step of ["user", "read", "access"] as const) {
       github = { ...yes(), [step]: "hang" };
-      const db = await database();
-      expect(await reasonOf(db)).toBe(UNCLEAR);
-      expect((await user(db)).github_access_token).toBe(BASIC);
+      const w = await world();
+      expect(await reasonOf(w)).toBe(UNCLEAR);
+      expect((await w.person()).github_access_token).toBe(BASIC);
       seen = [];
     }
     expect(limits).toEqual([9_000, 9_000, 9_000]);
-  }, 2_000);
+  });
 
   test("redirects are not followed", async () => {
-    await login(await database());
+    await login(await world());
     expect(seen.slice(0, 3).map((r) => r.init.redirect)).toEqual(["manual", "manual", "manual"]);
   });
 
@@ -244,7 +256,7 @@ describe("a listed machine asks GitHub with the app's own token", () => {
     const id = process.env.GITHUB_APP_ID;
     delete process.env.GITHUB_APP_ID;
     try {
-      expect(await reasonOf(await database())).toBe(UNCLEAR);
+      expect(await reasonOf(await world())).toBe(UNCLEAR);
       expect(asked()).toEqual(["user"]);
     } finally {
       process.env.GITHUB_APP_ID = id;
@@ -252,10 +264,10 @@ describe("a listed machine asks GitHub with the app's own token", () => {
   });
 
   test("somebody who unlinked GitHub is refused without a request", async () => {
-    const db = await database();
-    await (unlinkGitHub as any)._handler({ db, auth: { getUserIdentity: async () => ({ subject: `${USER}|session` }) } }, {});
-    expect((await user(db)).github_id).toBeUndefined();
-    expect(await reasonOf(db)).toContain(SIGN_IN);
+    const w = await world();
+    await w.t.withIdentity({ subject: `${w.user}|session` }).mutation(api.users.unlinkGitHub, {});
+    expect((await w.person()).github_id).toBeUndefined();
+    expect(await reasonOf(w)).toContain(SIGN_IN);
     expect(asked()).toEqual([]);
   });
 
@@ -265,8 +277,8 @@ describe("a listed machine asks GitHub with the app's own token", () => {
       for (const reply of [undefined, "down", { status: 500 }, { status: 401 }] as const) {
         github = { ...yes(), ...(reply ? { [step]: reply } : {}) };
         if (step === "push" && reply) continue; // GitHub's own words on the push login are today's path.
-        const { answer, writes } = await login(await database());
-        said.push(JSON.stringify([answer, writes.filter((w) => w.name === "githubApp:cacheToken")]));
+        const w = await world();
+        said.push(JSON.stringify([await login(w), await w.kept()]));
       }
     }
     for (const text of [...said, ...printed]) {
@@ -277,62 +289,48 @@ describe("a listed machine asks GitHub with the app's own token", () => {
 });
 
 describe("the switch", () => {
-  test("a listed machine without it is refused, and the reason says whom to ask", async () => {
-    for (const app_push of [undefined, false]) {
-      const db = await database({ devices: [host({ app_push })] });
-      const reason = await reasonOf(db);
-      expect(reason).toBe(`push to ${REPO} through the codecast GitHub App is switched off for this machine. Ask the machine's person to switch it on`);
-      expect(asked()).toEqual([]);
+  test("`cast devices set <device> app_push on|off` decides whether the machine's next request gets a login", async () => {
+    const w = await world({ host: { app_push: undefined, settings: { hooks_enabled: true } } });
+    const OFF = `push to ${REPO} through the codecast GitHub App is switched off for this machine. Ask the machine's person to switch it on`;
+    expect(await reasonOf(w)).toBe(OFF);
+    await w.turn(true);
+    expect((await login(w)).password).toBe(PUSH_TOKEN);
+    seen = [];
+    await w.turn(false);
+    expect(await reasonOf(w)).toBe(OFF);
+    expect(asked()).toEqual([]);
+    // The server's own field: the machine is sent nothing and its settings stay as they are.
+    expect(await w.device()).toMatchObject({ app_push: false, settings: { hooks_enabled: true } });
+    expect(await w.t.run((ctx) => ctx.db.query("daemon_commands").collect())).toEqual([]);
+  });
+
+  test("the web's switch writes the same field", async () => {
+    const w = await world({ host: { app_push: undefined } });
+    const web = w.t.withIdentity({ subject: `${w.user}|session` });
+    for (const enabled of [true, false]) {
+      await web.mutation(api.dispatch.dispatch, { action: "setDeviceSnippet", args: [HOST, { snippet: "app_push", enabled }] });
+      expect((await w.device()).app_push).toBe(enabled);
     }
   });
 
-  test("switched off between two requests, the second is refused", async () => {
-    const db = await database();
-    expect((await login(db)).answer.password).toBe(PUSH_TOKEN);
-    await setAppPushOn({ db }, USER, HOST, false, ENTRIES);
-    seen = [];
-    expect(await reasonOf(db)).toContain("switched off for this machine");
-    await setAppPushOn({ db }, USER, HOST, true, ENTRIES);
-    expect((await login(db)).answer.password).toBe(PUSH_TOKEN);
-  });
-
-  const setting = (db: any, handed: any[] = []) => ({
-    db,
-    auth: { getUserIdentity: async () => null },
-    runMutation: async (ref: any, a: any) => {
-      expect(getFunctionName(ref)).toBe("lib/hostPushAccess:setAppPush");
-      handed.push(a);
-      return setAppPushOn({ db }, a.user_id, a.device_id, a.enabled, ENTRIES);
-    },
-  });
-
-  test("`cast devices set <device> app_push` writes the field, sends the machine nothing and leaves its settings alone", async () => {
-    const db = await database({ devices: [host({ app_push: undefined, settings: { hooks_enabled: true } })] });
-    await (setDeviceSnippet as any)._handler(setting(db), { api_token: "cast-one", device_id: HOST, snippet: "app_push", enabled: true });
-    expect(await db.get("dev_host")).toMatchObject({ app_push: true, settings: { hooks_enabled: true } });
-    await performSetDeviceSnippet(setting(db), USER, HOST, { snippet: "app_push", enabled: false } as any);
-    expect(await db.get("dev_host")).toMatchObject({ app_push: false, settings: { hooks_enabled: true } });
-    expect(await db.query("daemon_commands").collect()).toEqual([]);
+  test("a second machine of the same person has no switch and gets the answer from before", async () => {
+    const w = await world();
+    for (const enabled of [true, false]) {
+      await expect(w.turn(enabled, { device_id: BOX_2 })).rejects.toThrow("app_push is not available for this machine");
+    }
+    expect((await w.device(w.second)).app_push).toBeUndefined();
+    // Not even with the field set on its row.
+    await w.t.run((ctx) => ctx.db.patch(w.second, { app_push: true }));
+    expect(await reasonOf(w, { api_token: BOUND_2, device_id: BOX_2 })).toBe(TODAY_BASIC);
+    expect(asked()).toEqual([]);
   });
 
   test("another account cannot set it, on the machine or on its own row with the same id", async () => {
-    const db = await database({ devices: [host({ app_push: undefined })] });
-    const set = () => (setDeviceSnippet as any)._handler(setting(db), { api_token: "cast-two", device_id: HOST, snippet: "app_push", enabled: true });
-    await expect(set()).rejects.toThrow("Unknown device");
-    await expect(setAppPushOn({ db }, OTHER, HOST, true, ENTRIES)).rejects.toThrow("Unknown device");
-    await db.insert("devices", { user_id: OTHER, device_id: HOST, is_remote: true, last_seen: 1 });
-    await expect(set()).rejects.toThrow("app_push is not available for this machine");
-    expect((await db.query("devices").collect()).map((d: any) => d.app_push)).toEqual([undefined, undefined]);
-  });
-
-  test("a machine on no list has no switch", async () => {
-    const db = await database({ devices: [host({ app_push: undefined }), host({ _id: "dev_2", device_id: "box-2", app_push: undefined })] });
-    for (const enabled of [true, false]) {
-      await expect(setAppPushOn({ db }, USER, "box-2", enabled, ENTRIES)).rejects.toThrow("app_push is not available for this machine");
-      // The registered function knows the fixed list alone.
-      await expect((setAppPush as any)._handler({ db }, { user_id: USER, device_id: HOST, enabled })).rejects.toThrow("app_push is not available");
-    }
-    expect((await db.get("dev_2")).app_push).toBeUndefined();
+    const w = await world({ host: { app_push: undefined } });
+    await expect(w.turn(true, { api_token: "cast-two" })).rejects.toThrow("Unknown device");
+    const theirs = await w.t.run((ctx) => ctx.db.insert("devices", { user_id: w.other, device_id: HOST, label: "Box", platform: "linux", is_remote: true, last_seen: 1 }));
+    await expect(w.turn(true, { api_token: "cast-two" })).rejects.toThrow("app_push is not available for this machine");
+    expect([(await w.device()).app_push, (await w.device(theirs)).app_push]).toEqual([undefined, undefined]);
   });
 
   test("no daemon knows the name, and no other backend file touches the field", () => {
@@ -341,22 +339,16 @@ describe("the switch", () => {
     const files = (readdirSync(import.meta.dir, { recursive: true }) as string[])
       .filter((f) => f.endsWith(".ts") && !/\.test\.ts$/.test(f) && readFileSync(join(import.meta.dir, f), "utf8").includes("app_push"));
     expect(files.sort()).toEqual(["cloud.ts", "devices.ts", "lib/hostPushAccess.ts", "schema.ts"]);
-  }, 60_000);
+  });
 });
 
 describe("the machine is the one its login is bound to", () => {
-  // Bound to a device other than the one the request names.
-  const BOUND_ELSEWHERE = "cast-bound-elsewhere.box-2";
-  const session = (id: string) => ({ getUserIdentity: async () => ({ subject: `${id}|session` }) });
-  const answer = async (app_push: boolean | undefined, args: Record<string, any>, auth: any = { getUserIdentity: async () => null }): Promise<any> =>
-    hostGitAnswer({ db: await database({ devices: [host({ app_push })] }), auth }, { device_id: HOST, repository: REPO, ...args }, ENTRIES);
-
   test("a login bound to another machine, and one bound to none, get the answer from before, whatever the switch says", async () => {
     for (const app_push of [true, undefined]) {
-      for (const api_token of [BOUND_ELSEWHERE, "cast-one"]) {
-        expect(await answer(app_push, { api_token })).not.toHaveProperty("app_push");
-        const db = await database({ devices: [host({ app_push })] });
-        expect(await reasonOf(db, { api_token })).toBe(TODAY_BASIC);
+      for (const api_token of [BOUND_2, UNBOUND]) {
+        const w = await world({ host: { app_push } });
+        expect(await resolved(w, { api_token })).not.toHaveProperty("app_push");
+        expect(await reasonOf(w, { api_token })).toBe(TODAY_BASIC);
         expect(asked()).toEqual([]);
       }
     }
@@ -364,40 +356,42 @@ describe("the machine is the one its login is bound to", () => {
 
   test("a browser session, alone or beside somebody else's login, gets the answer from before", async () => {
     for (const app_push of [true, undefined]) {
+      const w = await world({ host: { app_push } });
       for (const args of [{}, { api_token: "cast-two" }, { api_token: "no-such-login" }]) {
-        const got = await answer(app_push, args, session(USER));
-        expect(got).toMatchObject({ viewer_user_id: USER, viewer_github_token: null, viewer_github_gap: "connect" });
+        const got = await resolved(w, args, w.t.withIdentity({ subject: `${w.user}|session` }));
+        expect(got).toMatchObject({ viewer_user_id: w.user, viewer_github_token: null, viewer_github_gap: "connect" });
         expect(got).not.toHaveProperty("app_push");
       }
     }
   });
 
   test("a login bound to the listed machine goes on", async () => {
-    expect((await answer(true, { api_token: BOUND })).app_push).toEqual({ on: true, github_id: "77", token: BASIC });
-    expect((await answer(undefined, { api_token: BOUND })).app_push.on).toBe(false);
-    expect((await login(await database(), { api_token: BOUND })).answer.password).toBe(PUSH_TOKEN);
+    expect((await resolved(await world(), { api_token: BOUND })).app_push).toEqual({ on: true, github_id: "77", token: BASIC });
+    expect((await resolved(await world({ host: { app_push: undefined } }), { api_token: BOUND })).app_push.on).toBe(false);
   });
 });
 
 describe("everyone else gets the answer they got before", () => {
   test("the same device id under another account is not the listed machine", async () => {
-    const db = await database({ devices: [host(), host({ _id: "dev_theirs", user_id: OTHER })] });
-    expect(await reasonOf(db, { api_token: "cast-two" })).toBe(TODAY_BASIC);
+    const w = await world();
+    await w.t.run((ctx) => ctx.db.insert("devices", { user_id: w.other, device_id: HOST, label: "Box", platform: "linux", is_remote: true, last_seen: 1, app_push: true }));
+    expect(await reasonOf(w, { api_token: `cast-two-bound.${HOST}` })).toBe(TODAY_BASIC);
     expect(asked()).toEqual([]);
   });
 
-  test("another machine of the same person, another repository, and a list without the machine", async () => {
-    const db = await database({ devices: [host(), host({ _id: "dev_2", device_id: "box-2" })] });
-    expect(await reasonOf(db, { device_id: "box-2" })).toBe(TODAY_BASIC);
-    expect(await reasonOf(db, { repository: "acme/other" })).toBe(TODAY_BASIC.replace(REPO, "acme/other"));
-    expect((await login(db, {}, [])).answer).toEqual({ reason: TODAY_BASIC });
-    expect((await login(db, {}, undefined)).answer.password).toBe(PUSH_TOKEN);
-    expect((await login(db, {}, [{ repository: REPO, hash: await sha256Hex(`${HOST.slice(0, 8)}:${USER}`) }])).answer).toEqual({ reason: TODAY_BASIC });
+  test("another repository, and a list that names the machine by less than its full id or not at all", async () => {
+    const w = await world();
+    expect(await reasonOf(w, { repository: "acme/other" })).toBe(TODAY_BASIC.replace(REPO, "acme/other"));
+    listOnly({ repository: REPO, hash: await sha256Hex(`${HOST.slice(0, 8)}:${w.user}`) });
+    expect(await reasonOf(w)).toBe(TODAY_BASIC);
+    listOnly();
+    expect(await reasonOf(w)).toBe(TODAY_BASIC);
+    await expect(w.turn(true)).rejects.toThrow("app_push is not available for this machine");
+    expect(asked()).toEqual([]);
   });
 
   test("a listed device that is not a cloud host is refused as before", async () => {
-    const db = await database({ devices: [host({ is_remote: false })] });
-    expect(await reasonOf(db)).toBe(`device ${HOST.slice(0, 8)} is not a cloud host of yours`);
+    expect(await reasonOf(await world({ host: { is_remote: false } }))).toBe(`device ${HOST.slice(0, 8)} is not a cloud host of yours`);
   });
 
   test("a sign-in with repo access keeps its own path, on a listed machine too and whatever the switch says", async () => {
@@ -405,8 +399,8 @@ describe("everyone else gets the answer they got before", () => {
       for (const app_push of [true, undefined]) {
         seen = [];
         (github as any).repository = { json: { permissions: { push: true } } };
-        const db = await database({ users: [person({ github_access_token: "gho_wide", github_scopes })], devices: [host({ app_push })] });
-        expect((await login(db)).answer.password).toBe(PUSH_TOKEN);
+        const w = await world({ person: { github_access_token: "gho_wide", github_scopes }, host: { app_push } });
+        expect((await login(w)).password).toBe(PUSH_TOKEN);
         expect(asked()).toEqual(["repository", "push"]);
         expect(seen[0].init.headers.Authorization).toBe("Bearer gho_wide");
       }
@@ -414,36 +408,28 @@ describe("everyone else gets the answer they got before", () => {
   });
 
   test("a person's own installation needs no question", async () => {
-    const db = await database({ github_app_installations: [installation({ team_id: undefined, scope_user_id: USER, account_type: "User", account_id: 77 })] });
-    expect((await login(db)).answer.password).toBe(PUSH_TOKEN);
+    expect((await login(await world({ own: true, installation: { account_type: "User", account_id: 77 } }))).password).toBe(PUSH_TOKEN);
     expect(asked()).toEqual(["push"]);
   });
 
   test("a person's own installation on an organization is not a team's: it keeps its own path, whatever the switch says", async () => {
-    for (const account_type of ["Organization", "User"]) {
+    for (const account_type of ["Organization", "User"] as const) {
       for (const app_push of [undefined, false, true]) {
-        const over = { devices: [host({ app_push })], github_app_installations: [installation({ team_id: undefined, scope_user_id: USER, account_type })] };
-        const got: any = await hostGitAnswer({ db: await database(over), auth: { getUserIdentity: async () => null } }, { api_token: BOUND, device_id: HOST, repository: REPO }, ENTRIES);
+        const over = { own: true, host: { app_push }, installation: { account_type } };
+        const got = await resolved(await world(over), { api_token: BOUND });
         expect(got).toMatchObject({ personal: false, own_install: true });
         expect(got).not.toHaveProperty("app_push");
         // The installation's token asks about the stored login; the person's own sign-in is not used.
         github = yes();
         seen = [];
-        expect((await login(await database(over))).answer.password).toBe(PUSH_TOKEN);
+        expect((await login(await world(over))).password).toBe(PUSH_TOKEN);
         expect(asked()).toEqual(["push", "access", "push"]);
         expect(seen[1].url).toBe(`https://api.github.com/repos/${REPO}/collaborators/stored-login/permission`);
         // And a no there is that path's own no.
         github.access = { json: { permission: "read", user: { id: 77 } } };
-        expect((await login(await database(over))).answer.reason).toBe(`your GitHub account (stored-login) cannot push to ${REPO}, so the acme installation will not push for you`);
+        expect((await login(await world(over))).reason).toBe(`your GitHub account (stored-login) cannot push to ${REPO}, so the acme installation will not push for you`);
       }
     }
-  });
-
-  test("the query's answer has the extra field for the listed machine alone", async () => {
-    const db = await database();
-    const answer = (a: any, entries?: AppPushEntry[]) => hostGitAnswer({ db, auth: { getUserIdentity: async () => null } }, { api_token: BOUND, device_id: HOST, repository: REPO, ...a }, entries);
-    expect((await answer({}, ENTRIES)) as any).toMatchObject({ app_push: { on: true, github_id: "77", token: BASIC } });
-    expect(Object.keys(await answer({}))).not.toContain("app_push");
   });
 });
 

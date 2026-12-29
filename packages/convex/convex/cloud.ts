@@ -21,7 +21,7 @@ import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
 import { getInstallationToken } from "./lib/githubAppToken";
 import { installationSaysCanPush, viewerCanPush } from "./lib/githubRest";
-import { APP_PUSH_MACHINES, appPushAsk, appPushRefusal, type AppPushAsk } from "./lib/hostPushAccess";
+import { appPushAsk, appPushRefusal, type AppPushAsk } from "./lib/hostPushAccess";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueStartSession } from "./lib/startQueue";
@@ -673,31 +673,25 @@ export const hostGitInstallation = internalQuery({
     repository: v.string(),
     host: v.optional(v.string()),
   },
-  handler: (ctx, args) => hostGitAnswer(ctx, args),
+  handler: async (ctx, args): Promise<HostGitInstallationAnswer | HostGitCredentialRefusal> => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const resolved = await hostGitInstallationFor(ctx, userId, args);
+    if ("reason" in resolved) return resolved;
+    // The caller's own GitHub credential, so the action can ask GitHub whether
+    // this person may push. Internal only: it never leaves the server.
+    const user = await ctx.db.get(userId);
+    return {
+      ...resolved,
+      viewer_user_id: userId,
+      viewer_github_token: githubTokenFor(user, "repo"),
+      viewer_github_gap: githubAccessGap(user, "repo"),
+      viewer_github_login: user?.github_username ?? null,
+      viewer_github_id: user?.github_id ?? null,
+      ...(await appPushAsk(ctx, user, args, resolved)),
+    };
+  },
 });
-
-export async function hostGitAnswer(
-  ctx: { db: any; auth?: any },
-  args: { api_token?: string; device_id: string; repository: string; host?: string },
-  appPushMachines = APP_PUSH_MACHINES,
-): Promise<HostGitInstallationAnswer | HostGitCredentialRefusal> {
-  const userId = await getAuthenticatedUserId(ctx, args.api_token);
-  if (!userId) throw new Error("Authentication required");
-  const resolved = await hostGitInstallationFor(ctx, userId, args);
-  if ("reason" in resolved) return resolved;
-  // The caller's own GitHub credential, so the action can ask GitHub whether
-  // this person may push. Internal only: it never leaves the server.
-  const user = await ctx.db.get(userId);
-  return {
-    ...resolved,
-    viewer_user_id: userId,
-    viewer_github_token: githubTokenFor(user, "repo"),
-    viewer_github_gap: githubAccessGap(user, "repo"),
-    viewer_github_login: user?.github_username ?? null,
-    viewer_github_id: user?.github_id ?? null,
-    ...(await appPushAsk(ctx, user, args, resolved, appPushMachines)),
-  };
-}
 
 export type HostGitInstallationAnswer = {
   installation_id: number;
