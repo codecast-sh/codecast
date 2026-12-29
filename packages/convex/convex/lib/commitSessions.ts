@@ -6,6 +6,7 @@ import type { SessionPriorityBrief } from "./sessionPriority";
 import { EditRowLite, isValidBlameSha, MIN_SHA_PREFIX, CommitRowLite, pickRowForSha, SUMMARY_MATCH_WINDOW_MS, rankRowsBySummary } from "../blameCore";
 import { checkConversationAccess } from "../privacy";
 import { roleWorkedFor } from "./actor";
+import { PAGE_BYTES, finderWithin, rowsWithin } from "./commitRows";
 
 export const MAX_SHAS = 500;
 
@@ -55,10 +56,17 @@ export type ResolveCaches = {
   users: Map<string, { name?: string; image?: string }>;
   // Edit rows per file path list, read once for the line and commit matches.
   edits: Map<string, FileEditRow[]>;
+  // What is left to read of the rows that hold a sha, which anybody may write.
+  findCommit: ReturnType<typeof finderWithin>;
+  hashRoom: { bytes: number };
 };
 
+/** Commit rows sharing a sha's first characters that one lookup reads, and what all of them read together. */
+const HASH_ROWS = 100;
+const HASH_BYTES = 3 * 1024 * 1024;
+
 export function newResolveCaches(): ResolveCaches {
-  return { conversations: new Map(), users: new Map(), edits: new Map() };
+  return { conversations: new Map(), users: new Map(), edits: new Map(), findCommit: finderWithin(PAGE_BYTES), hashRoom: { bytes: HASH_BYTES } };
 }
 
 /**
@@ -150,15 +158,11 @@ export async function resolveCommitSessions(
 
     if (!conv) {
       via = "commit";
-      const named = await ctx.db
-        .query("commits")
-        .withIndex("by_sha", (q: any) => q.eq("sha", sha))
-        .collect();
-      for (const row of named) {
-        if (!row.conversation_id) continue;
-        conv = await accessibleConversation(ctx, viewer, caches.conversations, row.conversation_id);
-        if (conv) break;
-      }
+      const named: AsyncIterable<Doc<"commits">> = ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha));
+      await caches.findCommit(named, async (row) => {
+        if (row.conversation_id) conv = await accessibleConversation(ctx, viewer, caches.conversations, row.conversation_id);
+        return !!conv;
+      });
     }
 
     if (!conv) {
@@ -166,12 +170,12 @@ export async function resolveCommitSessions(
       // prefix of `sha` sorts within [sha7, sha]. Same-prefix non-matches can
       // land in the range too; pickRowForSha verifies with startsWith.
       const prefix = sha.slice(0, MIN_SHA_PREFIX);
-      const candidates = await ctx.db
-        .query("file_changes")
-        .withIndex("by_commit_hash", (q: any) =>
-          q.gte("commit_hash", prefix).lte("commit_hash", sha),
-        )
-        .collect();
+      const room = { rows: HASH_ROWS, bytes: caches.hashRoom.bytes };
+      const candidates: any[] = await rowsWithin(
+        ctx.db.query("file_changes").withIndex("by_commit_hash", (q: any) => q.gte("commit_hash", prefix).lte("commit_hash", sha)),
+        room,
+      );
+      caches.hashRoom.bytes = room.bytes;
       const accessible: CommitRowLite[] = [];
       for (const row of candidates) {
         if (await accessibleConversation(ctx, viewer, caches.conversations, row.conversation_id))
