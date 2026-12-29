@@ -41,10 +41,11 @@ afterAll(() => prodServer?.kill());
  *  or without the held list and a stand-in prod that has it, lacks it, cannot be read, or gets it during the typecheck;
  *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. `folder` is where the
  *  checkout stands, `args` what the script is called with, and `env` what is added to its environment. With `upstream`
+ *  (a string is how its address ends)
  *  the checkout fetches codecast-sh/codecast, whose line `cast repo lease` grants or, with `lease: "refused"`, refuses, or
  *  with `"lost"` takes back during the push, stopping the script as the real one does and then waiting long enough for a
  *  push left behind to finish; `leased` is how it was asked for. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean; lease?: "granted" | "refused" | "lost"; env?: Record<string, string> } = {}) {
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost"; env?: Record<string, string> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -61,6 +62,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   git(dir, "init", "-q", "--bare", "-b", "main", origin);
   git(dir, "clone", "-q", join(dir, origin), work);
   git(work, "checkout", "-q", "-B", "main");
+  if (typeof o.upstream === "string") git(work, "remote", "set-url", "origin", join(dir, "codecast-sh") + o.upstream);
   for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
     mkdirSync(join(work, f, ".."), { recursive: true });
     cpSync(join(REPO, f), join(work, f));
@@ -135,6 +137,10 @@ describe("deploy.sh and the deploys of other machines", () => {
 
   test("without the turn nothing is checked or pushed", () => {
     expect(deploy("true", { upstream: true, lease: "refused" })).toMatchObject({ code: 75, pushed: false, checked: false });
+  });
+
+  test.each(["/codecast.git/", "/codecast.git//", "/codecast"])("an address of the repository that ends in %s waits in its line too", (upstream) => {
+    expect(deploy("true", { upstream, lease: "refused" })).toMatchObject({ code: 75, pushed: false });
   });
 
   test("a turn lost during the push ends the push itself, so it cannot finish beside the next holder's", () => {

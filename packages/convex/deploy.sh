@@ -26,12 +26,13 @@ if [ "${DEPLOY_NO_LEASE:-}" = "1" ]; then
     echo "warning: DEPLOY_NO_LEASE is set: a landing or a deploy on another machine may run beside this one" >&2
     CAST_DEPLOY_LEASED=1
 fi
-if [ -z "${CAST_DEPLOY_LEASED:-}" ] && [[ "$(git remote get-url "$("$ROOT/scripts/convex-base-remote.sh")")" =~ [:/]codecast-sh/codecast(\.git)?$ ]]; then
+REPOSITORY="$("$ROOT/scripts/convex-base-remote.sh" --repository)"
+if [ -z "${CAST_DEPLOY_LEASED:-}" ] && [ -n "$REPOSITORY" ]; then
     if ! command -v cast >/dev/null 2>&1; then
         echo "REFUSING to deploy: cast is not on PATH, so this deploy cannot wait its turn behind the landings and deploys of other machines. Nothing was pushed." >&2
         exit 1
     fi
-    exec cast repo lease --repo codecast-sh/codecast --holder "deploy.sh by hand" --strict --require -- /usr/bin/env CAST_DEPLOY_LEASED=1 "$PWD/deploy.sh" "$@"
+    exec cast repo lease --repo "$REPOSITORY" --holder "deploy.sh by hand" --strict --require -- /usr/bin/env CAST_DEPLOY_LEASED=1 "$PWD/deploy.sh" "$@"
 fi
 
 # Run as an Interactive launchd job on macOS. Started from an agent shell, a
