@@ -406,6 +406,7 @@ export async function checkWithBun(
       started = await startWhenSlotFrees(target, root, {
         start: (r, t) => start(r, t, bin!, id),
         isUp: () => readWatchState(dir)?.runId === id || readBunResult(dir, id) !== null,
+        // flow-check.sh reads this one.
         startNote: `running bun check for ${project} in ${root}`,
         bunRun: threads,
         note, kill, deadline, protect: opts.protect, queueWaitMs: opts.queueWaitMs,
