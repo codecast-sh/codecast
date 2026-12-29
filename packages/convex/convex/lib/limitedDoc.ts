@@ -39,3 +39,34 @@ export async function shownDecisionDoc(ctx: { db: any }, decision: Attached & { 
   const { _id, title, content, updated_at } = read.doc;
   return { _id, title, content, updated_at };
 }
+
+/** What a page or dashboard shows in place of a sheet's cells. */
+export const CLOSED_SHEET = "This sheet is limited to its owner";
+
+/** The document a `sheet` query names: an id, or its page's address. */
+export const sheetIdOf = (ctx: { db: any }, ref: unknown): Id<"docs"> | null =>
+  typeof ref === "string" ? ctx.db.normalizeId("docs", ref.replace(/^.*\/docs\//, "").replace(/[/?#].*$/, "")) : null;
+
+export function sheetOfQuery(ctx: { db: any }, reader: string, argsJson: string): Id<"docs"> | null {
+  if (reader !== "sheet") return null;
+  try {
+    return sheetIdOf(ctx, JSON.parse(argsJson).doc);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A stored query answer as `viewer` may have it: on a limited sheet the cells
+ * go, those read before the limit too, and a fixed line stands in their place.
+ * `page` is the published page it is served on: a decision's page that showed
+ * the sheet when it was limited goes on as it was (the limit keeps which).
+ */
+export async function withoutClosedCells<R extends { args_json: string; result_json?: string; error?: string; truncated?: boolean }>(
+  ctx: { db: any }, row: R, reader: string, viewer: DocViewer, page?: Id<"artifacts">,
+): Promise<R> {
+  const id = sheetOfQuery(ctx, reader, row.args_json);
+  const doc: Doc<"docs"> | null = id ? await ctx.db.get(id) : null;
+  if (!doc || (page && doc.owner_limit?.pages?.includes(page)) || (await limitLeavesOpen(ctx, doc, viewer))) return row;
+  return { ...row, result_json: undefined, truncated: undefined, error: CLOSED_SHEET };
+}

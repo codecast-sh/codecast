@@ -67,9 +67,8 @@ import { movedFields, type OrgLogFields } from "@codecast/shared/contracts/orgCh
 import { labelsOf, noteOrgChange, noteRoleChange, openBatchId, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { capsFor, countersNow, roleStartsOnItsOwn, trustOf } from "./lib/orgCaps";
 import { cliDocWriter, docRevision, writeDocBody } from "./lib/docBody";
-import { isLimitedToOwner } from "./lib/docLimit";
 import { defaultCharter, insertCharterDoc, noteOnCharter, roleCharterOf, writeRoleCharter } from "./lib/roleCharter";
-import { LIMITED_BRIEF_STATE, NOBODY, readRoleDoc, roleDocToWrite } from "./lib/roleDocs";
+import { LIMITED_BRIEF_STATE, NOBODY, readRoleDoc, roleDocLimited, roleDocToWrite } from "./lib/roleDocs";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { COMPANY_REVIEW_EVERY_MS, COMPANY_REVIEW_PROMPT, COMPANY_REVIEW_TITLE, ROLE_CHECK_EVERY_MS, ROLE_CHECK_PROMPT, findRoleNeedsInputTrigger, findRoleRoutine, findRoleRoutineInAnyStatus, isLiveTrigger, liveRoutinesOf, seatTasksOf, roleRoutineFor } from "./lib/orgRoutine";
 import { autonomyChangeWords, defaultTrustFor, switchFromStageWord, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
@@ -2342,7 +2341,7 @@ export async function mirrorBriefState(ctx: any, role: any, content: string): Pr
 // brief limited to its owner puts a fixed line there: the status word alone.
 async function briefIsHeldBack(ctx: any, role: any): Promise<boolean> {
   const seen = await readRoleDoc(ctx, role, "brief", NOBODY);
-  return seen.state === "closed" || (seen.state === "open" && isLimitedToOwner(seen.doc));
+  return seen.state === "closed" || (await roleDocLimited(ctx, role, "brief"));
 }
 
 // The role a brief or charter doc belongs to: the doc carries no back pointer,

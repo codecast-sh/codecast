@@ -7641,7 +7641,7 @@ export default defineSchema({
     readers: v.optional(v.array(v.id("users"))), // read grants beyond the workspace (a private huddle's board: callStage.grantRoomBoard)
     // Set while the owner limits the doc to themselves (docLimits.ts): the key and readers opening writes back.
     // For writers only (lib/docLimit.ts); access is `workspace`, which holds the owner's key meanwhile.
-    owner_limit: v.optional(v.object({ workspace: v.string(), readers: v.optional(v.array(v.id("users"))) })),
+    owner_limit: v.optional(v.object({ workspace: v.string(), readers: v.optional(v.array(v.id("users"))), pages: v.optional(v.array(v.id("artifacts"))) })),
     title: v.string(),
     content: v.string(),
     // Derived from @codecast/shared/docs DOC_TYPES so the schema and every
@@ -7933,7 +7933,9 @@ export default defineSchema({
     lease_until: v.optional(v.number()),
     created_at: v.number(),
     updated_at: v.number(),
-  }).index("by_artifact", ["artifact_id", "query_id"]),
+  })
+    .index("by_artifact", ["artifact_id", "query_id"])
+    .index("by_workspace_reader", ["workspace", "reader"]), // the pages that show a sheet (docLimits.ts)
 
   // One small row per conversation for counting sessions over a window
   // (lib/sessionStarts.ts keeps it in step with every conversation write).

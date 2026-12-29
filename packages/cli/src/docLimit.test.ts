@@ -42,6 +42,14 @@ describe("cast doc limit", () => {
     expect((await limitDoc(server({ limited: true, changed: true }).post, "d1")).lines.join("\n")).not.toContain("Attached to");
   });
 
+  test("names the plans and pages it stands on, and which pages go on showing it", async () => {
+    const out = (await limitDoc(server({ limited: true, changed: true, plans: ["pl-1"], pages: ["woodpage"], decision_pages: ["cardpage", "cardtwo"], pages_unread: true }).post, "d1")).lines.join("\n");
+    expect(out).toMatch(/The document of pl-1\. That plan's title and goal may be copied from it\. They stay/);
+    expect(out).toMatch(/This page stops showing its cells, to you as well: woodpage/);
+    expect(out).toMatch(/These pages of decisions go on showing it: cardpage, cardtwo/);
+    expect(out).toMatch(/more pages with sheets than were looked at/);
+  });
+
   test("--off says what comes back and what does not", async () => {
     const s = server({ limited: false, changed: true, opened_for: "team" });
     const { lines } = await limitDoc(s.post, "d1", { off: true });
