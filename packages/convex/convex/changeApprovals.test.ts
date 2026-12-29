@@ -159,7 +159,7 @@ describe("the status from GitHub", () => {
 });
 
 describe("a person's approvals", () => {
-  const card = (label: string) => ({ _id: "sd1", short_id: "sd-9", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }, { label: "Drop" }], conversation_id: "c1", task_id: "t1", approval: { repository: REPO, pr_number: 7, judged_key: "k1", files: ["outreach/line/change/land.cast"] }, label });
+  const card = (label: string) => ({ _id: "sd1", short_id: "sd-9", user_id: "u1", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }, { label: "Drop" }], conversation_id: "c1", task_id: "t1", approval: { repository: REPO, pr_number: 7, judged_key: "k1", files: ["outreach/line/change/land.cast"] }, label });
   const run = { _id: "run1", user_id: "agent", created_at: 1, node_statuses: [], pr: { repository: REPO, number: 7, first_head_sha: HEAD, head_sha: HEAD, at: 1 } };
 
   test("a person's Ship on the run's card inserts the approval of what the card carried, and re-posts", async () => {
@@ -169,6 +169,17 @@ describe("a person's approvals", () => {
     await settleCardApproval(ctx, card("Ship") as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u1" as any }, 10);
     expect(db._inserted.map((i: any) => i.doc)).toEqual([expect.objectContaining({ source: "card", judged_key: "k1", pr_number: 7, user_id: "u1", decision_id: "sd1", workflow_run_id: "run1" })]);
     expect(scheduled).toEqual(["changeApprovals:evaluate"]);
+  });
+
+  test("a Ship from someone the card did not ask approves nothing, and revokes nothing", async () => {
+    const held = { _id: "a1", repository: REPO, workflow_run_id: "run1", source: "card", files: [], user_id: "u1", created_at: 2 };
+    const db = makeFakeDb({ github_app_installations: [installation], workflow_runs: [run], change_approvals: [held] });
+    const ctx = { db, scheduler: { runAfter: async () => {} } };
+    for (const asked of [{ asked_user_ids: ["u1"] }, { asked_user_ids: undefined }]) {
+      await settleCardApproval(ctx, { ...card("Ship"), ...asked } as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u2" as any }, 10);
+    }
+    expect(db._inserted).toEqual([]);
+    expect(db._tables.change_approvals[0].revoked_at).toBeUndefined();
   });
 
   test("an agent's Ship approves nothing; Approve merge counts as Ship", async () => {
@@ -261,6 +272,14 @@ describe("merging as codecast's app", () => {
     const put = gh.calls.find((c) => c.method === "PUT")!;
     expect(put.body).toMatchObject({ merge_method: "squash", sha: HEAD, commit_title: "Squash", commit_message: "why" });
     expect(put.auth).toBe("Bearer app_tok");
+
+    // Approved here, but another required check or review holds it on GitHub: refused, though GitHub would let the app.
+    gh.mergeState = "BLOCKED";
+    gh.calls = [];
+    out = await (mergeAsApp as any)._handler(actionCtx(db).ctx, { repository: REPO, pr_number: 7, expected_head_sha: HEAD });
+    expect(out).toMatchObject({ merged: false, error: expect.stringMatching(/required reviews or checks have not passed/) });
+    expect(gh.calls.some((c) => c.method === "PUT")).toBe(false);
+    gh.mergeState = "CLEAN";
 
     // GitHub's status says otherwise: refused.
     gh.routes = gh.routes.filter((r) => !/statuses\//.test(String(r.match)) || r.method === "POST");
@@ -602,7 +621,7 @@ describe("the approval card", () => {
   });
 
   test("a Ship on the run's own card approves its judged diff and the whole diff it showed, so it covers a mechanism until code changes", async () => {
-    const gateCard = { _id: "sd_gate", short_id: "sd-7", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", task_id: "t1", approval: { repository: REPO, pr_number: 7, judged_key: "k1", whole_key: "whole:w1", files: args.judged } };
+    const gateCard = { _id: "sd_gate", short_id: "sd-7", user_id: "u_jason", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", task_id: "t1", approval: { repository: REPO, pr_number: 7, judged_key: "k1", whole_key: "whole:w1", files: args.judged } };
     const w = world({ workflow_runs: [run(reviewed(true))], session_decisions: [{ ...gateCard, status: "answered" }] });
     await settleCardApproval(w.ctx as any, gateCard as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_jason" as any }, 20);
     expect(w.db._tables.change_approvals.map((a: any) => a.judged_key)).toEqual(["k1", "whole:w1"]);

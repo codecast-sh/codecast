@@ -12,6 +12,8 @@ type Route = { method: string; match: RegExp; reply: (url: string, body: any) =>
 /** The mocked GitHub's state: its routes, the requests it saw, the statuses it shows on the head (newest first), and the head's diff. */
 export const gh = {
   routes: [] as Route[],
+  /** How GitHub says the pull request stands on merging. */
+  mergeState: "CLEAN",
   calls: [] as Array<{ method: string; url: string; body: any; auth?: string }>,
   shown: [] as Array<{ context: string; state: string; description: string }>,
   diff: "",
@@ -22,6 +24,7 @@ export function useMockedGitHub() {
   const realFetch = globalThis.fetch;
   beforeEach(() => {
     gh.routes = [];
+    gh.mergeState = "CLEAN";
     gh.calls = [];
     globalThis.fetch = (async (input: any, init: any = {}) => {
       const url = String(input);
@@ -64,6 +67,7 @@ export function github(opts: { judges?: string } = {}) {
     { method: "GET", match: /\/contents\/outreach\/line\/change\/mechanism\.md/, reply: () => ({ text: MECHANISM_TEXT }) },
     { method: "GET", match: /\/pulls\/7\/commits/, reply: () => ({ json: [{ commit: { message: "Edit land\n\nRequested-by: Samvit" } }] }) },
     { method: "POST", match: /\/graphql$/, reply: (_u, body) => {
+      if (String(body.query).includes("mergeStateStatus")) return { json: { data: { repository: { pullRequest: { id: "PR_7", mergeStateStatus: gh.mergeState, viewerCanMergeAsAdmin: true, headRefOid: HEAD } } } } };
       const data: any = {};
       for (const [k, e] of Object.entries(body.variables)) {
         if (!k.startsWith("e")) continue;
@@ -108,6 +112,7 @@ export function actionCtx(db: any, permissions: Record<string, string> = { statu
     },
     runAction: async (ref: any, args: any) => {
       const name = getFunctionName(ref);
+      if (name === "githubApi:pullRequestMergeability") return ((await import("./githubApi")).pullRequestMergeability as any)._handler({} as any, args);
       if (name === "githubApi:mergePullRequest") return ((await import("./githubApi")).mergePullRequest as any)._handler({} as any, args);
       throw new Error(`unexpected action ${name}`);
     },

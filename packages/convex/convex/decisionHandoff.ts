@@ -35,7 +35,7 @@ import { escalationTargetIds } from "@codecast/shared/contracts/decisionEscalati
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { userCanAccessRole } from "./lib/orgAccess";
-import { findDecision, userMayRead } from "./lib/decisionAccess";
+import { answerOwners, findDecision, mayHandOn, userMayRead } from "./lib/decisionAccess";
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { recordHandoffEntry } from "./decisionThread";
 import { approvalHandoffRefusal } from "./lib/changeApprovalRows";
@@ -80,8 +80,10 @@ async function openForHandoff(ctx: Ctx, userId: Id<"users">, decisionId: string)
 }
 
 // The people it was asked of before anyone handed it on: taking the hand-off back returns it to them.
-function handoffFrom(row: DecisionRow): Id<"users">[] | undefined {
-  return row.passed_to ? row.passed_to.from : row.asked_user_ids;
+// A hand-off by someone who did not hold the card (`byHolder` false) keeps everyone whose Ship it took until then.
+function handoffFrom(row: DecisionRow, byHolder = true): Id<"users">[] | undefined {
+  if (!row.passed_to) return row.asked_user_ids;
+  return byHolder ? row.passed_to.from : answerOwners(row);
 }
 
 async function noticeHandoff(ctx: Ctx, row: DecisionRow, type: "decision_passed" | "decision_escalated", by: Id<"users">, to: Id<"users">[], note: string | undefined) {
@@ -113,8 +115,9 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   if (approvalRefusal) return { error: approvalRefusal };
   const now = Date.now();
   const note = cleanNote(rawNote);
-  const from = handoffFrom(row);
-  const passed_to = { ...to, by: userId, at: now, ...(from ? { from } : {}), ...(note ? { note } : {}) };
+  const by_holder = await mayHandOn(ctx, userId, row, teamId);
+  const from = handoffFrom(row, by_holder);
+  const passed_to = { ...to, by: userId, at: now, by_holder, ...(from ? { from } : {}), ...(note ? { note } : {}) };
   if (to.kind === "user") {
     const target = await ctx.db.get(to.id as Id<"users">);
     if (!target || target.is_bot) return { error: "Pass it to a person or a role" };
@@ -133,9 +136,10 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
   if (role.team_id && teamId && String(role.team_id) !== String(teamId)) return { error: `${role.name} is on another team` };
   const woken = await tellHearingRole(ctx, role, row, now);
   if (woken.length === 0) return { error: `${role.name} has no running session to hear it` };
+  // A role such a pass alone brought here is marked, until someone who holds the card hands it over.
   const hops = (row.hops ?? []).some((h) => String(h.role_id) === String(role._id))
-    ? row.hops
-    : [...(row.hops ?? []), { role_id: role._id, at: now }];
+    ? row.hops!.map((h) => (by_holder && h.by_reader && String(h.role_id) === String(role._id) ? { ...h, by_reader: undefined } : h))
+    : [...(row.hops ?? []), { role_id: role._id, at: now, ...(by_holder ? {} : { by_reader: true }) }];
   await ctx.db.patch(row._id, { passed_to, escalated: undefined, covering_for: undefined, holder: { kind: "role", id: to.id }, holder_key: `role:${to.id}`, hops, updated_at: now });
   await recordHandoffEntry(ctx, row, { event: "passed", by: userId, to: { kind: "role", ids: [String(role._id)] }, note, at: now });
   return { passed: true };
@@ -204,7 +208,10 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   if ("error" in open) return open;
   const { row, teamId } = open;
   if (!teamId) return { error: "A personal session's decision has no one above it to escalate to" };
-  const ownerId = (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
+  // With a role or nobody holding it, the owner is the caller when the card is theirs, else the first person it was asked of.
+  const owners = answerOwners(row);
+  const mine = owners.some((id) => String(id) === String(userId));
+  const ownerId = (row.holder?.kind === "user" ? row.holder.id : mine ? userId : owners[0] ?? userId) as Id<"users">;
   const approvalRefusal = approvalHandoffRefusal(row as any);
   if (approvalRefusal) return { error: approvalRefusal };
   // A person whose one manager is a role escalates to that role: it is
@@ -221,9 +228,11 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   const to = await escalationTargets(ctx, teamId, ownerId, userId, org);
   if (to.length === 0) return { error: String(ownerId) === String(userId) ? "Nobody is above you: no manager and no other admin in this workspace" : "Nobody else is above the owner: take it yourself instead" };
   const now = Date.now();
-  const from = handoffFrom(row);
+  // The server picks whom it climbs to from the owner, so it counts as the owner's own hand-off, unless that owner took it.
+  const by_holder = !row.passed_to || answerOwners(row).some((id) => String(id) === String(ownerId)) || (await mayHandOn(ctx, userId, row, teamId));
+  const from = handoffFrom(row, by_holder);
   // A pass to the first of them, so ownership moves and re-asks keep it where it was sent; the others share the card.
-  const passed_to = { kind: "user" as const, id: String(to[0]), by: userId, at: now, note, ...(from ? { from } : {}) };
+  const passed_to = { kind: "user" as const, id: String(to[0]), by: userId, at: now, note, by_holder, ...(from ? { from } : {}) };
   await ctx.db.patch(row._id, {
     passed_to,
     escalated: { by: userId, at: now, note, to },

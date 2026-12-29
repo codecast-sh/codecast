@@ -159,7 +159,7 @@ describe("a landing commit, with no pull request", () => {
     await (settle as any)._handler(w.ctx, args);
     const stamp: any = await approvalStampFor(w.ctx as any, "run1" as any);
     expect(stamp).toEqual({ approval: { repository: REPO, run_id: "run1", sha: SQUASH, judged_key: "k1", whole_key: "whole:w1", files: [JUDGED] } });
-    const own = { _id: "sd_own", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", ...stamp };
+    const own = { _id: "sd_own", user_id: "host", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", ...stamp };
     await settleCardApproval(w.ctx as any, own as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "host" as any }, 60);
     expect(w.db._tables.change_approvals.map((a: any) => [a.judged_key, a.workflow_run_id, a.head_sha, a.pr_number])).toEqual([["k1", "run1", SQUASH, undefined], ["whole:w1", "run1", SQUASH, undefined]]);
     // A carry moves the landing on: the stamp follows only once the new commit's status is worked out.

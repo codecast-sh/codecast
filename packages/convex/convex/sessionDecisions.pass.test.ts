@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { answerCore, listForUserCore, personMayResolve, reroutePendingDecisionsForConversation } from "./sessionDecisions";
-import { passCore } from "./decisionHandoff";
+import { answerCore, listForUserCore, personMayResolve, recommendCore, reroutePendingDecisionsForConversation } from "./sessionDecisions";
+import { passCore, unassignCore } from "./decisionHandoff";
+import { addToStackCore, createStackCore } from "./decisionStacks";
 import { HOST, BOSS, OWNER2, NOW, seed, askApproach, seated, linesIn } from "./testDecisions";
 
 // A person hands an open question to someone else (passCore): a teammate takes
@@ -54,5 +55,82 @@ describe("passing a decision", () => {
     await askApproach(ctx, "sess-plain");
     expect(await passCore(ctx, HOST, "sd-1", { kind: "role", id: "org_roles_head" })).toEqual({ error: "Head has no running session to hear it" });
     expect(tables.session_decisions[0].holder).toEqual({ kind: "user", id: HOST });
+  });
+});
+
+// Who may read a card is wider than whose Ship it takes, so a reader passing a run's card to a role they run brings
+// the role to it as a voice, not as an answer (lib/decisionAccess roleOnlyHears).
+describe("passing a run's card to a role", () => {
+  // The card is asked of BOSS and its run is paused on it; HOST reads it, runs the role's session and is no admin.
+  const world = async () => {
+    const { ctx, tables } = await seated();
+    await askApproach(ctx, "sess-plain");
+    const row = tables.session_decisions[0];
+    tables.workflow_runs = [...(tables.workflow_runs ?? []), { _id: "workflow_runs_9", user_id: BOSS, status: "paused", gate_decision_id: row._id, gate_node_id: "decide", gate_choices: [{ key: "S", label: "Ship" }, { key: "R", label: "Revise" }], node_statuses: [], created_at: NOW }];
+    Object.assign(row, { user_id: BOSS, asked_user_ids: [BOSS], holder: { kind: "user", id: BOSS }, holder_key: `user:${BOSS}`, hops: [], options: [{ label: "Ship" }, { label: "Revise" }], workflow_run_id: "workflow_runs_9", gate_node_id: "decide" });
+    for (const m of tables.team_memberships) if (m.user_id === HOST) m.role = "member";
+    const ship = () => answerCore(ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-head", answer_index: 0 });
+    const toRole = (by: any) => passCore(ctx, by, "sd-1", { kind: "role", id: "org_roles_head" });
+    const run = () => tables.workflow_runs.find((r: any) => r._id === "workflow_runs_9");
+    return { ctx, tables, ship, toRole, run };
+  };
+
+  test("by someone who does not hold it: the role recommends and cannot answer, after the pass is taken back too", async () => {
+    const { ctx, tables, ship, toRole, run } = await world();
+    expect(await toRole(HOST)).toEqual({ passed: true });
+    expect((await ship()).error).toContain("passed this by someone who does not hold it");
+    expect(await unassignCore(ctx, HOST, "sd-1")).toEqual({ unassigned: true });
+    expect(tables.session_decisions[0].asked_user_ids).toEqual([BOSS]);
+    expect((await ship()).error).toContain("passed this by someone who does not hold it");
+    expect(tables.session_decisions[0].status).toBe("pending");
+    expect(run().status).toBe("paused");
+  });
+
+  test("by the person it was asked of: the role answers and the run goes on, also when a reader had passed it there before", async () => {
+    for (const readerFirst of [false, true]) {
+      const { ship, toRole, run, ctx } = await world();
+      if (readerFirst) {
+        await toRole(HOST);
+        await unassignCore(ctx, HOST, "sd-1");
+      }
+      expect(await toRole(BOSS)).toEqual({ passed: true });
+      expect((await ship()).error).toBeUndefined();
+      expect(run()).toMatchObject({ status: "running", gate_response: "S" });
+    }
+  });
+
+  test("recommending first does not make the hearing role an answering one", async () => {
+    const { ctx, tables, ship, toRole, run } = await world();
+    await toRole(HOST);
+    expect((await recommendCore(ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-head", recommendation: 0, note: "Ship it" })).error).toBeUndefined();
+    expect(tables.session_decisions[0].hops[0]).toMatchObject({ recommendation: 0, by_reader: true });
+    expect((await ship()).error).toContain("passed this by someone who does not hold it");
+    await unassignCore(ctx, HOST, "sd-1");
+    expect((await ship()).error).toContain("passed this by someone who does not hold it");
+    expect(run().status).toBe("paused");
+  });
+
+  test("a role its own ladder reaches gains nothing from a reader's pass: its switch still decides", async () => {
+    for (const [by, answers] of [[HOST, false], [BOSS, true]] as const) {
+      const { tables, ship, toRole, run } = await world();
+      Object.assign(tables.session_decisions[0], { hops: [{ role_id: "org_roles_head", at: NOW }] });
+      tables.org_roles.find((r: any) => r._id === "org_roles_head").trust = "understudy";
+      await toRole(by);
+      const out = await ship();
+      if (answers) expect(out.error).toBeUndefined();
+      else expect(out.error).toContain("does not start work on its own");
+      expect(run().status).toBe(answers ? "running" : "paused");
+    }
+  });
+
+  test("a reader who takes the card over cannot put it in a stack, whose delegate could answer it", async () => {
+    const { ctx, tables } = await world();
+    const { short_id } = (await createStackCore(ctx, HOST, { title: "Mine", team_id: tables.session_decisions[0].team_id })) as any;
+    expect(await passCore(ctx, HOST, "sd-1", { kind: "user", id: HOST })).toEqual({ passed: true });
+    expect(await addToStackCore(ctx, HOST, short_id, "sd-1")).toEqual({ error: "Only a person the decision was asked of can add it to a stack" });
+    expect(tables.session_decisions[0].stack_id).toBeUndefined();
+    // Taking over a question that ships nothing still lets its new person group it.
+    Object.assign(tables.session_decisions[0], { workflow_run_id: undefined, options: [{ label: "Keep" }, { label: "Switch" }] });
+    expect((await addToStackCore(ctx, HOST, short_id, "sd-1") as any).error).toBeUndefined();
   });
 });

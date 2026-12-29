@@ -29,6 +29,7 @@ import { withoutOthersPending } from "./codeComments";
 import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, type CheckEntry } from "./lib/gitRefs";
 import { withPrParts } from "./lib/prParts";
 import { tokenForPR } from "./lib/prAppAccess";
+import { appMergeRefusal, HELD_BY_PROTECTION, heldMessage, mergeStandingFor } from "./lib/mergeStanding";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
@@ -811,21 +812,6 @@ const noTokenRefusal = (actor: any) => {
 const headGuard = { expected_head_sha: v.optional(v.string()) };
 const mergeMethod = v.optional(v.union(v.literal("merge"), v.literal("squash"), v.literal("rebase")));
 
-// GitHub's merge states that branch protection holds: required reviews or
-// checks unmet (BLOCKED), or a branch that must be up to date and is not
-// (BEHIND). Only these can be bypassed; conflicts and drafts cannot.
-const HELD_BY_PROTECTION = new Set(["BLOCKED", "BEHIND"]);
-
-/** Why GitHub is holding a pull request, and whether this identity may skip it. */
-export function heldMessage(pr: { repository: string; number: number }, mergeState: string, canBypass: boolean, as: string): string {
-  const why = mergeState === "BEHIND"
-    ? "its branch must be up to date with the base first"
-    : "required reviews or checks have not passed";
-  return `Branch protection holds ${pr.repository}#${pr.number}: ${why}. ` + (canBypass
-    ? `${as} may bypass it: cast pr merge --admin, or Bypass protection and merge on the pull request page.`
-    : `GitHub does not let ${as} bypass it.`);
-}
-
 /**
  * Merge on GitHub. A merge that branch protection holds goes through only when
  * the caller asked to bypass (`bypass`, what `--admin` sends) and GitHub says
@@ -848,15 +834,13 @@ export const merge = action({
   },
   handler: async (ctx, args): Promise<any> => args.as_app ? mergeAsApp(ctx, args) :
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
-      const access: any = await ctx.runAction(internal.githubApi.pullRequestMergeability, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
-        github_access_token: acting.token,
-      });
+      const access = await mergeStandingFor(ctx, actor.pr, acting.token, !actor.github_token);
       const held = HELD_BY_PROTECTION.has(access.merge_state);
       if (held && !(args.bypass && access.can_bypass)) {
         throw new Error(heldMessage(actor.pr, access.merge_state, access.can_bypass, acting.as));
       }
+      const refused = actor.github_token ? null : appMergeRefusal(actor.pr, access.merge_state);
+      if (refused) throw new Error(refused);
       const result: any = await ctx.runAction(internal.githubApi.mergePullRequest, {
         repository: actor.pr.repository,
         pr_number: actor.pr.number,
@@ -864,7 +848,8 @@ export const merge = action({
         github_access_token: acting.token,
         delete_branch: args.delete_branch,
         head_ref: actor.pr.head_ref ?? undefined,
-        expected_head_sha: args.expected_head_sha,
+        // The app merges only the head the state was read on.
+        expected_head_sha: args.expected_head_sha ?? (actor.github_token ? undefined : access.head_sha ?? undefined),
         bypass_node_id: held ? access.id : undefined,
         ...(args.commit_title !== undefined ? { commit_title: args.commit_title } : {}),
         ...(args.commit_message !== undefined ? { commit_message: args.commit_message } : {}),
@@ -921,11 +906,7 @@ export const mergeAccess = action({
   args: { api_token: v.optional(v.string()), ...locatorArgs },
   handler: async (ctx, args): Promise<any> =>
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
-      const access: any = await ctx.runAction(internal.githubApi.pullRequestMergeability, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
-        github_access_token: acting.token,
-      });
+      const access = await mergeStandingFor(ctx, actor.pr, acting.token, !actor.github_token);
       return {
         merge_state: access.merge_state,
         held: HELD_BY_PROTECTION.has(access.merge_state),
