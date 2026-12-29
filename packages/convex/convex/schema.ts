@@ -5968,6 +5968,9 @@ export default defineSchema({
     ci_repository: v.optional(v.string()),
     // How often the late sweep's run of its processor threw (lateWebhooks.failed).
     late_tries: v.optional(v.number()),
+    // The pull request, status, deployment or thread it is about, for a kind kept in order (lib/githubNews.ts). The late
+    // sweep leaves such a delivery without one alone: it came before the order was kept, and may be older than what we hold.
+    about: v.optional(v.string()),
     // Legacy: the stale-drain stamp before drain_markers. No longer written.
     ci_redrain_at: v.optional(v.number()),
   })
@@ -5976,6 +5979,20 @@ export default defineSchema({
     // --allow-deleting-large-indexes, which Land does not pass, so it goes in a deploy of its own.
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
+
+  // The newest thing GitHub told about each pull request, commit status, deployment and review thread, so an older
+  // delivery worked off late does not overwrite it (lib/githubNews.ts). Kept a week after the last news.
+  github_news: defineTable({
+    about: v.string(),
+    // GitHub's time for it, and the stored delivery's place in the order of arrival.
+    said_at: v.number(),
+    arrived: v.number(),
+    // A pull request's state as that news had it: "open" or "closed".
+    state: v.optional(v.string()),
+    heard_at: v.number(),
+  })
+    .index("by_about", ["about"])
+    .index("by_heard_at", ["heard_at"]),
 
   // Pull request comments deleted on GitHub, so an older event of one that comes late does not store it again
   // (lib/githubDeletedComments.ts). Kept a week.

@@ -7,11 +7,15 @@
 // and this sweep comes second finds it done. Comments are not taken here, their own sweep reads them
 // (githubWebhooks.processCommentWebhooks), nor issues, which issue sync reads again itself. Triggers a delivery sets
 // off are scheduled jobs of their own and still wait for the queue.
+//
+// What came after a delivery may have been worked off before it: its own job failed, or the sweep's try did. The
+// processors keep the newer news then (lib/githubNews.ts).
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { githubProcessorOf } from "./lib/githubProcessors";
+import { keepsOrder } from "./lib/githubNews";
 import { jobQueueChecksOn } from "./lib/systemConfigRead";
 
 /** How long a delivery's own job may take to start before the sweep takes it. */
@@ -55,6 +59,11 @@ export const late = internalQuery({
     const queue = ctx.db.query("github_webhook_events").withIndex("by_ci_pending", (q) =>
       q.eq("ci_repository", undefined).eq("processed", false).gt("_creationTime", now - TOO_OLD_MS).lt("_creationTime", now - LATE_MS));
     for await (const e of queue) {
+      // Stored before the order was kept: what followed it is not known. An `opened` asks GitHub how things stand.
+      if (keepsOrder(e.event_type) && !e.about && e.action !== "opened") {
+        if ((chars += e.payload.length) >= READ_CHARS) break;
+        continue;
+      }
       if (!COMMENTS.has(e.event_type) && githubProcessorOf(e.event_type, e.action)) events.push({ id: e._id, event_type: e.event_type, action: e.action, branch: branchOf(e) });
       if (events.length === LATE_MAX || ++rows >= READ_ROWS || (chars += e.payload.length) >= READ_CHARS) break;
     }
