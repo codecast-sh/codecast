@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { spawn } from "../proc.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCdpAlive } from "./cdp.js";
-import { freePort } from "./instance.js";
+import { freePort, parsePortBlock, PORT_BLOCKS_FILE } from "../portBlock.js";
 import { sshControlPath, sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
 import { sshSocketOption } from "../remote/sshSocket.js";
 
@@ -226,7 +226,7 @@ export async function startRemoteBrowser(
   host: RemoteHost,
   opts: { localPort: number; remotePort?: number; windowSize?: { width: number; height: number }; spawn?: typeof spawn },
 ): Promise<RemoteBrowser> {
-  const remotePort = opts.remotePort ?? 9222;
+  let remotePort = opts.remotePort ?? 9222;
 
   let os: RemoteOs;
   let chromeVersion: string;
@@ -245,6 +245,12 @@ export async function startRemoteBrowser(
       `Google Chrome is not installed on ${host.address}.\n` +
         `  Install it there first:  ssh ${host.user}@${host.address} '${install}'`,
     );
+  }
+
+  // On a shared host, a port only this login can reach (portBlock.ts). One Chrome of ours runs there at a time.
+  if (opts.remotePort === undefined && os === "linux") {
+    const blocks = remoteExec(host, `cat ${PORT_BLOCKS_FILE} 2>/dev/null || true`, 15_000);
+    remotePort = parsePortBlock(blocks, host.user)?.last ?? remotePort;
   }
 
   // Clear any Chrome left holding the profile: a second launch against a locked

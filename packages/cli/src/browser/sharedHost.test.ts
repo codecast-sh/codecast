@@ -11,6 +11,7 @@ import { daemonUnitScript } from "./provisionLinux.js";
 import { SHARED_HOST_MARKER, SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "../remote/sharedHostGuard.js";
 import { parseAgentAuthReceiverOutput } from "../remote/session-move.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
+import { portBlocksStep } from "../portBlock.js";
 import { nodeInstallSnippet } from "../cloud/hostTools.js";
 import { hostReleaseScript } from "../hosts/installRelease.js";
 
@@ -354,6 +355,8 @@ describe("joining and leaving", () => {
       const marker = path.join(dir, "shared");
       fs.writeFileSync(marker, "");
       const script = addUserRootScript("cam", undefined, { owner: "jhme" })
+        // The machine-wide ports are portBlock.test.ts's; the stand-in sudo below would set them for real under root.
+        .replace(portBlocksStep("cam"), "")
         .replaceAll("/etc/codecast/members", members)
         .replaceAll("/home/", home + "/")
         .replaceAll(SHARED_HOST_MARKER, marker);
