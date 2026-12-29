@@ -2,6 +2,8 @@
 // has not picked it up in four minutes, the server cuts it on GitHub instead. codecast's CLI release waited 2h+ twice
 // on Dec 18-19 (dp-7233, dp-7302) for a Mac that was off. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parseDeployTargets } from "@codecast/shared/contracts/deployTargets";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -384,6 +386,41 @@ describe("the fallback cut's run", () => {
 });
 
 describe("the Mac hands a signed cut to Linux once", () => {
+  for (const via of ["sweep", "next cut"]) {
+    test(`a dead finalize stops blocking later cuts at its published deadline through the ${via}`, async () => {
+      const repository = "codecast-sh/codecast";
+      const { t, user, team, dp, sweep, patchDeploy } = await world({ repository });
+      const file = Bun.TOML.parse(readFileSync(new URL("../../../.codecast/deploy.toml", import.meta.url), "utf8")) as any;
+      const [linux] = parseDeployTargets({ target: file.target.filter((row: any) => row.name === "cli-finalize") }, []);
+      const machine = "bbbb2222c0ffee02";
+      await t.run(async ctx => { await ctx.db.insert("devices", { user_id: user, device_id: machine, label: machine, platform: "linux", last_seen: 1 } as any); });
+      await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: team, repository, device_id: machine, root: "/repo",
+        targets: [CLI, { ...linux, machine }] });
+      const queue = async (deploy: string, n: number) => {
+        await t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id: MAC, status: "running", entering: "send" });
+        const identity = { version: `1.2.${n}`, source_commit: sha(n) };
+        return t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id: MAC, deploy,
+          inputs: { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false } });
+      };
+      const old = await queue("dp-1", 2);
+      await patchDeploy({ status: "running", entered: "send", send_phase: "preparing" }, old);
+      await patchDeploy({ status: "failed" });
+      const next = await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: team, target: "cli", sha: sha(3) });
+      await sweep();
+      await expect(queue(next.short_id, 3)).rejects.toThrow("already going out");
+      await patchDeploy({ created_at: Date.now() - 2 * 60 * 60_000 - 1 }, old);
+      if (via === "sweep") {
+        await sweep();
+        expect((await dp(old)).status).toBe("cancelled");
+      }
+      const fresh = await queue(next.short_id, 3);
+      expect((await dp(fresh)).status).toBe("requested");
+      expect((await dp(old)).status).toBe("cancelled");
+      expect(linux.deadline).toBe(2 * 60 * 60_000);
+      await expect(t.mutation(api.deploys.report, { api_token: TOKEN, deploy: old, device_id: machine, status: "running", send_phase: "publishing" })).rejects.toThrow();
+    });
+  }
+
   for (const lost of ["offline", "full", "during build", "publishing", "unpublished", "no primary"]) {
     test(lost, async () => {
       const repository = "codecast-sh/codecast";
@@ -401,7 +438,7 @@ describe("the Mac hands a signed cut to Linux once", () => {
       await running("dp-1", MAC, { entering: "send" });
       const identity = { version: "1.2.3", source_commit: sha(2) };
       const inputs = { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false };
-      const ask = (device_id: string) => t.mutation(api.deployTargets.queueFinalize, { api_token: TOKEN, device_id, deploy: "dp-1", inputs });
+      const ask = (device_id: string) => t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id, deploy: "dp-1", inputs });
       await expect(ask(second)).rejects.toThrow("Only the machine");
       const job = await ask(MAC);
       expect(await ask(MAC)).toBe(job);
