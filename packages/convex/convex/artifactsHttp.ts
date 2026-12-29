@@ -42,7 +42,7 @@ import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
 import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
-import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
+import { sha256Hex, passwordMatches, storedPassword, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
 import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
 
 // ---------------------------------------------------------------------------
@@ -179,10 +179,12 @@ async function buildAccessSet(
   access: AccessInput,
   slug: string,
   existingEditUrl: string | null,
+  /** What the page stores for its password now. */
+  currentPassword: string | null | undefined,
 ): Promise<Record<string, unknown>> {
   const set: Record<string, unknown> = {};
   if (access.password !== undefined) {
-    set.password_hash = access.password === null || access.password === "" ? null : await passwordHash(access.password, slug);
+    set.password_hash = access.password === null || access.password === "" ? null : await storedPassword(access.password, slug, currentPassword);
   }
   if (access.email_gate !== undefined) set.email_gate = !!access.email_gate;
   if (access.expires_in_ms !== undefined) {
@@ -214,6 +216,8 @@ async function buildAccessSet(
 export const MEDIA_POINTER_TYPE = "application/vnd.cast.media+json";
 const MEDIA_EXT = /^(mp4|webm|mov|m4v|mp3|m4a|ogg|wav)$/;
 const MEDIA_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+/** How long an upload address may be used. An upload that began inside it runs to its end. */
+const MEDIA_UPLOAD_SECONDS = 300;
 
 /** A media URL this deployment minted (so a pointer can never redirect elsewhere). */
 function isOwnMediaUrl(url: unknown): url is string {
@@ -249,7 +253,11 @@ export const mediaSign = httpAction(async (ctx, request) => {
     // Same bytes already stored: nothing to upload.
     const head = await fetch(await sign("HEAD", 60), { method: "HEAD" });
     if (head.ok && Number(head.headers.get("content-length")) === size) return json({ url, exists: true });
-    return json({ url, exists: false, upload_url: await sign("PUT", 3600), content_type: contentTypeFor(`x.${ext}`) });
+    // Pages already show what is stored here, so it is never signed for writing again: these are not the bytes the hash names.
+    if (head.ok) return json({ error: "A different file is already stored under this file's address" }, 409);
+    // A store in trouble may be hiding a file that is there.
+    if (head.status >= 500 || head.status === 429) return json({ error: "Media hosting did not answer, try again" }, 503);
+    return json({ url, exists: false, upload_url: await sign("PUT", MEDIA_UPLOAD_SECONDS), content_type: contentTypeFor(`x.${ext}`) });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Internal error" }, 500);
   }
@@ -533,7 +541,7 @@ export const publish = httpAction(async (ctx, request) => {
     if (access && typeof access === "object") {
       const existingEditUrl = existing?.edit_mode === "link" && existing?.edit_key ? "set" : null;
       try {
-        accessSet = await buildAccessSet(access as AccessInput, slug, existingEditUrl);
+        accessSet = await buildAccessSet(access as AccessInput, slug, existingEditUrl, existing?.password_hash);
       } catch (e) {
         return json({ error: e instanceof Error ? e.message : "Invalid access flags" }, 400);
       }
@@ -717,8 +725,7 @@ export const unlock = httpAction(async (ctx, request) => {
     if (limited) return limited;
     const artifact = await ctx.runQuery(internal.artifacts.bySlug, { slug });
     if (!artifact?.password_hash) return json({ error: "Not found" }, 404);
-    const hash = await passwordHash(password, slug);
-    if (hash !== artifact.password_hash) return json({ error: "Wrong password" }, 403);
+    if (!(await passwordMatches(artifact.password_hash, password, slug))) return json({ error: "Wrong password" }, 403);
     return json({ k: await kTokenFor(artifact.password_hash, slug) });
   } catch {
     return json({ error: "Bad request" }, 400);
@@ -755,7 +762,7 @@ export const manage = httpAction(async (ctx, request) => {
     if (!panel) return json({ error: "Not found" }, 403);
 
     if (set && typeof set === "object") {
-      const accessSet = await buildAccessSet(set as AccessInput, slug, panel.edit_url ? "set" : null);
+      const accessSet = await buildAccessSet(set as AccessInput, slug, panel.edit_url ? "set" : null, (await ctx.runQuery(internal.artifacts.bySlug, { slug }))?.password_hash);
       if (typeof set.title === "string" && set.title.trim()) accessSet.title = set.title.trim();
       await ctx.runMutation(internal.artifacts.applyManage, { artifact_id: panel.artifact_id, set: accessSet as never });
     }

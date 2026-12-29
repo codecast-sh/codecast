@@ -23,7 +23,7 @@ import { PAGE_DATA_LIMITS, capResult, parseRefresh } from "@codecast/shared/cont
 import { dashboard, type ArtifactElement } from "@codecast/shared/artifacts";
 import { PAGE_READERS, queryText, type ReaderScope } from "./lib/pageReaders";
 import { runReader, normalizeRow, dueAt } from "./pageData";
-import { requireAccessibleDoc } from "./lib/access";
+import { canAccessDoc, requireAccessibleDoc } from "./lib/access";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { readLiveElements } from "./liveArtifacts";
 import { emitNotification } from "./notificationRouter";
@@ -69,14 +69,18 @@ async function validated(ctx: any, scope: ReaderScope, q: dashboard.DataQuery): 
 
 /**
  * Record the queries a dashboard's blocks bind to and start a refresh for
- * each one past its interval. New queries run as `userId`. Returns the keys
- * it leased.
+ * each one past its interval. A new query runs as the person who wrote the
+ * block that binds it, or as `userId` when no block does yet, so opening a
+ * dashboard never lends the reader's own rights to somebody else's block.
+ * Returns the keys it leased.
  */
 export async function wantCore(ctx: any, userId: Id<"users">, doc: Doc<"docs">, queries: dashboard.DataQuery[], now: number): Promise<string[]> {
   const workspace = workspaceOf(doc);
   const rows: Doc<"data_queries">[] = await ctx.db.query("data_queries").withIndex("by_doc_qkey", (q: any) => q.eq("doc_id", doc._id)).collect();
   // The saved dashboard's schedule and KPI alerts, mirrored onto its rows so the cron and the alert check need not open it.
-  const plan = watchPlan((await readLiveElements(ctx, doc._id, "main")) as ArtifactElement[]);
+  const saved = await readLiveElements(ctx, doc._id, "main");
+  const blocks = [...saved, ...(await readLiveElements(ctx, doc._id, "draft"))];
+  const plan = watchPlan(saved as ArtifactElement[]);
   const byKey = new Map(rows.map((r) => [r.qkey, r]));
   // Blocks that share a query share its reads; the shortest interval any of them asks for wins.
   const wanted = new Map<string, dashboard.DataQuery>();
@@ -95,7 +99,7 @@ export async function wantCore(ctx: any, userId: Id<"users">, doc: Doc<"docs">, 
     const due = !row || dueAt(row) <= now;
     // A new query, one whose doc moved workspace, or one its reader refused that is due a second look: check it against the reader.
     if (!row || row.workspace !== workspace || (row.invalid && due)) {
-      const owner = row && row.workspace === workspace ? row.owner_user_id : userId;
+      const owner = row && row.workspace === workspace ? row.owner_user_id : await writerOf(ctx, doc, blocks, qkey, userId);
       const checked = await validated(ctx, { owner, workspace }, q);
       const fields = {
         doc_id: doc._id, qkey, source: q.source, args_json: checked.args_json, query_text: checked.query_text,
@@ -117,6 +121,23 @@ export async function wantCore(ctx: any, userId: Id<"users">, doc: Doc<"docs">, 
   }
   for (const r of rows) if (!wanted.has(r.qkey) && !plan.qkeys.has(r.qkey) && now - r.wanted_at > FORGET_AFTER_MS) await ctx.db.delete(r._id);
   return leased;
+}
+
+/** Who a new query runs as: the writer of a block that binds it (the person asking, when they wrote one), while they can
+ * still open the dashboard. An agent's block is its session's person's. */
+async function writerOf(ctx: any, doc: Doc<"docs">, blocks: Awaited<ReturnType<typeof readLiveElements>>, qkey: string, asking: Id<"users">): Promise<Id<"users">> {
+  const writers = new Set<string>();
+  for (const b of blocks) {
+    const q = dashboard.blockQuery(b);
+    if (!q || queryKey(q) !== qkey || typeof b.by !== "string") continue;
+    const id = b.by.slice(2);
+    if (b.by.startsWith("u:")) writers.add(id);
+    const conv = b.by.startsWith("s:") ? await ctx.db.get(id) : null;
+    if (conv) writers.add(String(conv.user_id));
+  }
+  if (writers.has(String(asking))) return asking;
+  for (const w of writers) if (await canAccessDoc(ctx, w as Id<"users">, doc)) return w as Id<"users">;
+  return asking;
 }
 
 // ── schedules and alerts ──
