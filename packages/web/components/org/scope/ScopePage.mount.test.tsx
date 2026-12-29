@@ -41,7 +41,7 @@ function world() {
     // ── the world the page reads ──
     const { ORG_FIXTURE } = await import("../orgFixture");
     const T0 = Math.floor(Date.now() / 3_600_000) * 3_600_000;
-    const env = { phone: false, wide: true, qs: "", tree: ORG_FIXTURE as OrgTree, summary: null as any, brief: null as any };
+    const env = { phone: false, wide: true, qs: "", tree: ORG_FIXTURE as OrgTree, summary: null as any, brief: null as any, docAnswer: {} as Record<string, unknown> };
     const calls: string[] = [];
     const state: any = {
       currentUser: { _id: "fixture-user-me" },
@@ -72,7 +72,7 @@ function world() {
       const realSync = { ...(await import(`../../../hooks/${h}`)) };
       mock.module(`../../../hooks/${h}`, () => ({ ...realSync, [h]: () => {} }));
     }
-    mock.module("../../../hooks/useSyncDocs", () => ({ useSyncDocs: () => {}, useSyncDocDetail: () => {} }));
+    mock.module("../../../hooks/useSyncDocs", () => ({ useSyncDocs: () => {}, useSyncDocDetail: (id: string) => env.docAnswer[id] }));
     mock.module("../../../hooks/useSyncDecisionStacks", () => ({ useSyncDecisionStacks: () => {} }));
     mock.module("../../../hooks/useCollectionRows", () => ({ useCollectionRows: () => [] }));
     mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: () => ({ data: undefined }) }));
@@ -520,3 +520,43 @@ async function verifyPhoneHeaderOneRow() {
 }
 
 test("ct-87448: on a phone a role's header is one row, its facts on it or gone", verifyPhoneHeaderOneRow, 120_000);
+
+// A brief the person looking can't open: the page says so, and offers neither
+// an empty state nor a way to write one.
+async function verifyClosedRoleDocs() {
+  const { React, act, env, state, ORG_FIXTURE } = await world();
+  const { createRoot } = await import("react-dom/client");
+  const { ScopeBriefTab } = await import("./ScopeTabs");
+  const { ScopePageInner } = await import("./ScopePage");
+  const { MemoryRouter } = await import("react-router");
+  const role = { ...ORG_FIXTURE.roles[0], brief_doc_id: "doc-brief", charter_doc_id: "doc-charter" };
+  const root = createRoot(document.getElementById("root")!);
+  const tab = (closed: boolean) => act(async () => root.render(React.createElement(ScopeBriefTab, { role, facts: null, factsProblem: null, narrative: "", closed, canEdit: true, backHref: "/org" } as any)));
+  const line = () => document.querySelector("[data-role-doc-closed=brief]")?.textContent ?? null;
+  state.docs = { "doc-brief": { _id: "doc-brief", title: "Brief" } };
+  try {
+    await tab(true);
+    assert.match(line()!, /limited to its owner\. You can't open it\./);
+    assert.doesNotMatch(document.body.textContent!, /No notes yet/);
+    // The server's null alone says it too, over the list row a cache still holds.
+    await tab(false);
+    assert.equal(line(), null, "an open brief draws its document");
+    env.docAnswer = { "doc-brief": null };
+    await tab(false);
+    assert.match(line()!, /can't open it/);
+
+    // The whole page: the charter says it, with no Edit beside it.
+    env.tree = { ...ORG_FIXTURE, roles: [{ ...role, charter: "" }] } as OrgTree;
+    env.brief = { role: {}, facts: null, narrative: "x", charter: "", brief_closed: true, charter_closed: true };
+    env.qs = "tab=scope";
+    await act(async () => root.render(React.createElement(MemoryRouter, null, React.createElement(ScopePageInner, { id: "or-1" }))));
+    assert.ok(document.querySelector("[data-role-doc-closed=charter]"));
+    assert.equal(document.querySelector("[data-charter-edit]"), null);
+    assert.doesNotMatch(document.body.textContent!, /Nobody has written what this role is for/);
+  } finally {
+    await act(async () => root.unmount());
+    env.docAnswer = {}; env.brief = null; env.qs = ""; state.docs = {};
+  }
+}
+
+test("a brief or charter this person can't open is said to be closed, never empty", verifyClosedRoleDocs, 120_000);
