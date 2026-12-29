@@ -8,6 +8,7 @@ import { hashToken } from "./apiTokens";
 import { teamMayRead } from "./lib/decisionAccess";
 import { answerBubbleShape } from "./lib/decisionAnswerBubble";
 import { allModules } from "./testModules.testkit";
+import { UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
 
 setDefaultTimeout(60_000);
 
@@ -135,6 +136,14 @@ describe("an edit", () => {
     expect(page.decision.until).toBeNull();
   });
 
+  test("a number past what a date can hold is refused, on an ask and on an edit", async () => {
+    const w = await world();
+    const ask = await w.t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: "s-ask", question: "Which day?", options: [{ label: "Mon" }, { label: "Tue" }], context_md: "Why.", until: { at: 99999999999999999 } }) as any;
+    expect(ask.error).toContain("is not a time");
+    expect((await w.edit({ until: { at: 99999999999999999 } })).error).toContain("is not a time");
+    expect((await w.card()).until).toBeUndefined();
+  });
+
   test("taking a bare time off moves nothing else; a time already past is refused", async () => {
     const w = await world({ until: { at: Date.now() + HOUR } });
     expect((await w.edit({ until: { at: w.now - 1 } })).error).toContain("already passed");
@@ -200,6 +209,85 @@ describe("once the time passes", () => {
     expect((await w.sweep()).passed).toEqual(["sd-1"]);
     expect((await w.card()).until.told.to).toBe("role");
     expect(await w.sent()).toHaveLength(1);
+  });
+
+  // Three hours on, with the message to the asker still in the queue.
+  const overdue = async (row: Record<string, unknown> = {}) => {
+    const w = await world({ until: past(), holder: true });
+    await w.t.run((ctx: any) => ctx.db.patch(w.asker, { owner_device_id: "laptop" }));
+    await w.sweep();
+    await w.t.run(async (ctx: any) => {
+      const c = await ctx.db.get(w.cardId);
+      await ctx.db.patch(w.cardId, { until: { ...c.until, sent: { ...c.until.sent, at: Date.now() - 3 * HOUR } } });
+      for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.patch(m._id, row);
+    });
+    const [first] = await w.sent();
+    // The asker's machine comes back and asks for the message.
+    const reconnect = () => w.t.mutation(api.pendingMessages.claimPendingMessageForDelivery, { api_token: TOKEN, message_id: first._id, conversation_id: first.conversation_id, device_id: "laptop", use: "paste" }) as Promise<any>;
+    const live = async () => (await w.sent()).filter((m) => m.status !== "cancelled").map((m) => String(m.conversation_id));
+    return { ...w, first, reconnect, live };
+  };
+
+  test.each([["waiting", {}], ["failed and tried again", { status: "failed" }], ["given up on", { status: "undeliverable" }]])("the card passes on only with the first message taken back (%s): a machine that comes back late gets nothing", async (_, row) => {
+    const w = await overdue(row);
+    await w.sweep();
+    expect(await w.live()).toEqual([String(w.holder)]);
+    expect(await w.reconnect()).toBeNull();
+    await w.sweep();
+    expect(await w.live()).toEqual([String(w.holder)]);
+    expect((await w.card()).until.sent.to).toBe("holder");
+  });
+
+  test("a machine that came back first and has the message in hand keeps the card: nobody else hears", async () => {
+    const w = await overdue();
+    expect(await w.reconnect()).toMatchObject({ status: "pending" });
+    await w.sweep();
+    expect(await w.live()).toEqual([String(w.asker)]);
+    await w.arrive();
+    await w.sweep();
+    expect(await w.live()).toEqual([String(w.asker)]);
+    expect((await w.card()).until.told.to).toBe("asker");
+  });
+
+  test("a message typed in that nothing confirmed counts as heard", async () => {
+    const w = await overdue({ status: "failed", delivery_disposition_reason: UNCONFIRMED_DELIVERY_REASON, paste_verified_at: Date.now() });
+    await w.sweep();
+    expect(await w.live()).toEqual([String(w.asker)]);
+    expect((await w.card()).until.told.to).toBe("asker");
+  });
+
+  test("one folded into a turn with other messages stays with its session", async () => {
+    const w = await overdue();
+    const joint = await w.t.run(async (ctx: any) => {
+      const { _id, _creationTime, client_id, ...rest } = await ctx.db.get(w.first._id);
+      const id = await ctx.db.insert("pending_messages", { ...rest, content: "both" });
+      await ctx.db.patch(_id, { status: "cancelled", merged_into: id });
+      return id;
+    });
+    await w.sweep();
+    expect(await w.live()).toEqual([]);
+    expect((await w.t.run((ctx: any) => ctx.db.get(joint)) as any).status).toBe("pending");
+    expect((await w.card()).until.sent.to).toBe("asker");
+  });
+
+  test("one a role's new seat took over is taken back there", async () => {
+    const w = await overdue();
+    await w.t.run(async (ctx: any) => {
+      const { _id, _creationTime, ...seat } = await ctx.db.get(w.asker);
+      const next = await ctx.db.insert("conversations", { ...seat, session_id: "s-ask2", short_id: "jx7ask2" });
+      await ctx.db.patch(w.first._id, { conversation_id: next, moved_from_conversation_id: w.asker });
+      await ctx.db.patch(w.asker, { inbox_killed_at: Date.now() });
+    });
+    await w.sweep();
+    expect(await w.live()).toEqual([String(w.holder)]);
+  });
+
+  test("with nobody to pass it on to, the message keeps waiting for its session", async () => {
+    const w = await overdue();
+    await w.t.run((ctx: any) => ctx.db.patch(w.holder, { inbox_killed_at: Date.now() }));
+    await w.sweep();
+    expect(await w.live()).toEqual([String(w.asker)]);
+    expect(await w.reconnect()).toMatchObject({ status: "pending" });
   });
 
   test("an asker that heard and then ended was told: nobody else is, and the card says so", async () => {
