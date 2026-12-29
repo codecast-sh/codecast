@@ -417,12 +417,14 @@ test("someone leaves a Vault of hundreds of secrets their own default access nam
   }).catch((e: unknown) => { if (!(e instanceof Undo)) throw e; });
   expect(await grantsOfBen()).toBe(MANY);
 
+  await add(s, s.ana, "given-to-ben", { access: { team: "none", grants: [{ to: { admins: true }, role: "manage" }, { to: { user: String(s.ben) }, role: "use" }] } });
+  expect((await benRead(s, "given-to-ben")).secrets[0].payload.value).toBe(VALUE);
   const jobs = await held(() => s.as(s.ana).mutation(api.teams.removeMember, { member_user_id: s.ben, team_id: s.acme }));
   // Nothing scheduled has run: he already reads nothing, and coming back finds no grant.
-  expect((await benRead(s, "his-0")).error).toBeTruthy();
+  expect((await benRead(s, "given-to-ben")).error).toBeTruthy();
   expect(await grantsOfBen()).toBe(0);
   await s.t.run((ctx: any) => ctx.db.insert("team_memberships", { user_id: s.ben, team_id: s.acme, role: "member", joined_at: Date.now() }));
-  expect((await benRead(s, "his-0")).error).toMatch(/restricted/);
+  expect((await benRead(s, "given-to-ben")).error).toMatch(/restricted/);
 
   for (const job of jobs) job();
   await settle(s);
@@ -431,5 +433,6 @@ test("someone leaves a Vault of hundreds of secrets their own default access nam
     told: (await ctx.db.query("secret_events").collect()).filter((e: any) => e.detail === "Ben: left the team").length,
   }));
   expect(after.exposed).toEqual([...Array(MANY - 1).fill(false), true]);
-  expect(after.told).toBe(MANY);
+  expect(after.told).toBe(MANY + 1);
+  expect((await show(s, s.ana, "given-to-ben")).exposed).toBe(true);
 });
