@@ -9912,6 +9912,26 @@ export default defineSchema({
     fetched_at: v.optional(v.number()),
   }).index("by_url", ["url"]),
 
+  // One row per mail of accountNotice.ts, so nobody gets it twice. Holds the address's hash, never the address.
+  account_notice_mails: defineTable({
+    kind: v.union(v.literal("test"), v.literal("send")),
+    user_id: v.id("users"),
+    address_hash: v.string(),
+    sum: v.string(), // which text
+    state: v.union(v.literal("queued"), v.literal("claimed"), v.literal("sent"), v.literal("failed"), v.literal("changed")),
+    updated_at: v.number(),
+  }).index("by_kind_state", ["kind", "state"]),
+
+  // One row per count of accountNotice.ts: numbers, and the sum of the list of test accounts it left out.
+  account_notice_counts: defineTable({
+    test_list_sum: v.string(),
+    everyone: v.object({ normal: v.number(), opted_out: v.number(), deleted: v.number(), never_signed_in: v.number() }),
+    synced: v.object({ normal: v.number(), opted_out: v.number(), deleted: v.number(), never_signed_in: v.number() }),
+    tests: v.number(),
+    no_address: v.number(),
+    counted_at: v.number(),
+  }),
+
   ...issueSyncTables,
   ...agentTables,
   ...expectationTables,

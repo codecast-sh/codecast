@@ -1,0 +1,180 @@
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { internal } from "./_generated/api";
+import { allModules } from "./testModules.testkit";
+import { assertApprovedText, personalBody, textSum } from "./accountNotice";
+import { sha256Hex } from "./lib/hash";
+
+setDefaultTimeout(120_000);
+
+const SUBJECT = "A made-up subject";
+const BODY = "Hi [first name],\n\nA made-up <line>.\n\n- one\n- two";
+const LIST = "# made up\nprobe.dev\n";
+const NO_TESTS = { test_list: LIST, test_list_sum: await sha256Hex(LIST) };
+
+const realFetch = globalThis.fetch;
+const realTimeout = globalThis.setTimeout;
+const realKey = process.env.RESEND_API_KEY;
+const realConsole = { log: console.log, warn: console.warn, error: console.error };
+let mails: any[] = [];
+let logged = "";
+let answer: (to: string) => number | "no answer" = () => 200;
+
+beforeEach(() => {
+  mails = [];
+  logged = "";
+  answer = () => 200;
+  process.env.RESEND_API_KEY = "made-up";
+  globalThis.fetch = (async (_url: string, init: any) => {
+    const mail = JSON.parse(init.body);
+    const said = answer(mail.to[0]);
+    if (said === "no answer") throw new Error(`no answer for ${mail.to[0]}`);
+    if (said === 200) mails.push({ ...mail, once: init.headers["Idempotency-Key"] });
+    return new Response(`about ${mail.to[0]}`, { status: said });
+  }) as unknown as typeof fetch;
+  // The pause between mails, and nothing longer.
+  globalThis.setTimeout = ((fn: any, ms?: number, ...rest: any[]) => realTimeout(fn, ms === 600 ? 0 : ms, ...rest)) as any;
+  for (const k of ["log", "warn", "error"] as const) console[k] = (...a: any[]) => { logged += a.map(String).join(" ") + "\n"; };
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  globalThis.setTimeout = realTimeout;
+  if (realKey === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = realKey;
+  Object.assign(console, realConsole);
+});
+
+type Person = { email?: string; name?: string; optedOut?: boolean; deleted?: boolean; github?: string; synced?: boolean; bot?: boolean };
+
+async function world(people: Person[]) {
+  const t = convexTest(schema, allModules);
+  const ids = await t.run(async (ctx) => {
+    const out: any[] = [];
+    for (const p of people) {
+      const id = await ctx.db.insert("users", {
+        email: p.email, name: p.name, github_id: p.github, ...(p.bot ? { is_bot: true } : {}),
+        ...(p.optedOut ? { notification_preferences: { email_notifications: false } } : {}),
+      } as any);
+      if (!p.deleted) await ctx.db.insert("authAccounts", { userId: id, provider: "github", providerAccountId: String(id) } as any);
+      if (p.synced) await ctx.db.insert("conversations", { user_id: id, agent_type: "claude_code", session_id: String(id), started_at: 1, updated_at: 1, message_count: 1, is_private: true, status: "completed" } as any);
+      out.push(id);
+    }
+    return out;
+  });
+  const text = { subject: SUBJECT, body: BODY, sum: await textSum(SUBJECT, BODY) };
+  const settled = async () => { await t.finishInProgressScheduledFunctions(); for (let i = 0; i < 20; i++) { await new Promise((r) => realTimeout(r, 5)); await t.finishInProgressScheduledFunctions(); } };
+  return { t, ids, text, settled };
+}
+
+const PEOPLE: Person[] = [
+  { email: "ada@people.dev", name: "Ada Made Up", synced: true },
+  { email: "ben@people.dev" },
+  { email: "cleo@people.dev", name: "Cleo", optedOut: true, synced: true },
+  { email: "dan@people.dev", name: "Dan", deleted: true, synced: true },
+  { email: "eve@people.dev", deleted: true },
+  { email: "fay@people.dev", deleted: true, github: "7" },
+  { email: "Ada@People.dev", name: "Ada again" },
+  { email: "x@example.com", synced: true },
+  { email: "y@probe.dev", synced: true },
+  { email: "bot@people.dev", bot: true },
+  { name: "No address", synced: true },
+];
+const everyone = { scope: "everyone" as const, groups: ["normal", "opted_out", "deleted", "never_signed_in"] as any };
+
+describe("the text", () => {
+  test("takes the first name, or drops it", () => {
+    expect(personalBody(BODY, "Ada Made Up")).toStartWith("Hi Ada,\n");
+    expect(personalBody(BODY, undefined)).toStartWith("Hi,\n");
+    expect(personalBody(BODY, "ben@people.dev")).toStartWith("Hi,\n");
+  });
+  test("must match its sum and hold no other placeholder", async () => {
+    const sum = await textSum(SUBJECT, BODY);
+    await assertApprovedText({ subject: SUBJECT, body: BODY, sum });
+    await expect(assertApprovedText({ subject: SUBJECT, body: BODY + " ", sum })).rejects.toThrow(/approved/);
+    const open = "Write to [contact address].";
+    await expect(assertApprovedText({ subject: SUBJECT, body: open, sum: await textSum(SUBJECT, open) })).rejects.toThrow(/placeholder/);
+  });
+});
+
+test("count gives each group its own number, one per address, and sends nothing", async () => {
+  const { t } = await world(PEOPLE);
+  expect(await t.action(internal.accountNotice.count, NO_TESTS)).toEqual({
+    everyone: { normal: 2, opted_out: 1, deleted: 2, never_signed_in: 1 },
+    synced: { normal: 1, opted_out: 1, deleted: 1, never_signed_in: 0 },
+    tests: 3,
+    no_address: 1,
+  });
+  expect(mails).toEqual([]);
+});
+
+describe("send", () => {
+  test("goes once to each address of the named groups, as approved, and logs no address", async () => {
+    const { t, ids, text, settled } = await world(PEOPLE);
+    await t.action(internal.accountNotice.count, NO_TESTS);
+    expect(await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS })).toEqual({ sent: 1 });
+    expect(mails.map((m) => m.to)).toEqual([["ada@people.dev"]]);
+    mails = [];
+    expect(await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, scope: "everyone", groups: ["normal", "opted_out"], approved_number: 3 })).toEqual({ queued: 3 });
+    await settled();
+    expect(mails.map((m) => m.to[0]).sort()).toEqual(["ada@people.dev", "ben@people.dev", "cleo@people.dev"]);
+    const ada = mails.find((m) => m.to[0] === "ada@people.dev");
+    expect(ada.from).toContain("support@codecast.sh");
+    expect(ada.subject).toBe(SUBJECT);
+    expect(ada.text).toBe(BODY.replace("[first name]", "Ada"));
+    expect(ada.html).toContain("A made-up &lt;line&gt;.");
+    expect(ada.headers).toBeUndefined();
+    expect(new Set(mails.map((m) => m.once)).size).toBe(3);
+
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 99 })).rejects.toThrow(/started before/);
+    await t.mutation(internal.accountNotice.resume, text);
+    await settled();
+    expect(mails).toHaveLength(3);
+    expect(await t.query(internal.accountNotice.status, {})).toEqual({ queued: 0, claimed: 0, sent: 3, failed: 0, changed: 0, total: 3 });
+    expect(logged).not.toContain("@");
+    expect(JSON.stringify(await t.run((ctx) => ctx.db.query("account_notice_mails").collect()))).not.toContain("@");
+  });
+
+  test("refuses above the approved number, without a group, and without a test copy", async () => {
+    const { t, ids, text } = await world(PEOPLE);
+    await expect(t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS })).rejects.toThrow(/counted yet/);
+    await t.action(internal.accountNotice.count, NO_TESTS);
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 6 })).rejects.toThrow(/No test copy/);
+    await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
+    mails = [];
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 3 })).rejects.toThrow(/above the approved/);
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 7 })).rejects.toThrow(/above the 6 counted/);
+    const other = { test_list: "other.dev", test_list_sum: await sha256Hex("other.dev") };
+    await expect(t.action(internal.accountNotice.send, { ...text, ...other, ...everyone, approved_number: 9 })).rejects.toThrow(/not the one of the count/);
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, test_list: "other.dev", ...everyone, approved_number: 6 })).rejects.toThrow(/match its sum/);
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, scope: "everyone", groups: [], approved_number: 9 })).rejects.toThrow(/group/);
+    await expect(t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, scope: "everyone", approved_number: 9 } as any)).rejects.toThrow();
+    expect(mails).toEqual([]);
+    expect((await t.query(internal.accountNotice.status, {})).total).toBe(0);
+  });
+
+  test("a refused mail can go again; one without an answer never does", async () => {
+    const { t, ids, text, settled } = await world(PEOPLE);
+    await t.action(internal.accountNotice.count, NO_TESTS);
+    await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
+    mails = [];
+    answer = (to) => (to.startsWith("ben") ? 429 : to.startsWith("cleo") ? "no answer" : 200);
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 6 });
+    await settled();
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 4, failed: 1, claimed: 1 });
+    answer = () => 200;
+    await t.mutation(internal.accountNotice.resume, text);
+    await settled();
+    expect(mails.map((m) => m.to[0]).sort()).toEqual(["ada@people.dev", "ben@people.dev", "dan@people.dev", "eve@people.dev", "fay@people.dev"]);
+    expect(logged).not.toContain("@");
+  });
+
+  test("stops after three failures in a row", async () => {
+    const { t, ids, text, settled } = await world([1, 2, 3, 4, 5].map((n) => ({ email: `p${n}@people.dev` })));
+    await t.action(internal.accountNotice.count, NO_TESTS);
+    await t.action(internal.accountNotice.test, { user_id: ids[0], ...text, ...NO_TESTS });
+    answer = () => 401;
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 5 });
+    await settled();
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ failed: 3, queued: 2, sent: 0 });
+  });
+});
