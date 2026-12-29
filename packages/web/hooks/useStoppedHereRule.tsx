@@ -6,6 +6,7 @@ import { StoppedHereRule } from "../components/conversation/StoppedHereRule";
 import { stoppedHereIndex } from "../lib/stoppedHere";
 import { presenceClientId } from "../lib/presenceClientId";
 import { useDocumentVisible } from "./useDocumentVisible";
+import { useRecapSession } from "./useRecapSession";
 import { useStoppedHere } from "./useStoppedHere";
 import { useVisitKey } from "./useVisitKey";
 
@@ -23,6 +24,8 @@ export function useStoppedHereRule(
 ): { at: number; rulesAt: (index: number, drawnAt: number) => ReactNode[] | undefined } {
   const visible = useDocumentVisible();
   const visit = useStoppedHere(conversationId, typeof window === "undefined" ? undefined : presenceClientId(), useVisitKey(visible));
+  // The note behind the tile is fed and asked for here, with the session, so a tile row scrolling out of view stops and restarts nothing.
+  useRecapSession(conversationId, visit, visible);
   const at = useMemo(() => (visit ? stoppedHereIndex(timeline.map((item) => item.timestamp), visit.until, hasMoreAbove) : -1), [visit, timeline, hasMoreAbove]);
   const rulesAt = (index: number, drawnAt: number) => {
     const marks = handoffsByIndex.get(index)?.map((h) => <HandoffMarker key={`${h.to}:${h.at}`} handoff={h} meId={meId} />);

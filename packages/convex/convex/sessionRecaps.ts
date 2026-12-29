@@ -15,8 +15,13 @@
 //             the vendor gate) and keeps the bullets that cite a message it was
 //             shown. A gap too long to read message by message reads the stored
 //             session insights and idle summary instead, each anchored on the
-//             message it was written at.
-//   forVisit  the caller's own row, or null.
+//             message it was written at (and, with fewer than a few of them,
+//             the newest messages after the last one, numbered on from them).
+//   forVisit  the caller's own row; null when no row exists for this visit yet;
+//             and, when the caller may not read the session (or the feature is off
+//             for it), a failed view with `denied: true`, so a client tells "no
+//             access" from "no note yet". A client that does not know `denied`
+//             reads it as a failed note.
 //
 // Every read goes through the caller's own id and canAccessConversation, so a
 // teammate gets nothing, and the rows hold no title or text beyond the bullets.
@@ -33,7 +38,7 @@ import { canAccessConversation } from "./lib/access";
 import { callModelMetered } from "./lib/anthropic";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { toAskLine, type AskLine, type AskMessage } from "./lib/sessionAsk";
-import { RECAP_REFRESH_MESSAGES, RECAP_SCAN_ROWS, RECAP_TAIL_ROWS, groundBullets, recapRequest, type RecapEntry, type RecapSource } from "./lib/sessionRecap";
+import { RECAP_MIN_SUMMARIES, RECAP_REFRESH_MESSAGES, RECAP_SCAN_ROWS, RECAP_TAIL_ROWS, groundBullets, recapModelError, recapRequest, type RecapEntry, type RecapSource } from "./lib/sessionRecap";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { approxMessageBytes, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
 
@@ -52,8 +57,8 @@ const MODEL_MS = 60_000;
 const INSIGHT_ROWS = 40;
 
 type Bullets = NonNullable<Doc<"session_recaps">["bullets"]>;
-/** `point` is the one asked for; `stale` says enough messages came after what the note read that the next open writes it again. */
-export type RecapView = { status: "pending" | "ready" | "failed"; mode: "messages" | "summaries" | null; bullets: Bullets; point: number; stale: boolean };
+/** `point` is the one asked for; `stale` says enough messages came after what the note read that the next open writes it again. `denied`: the caller may not read the session (or the feature is off for it): no note exists for them, whatever was cached. */
+export type RecapView = { status: "pending" | "ready" | "failed"; mode: "messages" | "summaries" | null; bullets: Bullets; point: number; stale: boolean; denied?: true };
 
 /** The first message after the point: with the caller and the conversation, the key the recap is cached under. */
 export async function startMessage(ctx: QueryCtx, conversationId: Id<"conversations">, point: number) {
@@ -94,12 +99,13 @@ export const rowFor = (ctx: QueryCtx, userId: Id<"users">, conversationId: Id<"c
     .withIndex("by_conversation_user_start", (q) => q.eq("conversation_id", conversationId).eq("user_id", userId).eq("start_message_id", start))
     .first();
 
-/** The caller's recap for the stretch after `point`, or null when none was asked for. */
+/** The caller's recap for the stretch after `point`, null when none was asked for yet, or a `denied` view when they may not read the session. */
 export const forVisit = query({
   args: { conversation_id: v.id("conversations"), point: v.number() },
   handler: async (ctx, args): Promise<RecapView | null> => {
     const reader = await readerOf(ctx, args.conversation_id);
-    if (!reader || !(await recapFeatureOn(ctx, reader.conversation))) return null;
+    // Not null: null is "no note yet for this visit", and a client keeps what it drew for that. A client that lost access must tell.
+    if (!reader || !(await recapFeatureOn(ctx, reader.conversation))) return { status: "failed", mode: null, bullets: [], point: args.point, stale: false, denied: true };
     const start = await startMessage(ctx, args.conversation_id, args.point);
     if (!start) return null;
     const row = await rowFor(ctx, reader.userId, args.conversation_id, start._id);
@@ -137,14 +143,17 @@ type Window =
  * behind the same access check as the read that asked.
  */
 export const readWindow = internalQuery({
-  args: { user_id: v.id("users"), conversation_id: v.id("conversations"), point: v.number(), tail: v.optional(v.boolean()) },
+  args: { user_id: v.id("users"), conversation_id: v.id("conversations"), point: v.number(), tail: v.optional(v.boolean()), after: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
   handler: async (ctx, args): Promise<Window> => {
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation || !(await canAccessConversation(ctx, args.user_id, conversation))) return { error: "no access" };
     const order = args.tail ? "desc" : "asc";
+    // From a summary's message on, that message included: another message may share its timestamp. The summary's own message is skipped below, and still counts as a row read.
+    const from = args.after !== undefined && args.after > args.point ? args.after : undefined;
+    const skip = new Set(args.skip ?? []);
     const rows = ctx.db
       .query("messages")
-      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id).gt("timestamp", args.point))
+      .withIndex("by_conversation_timestamp", (q) => (from !== undefined ? q.eq("conversation_id", args.conversation_id).gte("timestamp", from) : q.eq("conversation_id", args.conversation_id).gt("timestamp", args.point)))
       .order(order);
     const maxRows = args.tail ? RECAP_TAIL_ROWS : RECAP_SCAN_ROWS;
     const read: Array<AskLine & { id: string; at: number }> = [];
@@ -157,7 +166,7 @@ export const readWindow = internalQuery({
       seen++;
       coveredAt = Math.max(coveredAt, m.timestamp);
       bytes += approxMessageBytes(m as any);
-      if (!isNonEmptyMessage(m)) continue;
+      if (skip.has(m._id) || !isNonEmptyMessage(m)) continue;
       const line = toAskLine(m as unknown as AskMessage, 0, []);
       // A tool result alone says nothing the call before it did not.
       if (line.kind === "result" && !line.error) continue;
@@ -182,7 +191,7 @@ export const readWindow = internalQuery({
       }
       const last = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id)).order("desc").first();
       if (last) coveredAt = Math.max(coveredAt, last.timestamp);
-      if (last && last.timestamp > args.point && conversation.idle_summary) entries.push({ at: last.timestamp, message_id: last._id, text: `Overall state of the session, not only this stretch: ${conversation.idle_summary}` });
+      if (last && last.timestamp > args.point && conversation.idle_summary) entries.push({ at: last.timestamp, message_id: last._id, overall: true, text: `Overall state of the session, not only this stretch: ${conversation.idle_summary}` });
     }
     return { title: conversation.title || "Untitled session", lines, more, entries, newestOnly: !!args.tail && more, coveredAt };
   },
@@ -200,6 +209,8 @@ export const settle = internalMutation({
       line: v.optional(v.number()),
     }))),
     error_code: v.optional(v.string()),
+    /** A clipped reason beside the code, for whoever looks into a failure. Never returned to a client. */
+    error_detail: v.optional(v.string()),
     covered_at: v.optional(v.number()),
     /** The ask (the row's `created_at` when it was made) this answer is for. Optional for jobs scheduled before it existed. */
     ask: v.optional(v.number()),
@@ -210,7 +221,10 @@ export const settle = internalMutation({
     if (!row || row.status !== "pending") return;
     // A newer ask has the row now: this answer belongs to the one before it.
     if (ask !== undefined && row.created_at !== ask) return;
-    await ctx.db.patch(id, { ...result, status: result.bullets ? "ready" : "failed", generated_at: Date.now() });
+    // A rewrite that found nothing to say keeps the note the person had, and still counts as read up to covered_at: it is not asked again until more comes.
+    const { bullets, mode, ...rest } = result;
+    const keeps = bullets?.length === 0 && (row.bullets?.length ?? 0) > 0;
+    await ctx.db.patch(id, { ...rest, ...(keeps || bullets === undefined ? {} : { bullets }), ...(keeps || mode === undefined ? {} : { mode }), status: bullets ? "ready" : "failed", generated_at: Date.now() });
   },
 });
 
@@ -219,7 +233,7 @@ export const expire = internalMutation({
   handler: async (ctx, args) => {
     const r = await ctx.db.get(args.id);
     // Each ask schedules its own timer: one from an earlier ask must not fail the ask that came after it.
-    if (r?.status === "pending" && (args.ask === undefined || r.created_at === args.ask)) await ctx.db.patch(args.id, { status: "failed", error_code: "TIMEOUT", generated_at: Date.now() });
+    if (r?.status === "pending" && (args.ask === undefined || r.created_at === args.ask)) await ctx.db.patch(args.id, { status: "failed", error_code: "TIMEOUT", error_detail: undefined, generated_at: Date.now() });
   },
 });
 
@@ -230,9 +244,9 @@ export const generate = internalAction({
     const r: Doc<"session_recaps"> | null = await ctx.runQuery((internal as any).sessionRecaps.row, { id: args.id });
     if (!r || r.status !== "pending" || (args.ask !== undefined && r.created_at !== args.ask)) return;
     const ask = r.created_at;
-    const fail = (error_code: string) => ctx.runMutation((internal as any).sessionRecaps.settle, { id: args.id, ask, error_code });
+    const fail = (error_code: string, error_detail?: string) => ctx.runMutation((internal as any).sessionRecaps.settle, { id: args.id, ask, error_code, ...(error_detail ? { error_detail } : {}) });
     try {
-      const read = (tail?: boolean): Promise<Window> => ctx.runQuery((internal as any).sessionRecaps.readWindow, { user_id: r.user_id, conversation_id: r.conversation_id, point: r.point, ...(tail ? { tail } : {}) });
+      const read = (tail?: boolean, after?: { at: number; skip: string[] }): Promise<Window> => ctx.runQuery((internal as any).sessionRecaps.readWindow, { user_id: r.user_id, conversation_id: r.conversation_id, point: r.point, ...(tail ? { tail } : {}), ...(after ? { after: after.at, skip: after.skip } : {}) });
       let win = await read();
       if ("error" in win) return void (await fail("FORBIDDEN"));
       let useEntries = win.more && win.entries.length > 0;
@@ -242,19 +256,39 @@ export const generate = internalAction({
         if ("error" in tail) return void (await fail("FORBIDDEN"));
         win = tail;
       }
+      // Too few summaries to say where the gap ended up: the newest messages after the last of them join the list.
+      let after: Window | null = null;
+      if (useEntries && win.entries.length < RECAP_MIN_SUMMARIES) {
+        const anchors = win.entries.filter((e) => !e.overall);
+        const tail = await read(true, anchors.length > 0 ? { at: Math.max(...anchors.map((e) => e.at)), skip: anchors.map((e) => e.message_id) } : undefined);
+        if ("error" in tail) return void (await fail("FORBIDDEN"));
+        if (tail.lines.length > 0) after = tail;
+      }
       if (!useEntries && win.lines.length === 0) return void (await fail("EMPTY"));
-      const input = useEntries ? { title: win.title, entries: win.entries } : { title: win.title, lines: win.lines, newestOnly: win.newestOnly };
+      const input = useEntries
+        ? { title: win.title, entries: win.entries, ...(after ? { lines: after.lines, newestOnly: true } : {}) }
+        : { title: win.title, lines: win.lines, newestOnly: win.newestOnly };
       const { request, sources } = recapRequest(input);
       const byLine = new Map<number, RecapSource>();
-      if (useEntries) win.entries.forEach((e, i) => byLine.set(i + 1, { line: i + 1, id: e.message_id, at: e.at, numbered: false }));
-      else for (const l of win.lines) if (sources.includes(l.line)) byLine.set(l.line, { line: l.line, id: l.id, at: l.at, numbered: !win.newestOnly });
+      if (useEntries) {
+        const entries = win.entries;
+        entries.forEach((e, i) => byLine.set(i + 1, { line: i + 1, id: e.message_id, at: e.at, numbered: false }));
+        // The tail rows are numbered on from the summaries (recapRequest), and a number counted there is no place after the point.
+        after?.lines.forEach((l, i) => {
+          const n = entries.length + i + 1;
+          if (sources.includes(n)) byLine.set(n, { line: n, id: l.id, at: l.at, numbered: false });
+        });
+      } else for (const l of win.lines) if (sources.includes(l.line)) byLine.set(l.line, { line: l.line, id: l.id, at: l.at, numbered: !win.newestOnly });
       const answer = await callModelMetered({
         ...request,
         label: "Session recap",
         timeout_ms: MODEL_MS,
         gate: { ctx, scope: { conversationId: r.conversation_id } },
       });
-      if (!answer.reply) return void (await fail("MODEL_FAILED"));
+      if (!answer.reply) {
+        const why = recapModelError(answer.error);
+        return void (await fail(why.code, why.detail));
+      }
       const bullets = groundBullets(answer.reply.text, byLine);
       await ctx.runMutation((internal as any).sessionRecaps.settle, { id: args.id, ask, mode: useEntries ? "summaries" : "messages", bullets, covered_at: win.coveredAt });
     } catch (error) {
