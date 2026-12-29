@@ -153,6 +153,15 @@ describe("deploy.sh and the deploys of other machines", () => {
     expect(deploy("true", { upstream: true, lease: "refused", args: ["--cmd", "npm run build -- --dry-run"] })).toMatchObject({ code: 75, pushed: false });
   });
 
+  test("--dry-run counts only as the first argument: after another option it may be that option's value, and is refused", () => {
+    for (const args of [["--message", "--dry-run"], ["-v", "--dry-run"]]) {
+      const r = deploy("true", { upstream: true, args });
+      expect(r).toMatchObject({ code: 1, pushed: false, leased: null });
+      expect(r.stderr).toContain("put --dry-run first");
+    }
+    expect(deploy("true", { upstream: true, lease: "refused", args: ["--dry-run", "-v"] })).toMatchObject({ code: 0, leased: null });
+  });
+
   test("a landing holds the turn already, so its deploy asks for none: a second ask would wait for itself", () => {
     expect(deploy("true", { upstream: true, lease: "refused", env: { CAST_SHIP_TIP: "0".repeat(40) } })).toMatchObject({ code: 0, pushed: true, leased: null });
   });
