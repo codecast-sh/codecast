@@ -70,7 +70,7 @@ export async function openPicturePass(secrets: ReadonlyArray<string | undefined>
   return null;
 }
 
-/** The worker's answer when the file storage behind it is busy or down. Its other failures are its own. */
+/** The worker's answer when the file storage is busy or it cannot reach it: from there the two look alike. */
 export const PICTURE_STORAGE_BUSY = 503;
 /** The checked route logs why it was asked instead of the worker (closedPictures.serve). In the address, since a browser may hold an older answer to which headers it takes. */
 export const PICTURE_FALLBACK_PARAM = "instead_of";
@@ -82,8 +82,8 @@ const BACKEND_IN_TROUBLE = new Set([429, 500, 502, 503, 504]);
  * A closed picture as the server answers it: 200 with the bytes, 401 signed
  * out, 404 not for this person. By pass where the server has the worker, else
  * from the route that checks and sends in one. That route also stands in for a
- * worker that is missing or set up wrong, and never for a backend that is busy
- * or does not answer: the two are the same machine. `ask` is fetch, or a
+ * worker that is missing or has the wrong secret, and never for a backend that
+ * is busy or that the worker cannot reach: the two are the same machine. `ask` is fetch, or a
  * caller's own with its time limits.
  */
 export async function fetchClosedPicture(
