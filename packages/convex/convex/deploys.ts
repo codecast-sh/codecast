@@ -42,7 +42,7 @@ import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver, targetBehind } from "./deployTargetsState";
 import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { exitFromMachineLeft, reportSendPhase, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
+import { reportingDevice, reportSendPhase, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -636,9 +636,13 @@ export const report = mutation({
       if (args.status === undefined) return { short_id: d.short_id, status: d.status };
       throw new Error(`${d.short_id} was sent through GitHub; this machine does not run it`);
     }
+    // A claim says the standby started, not which runner is reporting. Acknowledge stale
+    // exits to end their retries, but refuse commands so the old runner stops before publishing.
+    if (d.moves?.length && (!d.device_id || reportingDevice(args) !== d.device_id)) {
+      if (args.status === undefined) return { short_id: d.short_id, status: d.status };
+      throw new Error(`${d.short_id} moved to another machine`);
+    }
     if (args.status === undefined) {
-      // The runner on a machine the Send moved off says nothing about the deploy now.
-      if (await exitFromMachineLeft(ctx, d, args)) return { short_id: d.short_id, status: d.status };
       return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
     }
     const phase = await reportSendPhase(ctx, d, args);

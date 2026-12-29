@@ -200,7 +200,6 @@ export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args:
   device_id?: string; api_token?: string; status?: string; send_phase?: Doc<"deploys">["send_phase"];
 }) {
   const device = reportingDevice(args);
-  if (d.moves?.length && device && device !== d.device_id) throw new Error(`${d.short_id} moved to another machine`);
   if (!args.send_phase) return null;
   if (d.status !== "running" || d.entered !== "send" || d.sent_at || args.status !== "running" ||
       (d.device_id && device !== d.device_id) || d.send_phase !== (args.send_phase === "publishing" ? "preparing" : undefined)) {
@@ -208,22 +207,6 @@ export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args:
   }
   await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
   return { short_id: d.short_id, status: d.status, ...(args.send_phase === "preparing" && d.finalize_inputs ? { inputs: d.finalize_inputs } : {}) };
-}
-
-/**
- * Whether a runner's exit report comes from a machine the deploy moved off. The runner there stops once its Send is
- * given away, exits non-zero (an older cast does) and reports it, and that report must not fail a deploy the standby
- * is about to send. The reporting machine is the one the report names, else the one its token is bound to. A report
- * that names neither comes from a machine the deploy left while the deploy's own command is still unclaimed, since no
- * runner of its current machine has started yet.
- */
-export async function exitFromMachineLeft(ctx: any, d: Doc<"deploys">, reporter: { device_id?: string; api_token?: string }): Promise<boolean> {
-  if (!d.moves?.length) return false;
-  // A bound token is presented as `<secret>.<device>`, and authentication has checked that device against its row.
-  const device = reportingDevice(reporter);
-  if (device) return device !== d.device_id;
-  const command = d.send_command ? await ctx.db.get(d.send_command) : null;
-  return d.status === "requested" && !pickedUp(command);
 }
 
 /** Expire a stranded Linux job even when the next cut arrives between sweeps.
