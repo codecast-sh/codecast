@@ -149,7 +149,7 @@ export async function passCore(ctx: Ctx, userId: Id<"users">, decisionId: string
 // managers at once, all equal. A person manager gets the card in their queue;
 // a role manager is told (escalationRoles) and the person above it gets the
 // card, so a person can always answer. No manager: the workspace's admins
-// (escalationTargetIds). The owner is the person holding it now, else the caller.
+// (escalationTargetIds). The owner is escalationOwner's.
 export async function escalationTargets(ctx: Ctx, teamId: Id<"teams">, ownerId: Id<"users">, byId?: Id<"users">, org?: TeamOrg): Promise<Id<"users">[]> {
   const { memberships, users, roles } = org ?? (await teamOrg(ctx, teamId));
   const members = [];
@@ -164,6 +164,14 @@ export async function escalationTargets(ctx: Ctx, teamId: Id<"teams">, ownerId: 
     }
   }
   return escalationTargetIds(String(ownerId), managerIds, members, byId ? String(byId) : undefined) as Id<"users">[];
+}
+
+// Whose managers an escalation climbs to, for the act and for the panel that says where it would go: the person holding
+// the card, and with a role or nobody holding it the caller when the card is theirs, else the first person it was asked of.
+function escalationOwner(row: DecisionRow, userId: Id<"users">): Id<"users"> {
+  if (row.holder?.kind === "user") return row.holder.id as Id<"users">;
+  const owners = answerOwners(row);
+  return owners.some((id) => String(id) === String(userId)) ? userId : owners[0] ?? userId;
 }
 
 // A team's people and roles, read once for an escalation and its panel.
@@ -208,10 +216,7 @@ export async function escalateCore(ctx: Ctx, userId: Id<"users">, decisionId: st
   if ("error" in open) return open;
   const { row, teamId } = open;
   if (!teamId) return { error: "A personal session's decision has no one above it to escalate to" };
-  // With a role or nobody holding it, the owner is the caller when the card is theirs, else the first person it was asked of.
-  const owners = answerOwners(row);
-  const mine = owners.some((id) => String(id) === String(userId));
-  const ownerId = (row.holder?.kind === "user" ? row.holder.id : mine ? userId : owners[0] ?? userId) as Id<"users">;
+  const ownerId = escalationOwner(row, userId);
   const approvalRefusal = approvalHandoffRefusal(row as any);
   if (approvalRefusal) return { error: approvalRefusal };
   // A person whose one manager is a role escalates to that role: it is
@@ -310,7 +315,7 @@ export async function handoffPartyCore(ctx: Ctx, userId: Id<"users">, decisionId
     if (u.is_bot) continue;
     people.push({ _id: String(u._id), name: publicPersonName(u) ?? null, email: emailFor(u, viewer), image: u.image ?? null, github_avatar_url: u.github_avatar_url ?? null, github_username: u.github_username ?? null });
   }
-  const owner = (row.holder?.kind === "user" ? row.holder.id : userId) as Id<"users">;
+  const owner = escalationOwner(row, userId);
   const escalate_to = (await escalationTargets(ctx, teamId, owner, userId, org)).map(String);
   const role = await escalationRole(ctx, escalationManagers(org, owner), row.holder);
   const escalate_role = role ? { _id: String(role._id), name: role.name, handle: role.handle } : null;
