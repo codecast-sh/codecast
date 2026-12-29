@@ -3,6 +3,7 @@
 import { withoutSecrets } from "@codecast/shared/contracts/secretShapes";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useStoredQuery } from "../hooks/useStoredQuery";
+import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useMutation, useConvexAuth } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
@@ -271,7 +272,7 @@ export const CollabComposer = memo(function CollabComposer({
   // Skip until the conversation is a real server row: a freshly-created
   // optimistic stub is keyed by its session UUID, which the v.id("conversations")
   // validator rejects (crashing the page). A stub has no grants to read anyway.
-  const access = useStoredQuery(
+  const access = useQueryNoThrow(
     api.collab.mySendAccess,
     isConvexId(conversation._id.toString()) ? { conversation_id: convId } : "skip"
   ).data;

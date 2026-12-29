@@ -6,7 +6,7 @@ import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthenticated } from "./useServerAuthSettled";
 import { useWatchEffect } from "./useWatchEffect";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 
 // How a surface reads a query that feeds no collection of its own: the answer
 // is kept in the store (`queryAnswers`, on disk and capped), so the next time
@@ -37,12 +37,20 @@ export function useStoredQuery<Query extends FunctionReference<"query">>(
   const key = args === "skip" ? null : answerKey(scope, query, args as Record<string, unknown>);
   const keep = opts?.keep !== false;
 
+  // An answer is filed under the workspace and account it arrived in. Both can move while it is still in hand, a render
+  // or more before the next one replaces it, and it must not be written under the new one's name.
+  const epoch = useInboxStore((s) => s.syncLogFloorEpoch);
+  const place = `${epoch}|${scope}`;
+  const arrived = useRef<{ answer: unknown; place: string }>({ answer: undefined, place });
+  if (arrived.current.answer !== answer) arrived.current = { answer, place };
+  const fromHere = arrived.current.place === place;
+
   const settled = answer !== undefined && (answer !== null || signedIn);
   // Read only until the live answer is in hand, so keeping it wakes nobody.
   const held = useInboxStore((s) => (key && !settled ? heldAnswer(key, s) : undefined)) as FunctionReturnType<Query> | undefined;
 
   useConvexSync(
-    settled && key ? answer : undefined,
+    settled && key && fromHere ? answer : undefined,
     useCallback((value: FunctionReturnType<Query>) => {
       if (!key) return;
       if (value === null) dropAnswer(key);

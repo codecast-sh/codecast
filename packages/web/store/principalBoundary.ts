@@ -10,7 +10,6 @@ import { purgeLocalCache } from "./idbCache";
 import { clearProtectedInboxMemory, rebootPersistence } from "./inboxStore";
 import { stopSyncReplication } from "./syncReplication";
 import { clearPrimedWindows } from "../hooks/inboxWarm";
-import { forgetWaitingAnswers } from "../lib/queryAnswers";
 
 export function onAuthPrincipalChange({ previous, next }: AuthPrincipalChange): void {
   // The old account's channel and lock go first: a follower must not accept
@@ -23,8 +22,6 @@ export function onAuthPrincipalChange({ previous, next }: AuthPrincipalChange): 
   clearProtectedInboxMemory();
   // Jump windows fetched ahead for the old account (hooks/inboxWarm.ts).
   clearPrimedWindows();
-  // Answers read for the old account that have not reached the store yet.
-  forgetWaitingAnswers();
   if (previous !== null) void purgeAfterLeaving(previous);
   // The next account's persistence: write-through and outbox rebound, then
   // hydration, which serves the disk cache only if that account owns it.
