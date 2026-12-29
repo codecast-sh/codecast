@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, expect, test } from "bun:test";
 import { applyBackground, DELIVERY_HOLD_MS, holdForDelivery, isDeliveryHeld, resetBackgroundForTest, setBackgroundSessions, setGovernorBackground } from "./backgroundPriority";
 import type { ResourceProcess } from "@codecast/shared/contracts";
@@ -84,4 +87,70 @@ test("a session a message is going into leaves background priority at once, whoe
   expect(calls).toHaveLength(4);
 
   expect(isDeliveryHeld("s1", now + 1000 + DELIVERY_HOLD_MS)).toBe(false);
+});
+
+test("a missed process capture cannot strand a session at background priority", async () => {
+  const calls: boolean[] = [];
+  const run = async (_pid: number, bg: boolean) => { calls.push(bg); return true; };
+  const processes = [proc(10, "s")];
+  await setGovernorBackground(["s"], run);
+  await applyBackground(processes, run);
+  await applyBackground([], run);
+  await setGovernorBackground([], run);
+  await applyBackground(processes, run);
+  expect(calls).toEqual([true, false]);
+});
+
+test("a failed release stays visible and the next capture retries it", async () => {
+  const processes = [proc(10, "s")];
+  const ok = async () => true;
+  await setGovernorBackground(["s"], ok);
+  await applyBackground(processes, ok);
+  await setGovernorBackground([], async () => false);
+  expect((await applyBackground(processes, async () => false))[0].background).toBe(true);
+  const calls: boolean[] = [];
+  await applyBackground(processes, async (_pid, bg) => { calls.push(bg); return true; });
+  expect(calls).toEqual([false]);
+});
+
+test("a release crossing an in-flight downgrade still restores the process", async () => {
+  const calls: boolean[] = [];
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const run = async (_pid: number, bg: boolean) => {
+    calls.push(bg);
+    if (bg) { entered(); await blocked; }
+    return true;
+  };
+  await applyBackground([proc(10, "s")], run);
+  const lowering = setGovernorBackground(["s"], run);
+  await started;
+  const lifting = setGovernorBackground([], run);
+  release();
+  await Promise.all([lowering, lifting]);
+  expect(calls).toEqual([true, false]);
+});
+
+test("a restarted daemon releases only the processes it lowered that still match", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "priority-"));
+  const file = join(dir, "background.json");
+  try {
+    resetBackgroundForTest(file);
+    await setGovernorBackground(["s"]);
+    await applyBackground([proc(10, "s"), proc(11, "s")], async () => true);
+    resetBackgroundForTest(file);
+    const calls: Array<[number, boolean]> = [];
+    const run = async (pid: number, bg: boolean) => { calls.push([pid, bg]); return true; };
+    await applyBackground([], run);
+    await applyBackground([proc(10, "s"), proc(11, "other", 60000)], run);
+    expect(calls).toEqual([[10, false]]);
+    resetBackgroundForTest(file);
+    await applyBackground([proc(10, "s"), proc(11, "s")], run);
+    expect(calls).toEqual([[10, false]]);
+  } finally {
+    resetBackgroundForTest();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

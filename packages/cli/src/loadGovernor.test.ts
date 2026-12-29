@@ -96,10 +96,21 @@ describe("confinement", () => {
     expect(g.confined).toEqual(["heavy", "mid"]);
   });
 
-  test("a deep run queue on busy CPUs confines every unattended session at once", () => {
+  test("a deep run queue confines active workers immediately and leaves idle sessions alone", () => {
     const g = new LoadGovernor(16);
     expect(g.observe({ at: 0, busy: 0.9, loadPerCore: 25 }, fleet)).toBe("over");
-    expect(g.confined.sort()).toEqual(["heavy", "idle", "light", "mid"]);
+    expect(g.confined.sort()).toEqual(["heavy", "light", "mid"]);
+  });
+
+  test("a backlog of sleeping agents cannot trigger another wave of background work", () => {
+    const g = new LoadGovernor(16);
+    const quiet = Array.from({ length: 30 }, (_, i) => ({ id: String(i), cpu: i / 10 }));
+    expect(feed(g, 0, OVER_HOLD_MS, 0.9, 30, quiet)).toBe("over");
+    feed(g, OVER_HOLD_MS, 3 * OVER_HOLD_MS, 0.9, 1, quiet);
+    expect(g.confined).toEqual([]);
+    quiet[0].cpu = 80;
+    g.observe({ at: 4 * OVER_HOLD_MS, busy: 0.9, loadPerCore: 30 }, quiet);
+    expect(g.confined).toEqual(["0"]);
   });
 
   test("CPUs with room let confined work out even while its backlog keeps the load average high", () => {
@@ -108,7 +119,7 @@ describe("confinement", () => {
     // Confined, the fleet gets scraps of the efficiency cores: 40% busy with the person's own work, and the runnable backlog holds load at 9 per core.
     const t = 5_000;
     feed(g, t, t + RELEASE_STEP_MS - 5_000, 0.4, 9, fleet);
-    expect(g.confined).toHaveLength(4);
+    expect(g.confined).toHaveLength(3);
     // 35% of 16 cores under the 75% target is 560 points of room: the three lightest fit, the heavy one waits a step.
     feed(g, t + RELEASE_STEP_MS, t + RELEASE_STEP_MS, 0.4, 9, fleet);
     expect(g.confined).toEqual(["heavy"]);
@@ -129,7 +140,7 @@ describe("confinement", () => {
     const g = new LoadGovernor(16);
     g.observe({ at: 0, busy: 0.95, loadPerCore: 25 }, fleet);
     expect(feed(g, 5_000, 5_000 + 3 * RELEASE_HOLD_MS, 0.8, 9, fleet)).toBe("over");
-    expect(g.confined).toHaveLength(4);
+    expect(g.confined).toHaveLength(3);
   });
 
   test("a spike resets the room timer, so a release waits a full step after it", () => {
@@ -138,7 +149,7 @@ describe("confinement", () => {
     feed(g, 5_000, RELEASE_STEP_MS - 5_000, 0.25, 9, fleet);
     g.observe({ at: RELEASE_STEP_MS, busy: 0.9, loadPerCore: 1 }, fleet);
     feed(g, RELEASE_STEP_MS + 5_000, 2 * RELEASE_STEP_MS, 0.25, 9, fleet);
-    expect(g.confined).toHaveLength(4);
+    expect(g.confined).toHaveLength(3);
     feed(g, 2 * RELEASE_STEP_MS + 5_000, 2 * RELEASE_STEP_MS + 5_000, 0.25, 9, fleet);
     expect(g.confined).toEqual(["heavy"]);
   });

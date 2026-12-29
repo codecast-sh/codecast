@@ -19,8 +19,7 @@
 // process: nice and a QoS clamp applied afterwards change nothing. So the
 // governor confines only the sessions whose CPU covers the excess, and lets
 // them out, lightest first, whenever the CPUs have room. A pinned run queue on
-// busy CPUs is the one case that still confines every unattended session at
-// once.
+// busy CPUs can confine all active workers at once.
 //
 // Room is read from the busy share alone, never the load average: confined
 // work stays runnable, so its backlog keeps the load average high, and a
@@ -49,9 +48,14 @@ export interface CageCandidate {
 
 /** Busy share at or above this, held for OVER_HOLD_MS, is "over". */
 export const OVER_BUSY = 0.85;
+// Percent of one core. Moving quiet agents to the efficiency cores built a
+// queue of 207 runnable threads across 30 agents on a 16-core Mac. Wait for
+// measured work before lowering priority. Once lowered, the observed CPU is
+// constrained by that priority, so only the normal release rules apply.
+const MIN_ACTIVE_CPU = 5;
 export const OVER_HOLD_MS = 10_000;
 /** With the CPUs busy, a run queue this deep per core is "over" at once and
- *  confines every unattended session: the machine is already behind. Load
+ *  confines every active unattended worker at once. Load
  *  alone never counts: it also counts blocked threads, so a large idle fleet
  *  keeps it high while the CPUs sit idle. */
 export const OVER_LOAD_PER_CORE = 4;
@@ -128,7 +132,7 @@ export class LoadGovernor {
   private steer(s: LoadSample, candidates: readonly CageCandidate[], deep: boolean, held: boolean): void {
     const unattended = new Set(candidates.map((c) => c.id));
     for (const id of this.caged.keys()) if (!unattended.has(id)) this.caged.delete(id);
-    const free = candidates.filter((c) => !this.caged.has(c.id)).sort((a, b) => b.cpu - a.cpu);
+    const free = candidates.filter((c) => c.cpu >= MIN_ACTIVE_CPU && !this.caged.has(c.id)).sort((a, b) => b.cpu - a.cpu);
     this.roomSince = s.busy < TARGET_BUSY ? (this.roomSince ?? s.at) : null;
     if (deep) {
       for (const c of free) this.caged.set(c.id, c.cpu);
@@ -141,7 +145,7 @@ export class LoadGovernor {
       for (const c of free) {
         if (shed > 0 && shed >= excess) break;
         this.caged.set(c.id, c.cpu);
-        shed += Math.max(c.cpu, 1);
+        shed += c.cpu;
       }
       this.highSince = s.at;
       return;
