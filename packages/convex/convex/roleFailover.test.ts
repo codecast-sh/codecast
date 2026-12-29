@@ -170,9 +170,17 @@ for (const [reserved_for, stays] of [
       const mac = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "jason-mac");
       await ctx.db.patch(mac._id, { reserved_for });
     });
+    // The other host stays up through the later sweeps, so only the hold keeps the role.
+    const sweepAt = async (at: number) => {
+      await w.t.run(async (ctx: any) => {
+        const cloud = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "cloud-1");
+        await ctx.db.patch(cloud._id, { last_seen: at });
+      });
+      return (await sweep(w.t, at)).outcomes;
+    };
     await reserve(reserved_for);
-    expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason: "offline", moved: false })]);
-    expect((await sweep(w.t, w.now + 5 * MIN)).outcomes).toEqual([]);
+    expect(await sweepAt(w.now)).toEqual([expect.objectContaining({ reason: "offline", moved: false })]);
+    expect(await sweepAt(w.now + 5 * MIN)).toEqual([]);
     const lines = await notices(w.t, w.seed.ashot);
     expect(lines).toHaveLength(1);
     expect(lines[0].message).toContain(`@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and ${stays}`);
@@ -180,7 +188,7 @@ for (const [reserved_for, stays] of [
     expect((await w.t.run((ctx: any) => ctx.db.get(w.conv))).owner_device_id).toBe("jason-mac");
     // Lifted, the next sweep moves it.
     await reserve(undefined);
-    expect((await sweep(w.t, w.now + 10 * MIN)).outcomes).toEqual([expect.objectContaining({ moved: true, to: "cloud-1" })]);
+    expect(await sweepAt(w.now + 10 * MIN)).toEqual([expect.objectContaining({ moved: true, to: "cloud-1" })]);
   });
 }
 
