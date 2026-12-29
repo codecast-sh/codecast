@@ -26,6 +26,7 @@ import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { normalizeRepository } from "./lib/gitRefs";
 import { requireChange } from "./lib/codeChangeRead";
 import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
+import { personWords } from "./teamSuggestions";
 import { buildReviewBatchPrompt, deliveredOutcome, type ReviewVerdict, type SendOutcome } from "@codecast/shared/comments";
 import { sessionWaiting } from "./lib/sendOutcome";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
@@ -349,7 +350,7 @@ export async function sendNotesToSession(
   }
   const stale = new Set((opts.stale_ids ?? []).map(String));
   const user = await ctx.db.get(userId);
-  const content = buildReviewBatchPrompt({
+  const content = await personWords(ctx, conversation, userId, buildReviewBatchPrompt({
     actorName: actorNameOf(user),
     repository: opts.repository,
     ref: opts.ref,
@@ -364,7 +365,7 @@ export async function sendNotesToSession(
       content: r.content,
       stale: stale.has(String(r._id)),
     })),
-  });
+  }), ["untrusted"]);
 
   const now = Date.now();
   // Idempotency is sent_at, not this key: a retry finds the batch already
