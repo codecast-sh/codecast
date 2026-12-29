@@ -1032,10 +1032,10 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
   };
   // A failed change is the author's to fix too: the person approved it and
   // the org's rules refused it as written, so only a revise can make it apply.
-  const undecided = (seq: number, verb: string): ChangeRow => {
+  const undecided = async (seq: number, verb: string): Promise<ChangeRow> => {
     const c = bySeq.get(seq);
     if (!c) throw new Error(`${verb}: ${proposal.short_id}#${seq} does not exist`);
-    if (c.status !== "proposed" && c.status !== "failed") throw new Error(`${verb}: ${proposal.short_id}#${seq} (${describeOrgChange(c.change)}) is already ${c.status}; a revise never touches a change a person decided`);
+    if (c.status !== "proposed" && c.status !== "failed") throw new Error(`${verb}: ${proposal.short_id}#${seq} (${await changeLineFor(ctx, userId, proposal, c)}) is already ${c.status}; a revise never touches a change a person decided`);
     return c;
   };
   let nextSeq = rows.reduce((m, c) => Math.max(m, c.seq), 0) + 1;
@@ -1051,7 +1051,7 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
       answered.push(c.seq);
       writes.push(() => ctx.db.patch(c._id, { answer }));
     } else if (op.op === "remove") {
-      const c = undecided(op.seq, "remove");
+      const c = await undecided(op.seq, "remove");
       release(c.change, c.seq);
       const line = describeOrgChange(c.change);
       const revision: OrgChangeRevision = { kind: "removed", note: op.note ?? "removed", at: now };
@@ -1059,7 +1059,7 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
       journal.push({ op: "removed", seq: c.seq, at: now, by, line, ...(op.note ? { note: op.note } : {}) });
       writes.push(() => ctx.db.patch(c._id, { status: "removed", revision }));
     } else if (op.op === "amend") {
-      const c = undecided(op.seq, "amend");
+      const c = await undecided(op.seq, "amend");
       const merged = await checkedRecordChange(ctx, userId, editedChange(c.change, op.edits), boundaryOf(proposal));
       release(c.change, c.seq);
       claim(merged, c.seq, "amend");
