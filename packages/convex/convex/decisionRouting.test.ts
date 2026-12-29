@@ -448,7 +448,9 @@ describe("the whole workspace role on another area's decision", () => {
     const { ctx, tables } = withHead();
     const r = await agentAsk(ctx, "sess-agent-desk", "ct-3");
     const row = tables.session_decisions.find((d: any) => String(d._id) === String(r.id));
-    Object.assign(row, { holder: { kind: "role", id: DESK_ROLE }, holder_key: `role:${DESK_ROLE}` });
+    Object.assign(row, { holder: { kind: "role", id: DESK_ROLE }, holder_key: `role:${DESK_ROLE}`, scope_keys: [`role:${DESK_ROLE}`] });
+    tables.org_roles.find((o: any) => o._id === DESK_ROLE).trust = "decide";
+    tables.decision_grants.push({ _id: "decision_grants_desk", role_id: DESK_ROLE, category: row.category ?? "unknown", scope_key: `role:${DESK_ROLE}`, granted_by: HOST, granted_at: NOW, expires_at: Date.now() + 1e12, override_streak: 0 });
     expect(await rehearSilentCore(ctx, r.id, DESK_ROLE as any, NOW + LEAD_ACT_DEADLINE_MS)).toBeNull();
     expect(tables.decision_inbox.filter((i: any) => String(i.decision_id) === String(r.id))).toEqual([]);
   });
