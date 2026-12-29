@@ -7,6 +7,7 @@ import { UserRound, Filter, Link2, Headphones, PanelTop } from "lucide-react";
 import { useInboxStore } from "../store/inboxStore";
 import { useSyncTeamMembers } from "../hooks/useSyncTeamMembers";
 import { useFaceRow, useIdleSelfFace } from "../hooks/useFaceRow";
+import { useT } from "../hooks/useI18n";
 import { copyToClipboard, shareOrigin } from "../lib/utils";
 import { DOCK_FACES_TITLE, useFacesFloating } from "../lib/desktop";
 import { ContextMenu, useContextMenu, CtxItem, CtxHeader } from "./ui/context-menu";
@@ -55,6 +56,7 @@ export function TeamMembersPump({ teamId }: { teamId: Id<"teams"> | undefined })
  * window and the header keeps one chip that brings it back.
  */
 export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
+  const t = useT();
   const router = useRouter();
   const searchParams = useSearchParams();
   const memberFilter = searchParams.get("member");
@@ -209,12 +211,12 @@ export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
       {/* Group huddle: the row is where the people are, so ringing several of
           them starts here, in the same new-huddle field New opens. */}
       {callsEnabled && rosterCount > 1 && (
-        <ShortcutTooltip label="Start a huddle with several teammates">
+        <ShortcutTooltip label={t("Start huddle")}>
           <TopbarButton
             onClick={() => useInboxStore.getState().openCreateModal("huddle")}
             data-huddle
             className="ml-1"
-            aria-label="Start a huddle with several teammates"
+            aria-label={t("Start huddle")}
           >
             <Headphones />
           </TopbarButton>
