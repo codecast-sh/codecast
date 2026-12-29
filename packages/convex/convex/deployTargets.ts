@@ -82,7 +82,7 @@ const targetValidator = v.object({
 });
 
 // Where a published target runs, and which machines take a send it cannot.
-import { placeStandby, placeTarget } from "./deploySenders";
+import { placeStandby, placeTarget, reportingDevice, sendersOf } from "./deploySenders";
 import { teamFor } from "./lib/repoTeam";
 export { teamFor };
 
@@ -133,6 +133,8 @@ export const publish = mutation({
       const row = existing.find((r) => r.name === name);
       const from = { device_id: args.device_id, root: args.root };
       const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, row, from) : from;
+      const linux = (name === "desktop" || name === "cli-finalize") && mobile?.machine && mobile.machine === t.machine;
+      const standby = t.standby ?? (linux ? mobile?.standby : undefined);
       const fields = {
         command: t.command,
         runs: t.runs,
@@ -148,7 +150,7 @@ export const publish = mutation({
         machine: placed.machine,
         device_id: placed.device_id,
         root: placed.root,
-        standby: t.runs === "here" ? placeStandby(t.standby ?? (name === "desktop" && mobile?.machine && mobile.machine === t.machine ? mobile.standby : undefined), row?.standby, from, placed) : undefined,
+        standby: t.runs === "here" ? placeStandby(standby, row?.standby, from, placed) : undefined,
         // A publish without the key (an older cast reads past it) keeps it; `fallback_workflow = ""` clears it.
         fallback_workflow: t.runs !== "here" ? undefined : t.fallback_workflow === undefined ? row?.fallback_workflow : t.fallback_workflow || undefined,
         deadline: t.deadline,
@@ -311,6 +313,38 @@ export const request = mutation({
   },
 });
 
+/** The signing machine hands the cut to a normal, movable Linux target. Keep the handoff and
+ * command in one transaction, so even a lost reply cannot enqueue a second finalize. */
+export const queueFinalize = mutation({
+  args: {
+    api_token: v.string(), device_id: v.string(), deploy: v.string(),
+    inputs: v.object({
+      version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
+      uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
+    }),
+  },
+  handler: async (ctx, args) => {
+    const user = await requireUserOrToken(ctx, args.api_token);
+    const cut = await ctx.db.query("deploys").withIndex("by_short_id", q => q.eq("short_id", args.deploy)).first();
+    if (!cut?.team_id || !await workspaceGrantsAccess(ctx, user, cut.workspace) ||
+        cut.repository !== "codecast-sh/codecast" || cut.target !== "cli" || cut.status !== "running" ||
+        cut.entered !== "send" || cut.dispatch || !cut.device_id || cut.device_id !== reportingDevice(args) ||
+        cut.started_by?.user_id !== user || cut.sha !== args.inputs.source_commit) {
+      throw new Error("Only the machine sending this CLI cut can queue its finalize");
+    }
+    if (cut.finalize_deploy) return cut.finalize_deploy;
+    const inputs = args.inputs;
+    if (JSON.stringify(inputs).length > 64_000) throw new Error("Release inputs are too large");
+    const manifest = JSON.parse(inputs.artifact_manifest);
+    if (manifest.source_commit !== cut.sha || manifest.version !== inputs.version) throw new Error("Manifest does not match the cut");
+    const job = await requestTargetDeployCore(ctx, user, {
+      team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: cut.sha, auto: true, finalize: inputs,
+    });
+    await ctx.db.patch(cut._id, { finalize_deploy: job.short_id });
+    return job.short_id;
+  },
+});
+
 /** One published target as the CLI that runs a deploy of it reads it (the file stays the authority for the command). */
 export const forDeploy = query({
   args: { api_token: v.optional(v.string()), deploy: v.string() },
@@ -343,7 +377,7 @@ export const forDeploy = query({
 export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
   const all: Doc<"deploy_targets">[] = await (repository ? ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)) : ctx.db.query("deploy_targets")).take(500);
-  const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
+  const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && sendersOf(r).length > 0);
   const began: number[] = [];
   for (const t of rows) {
     began.push(out.length);
