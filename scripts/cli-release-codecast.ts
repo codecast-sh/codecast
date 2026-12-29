@@ -49,7 +49,7 @@ import { type Chain, untilRed } from "./ci/release-ci-watch";
 import { hostStepTimes, slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
 import { diskLine, diskSaid, hostWork } from "./cli-release-disk";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
-import { SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
+import { FINALIZE_PUBLISHING, SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
 import { endStation, endStationsOnExit } from "../packages/cli/src/workflow/stationProcs";
 
 const args = process.argv.slice(2);
@@ -335,6 +335,10 @@ try {
       ...finalizeArgs(inputs),
     ], finDir).code);
   recordSteps("finalize", linux === "local" ? [path.join(finDir, "jobs", "finalize.log")] : [path.join(out, "finalize.log")]);
+  if (linux === "server" && finCode === FINALIZE_PUBLISHING) {
+    console.log("Linux is publishing. The Live station will verify latest.json.");
+    process.exit(0);
+  }
   if (finCode !== 0 && linux === "server") throw new Error("Linux finalize failed. See its deploy above.");
   if (finCode !== 0) throw new Error(`finalize ended ${finCode === 1 ? "red" : "infra"} (log: ${path.join(out, "finalize.log")})`);
   // latest.json now names this release: record the deploy live here rather than leave it to the server's 5-minute poll

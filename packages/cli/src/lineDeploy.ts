@@ -394,7 +394,7 @@ export function deployWorkspaceScope(key: unknown): { workspace: "team"; team_id
 }
 
 /** The Returned station: the deploy failed at a step, and that failure comes back to the line as work. */
-export async function returnDeploy(opts: { deploy: string; runId?: string; note?: string; scope?: Record<string, unknown>; read: DeployRead; readRun: (id: string) => Promise<any>; post: Post }): Promise<{ step: LineDeployStep | null; signal: any; movedTo?: string }> {
+export async function returnDeploy(opts: { deploy: string; runId?: string; note?: string; scope?: Record<string, unknown>; read: DeployRead; readRun: (id: string) => Promise<any>; post: Post }): Promise<{ step: LineDeployStep | null; signal: any; waitingFor?: string; movedTo?: string }> {
   const d = await opts.read(opts.deploy);
   if (!d) throw new Error(`No deploy ${opts.deploy} you can read`);
   const run = opts.runId ? await opts.readRun(opts.runId).catch(() => null) : null;
@@ -410,6 +410,7 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   const noRunner = step === "live" && exited(LIVE_NO_RUNNER);
   const reported = await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", ...(noRunner ? { no_runner: true } : {}), note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
   // The server gave a Send this machine could not take to another machine: nothing failed, so nothing is filed.
+  if (reported?.waiting_for) return { step, signal: null, waitingFor: reported.waiting_for };
   if (reported?.moved_to) return { step, signal: null, movedTo: reported.moved_to };
   // A send stopped by its commit's red CI: CI already reports that red, and a deploy regression would repeat it.
   if (noRunner || (step === "send" && exited(SEND_CI_RED))) return { step, signal: null };

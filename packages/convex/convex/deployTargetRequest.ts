@@ -8,7 +8,8 @@ import { enqueueConfigCommand } from "./users";
 import { mutation } from "./functions";
 import { v } from "convex/values";
 import { requireUserOrToken } from "./lib/auth";
-import { expireFinalize, reportingDevice, sendersOf } from "./deploySenders";
+import { expireFinalize, CLAIM_MARGIN } from "./lib/deployFinalize";
+import { reportingDevice, sendersOf } from "./deploySenders";
 import { ownDevice } from "./lib/ownDevice";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
@@ -190,6 +191,8 @@ export const queueFinalize = mutation({
       throw new Error("Only the machine sending this CLI cut can queue its finalize");
     }
     if (cut.finalize_deploy) return cut.finalize_deploy;
+    const deadline = (cut.send_deadline ?? 0) - CLAIM_MARGIN;
+    if (deadline <= Date.now()) throw new Error("Too little time left in the CLI Send for finalize");
     const inputs = args.inputs;
     if (JSON.stringify(inputs).length > 64_000) throw new Error("Release inputs are too large");
     const manifest = JSON.parse(inputs.artifact_manifest);
@@ -197,6 +200,7 @@ export const queueFinalize = mutation({
     const job = await requestTargetDeployCore(ctx, user, {
       team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: inputs.workflow_ref, auto: true, finalize: inputs,
     });
+    await ctx.db.patch(job._id as Id<"deploys">, { finalize_parent: cut._id, finalize_deadline: deadline });
     await ctx.db.patch(cut._id, { finalize_deploy: job.short_id });
     return job.short_id;
   },

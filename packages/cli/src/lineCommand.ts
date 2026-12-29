@@ -186,11 +186,12 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .argument("<deploy>")
     .action(async (deploy: string) => {
       const { deviceId } = await import("./remote/device.js");
-      const { awaitLive } = await import("./lineDeployLive.js");
+      const { awaitFinalize } = await import("./lineDeployLive.js");
       const inputs = JSON.parse((await import("node:fs")).readFileSync(0, "utf8"));
       const job = await apiPost(deps, "/cli/deploys/queue-finalize", { deploy, device_id: deviceId(), inputs }, { retries: 2 });
       console.log(`Waiting for Linux finalize ${job}`);
-      process.exit(await awaitLive({ deploy: job, waitMs: 90 * 60_000, read: ref => apiPost(deps, "/cli/deploys/get", { ref }, { read: true }) }));
+      const read = (ref: string) => apiPost(deps, "/cli/deploys/get", { ref }, { read: true });
+      process.exit(await awaitFinalize(job, read));
     });
   deploy
     .command("targets")
@@ -344,6 +345,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
         post: deployPost,
       });
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
+      if (r.waitingFor) return void console.log(`${ref} is waiting for ${r.waitingFor} to finish publishing`);
       if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);
       if (!r.signal) return void console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}: ${r.step === "live" ? "no GitHub runner took its run, so nothing was tried" : "its commit's CI is red, which CI reports"}`);
       console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}; ${r.signal?.task_short_id ? `the line has it as ${r.signal.task_short_id}` : `filed as ${r.signal?.short_id ?? "a finding"}`}`);

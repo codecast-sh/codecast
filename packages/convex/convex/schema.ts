@@ -4309,7 +4309,10 @@ export default defineSchema({
     // target's next machine (deploySenders.ts).
     send_command: v.optional(v.id("daemon_commands")),
     // A cut hands one manifest to one Linux deploy. Moves keep the inputs on that row.
+    send_deadline: v.optional(v.number()),
     finalize_deploy: v.optional(v.string()),
+    finalize_parent: v.optional(v.id("deploys")),
+    finalize_deadline: v.optional(v.number()),
     finalize_inputs: v.optional(v.object({
       workflow_ref: v.string(), version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
       uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),

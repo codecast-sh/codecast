@@ -3,6 +3,7 @@
 // them without importing an entry module.
 
 import type { Doc } from "../_generated/dataModel";
+import { closeCut } from "./deployFinalize";
 import { normalizeRepository } from "./gitRefs";
 import { mainAtOf, targetDeploys } from "../deployTargetsState";
 import { actionsRunKey, DEPLOY_SHORT_ID_RE, liveDeployOf, normalizeDeployTarget, type DeployStatus } from "@codecast/shared/contracts/deploys";
@@ -69,6 +70,7 @@ export async function closeSuperseded(ctx: any, live: Doc<"deploys">, opts: { dr
   if (!opts.dry) {
     const now = opts.now ?? Date.now();
     for (const d of stale) {
+      await closeCut(ctx, d, now, false);
       await ctx.db.patch(d._id, { status: "cancelled", superseded_by: live.short_id, finished_at: now, updated_at: now, note: [supersededNote(live.short_id), d.note].filter(Boolean).join("\n") });
     }
   }
@@ -88,6 +90,7 @@ export async function closeDeployOfStoppedRun(ctx: any, run: { _id: unknown; goa
   const d = await deployByRef(ctx, ref);
   if (!d || String(d.run_id ?? "") !== String(run._id) || !OPEN.has(d.status) || d.workflow_run) return null;
   if (dry) return d;
+  if (await closeCut(ctx, d, now)) return null;
   await ctx.db.patch(d._id, { status: "cancelled", finished_at: now, updated_at: now, note: [`its deploy run was stopped: ${reason}`, d.note].filter(Boolean).join("\n") });
   return d;
 }
