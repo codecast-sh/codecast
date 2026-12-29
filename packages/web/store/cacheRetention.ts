@@ -336,6 +336,7 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   priorityDetails: detailRetention(DETAIL_ROW_CAPS.priorityDetails),
   priorityShips: detailRetention(DETAIL_ROW_CAPS.priorityShips),
   commitCi: detailRetention(DETAIL_ROW_CAPS.commitCi),
+  trackerFields: detailRetention(DETAIL_ROW_CAPS.trackerFields),
   messageGists: detailRetention(MAX_CACHED_MESSAGE_GISTS),
   externalEvents: partitionExternalEventRetention,
   settingsData: (rows) => {

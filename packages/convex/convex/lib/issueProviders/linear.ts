@@ -18,6 +18,7 @@ import {
   normalizeLinearComment,
   normalizeLinearIssue,
 } from "../issueMapping";
+import { LINEAR_FIELDS } from "@codecast/shared/contracts/trackerFields";
 import type { IssueProviderAdapter } from "./types";
 
 /** Linear stamps a delivery's age into the signed body; older than this is a replay. */
@@ -26,6 +27,8 @@ const REPLAY_WINDOW_MS = 60_000;
 export const linearAdapter: IssueProviderAdapter = {
   id: "linear",
   customEndpoint: false,
+  fields: LINEAR_FIELDS,
+  fieldClock: "provider",
 
   async connect(ctx, scope) {
     // Refreshes an expiring or unknown-age token first (Linear rotates 24h
@@ -132,7 +135,7 @@ export const linearAdapter: IssueProviderAdapter = {
     return { ok: true, payload };
   },
 
-  async pull({ token }, source, { since, resume, maxPages }, apply) {
+  async pull({ token }, source, { since, resume, maxPages, withoutComments }, apply) {
     let after: string | undefined = resume.after;
     let more = false;
     for (let page = 0; page < maxPages; page++) {
@@ -142,7 +145,7 @@ export const linearAdapter: IssueProviderAdapter = {
         teamId: source.kind === "linear_team" ? source.external_id : undefined,
         updatedAfter: since,
         after,
-        withComments: true,
+        withComments: !withoutComments,
       });
       for (const node of result.nodes) {
         const issue = normalizeLinearIssue(node);

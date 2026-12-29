@@ -199,3 +199,34 @@ describe("task show --only and --last", () => {
     expect(pickComments([1, 2], {}).note).toBe("");
   });
 });
+
+describe("formatTrackerFields", () => {
+  const stored = [
+    { key: "project", type: "link", text: "Mobile", url: "https://linear.app/acme/project/mobile" },
+    { key: "estimate", type: "number", number: 3 },
+    { key: "cycle", type: "hologram", text: "from a newer server" },
+  ];
+
+  test("prints the fields a tracker has, in its order, and skips a kind this build does not know", async () => {
+    const { formatTrackerFields } = await import("./taskShow");
+    const lines = formatTrackerFields("linear", stored).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+    expect(lines).toHaveLength(2);
+    expect(lines.join("\n")).toContain("Estimate: 3");
+    expect(lines.join("\n")).toContain("Project: Mobile https://linear.app/acme/project/mobile");
+    expect(lines.join("\n")).not.toContain("newer server");
+  });
+
+  test("a date prints as the reader's day, not as the raw instant", async () => {
+    const { formatTrackerFields } = await import("./taskShow");
+    const at = new Date(2026, 11, 24).toISOString();
+    const [line] = formatTrackerFields("kaneo", [{ key: "due_date", type: "date", date: at }]);
+    expect(line).toContain(new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(2026, 11, 24)));
+    expect(line).not.toContain(at);
+  });
+
+  test("an older server sends none, and nothing prints", async () => {
+    const { formatTrackerFields } = await import("./taskShow");
+    expect(formatTrackerFields("linear", undefined)).toEqual([]);
+    expect(formatTrackerFields(undefined, stored)).toEqual([]);
+  });
+});
