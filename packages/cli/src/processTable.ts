@@ -510,6 +510,10 @@ export interface StaleTmuxServer {
   ambiguous: boolean;
 }
 
+/** A tmux argument that names a socket: -L or -S, alone, with its value attached,
+ *  or grouped behind flags that take no value (`-uL private`). */
+const TMUX_SOCKET_FLAG = /^-[2CDNUVhlquv]*[LS]/;
+
 /** tmux SERVER processes on the default socket: daemonized (ppid 1) `tmux`
  *  rows not pinned to another socket with -L/-S. Clients attached from a shell
  *  keep their shell as parent and never match.
@@ -524,7 +528,7 @@ export function tmuxServerRows(procs: ProcRow[], ownerUid?: number): ProcRow[] {
     const argv = p.command.trim().split(/\s+/);
     const base = argv[0]?.split("/").pop();
     if (base !== "tmux") return false;
-    return !argv.some((a, i) => i > 0 && (a === "-L" || a === "-S" || a.startsWith("-L") || a.startsWith("-S")));
+    return !argv.some((a, i) => i > 0 && TMUX_SOCKET_FLAG.test(a));
   });
 }
 
@@ -623,6 +627,10 @@ export async function restoreTmuxServerSocket(pid: number, waitMs = 10_000): Pro
 /** The pid of the tmux server behind the default socket, or null when tmux is
  *  not installed or no server is running.
  *
+ *  It names the socket, because a caller started inside a pane of a private
+ *  server inherits that server's TMUX, and a plain `tmux` would answer for it:
+ *  the real default server would then read stale and be killed.
+ *
  *  Async because the daemon's hourly stale-generation sweep asks for it on the
  *  main event loop, where a tmux that takes seconds to answer would block every
  *  session's delivery. Through tmuxRunAsync, not a bare execFileAsync, because
@@ -630,7 +638,7 @@ export async function restoreTmuxServerSocket(pid: number, waitMs = 10_000): Pro
  *  /opt/homebrew/bin, so a bare `tmux` is simply not found and every server
  *  reads stale. */
 export async function liveTmuxServerPid(): Promise<number | null> {
-  const { status, stdout } = await tmuxRunAsync(["display-message", "-p", "#{pid}"], { timeout: 10_000 });
+  const { status, stdout } = await tmuxRunAsync(["-L", "default", "display-message", "-p", "#{pid}"], { timeout: 10_000 });
   const pid = parseInt(String(stdout ?? "").trim(), 10);
   return status === 0 && Number.isFinite(pid) && pid > 0 ? pid : null;
 }
