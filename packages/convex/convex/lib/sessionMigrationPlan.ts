@@ -2,7 +2,7 @@
 // statuses, the one rule for which direction a session moves and which daemon
 // does the work, a batch's roll-up, and the staleness and batch limits.
 
-import { fromConvexAgentType, isClosedHidden, isClosedSession, isFireAndForgetHidden, isRecordsReservation } from "@codecast/shared/contracts";
+import { fromConvexAgentType, isClosedHidden, isClosedSession, isFireAndForgetHidden, isRecordsReservation, machineHoldRow } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS, isOffReservation } from "../deviceRouting";
 
 export type MigrationDirection = "to_cloud" | "to_local";
@@ -41,6 +41,7 @@ type PlanDevice = {
   hostname?: string;
   display_name?: string;
   reserved_for?: string;
+  cloud_host?: { instance_id?: string } | null;
 };
 
 type HeldMachine = Pick<PlanDevice, "label" | "display_name" | "reserved_for">;
@@ -155,7 +156,7 @@ export function planMigration(opts: {
     if (seen.has(c._id)) continue;
     seen.add(c._id);
     if (!target) { skip("the destination device is not registered"); continue; }
-    const closed = arriveRefusal(target);
+    const closed = arriveRefusal(machineHoldRow(target, opts.devices));
     if (closed) { skip(closed); continue; }
     if (c.register_only) { skip("a registered session can't move devices"); continue; }
     // An ended session can still come home: its files and transcript are on the host.

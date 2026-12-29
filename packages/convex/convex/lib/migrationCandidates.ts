@@ -1,4 +1,5 @@
 // Which sessions a bulk move, or the Migration page, can choose from.
+import { machineHoldRow } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import type { Id } from "../_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
@@ -43,7 +44,7 @@ const UNREAD_REASON = "it has too many sessions to look through at once; move an
 export async function collectMigrationCandidates(
   ctx: { db: any },
   userId: Id<"users">,
-  devices: Array<{ device_id: string; last_seen?: number; label?: string; display_name?: string; reserved_for?: string }>,
+  devices: Array<{ device_id: string; last_seen?: number; label?: string; display_name?: string; reserved_for?: string; cloud_host?: { instance_id?: string } | null }>,
   opts: { cap?: number; only?: ReadonlySet<string> } = {},
 ): Promise<any[]> {
   const now = Date.now();
@@ -79,7 +80,7 @@ export async function collectMigrationCandidates(
   // its own. Nothing leaves a held machine, so its older rows are not looked for.
   let room = opts.cap ?? LIVE_CANDIDATES;
   let reads = ALL_DOWN_READS;
-  for (const device of devices.filter((d) => full.has(d.device_id) && down.has(d.device_id) && !leaveRefusal(d)).sort((a, b) => b.last_seen! - a.last_seen!)) {
+  for (const device of devices.filter((d) => full.has(d.device_id) && down.has(d.device_id) && !leaveRefusal(machineHoldRow(d, devices))).sort((a, b) => b.last_seen! - a.last_seen!)) {
     const limit = Math.min(DOWN_READS, reads);
     const rows = await ctx.db
       .query("conversations")

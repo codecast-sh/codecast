@@ -12,7 +12,7 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
-import { hostResolver } from "../migrate/hosts";
+import { HOST_DEPS, hostResolver } from "../migrate/hosts";
 import { git, snapshotRealHome, write } from "./transfer.testkit";
 
 // Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
@@ -429,8 +429,8 @@ await program.parseAsync(process.argv);
 
     test("a move does not take a host for the machine a stale registry id names", async () => {
       writeHosts([{ ...readHosts()[0]!, deviceId: "deadbeefdeadbeef" }]);
-      await expect(hostResolver(() => {})("deadbeefdeadbeef")).rejects.toThrow("reports device 01234567, not deadbeef");
-      expect((await hostResolver(() => {})("0123456789abcdef")).cloud.id).toBe(hostId);
+      await expect(hostResolver(() => {}, { ...HOST_DEPS, devices: async () => [] })("deadbeefdeadbeef")).rejects.toThrow("reports device 01234567, not deadbeef");
+      expect((await hostResolver(() => {}, { ...HOST_DEPS, devices: async () => [] })("0123456789abcdef")).cloud.id).toBe(hostId);
     }, 30_000);
 
     test("a host that cannot say which machine it is gets nothing written, whatever id the registry has", async () => {
@@ -438,7 +438,7 @@ await program.parseAsync(process.argv);
       writeHosts([{ ...readHosts()[0]!, deviceId: "deadbeefdeadbeef" }]);
       const reached: string[] = [];
       await expect(prepareCloudHost({ hostArg: hostId, seedCwd: laptop, repoRoot: laptop, castStep: currentCast, onReached: async (id) => { reached.push(id); } })).rejects.toThrow("did not say which codecast machine it is");
-      await expect(hostResolver(() => {})("deadbeefdeadbeef")).rejects.toThrow("did not say which codecast machine it is");
+      await expect(hostResolver(() => {}, { ...HOST_DEPS, devices: async () => [] })("deadbeefdeadbeef")).rejects.toThrow("did not say which codecast machine it is");
       expect(reached).toEqual([]);
       expect(sshLog().every((l) => l.includes("cast remote hosts"))).toBe(true);
       expect(fs.existsSync(work)).toBe(false);

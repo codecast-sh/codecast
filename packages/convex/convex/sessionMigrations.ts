@@ -65,7 +65,8 @@ import {
   arriveRefusal, closedByPerson, leaveRefusal, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
 import { enqueueRunner, batchRowsOf, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
-import { ownDevice } from "./lib/ownDevice";
+import { machineHoldRow } from "@codecast/shared/contracts";
+import { machineHold } from "./lib/machineChange";
 // planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
 export { planMigration };
 
@@ -144,8 +145,9 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
     for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
   }
   const stays = new Map<string, string>();
-  for (const d of await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect()) {
-    const why = leaveRefusal(d);
+  const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  for (const d of devices) {
+    const why = leaveRefusal(machineHoldRow(d, devices));
     if (why) stays.set(d.device_id, why);
   }
   return { live, stepRefs, runParents, stays, unread };
@@ -649,10 +651,9 @@ export function sourceChanged(row: any, conv: any): string | null {
 async function heldNow(ctx: { db: any }, userId: Id<"users">, row: any, conv: any): Promise<string | null> {
   const changed = sourceChanged(row, conv);
   if (changed) return changed;
-  const device = async (id: string | undefined) => (id ? await ownDevice(ctx, userId, id) : null);
-  return leaveRefusal(await device(conv?.owner_device_id ?? row.from_device_id))
-    ?? arriveRefusal(await device(row.to_device_id))
-    ?? leaveRefusal(await device(row.executor_device_id));
+  return leaveRefusal(await machineHold(ctx, userId, conv?.owner_device_id ?? row.from_device_id))
+    ?? arriveRefusal(await machineHold(ctx, userId, row.to_device_id))
+    ?? leaveRefusal(await machineHold(ctx, userId, row.executor_device_id));
 }
 
 /** What the idle wait polls: the live agent status, whether the batch was cancelled, and why the move may not go on (heldNow). */

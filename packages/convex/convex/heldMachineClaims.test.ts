@@ -392,3 +392,45 @@ test("a cloud start is refused for the machine the session is on now, by its con
     reserved_for ? expect(sent).toContain("Kept is ") : expect(sent).toBeNull();
   }
 });
+
+// A cloud machine set up again has a new device id, and its old row can stay behind with the hold on it.
+test("a hold on one device id of a cloud machine holds it under its other id, in both directions", async () => {
+  const cloud_host = { managed_by: "laptop", instance_id: "i-1", provider: "aws" as const, state: "running" as const, images: [], logins_held: [], at: 1 };
+  for (const reserved_for of ["records, until lifted", "off: account blocked", undefined]) {
+    for (const [from, to] of [["again", "laptop"], ["laptop", "again"]] as const) {
+      const s = await setupElsewhere(reserved_for, { owner_device_id: from });
+      await s.t.run(async (ctx) => {
+        const kept = (await ctx.db.query("devices").collect()).find((d) => d.device_id === "kept")!;
+        await ctx.db.patch(kept._id, { cloud_host });
+        await ctx.db.insert("devices", { user_id: s.user, device_id: "again", label: "Again", platform: "linux", is_remote: true, last_seen: Date.now(), local_project_roots: [ROOT], cloud_host });
+      });
+      const plan = () => s.t.run((ctx) => performCreateBatch(ctx, s.user, { conversation_ids: [s.conv], to_device_id: to }));
+      const me = { api_token: TOKEN, conversation_id: s.conv };
+      const flip = () => s.t.mutation(api.devices.moveSessionToDevice, { ...me, owner_device_id: to, project_path: ROOT, resume: false });
+      const claim = () => s.t.mutation(api.devices.claimConversation, { ...me, device_id: to });
+      const copy = () => s.t.query(api.devices.copyRefusal, { api_token: TOKEN, session_id: "s1", from_device_ids: [from], to_device_ids: [to] });
+      if (!reserved_for) {
+        expect((await plan()).rows).toHaveLength(1);
+        expect(await copy()).toBeNull();
+        await flip();
+        expect((await s.after()).conv.owner_device_id).toBe(to);
+        continue;
+      }
+      const refused = await plan();
+      expect(refused.rows).toEqual([]);
+      expect(refused.skipped[0]!.reason).toContain("Kept is ");
+      expect(await copy()).toContain("Kept is ");
+      await expect(flip()).rejects.toThrow("Kept is ");
+      expect(await claim()).toEqual({ ok: false, owner: from });
+
+      // Planned before the hold began: it ends (records) or waits (off) before either machine is touched.
+      const hold = (value: string | undefined) => s.t.run(async (ctx) => { const d = (await ctx.db.query("devices").collect()).find((x) => x.device_id === "kept")!; await ctx.db.patch(d._id, { reserved_for: value }); });
+      await hold(undefined);
+      const row = (await plan()).rows[0] as any;
+      await hold(reserved_for);
+      expect(await s.t.run((ctx) => performBeginSession(ctx, s.user, { migration_id: row.migration_id, device_id: row.executor_device_id }))).toMatchObject({ ok: false, reason: expect.stringContaining("Kept is ") });
+      expect((await s.t.run((ctx) => ctx.db.get(row.migration_id)) as any).status).toBe(reserved_for.startsWith("off") ? "queued" : "failed");
+      expect((await s.after()).conv.owner_device_id).toBe(from);
+    }
+  }
+});

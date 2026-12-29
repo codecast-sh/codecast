@@ -49,7 +49,7 @@ import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { arriveRefusal, leaveRefusal } from "./lib/sessionMigrationPlan";
-import { copyRefusalBetween, moveRefusalTo, takeRefusal } from "./lib/machineChange";
+import { copyRefusalBetween, holdRowOf, machineHold, moveRefusalTo, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
 
 export { sanitizeSshHost };
@@ -225,7 +225,7 @@ export const placementRefusal = query({
     if (!userId) throw new Error("Authentication required");
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
-    const sender = leaveRefusal(await ownDevice(ctx, userId, args.from_device_id));
+    const sender = leaveRefusal(await machineHold(ctx, userId, args.from_device_id));
     if (sender) return sender;
     for (const id of new Set(args.device_ids)) {
       const refusal = await takeRefusal(ctx, conv, id);
@@ -250,8 +250,8 @@ export const resumeRefusal = query({
     const here = await ownDevice(ctx, userId, args.device_id);
     if (conv.user_id.toString() === userId.toString()) return await templateMoveRefusal(ctx, conv, args.device_id) ?? await moveRefusalTo(ctx, conv, here);
     if ((await checkConversationAccess(ctx, userId, conv as any)) !== "denied") return await moveRefusalTo(ctx, conv, here);
-    const there = conv.owner_device_id ? await ownDevice(ctx, conv.user_id, conv.owner_device_id) : null;
-    return leaveRefusal(there && { reserved_for: there.reserved_for }) ?? arriveRefusal(here);
+    const there = await machineHold(ctx, conv.user_id, conv.owner_device_id);
+    return leaveRefusal(there && { reserved_for: there.reserved_for }) ?? arriveRefusal(await holdRowOf(ctx, here));
   },
 });
 
@@ -1843,7 +1843,7 @@ export const claimConversationForStart = mutation({
       const ownerOnline =
         ownerDevice && !ownerDevice.is_remote && Date.now() - ownerDevice.last_seen < DEVICE_ONLINE_MS;
       if (ownerOnline) return { won: false as const, owner }; // another live daemon owns it
-      if (leaveRefusal(ownerDevice)) return { won: false as const, owner }; // a held machine keeps its sessions, online or not
+      if (leaveRefusal(await holdRowOf(ctx, ownerDevice))) return { won: false as const, owner }; // a held machine keeps its sessions, online or not
       // Owner offline, or owner is a remote box → reclaim.
     }
     // A REMOTE device may never auto-claim a session it doesn't already own — the

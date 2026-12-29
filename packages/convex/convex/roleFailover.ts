@@ -29,6 +29,7 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
 import { getSystemConfig } from "./systemConfig";
 import { claudeProfileMoveRefusal, listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { holdRowOf } from "./lib/machineChange";
 import { leaveRefusal } from "./lib/sessionMigrationPlan";
 import { templateMoveRefusals } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
@@ -137,7 +138,10 @@ async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any): Promis
   const ownsIt = (await checkConversationAccess(ctx, ownerId, conv)) === "owner";
   const team = ownsIt ? (await listTeamMachines(ctx, ownerId)).map((m) => m.device) : [];
   const pinnedOff = await templateMoveRefusals(ctx, conv);
-  return [...own, ...team].filter((d) => !pinnedOff(d.device_id) && !claudeProfileMoveRefusal(conv, d));
+  const open = [...own, ...team].filter((d) => !pinnedOff(d.device_id) && !claudeProfileMoveRefusal(conv, d));
+  // One whose hold stands on another of its rows is not a place to go: the move would be refused.
+  const holds = await Promise.all(open.map((d) => holdRowOf(ctx, d)));
+  return open.filter((_, i) => !leaveRefusal(holds[i]));
 }
 
 const hostOf = (d: any) => ({ device_id: d.device_id as string, label: (d.label as string) || d.device_id, user_id: d.user_id as Id<"users"> });
@@ -205,7 +209,7 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
   const ownerId = await roleOwnerOf(ctx, role);
   const mayMove = (await userCanAdminRole(ctx, ownerId, role)) && !!(await findPullableConversation(ctx, ownerId, String(conv._id)));
   // A host kept for its records, or switched off on purpose, keeps its sessions: the role stays and the line says why.
-  const stays = leaveRefusal(device) ?? undefined;
+  const stays = leaveRefusal(await holdRowOf(ctx, device)) ?? undefined;
   const host = mayMove && !stays ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion }) : null;
   const from = device ? hostOf(device) : { device_id: conv.owner_device_id, label: conv.owner_device_id, user_id: conv.user_id };
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;

@@ -23,13 +23,8 @@ export const DEVICE_ONLINE_MS = 2 * 60 * 1000;
 // (@codecast/shared/contracts/cloudPlacement) so the web composer and this
 // ladder answer "can this machine open that folder" identically. Re-exported
 // so every existing importer keeps its path.
-export { pathUnderRoot, platformCanOpenPath, pathHome, isRecordsReservation } from "@codecast/shared/contracts";
+export { pathUnderRoot, platformCanOpenPath, pathHome, isRecordsReservation, isOffReservation } from "@codecast/shared/contracts";
 import { pathUnderRoot, platformCanOpenPath, deviceServesPath, machineGoneQuiet, cloudHostBootable, isReservedDevice } from "@codecast/shared/contracts";
-
-/** A machine a person switched off: its reservation is exactly "off" or starts with "off:". Nothing wakes it by itself while that stands; its wake stamp, messages and sessions stay for when it is lifted. */
-export function isOffReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
-  return /^off(:|$)/i.test(d?.reserved_for?.trim() ?? "");
-}
 
 /** Minimal device shape the routing decision needs (a subset of the `devices` row). */
 export type RoutableDevice = {

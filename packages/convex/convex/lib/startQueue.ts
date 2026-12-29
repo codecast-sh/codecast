@@ -17,7 +17,7 @@ import { activeTokenProfile } from "../ccAccountsShared";
 import { accountOffStore } from "./spawnAccount";
 import { restartSlotClock } from "./fleetSlots";
 import { ownDevice } from "./ownDevice";
-import { takeRefusal } from "./machineChange";
+import { holdRowOf, takeRefusal } from "./machineChange";
 import { leaveRefusal } from "./sessionMigrationPlan";
 
 export async function listResourceSnapshots(ctx: QueryCtx, userId: Id<"users">) {
@@ -430,7 +430,7 @@ export async function enqueueStartSession(
   // for another machine sends nothing; one that names none goes to its owner,
   // which runs it as before when it is up. Messages stay queued for the owner.
   const owner = conv?.owner_device_id ? await ownDevice(ctx, userId, conv.owner_device_id) : null;
-  const stays = leaveRefusal(owner);
+  const stays = leaveRefusal(await holdRowOf(ctx, owner));
   if (stays && conv) {
     const elsewhere = !!opts.targetDeviceId && opts.targetDeviceId !== owner.device_id;
     if (elsewhere || Date.now() - owner.last_seen >= DEVICE_ONLINE_MS) {

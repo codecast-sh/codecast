@@ -169,7 +169,15 @@ async function moveToFolder(session: string, dir: string, json: boolean): Promis
   }
 }
 
+/** What the commands reach outside this file, so a test can see that one with nothing to rehearse starts no host. */
+export const MIGRATE_DEPS = { convexClient, hostResolver };
+
+/** What the command loader calls. It passes every group its own second argument (GroupDeps), so this takes none. */
 export function registerMigrateCommand(program: Command): void {
+  registerMigrateCommandWith(program, MIGRATE_DEPS);
+}
+
+export function registerMigrateCommandWith(program: Command, { convexClient, hostResolver }: typeof MIGRATE_DEPS): void {
   // A batch id is checked before any call: a session short id or a typo would
   // otherwise come back as the server's validator error.
   const requireBatchId = (batchId: string) => {
@@ -404,9 +412,12 @@ export function registerMigrateCommand(program: Command): void {
       if (to.is_remote) exitIfPolicyBlocks("cloud_hosts_disabled");
       const plan = await client.mutation(api.sessionMigrations.createBatch, { api_token: token, conversation_ids: sessions, to_device_id: to.device_id, dry_run: true });
       for (const s of plan.skipped) console.error(`skip ${s.conversation_id}: ${s.reason}`);
+      const rows = plan.rows.filter((x: any) => x.session_id);
+      // Resolving starts the host, so with every session skipped it is left as it is.
+      if (!rows.length) { if (opts.json) console.log("[]"); return; }
       const { cloud, host } = await resolve(to.device_id);
       const out: MoveRehearsal[] = [];
-      for (const r of plan.rows.filter((x: any) => x.session_id)) {
+      for (const r of rows) {
         const result = await rehearseMove(r.session_id, { host, cloud, destinationId: to.device_id, bring: opts.bring?.map((p) => path.resolve(p)) });
         out.push(result);
         if (!opts.json) printRehearsal(result, `${r.short_id ?? r.conversation_id} ${r.title ?? ""}`.trim());

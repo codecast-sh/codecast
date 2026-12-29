@@ -2,7 +2,7 @@
 // waiting migrations re-sent on a heartbeat, and a resume that landed late.
 // A leaf, so users.ts (every heartbeat) does not load sessionMigrations.ts.
 import type { Id } from "../_generated/dataModel";
-import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { DAEMON_COMMAND_TTL_MS, machineHoldRow } from "@codecast/shared/contracts";
 import { isOffReservation } from "../deviceRouting";
 
 /** Wake one executor to run its rows of a batch (`cast migrate run`). */
@@ -24,7 +24,7 @@ export const machinesOf = (row: any, conv: any): Array<string | undefined> => [c
 /** Why a row must stay queued for now: a machine it moves between is switched off. Null when it may run. */
 export function offMachineRefusal(row: any, conv: any, devices: ReadonlyArray<any>): string | null {
   const between = machinesOf(row, conv);
-  const machine = devices.find((d) => isOffReservation(d) && between.includes(d.device_id));
+  const machine = devices.filter((d) => between.includes(d.device_id)).map((d) => machineHoldRow(d, devices)).find(isOffReservation);
   return machine ? `${machine.label ?? "its machine"} is switched off; the row waits until that is lifted` : null;
 }
 

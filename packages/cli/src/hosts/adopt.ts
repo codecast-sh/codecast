@@ -29,6 +29,7 @@ export interface HostDeviceRow {
   label?: string;
   platform?: string;
   reserved_for?: string;
+  is_remote?: boolean;
   cloud_host?: { managed_by: string; instance_id: string; provider: CloudHost["provider"]; region?: string; state?: string } | null;
 }
 
