@@ -5,6 +5,7 @@ import { performSetDeviceReservation } from "./deviceReservation";
 import { shouldSweepStaleFlag } from "./ccAccountsShared";
 import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
 import { performRemoveDevices } from "./devices";
+import { deleteDevice } from "./lib/recordsHold";
 import { resumeRecovery } from "./lib/hostRecovery";
 
 // Nothing starts by itself on a machine kept for its records, a usage limit
@@ -205,13 +206,26 @@ describe("what the stopped session says", () => {
     await w.auto(autoSwitchCheck, "kept");
     expect(w.woken()).toContain("conversations_held");
   });
-  test("removing the machine ends the reservation too, so its sessions no longer give it as the reason", async () => {
+  test("the machine stays on the list while it is reserved; lifted and removed, its sessions no longer give it as the reason", async () => {
+    const w = world();
+    await w.auto(autoSwitchCheck);
+    w.kept.last_seen = w.now - 3_600_000;
+    w.held.pending_api_error_at = 1;
+    expect(await performRemoveDevices(w.ctx, "users_owner" as any, ["kept"])).toEqual({ removed: [], skipped: [{ device_id: "kept", reason: "reserved" }] });
+    expect(w.tables.devices).toContain(w.kept);
+    expect(w.held.session_error).toBe(RECORDS_KEPT_NOTE);
+    await performSetDeviceReservation(w.ctx, "users_owner" as any, "kept", "");
+    expect(w.held.session_error).toBeUndefined();
+    expect(await performRemoveDevices(w.ctx, "users_owner" as any, ["kept"])).toMatchObject({ removed: ["kept"] });
+    await w.call(sweepStaleApiErrorFlags);
+    expect(w.held.pending_api_error).toBe(false);
+  });
+  test("a row that goes with its reservation (a member taken off a team's machine) ends it for its sessions too", async () => {
     const w = world();
     await w.auto(autoSwitchCheck);
     expect(w.held.session_error).toBe(RECORDS_KEPT_NOTE);
-    w.kept.last_seen = w.now - 3_600_000;
     w.held.pending_api_error_at = 1;
-    expect(await performRemoveDevices(w.ctx, "users_owner" as any, ["kept"])).toMatchObject({ removed: ["kept"] });
+    await deleteDevice(w.ctx as any, "users_owner" as any, "kept", w.kept as any);
     expect(w.held.session_error).toBeUndefined();
     await w.call(sweepStaleApiErrorFlags);
     expect(w.held.pending_api_error).toBe(false);
