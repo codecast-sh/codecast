@@ -207,8 +207,10 @@ export const deployTables = {
     .index("by_mark_due", ["mark_due_at"])
     .index("by_repository_sha_lane", ["repository", "sha", "lane"])
     .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"])
-    // Landing runs and main runs, each on its own (ciLeases.pending).
+    // No reader since by_workspace_repository_lane_status_event: drop it in a later deploy.
     .index("by_repository_lane_status_event", ["repository", "lane", "status", "event", "queued_at"])
+    // What waits on a lane, each kind on its own and one workspace's alone (lib/ciWaiting.ts).
+    .index("by_workspace_repository_lane_status_event", ["workspace", "repository", "lane", "status", "event", "queued_at"])
     // The repository lease holder's queued landing runs (ciLeases.pending), however many older landings wait.
     .index("by_asked_run_status", ["asked_run_id", "status", "queued_at"]),
 
