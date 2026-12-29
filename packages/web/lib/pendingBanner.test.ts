@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
+import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
 
 const opts = (o: Partial<{ retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean }> = {}) => ({
   retryEligible: true,
@@ -328,4 +328,17 @@ test("an unconfirmed row surfaces as stuck immediately on the bubble, even while
       unconfirmed: true,
     })).toBe("stuck");
   }
+});
+
+// A Stop and send's row is held until the turn it stops has ended.
+test("a message held for its stop is never stuck, whatever the agent reads", () => {
+  const late = { retryEligible: true, restartInFlight: false, idleGraceElapsed: true, bootGraceElapsed: true, messageReachedSession: false };
+  for (const status of [undefined, "idle", "connected", "dormant", "done", "working"] as (LiveAgentStatus | undefined)[]) {
+    expect(pendingBannerState(status, { ...late, heldForStop: true })).toBe("in_turn");
+  }
+  const row = { message_id: "m1", client_id: "c1", status: "held", queued: true };
+  expect(pendingMessageHeldForStop("serverpending_m1", { ...row, message_id: "other", client_id: "o", status: "pending", inflight: [row] })).toBe(true);
+  expect(pendingMessageHeldForStop("c1", row)).toBe(true);
+  expect(pendingMessageHeldForStop("c1", { ...row, status: "pending" })).toBe(false);
+  expect(pendingMessageHeldForStop("c1", { ...row, queued: undefined })).toBe(false);
 });

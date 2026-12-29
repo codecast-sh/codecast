@@ -166,3 +166,29 @@ test("a teammate reading someone else's waiting session gets no Start now", () =
   expect(host.querySelector("[data-testid=pending-message-start-now]")).toBeNull();
   unmount();
 });
+
+// Stop and send holds its message until the turn has stopped. Before that no
+// machine has it, so Retry (kill & restart) would restart a session that is not late.
+test("a message held for its stop never offers Retry, and its grace starts when it is released", () => {
+  for (const status of [undefined, "idle", "dormant"]) {
+    jest.useFakeTimers();
+    seed(false);
+    const row = { message_id: "srv-1", client_id: "pm-1", created_at: Date.now(), content: "please review", queued: true };
+    const put = (state: string) => act(() => useInboxStore.setState({ pendingMessageStatus: { [CONV]: { ...row, status: state, inflight: [{ ...row, status: state }] } } } as any));
+    put("held");
+    const { host, advance, unmount } = mount(status);
+    const retry = () => host.querySelector("[data-testid=pending-message-retry]");
+    for (let i = 0; i < 30; i++) {
+      advance(10_000);
+      expect([status, retry()]).toEqual([status, null]);
+    }
+    put("pending");
+    expect([status, retry()]).toEqual([status, null]);
+    advance(30_000);
+    expect([status, retry()]).toEqual([status, null]);
+    advance(60_000);
+    expect([status, !!retry()]).toEqual([status, true]);
+    unmount();
+    jest.useRealTimers();
+  }
+});
