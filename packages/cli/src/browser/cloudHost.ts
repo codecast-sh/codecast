@@ -38,7 +38,7 @@ import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
-import { isRecordsReservation, machineCopies } from "@codecast/shared/contracts";
+import { isCiReservation, isRecordsReservation, machineCopies } from "@codecast/shared/contracts";
 import { withoutOptInLogins, type HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
@@ -187,6 +187,12 @@ export function reservationOf(h: CloudHost): Pick<RemoteHost, "reservedFor" | "r
 /** How long a reservation read from the server still answers for a host while the server is out of reach. */
 const RESERVATION_READ_MS = 10 * 60_000;
 
+/** Of one machine's several reservation labels, the one that counts, in whatever order they come: records, then CI, then any. */
+export function reservationThatCounts(labels: string[]): string | undefined {
+  const first = (is: typeof isCiReservation) => labels.find((l) => is({ reserved_for: l }));
+  return first(isRecordsReservation) ?? first(isCiReservation) ?? labels[0];
+}
+
 /**
  * These hosts (the registered ones, unless others are given) with their reservations as the server has them now, each
  * recorded on its registry entry when it has one. A device row is a host's when it carries the host's device id or
@@ -214,9 +220,7 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
       if (!host.reservationAskedAt) record(host.id, { reservationAskedAt });
       return { host: { ...host, reservationAskedAt, ownerOnly: undefined }, told: false };
     }
-    // A machine with several device rows is kept for its records when any of them says so.
-    const labels = mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l);
-    const reservedFor = labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0];
+    const reservedFor = reservationThatCounts(mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l));
     const ownerOnly = mine.every((d) => d.shared_team_ids?.length === 0) || undefined;
     if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
     return { host: { ...host, reservedFor, ownerOnly, reservationReadAt: now }, told: true };

@@ -268,6 +268,28 @@ describe("an opt-in login and a machine other people can use", () => {
     }
   });
 
+  test("a CI or records label on any of a machine's device rows holds the login back, in either order", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    writeHosts([{ ...base, logins: on }]);
+    const rows = (labels: Array<string | undefined>) => async () => labels.map((reserved_for, i) => ({ device_id: `d${i}`, reserved_for, cloud_host: { instance_id: "i-1" }, shared_team_ids: [] }));
+    const file = (path: string) => ({ path, content: "x", mode: 0o600 });
+    const rest = { origin: { user_id: "U", device_id: "D", pushed_at: "t" }, files: [file("~/.grok/auth.json")], absent: [], codexTrustPaths: [] };
+    const whole = { ...rest, files: [...rest.files, file("~/.gemini/antigravity-cli/antigravity-oauth-token-unified"), file("~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session"), file("~/.gemini/antigravity-unified-session")] };
+    const inHand = { ...toRemoteHost(base), logins: on };
+    expect(await bundleToSend(inHand, whole, rows(["evals", undefined]))).toEqual(whole);
+    for (const strict of ["ci: pool", "records, until lifted"]) {
+      for (const labels of [["evals", strict], [strict, "evals"], [undefined, strict]]) {
+        expect(await bundleToSend(inHand, whole, rows(labels))).toEqual(rest);
+        const [read] = await hostReservations(rows(labels));
+        expect(read!.host.reservedFor).toBe(strict);
+        // No push loop picks a CI machine at all.
+        expect(credentialPushHosts([read!.host])).toHaveLength(strict.startsWith("ci") ? 0 : 1);
+      }
+    }
+    // Records before CI: the machine's own sign-ins are still renewed.
+    for (const labels of [["ci: pool", "records"], ["records", "ci: pool"]]) expect((await hostReservations(rows(labels)))[0]!.host.reservedFor).toBe("records");
+  });
+
   test("a push that reads the reservation again decides the login again", async () => {
     const on = { off: ["aws"], also: ["antigravity"] };
     patchHost("i-1", { address: "1.1.1.1", logins: on });
