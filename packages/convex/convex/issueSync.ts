@@ -46,12 +46,12 @@ import { scrubEndpoint } from "./lib/issueEndpoint";
 import * as githubIssuesApi from "./githubIssuesApi";
 import { createDataContext } from "./data";
 import { nextShortId } from "./counters";
-import { activeTeamMembershipFor, heldKeysFor, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
+import { activeTeamMembershipFor, heldKeysFor, isTeamMember, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
 import {
+  findTeamMemberId,
   recalcPlanProgress,
   reconcilePlanMembership,
-  resolveAssigneeToUserId,
   resolveParentTask,
 } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";
@@ -146,35 +146,38 @@ async function sourceFor(ctx: any, provider: string, externalId: string) {
 }
 
 /**
- * The provider assignee as one of our users, or null.
+ * The provider assignee as one of the people of the task's workspace, or null.
  *
- * GitHub gives a login and Linear an email; both funnel into the same resolver
- * the CLI uses, which also covers alternate_emails through the team roster. A
- * miss is not an error — the display lands in external.assignee_label and our
- * assignee is left alone (S2).
+ * An assignee reads the task, so a login or an address only ever names a
+ * teammate, or the owner of a personal task: an account elsewhere that answers
+ * to it is nobody here. GitHub gives a login and Linear an email; the roster
+ * lookup behind them covers alternate_emails. A miss is not an error: the
+ * display lands in external.assignee_label and our assignee is left alone (S2).
  */
 async function resolveProviderUser(
   ctx: any,
   issue: NormalizedIssue,
-  teamId?: Id<"teams">,
+  teamId: Id<"teams"> | undefined,
+  ownerId: Id<"users">,
 ): Promise<Id<"users"> | null> {
-  if (issue.assignee_login) {
-    const byGh = await ctx.db
-      .query("users")
-      .withIndex("by_github_username", (q: any) => q.eq("github_username", issue.assignee_login!.toLowerCase()))
-      .first();
-    if (byGh) return byGh._id;
+  const login = issue.assignee_login?.toLowerCase();
+  const email = issue.assignee_email?.toLowerCase();
+  if (!teamId) {
+    const owner = login || email ? await ctx.db.get(ownerId) : null;
+    if (!owner) return null;
+    const addresses = [owner.email, ...(owner.alternate_emails ?? [])].map((a) => a?.toLowerCase());
+    return (login && owner.github_username?.toLowerCase() === login) || (email && addresses.includes(email)) ? owner._id : null;
   }
-  if (issue.assignee_email) {
-    const byEmail = await ctx.db
-      .query("users")
-      .withIndex("email", (q: any) => q.eq("email", issue.assignee_email))
-      .first();
-    if (byEmail) return byEmail._id;
-    return await resolveAssigneeToUserId(ctx, issue.assignee_email, teamId);
-  }
-  return null;
+  const named = [
+    ...(login ? await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).take(ACCOUNTS_PER_NAME) : []),
+    ...(email ? await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", email)).take(ACCOUNTS_PER_NAME) : []),
+  ];
+  for (const user of named) if (await isTeamMember(ctx, user._id, teamId)) return user._id;
+  const spelled = login ?? email;
+  return spelled ? await findTeamMemberId(ctx, spelled, teamId, { exactOnly: true }) : null;
 }
+/** Accounts read for one login or address. More than one is rare. */
+const ACCOUNTS_PER_NAME = 20;
 
 /**
  * The `external` object for a task (S1.1).
@@ -621,7 +624,7 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
       ? { workspace: "team" as const, team_id: source.team_id }
       : { workspace: "personal" as const }),
   });
-  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id);
+  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id, source.user_id);
   const short_id = await nextShortId(ctx.db, "ct");
   const closed = issue.status === "done" || issue.status === "dropped";
 
@@ -656,7 +659,7 @@ async function updateTaskFromIssue(
   now: number,
 ): Promise<TaskDiff> {
   const teamId = task.team_id ?? source?.team_id;
-  const assigneeId = await resolveProviderUser(ctx, issue, teamId);
+  const assigneeId = await resolveProviderUser(ctx, issue, teamId, task.user_id);
 
   // A deletion is not a field edit: the row stays (our comments, sessions, history) and only its
   // status moves (S6). A task already closed keeps its verdict: trashing it does not un-finish the work.

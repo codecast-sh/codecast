@@ -51,7 +51,6 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["daemon_logs", "by_user_timestamp", "user_id"],
   ["reviews", "by_reviewer", "reviewer_user_id"],
   ["team_activity_events", "by_actor", "actor_user_id"],
-  ["team_memberships", "by_user_id", "user_id"],
   ["directory_team_mappings", "by_user_id", "user_id"],
   ["client_state", "by_user_id", "user_id"],
   ["authAccounts", "userIdAndProvider", "userId"],
@@ -59,6 +58,8 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
 
 const PASS_BUDGET = 500;
 const CONVERSATIONS_PER_PASS = 100;
+// Leaving a team reads and writes across it, so a pass ends one.
+const MEMBERSHIPS_PER_PASS = 1;
 
 // A missing blob leaves only the ownership row to remove. Other storage
 // failures must abort the mutation so the uploader can retry.
@@ -135,6 +136,12 @@ async function deletePrePairingTexts(ctx: MutationCtx, userId: Id<"users">, budg
 export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): Promise<boolean> {
   let budget = await deleteOwned(ctx, userId, ACCESS_ROWS, PASS_BUDGET);
   if (budget <= 0) return true;
+
+  // A deleted account leaves its teams the way anyone does: its seat, its logins on the team's machines, its Vault
+  // access and its place in chat all end with the membership.
+  const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q) => q.eq("user_id", userId)).take(MEMBERSHIPS_PER_PASS);
+  for (const membership of memberships) await ctx.runMutation(internal.teamOwnerRelease.leaveForDeletedAccount, { user_id: userId, team_id: membership.team_id });
+  if (memberships.length === MEMBERSHIPS_PER_PASS) return true;
 
   // Each conversation's own rows are purged by its own scheduled job.
   const conversations = await ctx.db

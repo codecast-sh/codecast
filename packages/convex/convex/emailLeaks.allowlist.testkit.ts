@@ -217,7 +217,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["initiatives.ts:webGet", row(1, "an initiative row")],
   ["issueSync.ts:newTaskPushContext", other(1, "a teammate's addresses go to the connected tracker only to find the person there")],
   ["issueSync.ts:providerAssignee", other(2, "returns the assignee's address and alternate addresses, which the push sends to the connected tracker only to find the person there")],
-  ["issueSync.ts:resolveProviderUser", tracker(3)],
+  ["issueSync.ts:resolveProviderUser", tracker(5)],
   ["issueSync.ts:taskPushContext", other(1, "a teammate's addresses go to the connected tracker only to find the person there")],
   ["lib/callRecordingRuns.ts:teammateName", named(1)],
   ["lib/forkedFromDetails.ts:forkedFromDetails", named(1)],
