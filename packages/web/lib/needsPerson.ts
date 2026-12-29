@@ -12,6 +12,8 @@
 //     says so, and neither the banner nor the pill lists it (continuable), nor
 //     a message that waits there (movableWaits). A safety stop, which waits for
 //     a review instead, is still listed;
+//   - a full context window on a machine that has to leave its account first:
+//     /compact would run on the account that refused (compactable);
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 import type { MachineWait } from "@codecast/shared/contracts";
@@ -61,11 +63,12 @@ export function laneExecutor<D extends LaneDevice>(devices: readonly D[]): (sess
 type ProposingDevice = LaneDevice & NonNullable<Parameters<typeof pendingProposal>[0]>[number];
 
 /** The switch a machine recommends and waits on, as the banner asks it: only for
- *  an account that machine's lane would offer for the sessions it stopped. */
+ *  an account that machine's lane would offer, while sessions are stopped there. */
 export function bannerProposal<D extends ProposingDevice>(sessions: ReadonlyArray<OnMachine & { model?: string | null }>, devices: readonly D[], now: number): ReturnType<typeof pendingProposal> {
   const executorFor = laneExecutor(devices);
   const modelsOn = (d: D) => sessions.filter((s) => s.model && executorFor(s) === d).map((s) => s.model!);
-  return pendingProposal(devices.map((d) => switchView(d, now, modelsOn(d))), now);
+  const stopped = new Set(sessions.map(executorFor));
+  return pendingProposal(devices.filter((d) => stopped.has(d)).map((d) => switchView(d, now, modelsOn(d))), now);
 }
 
 type Parked = OnMachine & { _id: string; pending_api_error_kind?: string | null; pending_api_error_at?: number | null; updated_at?: number; model?: string | null };
@@ -79,6 +82,14 @@ export function continuable<S extends Parked>(all: S[], deviceOf: ReservationOf)
   return all.filter((s) => s.pending_api_error_kind === "safety" || !s.owner_device_id || !isRecordsReservation(deviceOf(s.owner_device_id)));
 }
 
+/** The full context windows a /compact can reach now. It runs on the account the
+ *  session's machine is on, so not while that one has to be left first. */
+export function compactable<S extends Parked>(full: S[], devices: readonly LaneDevice[], now: number): S[] {
+  const lanes = blockedLanes({ sessions: full, executorFor: laneExecutor(devices), pool: [], now });
+  const held = new Set(lanes.filter((lane) => lane.state === "switch" || lane.state === "wait").flatMap((lane) => lane.sessionIds));
+  return full.filter((s) => !held.has(s._id));
+}
+
 /** `rows`: the parks that are the person's now. `atReset`: some wait for an
  *  account to reopen, so the pool has to be read: an account of the person's
  *  with room, kept off those machines, is one they can open to them. Only a
@@ -88,7 +99,7 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   const others = blocked.filter((s) => s.pending_api_error_kind !== "limit" && !UNREVIVABLE_BANNER_KINDS.has(s.pending_api_error_kind ?? ""));
   // The person's machine: every machine recovers under its mode (hostRecovery.recoveryFleet).
   const person = accounts?.find((d) => !d.is_remote);
-  if (!accounts || !person || limited.length + others.length === 0) return { rows: blocked, atReset: false };
+  if (!accounts || !person || blocked.length === 0) return { rows: blocked, atReset: false };
   if (recoveryModeOf({ cc_auto_switch: person.auto_switch, cc_recovery_ask: person.ask_first, cc_auto_continue: person.auto_continue }) !== "auto") return { rows: blocked, atReset: false };
   const executorFor = laneExecutor(accounts);
   // Judged apart: a meter that shows an account spent holds a limit park, and
@@ -96,8 +107,10 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   const waiting = [limited, others].flatMap((sessions) => blockedLanes({ sessions, executorFor, loginMachineFor: loginMachine(accounts, now), pool, now })).filter((lane) => lane.state === "wait");
   const spent = new Set(waiting.filter((lane) => !lane.keptOff.some((a) => a.measured)).flatMap((lane) => lane.sessionIds));
   const signInEnds = new Set(waiting.filter((lane) => lane.signIn).flatMap((lane) => lane.sessionIds));
-  const rows = blocked.filter((s) => signInEnds.has(s._id) || (!spent.has(s._id)
-    && (s.pending_api_error_kind !== "limit" || now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS)));
+  const full = blocked.filter((s) => s.pending_api_error_kind === "context");
+  const reachable = new Set(compactable(full, accounts, now));
+  const rows = blocked.filter((s) => (s.pending_api_error_kind !== "context" || reachable.has(s)) && (signInEnds.has(s._id) || (!spent.has(s._id)
+    && (s.pending_api_error_kind !== "limit" || now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS))));
   return { rows, atReset: waiting.length > 0 };
 }
 

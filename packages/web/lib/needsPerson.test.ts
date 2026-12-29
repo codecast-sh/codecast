@@ -96,10 +96,11 @@ test("a session another error stopped is not asked for while recovery finds ever
     profiles: [{ name: "current", email: "current@example.com", usage: old(40) }, { name: "other", email: "other@example.com", usage: other }],
   });
   const rows = [parked("dropped", "connection", 1, "host"), parked("full", "context", 1, "host"), parked("safety", "safety", 1, "host")];
-  expect(blockedForPerson(rows, [mac, host(old(30))], [], now)).toEqual({ rows: rows.slice(1), atReset: true });
-  // An account with room, there or one the person can open to it, makes it theirs again.
-  expect(asked(rows, [mac, host(usage(30))])).toEqual(["dropped", "full", "safety"]);
-  expect(asked(rows, [mac, host(old(30))], [{ mine: true, team_id: null, email: "kept@example.com", device_ids: ["mac"], usage: usage(5) }])).toEqual(["dropped", "full", "safety"]);
+  expect(blockedForPerson(rows, [mac, host(old(30))], [], now)).toEqual({ rows: rows.slice(2), atReset: true });
+  // An account with room, there or one the person can open to it, makes it theirs again. A /compact would
+  // still run on the account that refused.
+  expect(asked(rows, [mac, host(usage(30))])).toEqual(["dropped", "safety"]);
+  expect(asked(rows, [mac, host(old(30))], [{ mine: true, team_id: null, email: "kept@example.com", device_ids: ["mac"], usage: usage(5) }])).toEqual(["dropped", "safety"]);
   // On a meter's word alone a continue may still work.
   expect(asked(rows, [mac, machine("host", { current: 100, other: 100 }, { is_remote: true })])).toEqual(["dropped", "full", "safety"]);
 });
