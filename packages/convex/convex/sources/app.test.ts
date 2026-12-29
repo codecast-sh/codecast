@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import { getFunctionName } from "convex/server";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
@@ -10,6 +11,8 @@ import { encryptConnectionSecret } from "../tokenConnectors";
 import { hashToken } from "../apiTokens";
 import { publishedKeys } from "../lib/codecastSigning";
 import { generateSigningKey, pathAndQueryOf, verifyCodecastRequest } from "@codecast/shared/contracts/codecastSignature";
+
+beforeEach(() => knowPublicHosts("api.union.example", "app.acme.dev", "app.example.com", "api.acme.com", "api.x.example", "app.test"));
 
 const h = (fn: any) => fn._handler;
 const KEY = "test-connection-secrets-key";
