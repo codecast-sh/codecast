@@ -1,6 +1,8 @@
 // The newest thing GitHub told about one pull request, commit status, deployment or review thread. Its deliveries can be
 // worked off out of order: a job starts late, or fails and lateWebhooks.sweep takes its delivery hours later. Each says
 // how the thing stood when it was sent, so an older one must not be written over a newer one (ct-120903).
+// The newest news shuts out every older delivery for good, so note it only where all it says is written: a pull request
+// delivery through githubWebhooks.hearPull, a status on the checks, and on the deploy only where one is recorded.
 // Reviews and comments hold GitHub's time on their own rows; a push adds commits and rewinds nothing.
 import type { MutationCtx } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
@@ -16,9 +18,11 @@ const timeOf = (...times: unknown[]): number | undefined =>
   times.map((t) => (typeof t === "string" ? Date.parse(t) : NaN)).find(Number.isFinite);
 
 export const pullNews = (github_pr_id: number) => `pull:${github_pr_id}`;
-/** The head as read from GitHub (applyMergeState): that read brings no title or state, so it is no news of those. */
+/** Head, base, draft and reviewers as read from GitHub (applyMergeState): that read brings no title or state, so it is no news of those. */
 export const headNews = (github_pr_id: number) => `head:${github_pr_id}`;
 export const statusNews = (repository: string, sha: string, context: string) => `status:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
+/** What a status or a deployment said of a commit's deploy (deployTargetsCi.recordGithubDeployStatus). */
+export const deployNews = (repository: string, sha: string, context: string) => `deploy:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
 
 /** The kinds whose order is kept here. */
 const ORDERED = new Set(["pull_request", "status", "deployment_status", "pull_request_review_thread"]);
@@ -36,7 +40,7 @@ export function newsOf(eventType: string, p: any): News | null {
     case "deployment_status": {
       const { deployment: d, deployment_status: s } = p ?? {};
       return repository && d?.sha && d.environment && s
-        ? { about: `deployment:${normalizeRepository(repository)}:${d.sha}:${d.environment}`, said_at: timeOf(s.updated_at, s.created_at) } : null;
+        ? { about: deployNews(repository, d.sha, d.environment), said_at: timeOf(s.updated_at, s.created_at) } : null;
     }
     case "pull_request_review_thread": {
       const thread = p?.thread?.node_id ?? p?.thread?.comments?.[0]?.id;
@@ -58,7 +62,7 @@ const isOld = (heard: Heard, said_at: number, arrived: number): boolean =>
 export const knownSince = async (ctx: Pick<MutationCtx, "db">, about: string, said_at: number, arrived: number): Promise<boolean> =>
   isOld(await heardOf(ctx, about), said_at, arrived);
 
-/** Whether the pull request's head was read from GitHub after this delivery was sent. */
+/** Whether the pull request's head, base, draft and reviewers were read from GitHub after this delivery was sent. */
 export async function headReadSince(ctx: Pick<MutationCtx, "db">, event: Stored, payload: any): Promise<boolean> {
   const pull = payload?.pull_request;
   return pull?.id != null && (await knownSince(ctx, headNews(pull.id), timeOf(pull.updated_at) ?? event.created_at, event._creationTime ?? event.created_at));

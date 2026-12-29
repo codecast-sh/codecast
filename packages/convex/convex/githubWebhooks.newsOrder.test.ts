@@ -382,3 +382,142 @@ test("news is forgotten a week after the last of it", async () => {
   await w.t.mutation(internal.githubWebhooks.pruneWebhookEvents, {});
   expect(await w.all("github_news")).toHaveLength(0);
 });
+
+// The newest delivery shuts out every older one, so each kind has to write all it says.
+
+/** A pull request as GitHub has it after several changes, each of which had a delivery of its own. */
+const CHANGED = {
+  ...head(2), title: "Second", body: "Fixes ct-1", base: { ref: "release", sha: sha(8) }, draft: true, requested_reviewers: [{ login: "bob" }],
+  labels: [{ name: "new" }], assignees: [{ login: "cam" }], auto_merge: { merge_method: "squash", enabled_by: { login: "ana" } },
+};
+const CHANGED_ROW = {
+  head_sha: sha(2), title: "Second", body: "Fixes ct-1", base_ref: "release", draft: true, requested_reviewers: ["bob"],
+  labels: [{ name: "new" }], assignees: ["cam"], auto_merge: { merge_method: "squash", enabled_by: "ana" },
+};
+const CLOSED = { state: "closed", closed_at: time(9) };
+const task = (w: World, n: number) => w.t.run(async (ctx: any) => await ctx.db.insert("tasks", {
+  short_id: `ct-${n}`, title: `Task ${n}`, status: "in_review", team_id: w.team, workspace: `team:${w.team}`, created_by: w.user, user_id: w.user, created_at: 1, updated_at: 1,
+})) as Promise<any>;
+const synced = (w: World, second: number, over: Record<string, unknown> = {}) => w.t.mutation(internal.pull_requests.syncPRFromGitHub, {
+  team_id: w.team, github_pr_id: 1012, repository: REPO, number: 12, title: "First", body: "", state: "open", author_github_username: "ana",
+  head_ref: "ana/pr-12", base_ref: "main", head_sha: sha(1), created_at: 0, updated_at: Date.parse(time(second)), ...over,
+});
+
+test("whichever pull request delivery is the newest, all it says is written, and older ones left over change nothing", async () => {
+  const kinds: [string, Record<string, any>, string][] = [
+    ["synchronize", {}, "open"], ["edited", {}, "open"], ["labeled", {}, "open"], ["review_requested", {}, "open"], ["auto_merge_enabled", {}, "open"],
+    ["converted_to_draft", {}, "open"], ["reopened", {}, "open"], ["closed", CLOSED, "closed"], ["closed", MERGED, "merged"],
+  ];
+  for (const [action, end, state] of kinds) for (const how of ["sweep", "job"]) {
+    const w = await world();
+    const t1 = await task(w, 1);
+    // An older push and an older edit are left over, each with a word that is no longer so.
+    const push = await w.pull("synchronize", 1, { ...head(3), title: "Older", labels: [{ name: "older" }] });
+    const edit = await w.pull("edited", 2, { ...head(3), title: "Older", body: "Fixes ct-2" });
+    await w.job(await w.pull(action, 9, { ...CHANGED, ...end }));
+    const check = async (when: string) => {
+      const row = await w.row();
+      expect({ action, how, when, ...row }).toMatchObject({ action, how, when, ...CHANGED_ROW, state, task_ids: [t1] });
+      expect((await w.all("pull_request_parts")).find((p) => p.part === "merge")?.base_sha).toBe(sha(8));
+    };
+    await check("at once");
+    if (how === "sweep") expect(await w.sweep()).toBe(2);
+    else { await w.job(edit); await w.job(push); }
+    await check("after the older ones");
+  }
+});
+
+test("a push or an edit left over before a merge or a close: the head and text are there, and the push is told", async () => {
+  for (const [end, state] of [[MERGED, "merged"], [CLOSED, "closed"]] as const) for (const how of ["sweep", "job"]) {
+    const w = await world();
+    const t1 = await task(w, 1);
+    await ci(w, 1, 10, "failure");
+    const push = await w.pull("synchronize", 1, head(2));
+    const edit = await w.pull("edited", 2, { ...head(2), title: "Second", body: "Fixes ct-1" });
+    await ci(w, 2, 20);
+    await w.job(await w.pull("closed", 9, { ...head(2), ...end, title: "Second", body: "Fixes ct-1" }));
+    expect(await w.triggers()).not.toContain("pr_synchronize");
+    if (how === "sweep") await w.sweep();
+    else { await w.job(push); await w.job(edit); }
+    const row = await w.row();
+    expect([how, row.state, row.head_sha, row.title, row.body, row.task_ids, names(row)]).toEqual([how, state, sha(2), "Second", "Fixes ct-1", [t1], ["job 20"]]);
+    expect((await w.triggers()).filter((t) => t === "pr_synchronize")).toHaveLength(1);
+  }
+});
+
+test("a merge lands the task that only a lost edit had named", async () => {
+  const w = await world();
+  const t1 = await task(w, 1);
+  await w.pull("edited", 2, { body: "Fixes ct-1" });
+  await w.job(await w.pull("closed", 9, { ...MERGED, body: "Fixes ct-1" }));
+  expect((await w.t.run((ctx) => ctx.db.get(t1)) as any).landed).toBeTruthy();
+});
+
+test("a close or a reopening that changes no state still writes what it says", async () => {
+  const w = await world();
+  await w.job(await w.pull("closed", 5, CLOSED));
+  await w.pull("edited", 6, { ...CLOSED, title: "Second" });
+  // Sent a second time by GitHub, later: the end was heard, the title was not.
+  await w.job(await w.pull("closed", 9, { ...CLOSED, title: "Second" }));
+  expect((await w.row()).title).toBe("Second");
+
+  const m = await world();
+  await m.job(await m.pull("closed", 5, MERGED));
+  await m.job(await m.pull("reopened", 9, { title: "Second" }));
+  expect(await m.row()).toMatchObject({ state: "merged", title: "Second" });
+});
+
+test("a push passed over for a head read from GitHub still writes its title, and an edit older than it stays out", async () => {
+  const w = await world();
+  await mergeRead(w, 3, 5);
+  await w.pull("edited", 1, { title: "Older" });
+  await w.job(await w.pull("synchronize", 3, { ...head(2), title: "Second" }));
+  await w.sweep();
+  expect(await w.row()).toMatchObject({ head_sha: sha(3), title: "Second" });
+});
+
+test("a read GitHub answered from before a change leaves the draft mark and the reviewers, and a later one brings them", async () => {
+  const w = await world();
+  await w.job(await w.pull("converted_to_draft", 5, { draft: true, requested_reviewers: [{ login: "bob" }] }));
+  await mergeRead(w, 1, 1);
+  expect(await w.row()).toMatchObject({ draft: true, requested_reviewers: ["bob"], mergeable: true });
+  // Read after the next change, whose own delivery is still to come. An older one does not undo it.
+  await w.pull("labeled", 6, { draft: true, requested_reviewers: [{ login: "bob" }], labels: [{ name: "new" }] });
+  await mergeRead(w, 1, 7);
+  await w.sweep();
+  expect(await w.row()).toMatchObject({ draft: false, requested_reviewers: [], labels: [{ name: "new" }] });
+});
+
+test("a sync from GitHub brings auto-merge, and the tasks its text names are linked by the edit it overtook", async () => {
+  const w = await world();
+  const t1 = await task(w, 1);
+  await w.pull("edited", 1, { body: "Fixes ct-1" });
+  await w.pull("auto_merge_enabled", 2, { body: "Fixes ct-1", auto_merge: { merge_method: "squash", enabled_by: { login: "ana" } } });
+  await synced(w, 5, { body: "Fixes ct-1", auto_merge: { merge_method: "squash", enabled_by: "ana" } });
+  await w.sweep();
+  expect(await w.row()).toMatchObject({ body: "Fixes ct-1", auto_merge: { merge_method: "squash", enabled_by: "ana" }, task_ids: [t1] });
+});
+
+test("an inactive deployment records no deploy, so the success left over before it still does", async () => {
+  const w = await world();
+  await target(w, "production");
+  const status = (state: string, second: number) => w.deliver("deployment_status", "created", {
+    deployment: { id: 1, sha: sha(1), environment: "production", ref: "main" }, deployment_status: { state, created_at: time(second), updated_at: time(second) },
+  });
+  await status("success", 1);
+  await w.job(await status("inactive", 5));
+  expect(await w.all("deploys")).toHaveLength(0);
+  expect(await w.sweep()).toBe(1);
+  expect((await w.all("deploys")).map((d) => d.status)).toEqual(["live"]);
+});
+
+test("a status read by the deploy backfill does not keep the same status off the pull request's checks", async () => {
+  const w = await world();
+  await target(w, "app - web");
+  await w.deliver("status", undefined, { sha: sha(1), context: "app - web", state: "success", branches: [{ name: "main" }], created_at: time(5), updated_at: time(5) });
+  at(1);
+  await w.t.mutation(internal.deployTargets.backfillStatuses, { rows: [{ repository: REPO, sha: sha(1), context: "app - web", state: "success", at: Date.parse(time(5)) }] });
+  await w.sweep();
+  expect(await w.row()).toMatchObject({ checks_state: "success", checks: [{ name: "app - web", conclusion: "success" }] });
+  expect(await w.all("deploys")).toHaveLength(1);
+});
