@@ -182,12 +182,13 @@ require_fresh
 # So may prod: another machine's deploy may have put the held list there since the diff above.
 ask_prod_for_held_list
 
-# The CLI rewrites convex/_generated as it pushes. A landing's own folder (cli mergeScratch.ts names it) is pushed as
-# committed and thrown away, and one with a changed file in it is kept as somebody's work, so there the files stay as
-# committed. The push needs nothing newer from them: types and fixed stubs, while the functions come from the modules.
+# The CLI rewrites convex/_generated as it pushes. A landing's own folder (cli landPlace.ts names it, and releases
+# before it made merge-scratch-*) is pushed as committed and used again by the next landing, and one with a file of
+# its own left in it is kept as somebody's work, so there the files stay as committed. The push needs nothing newer
+# from them: types and fixed stubs, while the functions come from the modules.
 # The folder says it, not a variable, since the Interactive re-exec above drops the environment.
 CODEGEN=()
-case "$ROOT" in */.codecast/worktrees/merge-scratch-*) CODEGEN=(--codegen disable) ;; esac
+case "$ROOT" in */.codecast/worktrees/land-place-*|*/.codecast/worktrees/merge-scratch-*) CODEGEN=(--codegen disable) ;; esac
 
 # A deploy told to stop (its turn lost, or cancelled) must not leave the push
 # finishing behind it, beside whoever has the turn next. Bash alone would die

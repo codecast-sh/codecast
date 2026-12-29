@@ -127,12 +127,13 @@ describe("deploy.sh and files that register no function", () => {
 
 describe("deploy.sh and the files the Convex CLI generates", () => {
   const PUSH = "convex deploy -y --typecheck disable";
-  test("a landing's own folder is pushed with codegen off, so nothing in it changes", () => {
-    expect(deploy("true", { folder: ".codecast/worktrees/merge-scratch-mj1x-ab12cd" })).toMatchObject({ code: 0, said: `${PUSH} --codegen disable` });
-    expect(deploy("true", { folder: ".codecast/worktrees/merge-scratch-mj1x-ab12cd", args: ["--dry-run"] }).said).toBe(`${PUSH} --codegen disable --dry-run`);
+  test.each(["land-place-1", "merge-scratch-mj1x-ab12cd"])("a landing's own folder (%s) is pushed with codegen off, so nothing in it changes", (name) => {
+    const folder = `.codecast/worktrees/${name}`;
+    expect(deploy("true", { folder })).toMatchObject({ code: 0, said: `${PUSH} --codegen disable` });
+    expect(deploy("true", { folder, args: ["--dry-run"] }).said).toBe(`${PUSH} --codegen disable --dry-run`);
   });
 
-  test.each(["work", ".codecast/worktrees/change-1", ".codecast/worktrees/deploy-backend", "merge-scratch-by-hand"])("anywhere else (%s) the CLI writes them as before, under a landing CI's pass too", (folder) => {
+  test.each(["work", ".codecast/worktrees/change-1", ".codecast/worktrees/deploy-backend", "merge-scratch-by-hand", "land-place-1"])("anywhere else (%s) the CLI writes them as before, under a landing CI's pass too", (folder) => {
     expect(deploy("true", { folder })).toMatchObject({ code: 0, said: PUSH });
     expect(deploy("true", { folder, passed: "head" })).toMatchObject({ code: 0, said: PUSH });
   });
