@@ -46,6 +46,14 @@ describe("a finished helper whose parent has ended", () => {
     }
   });
 
+  // Its parent sent it more just before ending, and the message has not landed yet.
+  test("with a message still queued it is released, and listed once the message opens its turn", async () => {
+    for (const pin of [done, noticed]) {
+      expect((await afterRelease({ ...pin, has_pending_messages: true }, "idle")).released).toBe(true);
+    }
+    expect(await afterRelease({ ...later, has_pending_messages: true }, "idle")).toEqual({ released: true, listed: true });
+  });
+
   // Its done pin says it finished, its settle verdict that it asks: the ask wins, and its person lists it.
   test("waiting on its person, it is listed", async () => {
     const { ctx, tables } = settledIdleWorld({
