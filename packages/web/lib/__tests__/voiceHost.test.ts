@@ -324,35 +324,43 @@ describe("the host carrying a command out", () => {
     await expect(runCallCommand("nonsense", [])).resolves.toBeUndefined();
   });
 
-  // The end to end half, rooms and walkie included, is joinSwitch.test.ts.
-  const seat = (deliberate: boolean) => {
-    beginSeat("dm:a:b", deliberate);
+  // Which seats hold a Join back, over real rooms: joinSwitch.test.ts.
+  const onCall = () => {
+    beginSeat("dm:a:b", true);
     useInboxStore.getState().setCallState({ roomKey: "dm:a:b", phase: "connected", muted: false });
   };
-  afterEach(() => endSeat("dm:a:b"));
+  afterEach(() => {
+    observeWalkie({ bursts: [], doorOpen: false });
+    endSeat("dm:a:b");
+  });
 
   it("a plain join for another room during a call joined on purpose raises that call instead of switching rooms", async () => {
     // The person is mid-sentence, and a click on a second room must not tear
     // the first one down under them.
     const s = shell({ host: true });
-    seat(true);
-    await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
+    onCall();
+    await runVoiceCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
     expect(s.shown).toBe(1);
     expect(useInboxStore.getState().call.roomKey).toBe("dm:a:b");
   });
 
   it("a join that says to switch rooms leaves that call", async () => {
     const s = shell({ host: true });
-    seat(true);
-    await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate", switchRoom: true }]);
+    onCall();
+    await runVoiceCommand("joinCall", ["dm:c:d", { intent: "deliberate", switchRoom: true }]);
     expect(s.shown).toBe(0);
     expect(useInboxStore.getState().call.roomKey).toBe("dm:c:d");
   });
 
   it("a seat taken only to hear a teammate's burst lets a join elsewhere through", async () => {
     const s = shell({ host: true });
-    seat(false);
-    await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
+    observeWalkie({
+      bursts: [{ messageId: "m", channelId: "c", roomKey: "dm:a:b", fromUserId: "u", fromName: "Sam", createdAt: Date.now() }],
+      doorOpen: true,
+    });
+    expect(getWalkieStatus().liveRoom).toMatchObject({ key: "dm:a:b", mode: "listen" });
+    useInboxStore.getState().setCallState({ roomKey: "dm:a:b", phase: "connected", muted: true });
+    await runVoiceCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
     expect(s.shown).toBe(0);
     expect(useInboxStore.getState().call.roomKey).toBe("dm:c:d");
   });

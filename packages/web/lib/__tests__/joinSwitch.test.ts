@@ -29,7 +29,8 @@ mock.module("../calls/asrPipe", () => ({
 
 const callManager = await import("../calls/callManager");
 const walkie = await import("../calls/walkie");
-const { isDeliberateRoom } = await import("../calls/deliberateRoom");
+const { otherJoinedLive } = await import("../../hooks/useWalkie");
+const { observeWalkieUpgrade } = await import("../../hooks/useWalkieSync");
 const { shell } = await import("../../test-helpers/voiceHostShell");
 
 const A = "dm:me:ann";
@@ -147,6 +148,7 @@ describe("a call joined on purpose", () => {
     ["a start", () => walkie.runVoiceCommand("startHuddle", [{ roomKey: A, toUserIds: ["ann"] }])],
     ["an answered ring", () => walkie.runVoiceCommand("acceptInvite", ["in1", A])],
     ["a call moved between windows", () => callManager.takeOverCall({ roomKey: A, mic: true, camera: false })],
+    ["a call moved into a room the walkie listens in", async () => { await listenToAnn(); await callManager.takeOverCall({ roomKey: A, mic: true, camera: false }); }],
     ["Join live on a burst", async () => { await listenToAnn(); await walkie.runVoiceCommand("joinWalkieLive", [A, {}]); }],
     ["a seat rejoined after the media dropped", async () => {
       await join(A);
@@ -159,7 +161,6 @@ describe("a call joined on purpose", () => {
     test(`${name}: a plain Join elsewhere raises it, and switchRoom leaves it`, async () => {
       await seat();
       await seatedIn(A);
-      expect(isDeliberateRoom(A)).toBe(true);
       await join(B);
       expect(host.shown).toBe(1);
       expect(S().call).toMatchObject({ roomKey: A, phase: "connected" });
@@ -170,14 +171,79 @@ describe("a call joined on purpose", () => {
   }
 });
 
-describe("a Join pressed while the person is talking into a burst", () => {
-  async function talk() {
-    await walkie.runVoiceCommand("startBurst", ["c1", A, "burst-1"]);
-    await until("heard live", () => !!walkie.getWalkieStatus().sending?.heardLive);
-    heard!("on my way");
-    skew += 2_000;
+async function talk() {
+  await walkie.runVoiceCommand("startBurst", ["c1", A, "burst-1"]);
+  await until("heard live", () => !!walkie.getWalkieStatus().sending?.heardLive);
+  heard!("on my way");
+  skew += 2_000;
+}
+
+describe("a teammate steps into my burst", () => {
+  /** Their stamp lands on the roster, read as useWalkieUpgrade reads it; then
+   *  I let go of the key. */
+  async function annStepsIn() {
+    await talk();
+    S().syncTable("callOccupancy", { [A]: [{ user_id: "me" }, { user_id: "ann", user_name: "Ann", walkie_joined_at: Date.now() }] });
+    expect(otherJoinedLive(S().callOccupancy[A] as any[], "me", walkie.getWalkieStatus().liveRoom!.since)).toBe(true);
+    observeWalkieUpgrade(A, "Ann");
+    await walkie.runVoiceCommand("endBurst", []);
+    await seatedIn(A);
+    expect(walkie.getWalkieStatus().sending).toBeNull();
+    expect(S().call.muted).toBe(false);
   }
 
+  test("a plain Join elsewhere raises that call, connected and with my microphone as it was", async () => {
+    await annStepsIn();
+    await join(B);
+    expect(host.shown).toBe(1);
+    await seatedIn(A);
+    expect(S().call.muted).toBe(false);
+    expect(FakeRoom.made.map((r) => r.state)).toEqual([ConnectionState.Connected]);
+    expect(named("leaveRoom")).toEqual([]);
+  });
+
+  test("switchRoom leaves it", async () => {
+    await annStepsIn();
+    await join(B, { switchRoom: true });
+    expect(host.shown).toBe(0);
+    await staysInB();
+  });
+});
+
+describe("a plain Join pressed while an answered ring waits for the server", () => {
+  const before: Array<[string, () => Promise<unknown>]> = [
+    ["from no call", async () => {}],
+    ["from another call", () => join("dm:me:cy")],
+    ["into the room the caller's burst is playing in", listenToAnn],
+  ];
+  for (const [name, seat] of before) {
+    test(`${name}: raises the answered call and starts no second join`, async () => {
+      await seat();
+      let answer!: () => void;
+      const held = new Promise<void>((r) => { answer = r; });
+      callManager.bindConvex({
+        ...convex,
+        mutation: async (fn: any, args: any) => {
+          if (getFunctionName(fn).endsWith("respondInvite")) await held;
+          return convex.mutation(fn, args);
+        },
+      });
+      const answering = walkie.runVoiceCommand("acceptInvite", ["in1", A]);
+      await until("the answer going out", () => S().call.roomKey === A);
+      await new Promise((r) => setTimeout(r, 5));
+      await join(B);
+      expect(host.shown).toBe(1);
+      expect(S().call.roomKey).toBe(A);
+      answer();
+      await answering;
+      await seatedIn(A);
+      expect(named("joinRoom").filter((c) => c.args.room_key === B)).toEqual([]);
+      expect(callManager.getRoom() as unknown).toBe(FakeRoom.made.at(-1));
+    });
+  }
+});
+
+describe("a Join pressed while the person is talking into a burst", () => {
   test("a plain Join raises the room and the words go on", async () => {
     await talk();
     await join(B);
