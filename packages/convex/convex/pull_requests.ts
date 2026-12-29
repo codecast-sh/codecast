@@ -6,6 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
+import { noteNews, pullNews } from "./lib/githubNews";
 import { authorFieldsToWrite, pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
 import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
@@ -234,6 +235,7 @@ export const syncPRFromGitHub = internalMutation({
       ...(args.merge_commit_sha ? { merge_commit_sha: args.merge_commit_sha.toLowerCase() } : {}),
     };
 
+    const news = { about: pullNews(args.github_pr_id), said_at: args.updated_at, state: args.state === "open" ? "open" : "closed" };
     if (existing) {
       if (args.app_served && existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
       // A webhook may have moved the row past what the list says (a merge that
@@ -244,6 +246,7 @@ export const syncPRFromGitHub = internalMutation({
         return { pr_id: existing._id, created: false };
       }
       const previousState = existing.state;
+      await noteNews(ctx, news);
       await patchPullRequest(ctx, existing._id, fields);
       await recordPRMergedActivity(
         ctx,
@@ -255,6 +258,7 @@ export const syncPRFromGitHub = internalMutation({
       return { pr_id: existing._id, created: false };
     }
 
+    await noteNews(ctx, news);
     const { base_sha, ...rowFields } = fields;
     const prId = await ctx.db.insert("pull_requests", {
       ...rowFields,

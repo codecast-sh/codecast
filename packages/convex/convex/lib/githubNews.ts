@@ -1,0 +1,70 @@
+// The newest thing GitHub told about one pull request, commit status, deployment or review thread. Its deliveries can be
+// worked off out of order: a job starts late, or fails and lateWebhooks.sweep takes its delivery hours later. Each says
+// how the thing stood when it was sent, so an older one must not be written over a newer one (ct-120903).
+// Reviews and comments hold GitHub's time on their own rows; a push adds commits and rewinds nothing.
+import type { MutationCtx } from "../_generated/server";
+import type { Doc } from "../_generated/dataModel";
+import { normalizeRepository } from "@codecast/shared/contracts";
+
+/** Longer than a delivery can wait (lateWebhooks) or be sent again (3 days). */
+const KEPT_MS = 7 * 24 * 3600_000;
+
+type News = { about: string; said_at?: number; state?: string };
+type Stored = Pick<Doc<"github_webhook_events">, "event_type" | "created_at" | "_creationTime">;
+
+const timeOf = (...times: unknown[]): number | undefined =>
+  times.map((t) => (typeof t === "string" ? Date.parse(t) : NaN)).find(Number.isFinite);
+
+export const pullNews = (github_pr_id: number) => `pull:${github_pr_id}`;
+export const statusNews = (repository: string, sha: string, context: string) => `status:${normalizeRepository(repository)}:${sha.toLowerCase()}:${context}`;
+
+/** The kinds whose order is kept here. */
+const ORDERED = new Set(["pull_request", "status", "deployment_status", "pull_request_review_thread"]);
+export const keepsOrder = (eventType: string): boolean => ORDERED.has(eventType);
+
+/** What a delivery is about and when GitHub said it; null for a kind whose order is not kept here. */
+export function newsOf(eventType: string, p: any): News | null {
+  const repository: string | undefined = p?.repository?.full_name;
+  const pull = p?.pull_request;
+  switch (eventType) {
+    case "pull_request":
+      return pull?.id == null ? null : { about: pullNews(pull.id), said_at: timeOf(pull.updated_at), state: pull.state };
+    case "status":
+      return repository && p.sha && p.context ? { about: statusNews(repository, p.sha, p.context), said_at: timeOf(p.updated_at, p.created_at) } : null;
+    case "deployment_status": {
+      const { deployment: d, deployment_status: s } = p ?? {};
+      return repository && d?.sha && d.environment && s
+        ? { about: `deployment:${normalizeRepository(repository)}:${d.sha}:${d.environment}`, said_at: timeOf(s.updated_at, s.created_at) } : null;
+    }
+    case "pull_request_review_thread": {
+      const thread = p?.thread?.node_id ?? p?.thread?.comments?.[0]?.id;
+      return thread == null ? null : { about: `thread:${thread}`, said_at: timeOf(p.updated_at, pull?.updated_at) };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Write down what GitHub said at `said_at`. `old`: newer news was heard already, and `state` is what that one said. */
+export async function noteNews(ctx: Pick<MutationCtx, "db">, { about, said_at, state }: News & { said_at: number }, arrived = 0): Promise<{ old: boolean; state?: string }> {
+  const heard = await ctx.db.query("github_news").withIndex("by_about", (q) => q.eq("about", about)).first();
+  // GitHub's times are whole seconds: within one, the order of arrival decides.
+  if (heard && (heard.said_at > said_at || (heard.said_at === said_at && heard.arrived > arrived))) return { old: true, state: heard.state };
+  const row = { about, said_at, arrived, heard_at: Date.now(), state };
+  if (heard) await ctx.db.patch(heard._id, row);
+  else await ctx.db.insert("github_news", row);
+  return { old: false, state };
+}
+
+/** Hear a stored delivery, in the transaction that applies it. */
+export async function hearNews(ctx: Pick<MutationCtx, "db">, event: Stored, payload: any): Promise<{ old: boolean; state?: string }> {
+  const news = newsOf(event.event_type, payload);
+  if (!news) return { old: false };
+  return await noteNews(ctx, { ...news, said_at: news.said_at ?? event.created_at }, event._creationTime ?? event.created_at);
+}
+
+/** Forget what no delivery can be older than any more, `max` at a time. */
+export async function pruneNews(ctx: Pick<MutationCtx, "db">, max: number): Promise<void> {
+  const old = await ctx.db.query("github_news").withIndex("by_heard_at", (q) => q.lt("heard_at", Date.now() - KEPT_MS)).take(max);
+  for (const row of old) await ctx.db.delete(row._id);
+}
