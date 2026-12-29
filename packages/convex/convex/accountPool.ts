@@ -33,7 +33,7 @@ import { isTeamMember } from "./privacy";
 import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 import { lineHostsRefuse } from "./ccSwitchAhead";
-import { applyLimitMarks, noteMarks, withLimitMark, type LimitMarks } from "./lib/limitMarks";
+import { applyLimitMarks, noteMark, withLimitMark, type LimitMark, type LimitMarks } from "./lib/limitMarks";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
@@ -222,9 +222,14 @@ export class PoolReads {
     return this.once(`share|${id}`, () => shareById(this.ctx, id));
   }
 
-  /** Drops the share rows read so far, for a caller that wrote to them. */
-  forgetShares(): void {
-    for (const key of [...this.memo.keys()]) if (/^(rows|share)\|/.test(key)) this.memo.delete(key);
+  /** The newest 5 hour limit on a login its owner holds (lib/limitMarks.ts). */
+  limit(owner: Id<"users">, email: string): Promise<LimitMark | null> {
+    return this.once(`limit|${owner}|${email}`, () => this.ctx.db.query("account_limits").withIndex("by_user_email", (q: any) => q.eq("user_id", owner).eq("email", email)).first());
+  }
+
+  /** Drops the limits read so far, for a caller that wrote some. */
+  forgetLimits(): void {
+    for (const key of [...this.memo.keys()]) if (key.startsWith("limit|")) this.memo.delete(key);
   }
 
   /** The user and everyone on a team with them. */
@@ -594,7 +599,7 @@ async function bestSharedUsage(reads: PoolReads, userId: Id<"users">, emails: re
         seen.add(String(share._id));
         if (!(await reads.mayDraw(share, userId))) continue;
         const holder = holderProfile(await reads.holder(share), share.email);
-        const usage = withLimitMark(holder?.usage, share, Date.now());
+        const usage = withLimitMark(holder?.usage, await reads.limit(share.user_id, share.email), Date.now());
         const at = usage?.fetched_at;
         if (!usage || typeof at !== "number" || at <= 0) continue;
         if (!best || at > best.at) best = { at, usage };
@@ -667,13 +672,13 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
   const marks: LimitMarks = new Map();
   for (const p of profiles) {
     if (!p.pool_share_id) {
-      if (p.email) noteMarks(marks, await reads.rows(userId, normalizeEmail(p.email)));
+      if (p.email) noteMark(marks, p.email, await reads.limit(userId, normalizeEmail(p.email)));
       out.push(p);
       continue;
     }
     const share = await reads.share(p.pool_share_id);
     if (!share || !(await reads.mayDraw(share, userId))) continue;
-    noteMarks(marks, [share]);
+    noteMark(marks, share.email, await reads.limit(share.user_id, share.email));
     const holder = holderProfile(await reads.holder(share), share.email);
     // The holder's verdict on the account travels with its meter. A drawer
     // never probes a copy it is not running, so without this a copy whose

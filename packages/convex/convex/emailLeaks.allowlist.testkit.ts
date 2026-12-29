@@ -58,14 +58,14 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountNotice.ts:claimNext", server(1, "a mail to the person: the address goes to the internal action that sends it")],
   ["accountNotice.ts:claimTest", server(3, "a mail to the person: the address goes to the internal action that sends it")],
   ["accountNotice.ts:page", server(1, "hashes the address on the server and returns the hash")],
-  ["accountPool.ts:bestSharedUsage", account(2)],
+  ["accountPool.ts:bestSharedUsage", account(3)],
   ["accountPool.ts:dropCopiesNoLongerHeld", account(1)],
   ["accountPool.ts:eligibleTargets", account(2)],
   ["accountPool.ts:fillUnmeasuredSharedUsage", account(8)],
   ["accountPool.ts:holderProfile", account(2)],
   ["accountPool.ts:listPool", split(named(1), other(6, "a pool share's login: read through loginFor, which names the person who shared it instead when the login is their own address and they hide it"))],
   ["accountPool.ts:poolForDevice", split(account(7), named(1))], // the daemon of the device that draws on the pool needs the login to install and meter it; the name shown is built through loginFor
-  ["accountPool.ts:poolUsageOverlay", account(3)],
+  ["accountPool.ts:poolUsageOverlay", account(6)],
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
   ["accountPool.ts:setAccountShares", arg(1)],
@@ -73,7 +73,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(4)],
-  ["accountSwitch.ts:listAccountProfiles", account(3)], // each read through the viewer's PoolMasks: a pooled copy whose sharer hides the login reads as their name,
+  ["accountSwitch.ts:listAccountProfiles", account(5)], // each read through the viewer's PoolMasks: a pooled copy whose sharer hides the login reads as their name,
       ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
   ["accountSwitch.ts:requestAccountSwitch", account(11)], // the target the person sent, resolved back from a pooled copy's label to the real login,
@@ -225,7 +225,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/accountSpread.ts:keptAccounts", account(1)], // the logins kept for a person's own computers, compared on the server only
   ["lib/limitMarks.ts:accountAtLimit", account(3)], // finds which login a limit message is about, on the server only
   ["lib/limitMarks.ts:applyLimitMarks", account(1)], // finds the login a limit message is about, on the server only
-  ["lib/limitMarks.ts:noteMarks", account(1)], // the same
   ["lib/limitMarks.ts:markLimits", account(2)], // matches a login to its share rows, which get the time its limit ends
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
   ["lib/spawnAccount.ts:accountSpawnProblem", account(4)],

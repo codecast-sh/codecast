@@ -73,7 +73,6 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, MANUAL_SWITCH_FLIGHT_MS, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { accountChoice, placementOf } from "./lib/accountSpread";
-import { applyLimitMarks } from "./lib/limitMarks";
 import { recordLimits } from "./lib/limitEvidence";
 import { isLiveStation, parentsOf } from "./lib/liveStations";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
@@ -1731,7 +1730,7 @@ export const autoSwitchCheck = internalMutation({
     // account, whether or not this machine may act on it. The person's pass
     // reads every machine, so one that is kept for its records or whose
     // recovery is off still tells the others.
-    const limits = await recordLimits(ctx, args.user_id, hostPass ? online.filter((d) => d.device_id === args.device_id) : online,
+    await recordLimits(ctx, args.user_id, hostPass ? online.filter((d) => d.device_id === args.device_id) : online,
       [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
@@ -1754,7 +1753,7 @@ export const autoSwitchCheck = internalMutation({
     // parked sessions on the account they are leaving, or hop to another, and
     // dismiss the workers the switch is about to continue.
     const heldFleet = fleetAccount(primary.cc_accounts, now);
-    const heldProfiles = applyLimitMarks(await poolUsageOverlay(ctx, args.user_id, primary.cc_accounts?.profiles ?? []), limits.get(primary.device_id), now);
+    const heldProfiles = await poolUsageOverlay(ctx, args.user_id, primary.cc_accounts?.profiles ?? []);
     const manualHold = {
       now,
       fleetEmail: heldFleet.email,
@@ -2654,6 +2653,8 @@ export const listAccountProfiles = query({
           line_host: hostsLineWork(d),
           online: isDeviceOnline(d, now),
           active_email: masks.email(d.cc_accounts?.active_email),
+          // The account its sessions run on, which the keychain login need not be.
+          fleet_email: masks.email(fleetAccount(d.cc_accounts, now).email),
           // When the current login took over: a session whose last call predates
           // it restarts on a cache that belongs to another account.
           active_since: d.cc_accounts?.active_since,
