@@ -2,7 +2,7 @@
 // values count, the forms text carries them in, and finding them in a text.
 
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isMissingValue } from "@codecast/shared/contracts/secretRules";
-import { ENCODED_FORM_MIN, jsonForms, percentForms } from "@codecast/shared/contracts/valueDigest";
+import { ENCODED_FORM_MIN, jsonForms, percentForms } from "@codecast/shared/contracts/valueForms";
 import type { DigestMatcher } from "./digestMatcher.js";
 
 /** `vault`: a Vault value, held to SECRET_REDACTION_MIN only (qualifiesAsKnownValue). */

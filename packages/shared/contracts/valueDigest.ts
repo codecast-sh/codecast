@@ -18,12 +18,11 @@
 // form under 16 units covers the whole form, so a short value can never be
 // guessed one part at a time; from 16 on it covers 16 or 32 units.
 
+import { jsonForms, percentForms } from "./valueForms";
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isMissingValue } from "./secretRules";
 
 export const DIGEST_RECORD_BYTES = 19;
 const TAG_BYTES = 8;
-/** An encoded form shorter than this is not looked for. */
-export const ENCODED_FORM_MIN = 8;
 
 export const anchorWidth = (length: number) => (length < 16 ? length : length < 32 ? 16 : 32);
 
@@ -158,23 +157,6 @@ export function redactionTargets(value: string): string[] {
     try { out.push(decodeURIComponent(m[2]!)); } catch {}
   }
   return [...new Set(out)].filter((t) => !isMissingValue(t) && t.length >= SECRET_REDACTION_MIN && t.length <= SECRET_REDACTION_MAX);
-}
-
-/** A text as JSON carries it inside a string: as written, escaped once, escaped twice (a tool call's input syncs stringified). */
-export function jsonForms(value: string): string[] {
-  const forms = [value];
-  for (let i = 0; i < 2; i++) {
-    const escaped = JSON.stringify(forms[forms.length - 1]).slice(1, -1);
-    if (escaped === forms[forms.length - 1]) break;
-    forms.push(escaped);
-  }
-  return forms;
-}
-
-/** A value percent-encoded, in upper and lower hex, as a URL carries it. */
-export function percentForms(value: string): string[] {
-  const uri = encodeURIComponent(value);
-  return [uri, uri.replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase())].filter((form) => form !== value && form.length >= ENCODED_FORM_MIN);
 }
 
 /**
