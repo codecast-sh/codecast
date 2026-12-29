@@ -45,7 +45,7 @@ export function useSessionEscape(
     if (!conversationId || !o.isOwner || !o.active) return false;
     void sendEscape(conversationId).catch((err) => {
       if (isParkedDispatchError(err)) {
-        toast.info("Escape queued — it will send when the connection recovers");
+        toast.info("Escape not sent yet. It goes when the connection recovers");
         return;
       }
       toast.error(err instanceof Error ? err.message : "Failed to send Escape");

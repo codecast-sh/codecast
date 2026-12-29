@@ -56,9 +56,9 @@ describe("what Kill asks first", () => {
     expect(r.keep).toBe("Keep it");
   });
 
-  test("names the queued messages it drops", () => {
+  test("names the unsent messages it drops", () => {
     const message = killReview({ ...settled, has_pending: true }, [])!.message;
-    expect(message).toContain("Queued: Messages dropped");
+    expect(message).toContain("Unsent: Messages dropped");
     expect(message).not.toContain("Triggers");
   });
 
