@@ -130,7 +130,7 @@ import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchP
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { fullConversationId } from "./fullConversationId.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
-import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
+import { keptStoppedText, recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, queuedWords } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
@@ -4693,8 +4693,10 @@ accountsCmd
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
         : "";
+      const kept = keptStoppedText(probe.kept, probe.kept_on);
+      const keptNote = kept ? `; ${kept}` : "";
       if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}.`);
+        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}${keptNote}.`);
         console.log(`${c.dim}  re-run with --yes to revive all of them, or switch without --continue and nudge sessions individually${c.reset}`);
         process.exit(1);
       }
@@ -4713,7 +4715,7 @@ accountsCmd
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
-        subNote
+        subNote + keptNote
       );
       return;
     }
@@ -4746,19 +4748,20 @@ accountsCmd
     const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
       ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not continued — add --include-subagents to continue them)`
       : "";
+    const kept = keptStoppedText(probe.kept, probe.kept_on);
     if (count === 0) {
-      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${c.reset}`);
+      console.log(`${c.dim}${kept ? `Nothing to continue. ${kept}.` : "No sessions are blocked on a usage limit or dropped connection."}${subNote}${c.reset}`);
       return;
     }
     if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}. Re-run with --yes to proceed.`);
+      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}${kept ? `; ${kept}` : ""}. Re-run with --yes to proceed.`);
       process.exit(1);
     }
     const result = await cliPost("/cli/accounts/continue-blocked", reviveArgs);
     const restartNote = (result.restarted ?? 0) > 0
       ? ` (${result.restarted} restarted first so they run on the current account)`
       : "";
-    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}`);
+    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}${kept ? `; ${kept}` : ""}`);
   });
 
 // The active account's usage windows, from the daemon's cache (no provider
