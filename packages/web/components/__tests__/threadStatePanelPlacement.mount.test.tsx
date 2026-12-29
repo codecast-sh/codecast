@@ -191,3 +191,35 @@ test("a session the classifier files under Needs you, with no pin, shows the ask
   await act(async () => root.unmount());
   host.remove();
 });
+
+test("Continue sends once from a stopped session and defers to questions and pending sends", async () => {
+  const { ContinueSession } = await import("../ContinueSession");
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const row = { ...useInboxStore.getState().sessions[ID], agent_status: "stopped", thread_state: null, thread_state_status: null };
+  const sent: string[] = [];
+  const send = (text: string) => {
+    sent.push(text);
+    useInboxStore.getState().addOptimisticMessage(ID, text);
+  };
+  try {
+    for (const patch of [{ awaiting_input: true }, { pending_api_error: true }, { has_pending: true },
+      { settle_ask: { need: "decision", text: "Which date?" } }, { agent_status: "working" }, {}]) {
+      await act(async () => {
+        useInboxStore.setState({ sessions: { [ID]: { ...row, ...patch } }, sessionDecisions: {} } as any);
+        placeInboxRows(useInboxStore.getState() as any, { now: NOW });
+        root.render(<ContinueSession id={ID} send={send} />);
+      });
+      if (Object.keys(patch).length) expect(host.textContent).toBe("");
+    }
+    const button = host.querySelector("button")!;
+    expect(button?.textContent).toBe("Continue");
+    await act(async () => { button.click(); button.click(); });
+    expect(sent).toEqual(["continue"]);
+    expect(host.textContent).toBe("");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
