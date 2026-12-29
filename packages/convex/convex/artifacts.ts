@@ -868,7 +868,7 @@ export const upsertFromPublish = internalMutation({
       url: artifactUrl(slug),
       version: 1,
       updated: false,
-      ...(closed && !args.access?.card_only ? { note: "New page, closed, because this file's page belongs to another session. It opens for you alone until a decision uses it." } : {}),
+      ...(closed && !args.access?.card_only ? { note: `New page, closed, because this file's page belongs to another session. ${fresh.team_gate ? "It opens for you and its team's members, signed in." : "It opens for you alone until a decision uses it."}` } : {}),
       owner_key: ownerKey,
       edit_url: fresh.edit_mode === "link" && fresh.edit_key ? `${artifactUrl(slug)}#ed=${fresh.edit_key}` : null,
     };
