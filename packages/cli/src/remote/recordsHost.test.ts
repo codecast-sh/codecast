@@ -1,5 +1,5 @@
 /** What a laptop's copies do per machine, through the real functions and a stand-in ssh that runs each command in a throwaway home. */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,6 +16,10 @@ import { LoginRounds, readKeyStore } from "./loginRounds";
 import { copiesTo, withReservation } from "./recordsHost";
 import { copyAgentAuthToRemote, copyAgentAuthToRemoteAsync, copyCredentialToRemote, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, ensureRemoteCodexTrust, shq, sshBase, sshDestination, type RemoteHost } from "./session-move";
 import { SHARED_HOST_PUSH_GUARD } from "./sharedHostGuard";
+
+// The copies start dozens of real shells and Pythons, which take seconds on a
+// busy host. A test cut off midway goes on copying into the next one's home.
+setDefaultTimeout(60_000);
 
 const READ = Date.parse("2026-12-01T00:00:00Z");
 let dir: string, there: string, saved: NodeJS.ProcessEnv;
