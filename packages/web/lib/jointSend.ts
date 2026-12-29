@@ -57,15 +57,23 @@ export function disarmJointSend(conversationId: string): void {
 
 /**
  * Called by the composer's submit with the text it is about to send. When a
- * joint send is armed, returns the joint turn (and tells the armer what went
- * out); otherwise returns the text unchanged.
+ * joint send is armed, `text` is the joint turn and `sent` tells the armer
+ * what went out, which clears those words from their authors' boxes: call it
+ * once the send can no longer be refused. Otherwise the text is unchanged.
  */
-export function takeJointSend(conversationId: string, mine: string): string {
+export function foldJointSend(conversationId: string, mine: string): { text: string; sent?: () => void } {
   const entry = entries.get(conversationId);
-  if (!entry?.armed) return mine;
+  if (!entry?.armed) return { text: mine };
   entry.armed = false;
-  entry.onSent?.(entry.candidates);
-  return composeJointTurn(entry.me, mine, entry.candidates);
+  const { me, candidates, onSent } = entry;
+  return { text: composeJointTurn(me, mine, candidates), sent: () => onSent?.(candidates) };
+}
+
+/** foldJointSend for a send that is already sure to go. */
+export function takeJointSend(conversationId: string, mine: string): string {
+  const { text, sent } = foldJointSend(conversationId, mine);
+  sent?.();
+  return text;
 }
 
 /**
