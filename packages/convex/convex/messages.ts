@@ -48,6 +48,7 @@ import {
 } from "./smallViewContracts";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { isCurrentBlock } from "./ccAccountsShared";
+import { withoutKeptNote } from "@codecast/shared/contracts";
 import { safetyBlockPatch } from "./conversationSafety";
 import { stripContextTags, navPromptField, navPromptPatch } from "./userMessagesFilter";
 import { dropMirroredMessage } from "./searchMirror";
@@ -1233,6 +1234,7 @@ export const addMessage = mutation({
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    if (!nextPending) Object.assign(convPatch, withoutKeptNote(conversation));
     Object.assign(convPatch, limitResetsPatch(
       conversation,
       [{ role: args.role, content: contentToStore, timestamp: msgTimestamp }],
@@ -2015,6 +2017,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    if (!nextPending) Object.assign(convPatch, withoutKeptNote(conversation));
     Object.assign(convPatch, limitResetsPatch(conversation, args.messages, {
       pending: nextPending,
       liftedAt: maxRealTurnTs,

@@ -3186,6 +3186,10 @@ export default defineSchema({
     // is the person's own word, so newSessionDefaults.defaultDeviceFor and web's intendedMachineId honor it
     // on a reserved machine on purpose. Absent means any work may land here.
     reserved_for: v.optional(v.string()),
+    // On a machine kept for its records: the sessions that may still go on over a usage limit, each only when a
+    // request names it alone (lib/recordsHold.ts). `move`: also onto another account; absent means a continue only.
+    // No list lets no session through. It ends with the reservation.
+    records_allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
     ...deviceStartQueueFields,
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
     // heartbeat-reported: is origin a real rendezvous URL, does fetch succeed,

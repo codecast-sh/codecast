@@ -184,6 +184,14 @@ export function isRecordsReservation(d: { reserved_for?: string | null } | null 
   return /^records/i.test(d?.reserved_for?.trim() ?? "");
 }
 
+/** What a session on a machine kept for its records shows beside its stop reason, as session_error (convex lib/recordsHold.ts). */
+export const RECORDS_KEPT_NOTE =
+  "Its machine is kept for its records, so nothing wakes this session by itself. Once that ends, a stop of the last 8 days is picked up again. A message to it gets through at any time.";
+
+/** Takes that note off again. Part of every patch that ends the stop. */
+export const withoutKeptNote = (conv: { session_error?: string | null }): { session_error?: undefined } =>
+  conv.session_error === RECORDS_KEPT_NOTE ? { session_error: undefined } : {};
+
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */
 export function cleanReservationPurpose(raw: string | null | undefined): string | null {
   const purpose = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 60);

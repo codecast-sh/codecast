@@ -85,11 +85,20 @@ export async function reviveBlockedSessions({
       continue_client_ids: clientIds,
       ...(!dismissWorkers ? { conversation_ids: ids } : {}),
     });
+    // A machine kept for its records starts nothing: its sessions got no
+    // command either, and each says so itself (session_error).
+    const { kept_ids: keptIds = [], kept_on: keptOn = [] } = res as { kept_ids?: string[]; kept_on?: string[] };
+    const keptText = keptIds.length > 0
+      ? `${keptIds.length} left stopped: ${keptOn.join(", ")} ${keptOn.length === 1 ? "is kept for its" : "are kept for their"} records`
+      : "";
     if (nothingToContinue(res)) {
+      if (keptText) toast.info(keptText);
       for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
       store.clearBlockedReviveRequested(ids);
       return;
     }
+    for (const id of keptIds) store.removeOptimisticMessage(id, clientIds[id]);
+    if (keptIds.length > 0) store.clearBlockedReviveRequested(keptIds);
     // Sessions on a machine that lacks the account got no command: their
     // painted "continue" and revive stamp must not stand.
     const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
@@ -112,7 +121,8 @@ export async function reviveBlockedSessions({
         (dismissed > 0 ? ` · ${dismissed} skipped worker${dismissed === 1 ? "" : "s"} dismissed` : "") +
         (unswitchable > 0
           ? ` (${unswitchable} skipped: ${unswitchableDevices.join(", ")} ${unswitchableDevices.length === 1 ? "does" : "do"} not have that account saved)`
-          : ""),
+          : "") +
+        (keptText ? ` · ${keptText}` : ""),
     );
   } catch (err) {
     // Parked: the outbox still delivers it, so the paint stands. Refused:
