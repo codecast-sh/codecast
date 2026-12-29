@@ -29,7 +29,7 @@ function fixture(triggerRuns: string[] = []) {
     stopManagedSessionHeartbeat: () => {},
     deleteStartedSession: (id: string) => startedSessionTmux.delete(id),
   };
-  const code = ["matchStartedStub", "adoptStartedStub"].map(name => functionBlock(source, name).text).join("\n");
+  const code = ["matchStartedStub", "adoptStartedStub"].map(name => functionBlock(source, name).text.replace(/^export /, "")).join("\n");
   const api = new Function(...Object.keys(deps), new Bun.Transpiler({ loader: "ts" }).transformSync(code) + "\nreturn { matchStartedStub, adoptStartedStub };")(...Object.values(deps));
   return { ...api, startedSessionTmux, cache, bindings, probes: () => probes };
 }
