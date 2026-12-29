@@ -34,7 +34,7 @@ for (const nm of [MIA, "mia.cole"]) {
       notifications: await q(w.as(w.max), api.notifications.list, {}),
       message: await q(w.as(w.max), api.messages.webGet, { id: String(ids.msg) }),
       conversation: await q(w.as(w.max), api.conversations.webGet, { id: String(ids.conv) }),
-      byGithub: await q(w.t, api.teams.getUserByGithubId, { github_id: "77" }),
+      byGithub: await q(w.as(w.max), api.teams.getUserByGithubId, { github_id: "77" }),
       requests: await q(w.as(w.ada), api.teamDiscovery.pendingRequests, { team_id: w.team }),
       recent: await q(w.as(w.max), (api as any).conversations.listRecentSessions, {}),
     };

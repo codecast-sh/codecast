@@ -734,8 +734,11 @@ export default defineSchema({
     // An admin removed this person; a code generated before this no longer
     // admits them until they are invited again (teams.joinTeam).
     removed_at: v.optional(v.number()),
+    // The account that was removed: an address can change, or be missing (then `email` is empty).
+    removed_user_id: v.optional(v.id("users")),
   })
-    .index("by_team_email", ["team_id", "email"]),
+    .index("by_team_email", ["team_id", "email"])
+    .index("by_team_removed_user", ["team_id", "removed_user_id"]),
 
   // The one outstanding code proving a user holds their account email, for
   // finding their team by domain (teamDiscovery.ts). Only a hash is stored.
