@@ -538,8 +538,9 @@ export async function buildStableContext(
     // The org part says nothing of how it talks, so it takes the kept read first.
     if (kept && (!resumed || opts.claude === "org")) reads.where = kept;
     else if (resumed) {
-      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), opts.start?.budgetMs))
-        ?? kept ?? (reads.where && whereForNewSession(reads.where, opts.session));
+      // Read and empty is an answer too: nothing is said of the org, nor of clean chat. Only no answer falls back.
+      const now = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd).then((where) => ({ where })), opts.start?.budgetMs);
+      reads.where = now ? now.where : kept ?? (reads.where && whereForNewSession(reads.where, opts.session));
     } else reads.where = reads.where && whereForNewSession(reads.where, opts.session, !opts.start?.launched);
   } else {
     reads = await liveStableReads(auth, opts, opts.start?.budgetMs);
