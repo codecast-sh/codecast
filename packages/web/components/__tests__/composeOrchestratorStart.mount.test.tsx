@@ -41,6 +41,7 @@ test("the composer names the priority, offers no pickers, creates nothing until 
   useInboxStore.setState({
     currentUser: { _id: "user_orch", name: "Tester" } as any, drafts: {}, sessions: {}, conversations: {}, composes: [], recentProjects: [], machineRoster: [],
     priorities: { p7: { _id: "p7", short_id: "pri-7", title: "Launch the beta", workspace: "team:t1" } },
+    orgTree: { roles: [{ _id: "r1", handle: "growth", title: "Growth lead", status: "active", areas: [], reports_to: { kind: "user", user_id: "user_orch" }, standing: { conversation_id: "conv_growth" } }], anchors: [], members: [], workspace: { kind: "user", id: "user_orch" } }, orgScope: "user:user_orch",
   } as any);
   const sent: any[] = [];
   (useInboxStore.getState() as any)._setDispatch(async (action: string, args: any[]) => { sent.push([action, args]); return undefined; });
@@ -63,6 +64,9 @@ test("the composer names the priority, offers no pickers, creates nothing until 
   const stubId = (useInboxStore.getState() as any).composes[0].stubId as string;
   // No folder anywhere, and Send is not held for one: it runs in none.
   expect(folderPickUnblocks(useInboxStore.getState() as any, stubId)).toBe(false);
+  // No recipient to pick (⌥R): a role would take the first message and no orchestrator would start.
+  await act(async () => { w.dispatchEvent(new w.KeyboardEvent("keydown", { code: "KeyR", key: "®", altKey: true, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 20)); });
+  expect(w.document.querySelector(`[aria-label="Send to a role"]`)).toBeNull();
   // Enter in the empty box starts nothing and leaves the composer open.
   const enter = async () => {
     const box = w.document.querySelector("textarea")!;

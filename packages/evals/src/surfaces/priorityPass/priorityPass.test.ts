@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { mergePriorities, priorityPassRequest } from '../../../../convex/convex/lib/priorityPass';
 import { parsePriorityPassOutput } from '../../../../convex/convex/lib/priorityPassParse';
+import { judgeMomentOf } from '../../adapters/judge';
 import type { ReplayResult, SurfaceRequest } from '../../surface';
 import impl, { type PriorityPassLabel, type PriorityPassSnap } from './index';
 
@@ -58,6 +59,12 @@ describe('priority-pass', () => {
     expect(failed('new-work-beside-heard-call', evals)).toEqual(['starts:jx7dddd']);
     expect(failed('new-work-beside-heard-call', evals, row({ title: 'EU VAT invoicing', sessions: ['jx7dddd'] }))).toEqual([]);
     expect(failed('unheard-call', evals)).toEqual(['starts-from:cl-7.1']);
+  });
+
+  test('the judge reads the moment, though a real input is stamped after its freeze', () => {
+    const { snapshot } = fixture('heard-call');
+    const moment = judgeMomentOf(impl, snapshot, new Date(snapshot.input.now - 674).toISOString());
+    expect(moment.map((m) => m.text)).toEqual([JSON.stringify(snapshot.input)]);
   });
 
   test('a reply that is no pass output fails the parse gate', () => {

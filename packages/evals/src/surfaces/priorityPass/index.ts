@@ -96,7 +96,8 @@ const impl: SurfaceImpl = {
   describe: (snap: PriorityPassSnap): ConvoMessage[] => toConvoMessages([{ role: 'user', content: priorityPassRequest(snap.input).req.prompt, line: 1, timestamp: snap.input.now }]),
 
   // The input's own text marks what the listener has and what an orchestrator runs, and those marks are under test.
-  judgeMoment: (snap: PriorityPassSnap): ConvoMessage[] => toConvoMessages([{ role: 'user', content: JSON.stringify(snap.input), line: 1, timestamp: snap.input.now }]),
+  // Dated by the window's start: a real input's clock can be past the freeze's second, and the judge is shown nothing after that.
+  judgeMoment: (snap: PriorityPassSnap): ConvoMessage[] => toConvoMessages([{ role: 'user', content: JSON.stringify(snap.input), line: 1, timestamp: snap.input.window_start }]),
 
   productionReply: () => null,
 };
