@@ -510,6 +510,10 @@ export function renderGalleryMessages(now: number): Row[] {
   asst(PASS_REPLY);
   user(formatScheduledTask({ title: "Watch CI on main", trigger: "tr-42", body: "Check whether main is green." }));
   asst(PASS_REPLY);
+  asst("[internal]Checking the release queue.[/internal]");
+  tool("Bash", { command: "cast read jx7gal1" }, "Replay complete");
+  user(formatScheduledTask({ title: "Worker finished", workers: [{ short_id: "jx7gal1", title: "Router replay", why: "done", since: now, state: "Replay finished." }], body: "Read the result." }));
+  asst("All 12 routes passed.");
   user("Plain words before a pass of its own.");
   asst(PASS_REPLY);
   user(formatHuddleSummaryTag("t123", {

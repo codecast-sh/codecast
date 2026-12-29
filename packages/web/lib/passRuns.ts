@@ -7,7 +7,7 @@
 import { isQuietWorkerSettle, parseScheduledTask } from "@codecast/shared/contracts";
 import { isPassReply } from "@codecast/shared/contracts/passReply";
 import { agentPassRow, passedTurns, toolOutputsOf, type PassRow } from "@codecast/shared/contracts/passTurns";
-import { stripSystemTags } from "../components/conversation/classify";
+import { isAlwaysVisibleToolCall, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, UserMessageKind } from "../components/conversation/types";
 
 /** Who woke the agent: a session by its id, or a plain name. */
@@ -16,6 +16,8 @@ export type PassSender = { sessionId?: string; name: string };
 export type PassRun = {
   /** Its first wake, or the pass itself when the turn has to stay on screen. The line is drawn on this row. */
   head: string;
+  activity?: "workers" | "internal";
+  calls?: number;
   senders: PassSender[];
   /** How many wakes it holds. */
   count: number;
@@ -69,30 +71,112 @@ export function buildPassRuns(timeline: readonly TimelineItem[], kindOf: (id: st
   const replies = new Set<string>();
   // Commits, git events and system notices keep their own rows beside a run.
   const messages = timeline.flatMap((item) => (item.type === "message" ? [item.data as Message] : []));
-  // Most threads hold no pass, and then nothing else needs reading.
-  if (!messages.some((m) => m.role === "assistant" && isPassReply(stripSystemTags(m.content || "")))) return NO_PASS_RUNS;
-  const outputOf = toolOutputsOf(loaded);
+  const hasPass = messages.some(m => m.role === "assistant" && isPassReply(stripSystemTags(m.content || "")));
+  const hasActivity = messages.some(m => m.role === "assistant" ? internalNote(m.content || "") :
+    m.role === "user" && kindOf(m._id)?.kind === "scheduled_task");
+  if (!hasPass && !hasActivity) return NO_PASS_RUNS;
   const kindAt = (msg: Message): UserMessageKind => kindOf(msg._id) ?? { kind: "normal" };
-  let run: PassRun | null = null;
-  for (const turn of passedTurns(messages.map((m) => passRowOf(m, kindAt(m), outputOf)))) {
-    const pass = messages[turn.pass];
-    replies.add(pass._id);
-    // A turn with something for the person stays on screen: only the pass itself becomes a line.
-    if (!turn.whole) {
-      runs.set(pass._id, { head: pass._id, senders: [], count: 0, at: pass.timestamp });
-      headOf.set(pass._id, pass._id);
-      continue;
+  const result = { runs, headOf, replies };
+  if (hasPass) {
+    const outputOf = toolOutputsOf(loaded);
+    let run: PassRun | null = null;
+    for (const turn of passedTurns(messages.map((m) => passRowOf(m, kindAt(m), outputOf)))) {
+      const pass = messages[turn.pass];
+      replies.add(pass._id);
+      // A turn with something for the person stays on screen: only the pass itself becomes a line.
+      if (!turn.whole) {
+        runs.set(pass._id, { head: pass._id, senders: [], count: 0, at: pass.timestamp });
+        headOf.set(pass._id, pass._id);
+        continue;
+      }
+      if (!run || !turn.joins) {
+        run = { head: messages[turn.rows[0]]._id, senders: [], count: 0, at: pass.timestamp };
+        runs.set(run.head, run);
+      }
+      for (const s of turn.wakes.flatMap((i) => sendersOf(messages[i], kindAt(messages[i])))) {
+        if (!run.senders.some((o) => (s.sessionId ? o.sessionId === s.sessionId : !o.sessionId && o.name === s.name))) run.senders.push(s);
+      }
+      run.count += turn.wakes.length;
+      run.at = pass.timestamp;
+      for (const i of turn.rows) headOf.set(messages[i]._id, run.head);
     }
-    if (!run || !turn.joins) {
-      run = { head: messages[turn.rows[0]]._id, senders: [], count: 0, at: pass.timestamp };
-      runs.set(run.head, run);
-    }
-    for (const s of turn.wakes.flatMap((i) => sendersOf(messages[i], kindAt(messages[i])))) {
-      if (!run.senders.some((o) => (s.sessionId ? o.sessionId === s.sessionId : !o.sessionId && o.name === s.name))) run.senders.push(s);
-    }
-    run.count += turn.wakes.length;
-    run.at = pass.timestamp;
-    for (const i of turn.rows) headOf.set(messages[i]._id, run.head);
   }
-  return { runs, headOf, replies };
+  if (hasActivity) foldActivity(timeline, kindAt, result, loaded);
+  return result;
+}
+
+/** Build on the same expandable rows as passed turns. Only completed commands
+ * immediately before a routine report can join it. Never absorb a prompt,
+ * a failure, live work, or a row already owned by a passed turn. */
+function foldActivity(timeline: readonly TimelineItem[], kindAt: (m: Message) => UserMessageKind, { runs, headOf }: PassRuns, source: readonly Message[]) {
+  // Web removes result-only rows from the timeline. Check the original pair
+  // on both platforms, and include the result row only where it still exists.
+  const completed = new Map<string, string>();
+  for (let i = 1; i < source.length; i++) {
+    const result = source[i];
+    if (result.role !== "user" || !result.tool_results?.length || result.content?.trim() ||
+        result.images?.length || result.thinking || result.tool_calls?.length ||
+        result.tool_results.some(r => r.is_error || r.typed_answer)) continue;
+    const call = source[i - 1];
+    if (call.role === "assistant" && call.tool_calls?.length === result.tool_results.length &&
+        call.tool_calls.every(tc => tc.name === "Bash" && tc.id &&
+          result.tool_results!.some(r => r.tool_use_id === tc.id && !isAlwaysVisibleToolCall(tc, r)))) {
+      completed.set(call._id, result._id);
+    }
+  }
+  let commands: Message[] = [];
+  let group: PassRun | undefined;
+  let resultId: string | undefined;
+  for (const item of timeline) {
+    const msg = item.type === "message" ? item.data as Message : undefined;
+    const isResult = msg && msg._id === resultId;
+    resultId = undefined;
+    if (msg && !headOf.has(msg._id) && !msg.images?.length) {
+      if (msg.role === "assistant" && !msg.tool_calls?.length && internalNote(msg.content || "")) {
+        runs.set(msg._id, { head: msg._id, activity: "internal", count: 1, senders: [], at: msg.timestamp });
+        headOf.set(msg._id, msg._id);
+      } else if (msg.role === "assistant" && !msg.content?.trim() && msg.tool_calls?.length &&
+          completed.has(msg._id)) {
+        commands.push(msg);
+        resultId = completed.get(msg._id);
+        group = undefined;
+        continue;
+      } else if (isResult && kindAt(msg).kind === "tool_results_only") {
+        commands.push(msg);
+        continue;
+      } else if (msg.role === "user" && kindAt(msg).kind === "scheduled_task") {
+        const frame = parseScheduledTask(msg.content);
+        const workers = frame?.workers;
+        if (workers?.length && !frame?.waiting && !frame?.role && !frame?.change && workers.every(w => isQuietWorkerSettle(w.why))) {
+          if (!group) {
+            const head = commands[0]?._id ?? msg._id;
+            const calls = commands.reduce((n, row) => n + (row.tool_calls?.length ?? 0), 0);
+            group = { head, activity: "workers", calls, count: 0, senders: [], at: msg.timestamp };
+            runs.set(head, group);
+            for (const row of commands) headOf.set(row._id, head);
+            commands = [];
+          }
+          group.count += workers.length;
+          group.at = msg.timestamp;
+          headOf.set(msg._id, group.head);
+          continue;
+        }
+      }
+    }
+    commands = [];
+    group = undefined;
+  }
+}
+
+function internalNote(text: string): boolean {
+  const body = text.trim();
+  if (!body.startsWith("[internal]") || !body.endsWith("[/internal]")) return false;
+  const note = body.slice(10, -11).trim();
+  return !!note && !/\[\/?internal\]/i.test(note);
+}
+
+export function activityLabel(run: PassRun): string {
+  if (run.activity === "internal") return "Internal note";
+  const calls = run.calls ? run.calls + (run.calls === 1 ? " command · " : " commands · ") : "";
+  return calls + run.count + (run.count === 1 ? " worker update" : " worker updates");
 }
