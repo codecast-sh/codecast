@@ -137,3 +137,20 @@ describe("the bell", () => {
     expect(await bell(w)).not.toMatch(/ecret/);
   });
 });
+
+test("a session's row in the inbox names its plan and task only to someone who may open them", async () => {
+  const w = await world({ is_private: false });
+  await w.run(async (ctx) => {
+    const own = { user_id: w.ada, workspace: `user:${w.ada}`, created_at: 1, updated_at: 1, status: "active" };
+    const plan = await ctx.db.insert("plans", { ...own, short_id: "pl-1", title: "Private plan" });
+    const task = await ctx.db.insert("tasks", { ...own, status: "open", short_id: "ct-1", title: "Private task", task_type: "task", priority: "medium" });
+    await makeSessionStartsDb(ctx.db, ctx.db).patch(w.conv, { owner_user_id: w.ben, active_plan_id: plan, active_task_id: task });
+    await ctx.db.insert("session_owners", { conversation_id: w.conv, user_id: w.ben, added_by: w.ada, added_at: 1 });
+  });
+  const rows = async (who: any) => JSON.stringify(await w.as(who).query(api.conversations.getInboxSessionsByIds, { ids: [w.conv] } as any));
+  expect(await rows(w.ben)).toContain("Secret title");
+  expect(await rows(w.ben)).not.toMatch(/Private (plan|task)/);
+  expect(await rows(w.ada)).toMatch(/Private plan/);
+  await w.run(async (ctx) => { for (const t of ["plans", "tasks"]) for (const r of await ctx.db.query(t).collect()) await ctx.db.patch(r._id, { workspace: `team:${w.team}` }); });
+  expect(await rows(w.ben)).toMatch(/Private plan/);
+});
