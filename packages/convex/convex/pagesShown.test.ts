@@ -102,7 +102,7 @@ test("one call reads a hundred decisions at most, over as many calls as it takes
   expect([first.body.shown, typeof first.body.next]).toEqual([[], "string"]);
   const all = await lookAll(w, [slug]);
   expect([all.shown, all.calls]).toEqual([[slug], 2]);
-  const step = await w.t.query(internal.artifacts.shownElsewhere, { user_id: w.owner, slugs: [slug], limit: 50, at: { team: w.team, status: 2, cursor: null } });
+  const step = await w.t.query(internal.pagesShown.stretch, { user_id: w.owner, slugs: [slug], limit: 50, at: { team: w.team, status: 2, cursor: null } });
   expect([step.read, step.next?.cursor === null]).toEqual([50, false]);
   expect((await look(w, Array.from({ length: SHOWN_PAGES + 1 }, (_, i) => `p${i}`))).body.shown).toBeUndefined();
 });
@@ -126,7 +126,7 @@ test("a decision that is answered while the look is under way is still found", a
   await w.t.run((ctx: any) => ctx.db.patch(id, { status: "checking" }));
   const shown: string[] = [];
   while (at) {
-    const step: any = await w.t.query(internal.artifacts.shownElsewhere, { user_id: w.owner, slugs: [slug], limit: 100, at });
+    const step: any = await w.t.query(internal.pagesShown.stretch, { user_id: w.owner, slugs: [slug], limit: 100, at });
     shown.push(...step.shown);
     at = step.next;
   }

@@ -4182,7 +4182,7 @@ for (const [path, kind, fn] of [["call", "runAction", "call"], ["describe", "run
 
 cliRoute("/cli/artifacts/list", async (ctx, body) => ctx.runQuery(api.artifacts.listFromCLI, body));
 cliRoute("/cli/artifacts/audience", async (ctx, body) => ctx.runAction(api.artifactsHttp.setAudience, body));
-cliRoute("/cli/artifacts/shown", async (ctx, body) => ctx.runAction(api.artifactsHttp.pagesShown, body));
+cliRoute("/cli/artifacts/shown", async (ctx, body) => ctx.runAction(api.pagesShown.look, body));
 cliRoute("/cli/artifacts/delete", async (ctx, body) => ctx.runMutation(api.artifacts.deleteFromCLI, body));
 // Evidence (docs/architecture/the-line.md L6): `cast task handoff --page` attaches an
 // existing page to a task; `cast task show` and the task page read one evidence object.
